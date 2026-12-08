@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  A legacy key-value bucket write or stored publish that the server answers
+  `nats: no response from stream` is now sent again while the stream exists and can take it.
+  Before, a write sent the moment a stream got its leader could fail this way after half a
+  second: a start waits until the stream's leader reports that it leads, but the stream subscribes
+  to its subjects only after that, and every other server learns of the subscription over its
+  route. This covers put, put-string, create, update, delete and purge, and every stored publish
+  to the notification stream, including the listener's send route and Dispatch's publishes.
+  The bus does not send a write again when its stream has been deleted, or a stored publish
+  when the stream does not capture its subject, as during a hub move's narrowing of a role's
+  kept lane. Each is answered `no response from stream`, as before. Such a stored publish is
+  now sent once, where nats.go sent it three times over about half a second.
+  A legacy bucket write is sent again for up to 10 seconds from its first send; a send already
+  out runs to its own wait, so the write can take about 20 seconds. A stored publish keeps its
+  existing context bound. No bus resend starts after cancellation or within 100 ms of that
+  bound, including after a stored publish reconnects. Legacy writes still take no caller context.
+  A stored publish whose sends all received `no response from stream` is not reported as one
+  that may have stored the message. An earlier unanswered send, or one already in flight when
+  the bound ends, is still reported that way. The pause between sends grows from about 50 ms
+  up to 2 seconds.
+time: 2026-12-08T00:00:00Z
+custom:
+    Issue: no-stream-retry

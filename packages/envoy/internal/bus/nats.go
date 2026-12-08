@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -3786,7 +3787,16 @@ func unacknowledged(err error, mayHold bool) error {
 // connection had closed under it, and names a refusal as the ErrPublishDenied, ErrTooLarge,
 // ErrStreamFull or ErrDuplicateInProcess it is. It is the one send of the stored path: its callers
 // (publishStoredEnvelope, publishStoredRaw) bound ctx, connected first and pass nats.Context(ctx)
-// among the options, so the acknowledgement wait ends with that bound.
+// among the options, so the acknowledgement wait ends with that bound. A send no stream takes
+// (nats.ErrNoStreamResponse) is sent again while the notification stream is there, its subjects
+// capture subject, and ctx lasts (sentAgainWhileNoStream, streamWillNotTake), as a stream whose
+// leader has just taken the lead answers until the stream subscribes to its subjects. A stream
+// whose subjects do not capture subject, as a hub move's quiesce narrows a role's kept lane, cannot
+// take it, so it is sent once. A publish no stream took fails with that answer, which stored
+// nothing. Each send is one request (nats.RetryAttempts(0)), so every pause between two sends is
+// the bus loop's, which stops before a send once ctx has ended: nats.go's own loop sends again
+// with a ctx that ended in its pause and answers ctx's error (nats.go v1.55.0 js.go:598-618),
+// which would read below as a send that may have stored the message.
 //
 // A send the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and
@@ -3797,33 +3807,37 @@ func unacknowledged(err error, mayHold bool) error {
 // refusal of another send leaves this one waiting. The send a refusal answered first ends with ctx,
 // which its options carry and which every caller cancels as it returns, so its goroutine outlives
 // the call only until nats.go reads that end; what it answers then is dropped. A refusal recorded
-// only after the send's own error came back is read then (the record's read after the error). The
-// goroutine costs about a microsecond against the round trip to the server every send makes.
-// The send itself runs through Bounded on the context the options carry (requestContext), so its
-// answer comes at that context's end even when nats.go still needs its connection lock to remove
-// the request's reply entry, and a send whose context ended before it began is not sent.
+// only after the send's own error came back is read then (the record's read after the error), from
+// the moment the first of the sends that led to that error began, since each of them was to
+// subject. The goroutine costs about a microsecond against the round trip to the server every send
+// makes. The send itself runs through Bounded on the context the options carry (requestContext),
+// so its answer comes at that context's end even when nats.go still needs its connection lock to
+// remove the request's reply entry, and a send whose context ended before it began is not sent.
 //
 // A failure after a send that may have reached the stream wraps ErrUnacknowledged: ctx was live
 // as the send was made, read just before it, and what came back was no answer (sendUnanswered).
 // Once one send of the call is such a send, every failure after it wraps it too, the resend's and
 // that of the reconnect before the resend, since the first send may have stored the message. A
 // denied publish never wraps it. The resend's acknowledgement is Resent, since its Duplicate may
-// name the copy the first send stored.
+// name the copy the first send stored. The resend after a reconnect starts under the loop's own
+// rule (nearEnd), read once the reconnect is done: not once ctx is canceled or within
+// noStreamMargin of its deadline, when the call fails with the first send's answer instead.
 func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (StoredAck, error) {
 	type answer struct {
 		ack *nats.PubAck
 		err error
 	}
 	publishCtx := requestContext(options)
-	// send makes one send and returns the moment it began with the first of its own answer and the
-	// server's refusal of it (deniedPublish), which is an ErrPublishDenied.
+	once := append(slices.Clip(options), nats.RetryAttempts(0))
+	// send makes one send, one request, and returns the moment it began with the first of its own
+	// answer and the server's refusal of it (deniedPublish), which is an ErrPublishDenied.
 	send := func() (time.Time, *nats.PubAck, error) {
 		js, signal := c.JS(), c.refusalSignal()
 		sentAt := time.Now()
 		answered := make(chan answer, 1)
 		go func() {
 			ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
-				return js.Publish(subject, data, options...)
+				return js.Publish(subject, data, once...)
 			})
 			answered <- answer{ack: ack, err: err}
 		}()
@@ -3839,8 +3853,28 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 			}
 		}
 	}
-	live := ctx.Err() == nil
-	sentAt, ack, err := send()
+	willNotTake := func(ctx context.Context) bool {
+		return streamWillNotTake(ctx, subject, func() (*nats.StreamInfo, error) {
+			return c.JS().StreamInfo(Stream)
+		})
+	}
+	// live is whether ctx was live as the last send was made, read just before it.
+	live := false
+	// sentAgain is send, sent again while no stream takes the publish (sentAgainWhileNoStream), with
+	// the moment its first send began.
+	sentAgain := func() (time.Time, *nats.PubAck, error) {
+		var first time.Time
+		ack, err := sentAgainWhileNoStream(ctx, func() (*nats.PubAck, error) {
+			live = ctx.Err() == nil
+			sentAt, ack, err := send()
+			if first.IsZero() {
+				first = sentAt
+			}
+			return ack, err
+		}, willNotTake)
+		return first, ack, err
+	}
+	sentAt, ack, err := sentAgain()
 	if errors.Is(err, ErrPublishDenied) {
 		return StoredAck{}, err
 	}
@@ -3850,13 +3884,14 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 		if err := c.ensureConnWithContext(ctx); err != nil {
 			return StoredAck{}, unacknowledged(err, mayHold)
 		}
-		resent = true
-		live = ctx.Err() == nil
-		sentAt, ack, err = send()
-		if errors.Is(err, ErrPublishDenied) {
-			return StoredAck{}, err
+		if !nearEnd(ctx) {
+			resent = true
+			sentAt, ack, err = sentAgain()
+			if errors.Is(err, ErrPublishDenied) {
+				return StoredAck{}, err
+			}
+			mayHold = mayHold || live && sendUnanswered(err)
 		}
-		mayHold = mayHold || live && sendUnanswered(err)
 	}
 	if err != nil {
 		if denied := c.deniedPublish(subject, sentAt); denied != nil {

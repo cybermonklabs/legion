@@ -1,0 +1,582 @@
+package bus
+
+// A write no stream takes is sent again while the stream is there, captures the write's subject
+// and the write's bound lasts (sentAgainWhileNoStream): a stream whose leader was just named
+// answers "no response from stream" until that leader serves. The loop's own rows script the
+// answers, with no server. The rest make "no responders" on one server, with no timing deciding
+// it: the bucket's or the notification stream's stream deleted; a stored publish sent where no
+// stream captures it while the notification stream keeps its subjects (offSubjectClient), which
+// is a stream that is there, captures the publish's subject and does not take it, as one whose
+// leader does not serve yet; or the notification stream moved off the publish's subject, a
+// narrowing, which a stored publish is not sent again for. A row that ends a context ends it from
+// inside a send, at the send it names.
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// noStreamRowWait is the noStreamWait the rows below give a bucket handle: a hang guard for a row
+// whose writes the server never takes, not a wait any passing row spends.
+const noStreamRowWait = 30 * time.Second
+
+// scriptedWrite answers each send of a write as script says, in order, and nil once it is spent:
+// each step is the error that send answers. gone answers whether the stream was found gone, and
+// counts how often it was asked. No server is behind it.
+type scriptedWrite struct {
+	script []error
+	sends  int
+	gone   bool
+	reads  int
+}
+
+func (s *scriptedWrite) send() (int, error) {
+	s.sends++
+	if s.sends <= len(s.script) {
+		return s.sends, s.script[s.sends-1]
+	}
+	return s.sends, nil
+}
+
+func (s *scriptedWrite) streamGone(context.Context) bool {
+	s.reads++
+	return s.gone
+}
+
+// The loop sends a write again after each "no response from stream" while the stream is there,
+// and returns the first other answer: here two such answers, then the write is taken.
+func TestAWriteNoStreamTookIsSentAgainUntilAStreamTakesIt(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse, nats.ErrNoStreamResponse}}
+	value, err := sentAgainWhileNoStream(forgedWait(t), write.send, write.streamGone)
+	if err != nil || value != 3 || write.sends != 3 || write.reads != 2 {
+		t.Fatalf("a write answered no stream twice = %d, %v after %d sends and %d reads; want the third send taken, the stream read after each no-stream answer", value, err, write.sends, write.reads)
+	}
+}
+
+// The loop returns at once, without sending again or reading the stream, an answer that is not
+// "no response from stream": here a timeout, which may have reached a stream.
+func TestAWriteAnsweredOtherwiseIsSentOnce(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrTimeout}}
+	if _, err := sentAgainWhileNoStream(forgedWait(t), write.send, write.streamGone); !errors.Is(err, nats.ErrTimeout) || write.sends != 1 || write.reads != 0 {
+		t.Fatalf("a write that timed out = %v after %d sends and %d reads, want the timeout after one send and no read", err, write.sends, write.reads)
+	}
+}
+
+// The loop returns "no response from stream" at once when the stream is gone: sending again could
+// not reach it.
+func TestAWriteToAStreamFoundGoneIsSentOnce(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse, nats.ErrNoStreamResponse}, gone: true}
+	if _, err := sentAgainWhileNoStream(forgedWait(t), write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
+		t.Fatalf("a write to a stream found gone = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
+	}
+}
+
+// When its context ends, the loop returns the last send's "no response from stream", not the
+// context's end: that answer says nothing was stored.
+func TestAWriteNoStreamTakesReturnsThatAnswerWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := sentAgainWhileNoStream(ended, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, context.Canceled) || write.sends != 1 {
+		t.Fatalf("a write no stream took under an ended context = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
+	}
+}
+
+// pastDeadline is a context whose deadline has passed while it has not ended, as a deadline's
+// context is between its deadline and its timer, which fires late under load.
+type pastDeadline struct{ context.Context }
+
+func (pastDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
+
+// The loop sends nothing again within noStreamMargin of its context's deadline, read from the
+// deadline rather than from the context's end: here a context past its deadline that has not
+// ended, after one "no response from stream".
+func TestAWriteNoStreamTookIsNotSentAgainPastItsDeadline(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	ctx := pastDeadline{context.Background()}
+	if ctx.Err() != nil {
+		t.Fatalf("the past-deadline context has ended (%v), so this row holds nothing", ctx.Err())
+	}
+	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
+		t.Fatalf("a write no stream took past its deadline = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
+	}
+}
+
+// nearDeadline is a context that has not ended and whose deadline, each time it is read after its
+// first far reads, is 99 ms away: a context within noStreamMargin of its deadline however long
+// the code reading it took. The first far reads answer a deadline an hour away.
+type nearDeadline struct {
+	context.Context
+	far   int32
+	reads atomic.Int32
+}
+
+func (c *nearDeadline) Deadline() (time.Time, bool) {
+	if c.reads.Add(1) <= c.far {
+		return time.Now().Add(time.Hour), true
+	}
+	return time.Now().Add(99 * time.Millisecond), true
+}
+
+// The loop sends nothing again within noStreamMargin of its context's deadline: here 99 ms away,
+// before the pause, after one "no response from stream". A margin under 99 ms sends it again.
+func TestAWriteNoStreamTookIsNotSentAgainWithinTheMarginOfItsDeadline(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	ctx := &nearDeadline{Context: context.Background()}
+	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
+		t.Fatalf("a write no stream took 99 ms before its deadline = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
+	}
+}
+
+// The loop reads its deadline again after the pause, and sends nothing again when the pause brought
+// it within noStreamMargin: here the deadline is an hour away when read before the pause and 99 ms
+// away when read after it.
+func TestAWriteNoStreamTookIsNotSentAgainWhenThePauseBringsItsDeadlineNear(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	ctx := &nearDeadline{Context: context.Background(), far: 1}
+	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
+		t.Fatalf("a write no stream took whose pause brought its deadline within 99 ms = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
+	}
+	if reads := ctx.reads.Load(); reads < 2 {
+		t.Fatalf("the loop read its deadline %d times, want before and after the pause", reads)
+	}
+}
+
+// The pause between two sends grows with each send and stops growing at 2 s: drawn at its top, it
+// is 50 ms after the first send, then 250 ms, 500 ms, 1 s, 2 s and 2 s.
+func TestThePauseBetweenSendsGrowsUpToTwoSeconds(t *testing.T) {
+	t.Parallel()
+	top := func(n int64) int64 { return n - 1 }
+	var got []time.Duration
+	for sent := 1; sent <= 6; sent++ {
+		got = append(got, noStreamPause(sent, top).Round(time.Millisecond))
+	}
+	want := []time.Duration{50 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 2 * time.Second}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the pauses at their top = %v, want %v", got, want)
+	}
+}
+
+// countedLegacy is the legacy handle of a bucket, counting the writes sent through it. Its Put
+// answers as put says when put is set, and sends through the real handle otherwise.
+type countedLegacy struct {
+	nats.KeyValue
+	put   func(n int32, key string, value []byte) (uint64, error)
+	sends atomic.Int32
+}
+
+func (l *countedLegacy) Put(key string, value []byte) (uint64, error) {
+	n := l.sends.Add(1)
+	if l.put != nil {
+		return l.put(n, key, value)
+	}
+	return l.KeyValue.Put(key, value)
+}
+
+func (l *countedLegacy) Update(key string, value []byte, last uint64) (uint64, error) {
+	l.sends.Add(1)
+	return l.KeyValue.Update(key, value, last)
+}
+
+// countedBucket is a bucket on the test's own server, its handle built over a counting legacy
+// handle (countedLegacy) with noStreamRowWait, and the account's JetStream context.
+func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.JetStreamContext, *nats.KeyValueConfig) {
+	t.Helper()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	config := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}
+	legacy, err := js.CreateKeyValue(config)
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	streams, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open the jetstream context: %v", err)
+	}
+	watch, err := streams.KeyValue(forgedWait(t), bucket)
+	if err != nil {
+		t.Fatalf("open the jetstream handle: %v", err)
+	}
+	counted := &countedLegacy{KeyValue: legacy}
+	kv := NewKeyValue(counted, watch, streams)
+	kv.noStreamWait = noStreamRowWait
+	return kv, counted, js, config
+}
+
+// A put the server answers "no response from stream" while the bucket's stream is there is sent
+// again and stored: here the stream is deleted, and made again inside the first send that draws
+// that answer, before the handle reads it.
+func TestAPutNoStreamTookIsSentAgainOnceTheStreamIsThere(t *testing.T) {
+	t.Parallel()
+	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_put_test")
+	if err := js.DeleteStream("KV_" + config.Bucket); err != nil {
+		t.Fatalf("delete the bucket's stream: %v", err)
+	}
+	var once sync.Once
+	var recreated error
+	legacy.put = func(_ int32, key string, value []byte) (uint64, error) {
+		revision, err := legacy.KeyValue.Put(key, value)
+		if errors.Is(err, nats.ErrNoStreamResponse) {
+			once.Do(func() { _, recreated = js.CreateKeyValue(config) })
+		}
+		return revision, err
+	}
+	if _, err := kv.Put("key", []byte("value")); err != nil {
+		t.Fatalf("a put no stream took, the stream then made again: %v (sends %d, recreate %v)", err, legacy.sends.Load(), recreated)
+	}
+	if recreated != nil || legacy.sends.Load() < 2 {
+		t.Fatalf("the stream was made again with %v after %d sends; want it made and the put sent again", recreated, legacy.sends.Load())
+	}
+	entry, err := kv.Get("key")
+	if err != nil || string(entry.Value()) != "value" {
+		t.Fatalf("read the key back = %v, %v; want value", entry, err)
+	}
+}
+
+// A put to a bucket whose stream is gone fails with nats.ErrNoStreamResponse after one send: the
+// read after the answer finds no stream.
+func TestAPutToABucketWhoseStreamIsGoneIsSentOnce(t *testing.T) {
+	t.Parallel()
+	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_gone_test")
+	if err := js.DeleteStream("KV_" + config.Bucket); err != nil {
+		t.Fatalf("delete the bucket's stream: %v", err)
+	}
+	if _, err := kv.Put("key", []byte("value")); !errors.Is(err, nats.ErrNoStreamResponse) || legacy.sends.Load() != 1 {
+		t.Fatalf("a put to a bucket whose stream is gone = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, legacy.sends.Load())
+	}
+}
+
+// A write the stream refuses is not sent again: here an update at a revision the key has moved
+// past, which the stream answers with its conflict at once.
+func TestAConflictingUpdateIsSentOnce(t *testing.T) {
+	t.Parallel()
+	kv, legacy, _, _ := countedBucket(t, "envoy_no_stream_conflict_test")
+	first, err := kv.Put("key", []byte("one"))
+	if err != nil {
+		t.Fatalf("put the key: %v", err)
+	}
+	if _, err := kv.Put("key", []byte("two")); err != nil {
+		t.Fatalf("put the key again: %v", err)
+	}
+	before := legacy.sends.Load()
+	if _, err := kv.Update("key", []byte("three"), first); !IsCASConflict(err) {
+		t.Fatalf("an update at a revision the key moved past = %v, want a conflict", err)
+	}
+	if sent := legacy.sends.Load() - before; sent != 1 {
+		t.Fatalf("the conflicting update was sent %d times, want once", sent)
+	}
+}
+
+// countedPublisher is a client's JetStream context that counts each publish the stored path sends
+// through it and the messages the connection sent during it, and calls after, when set, with the
+// publish's number and answer before it returns, and read, when set, with the number of publishes
+// made so far once a read of a stream through it (StreamInfo, the stored path's read after a send
+// no stream took) is answered. While off is on, it sends each publish to its subject under
+// offStreamPrefix, which no stream captures, so the server answers "no responders" whatever the
+// stream captures, and each send is still one request.
+type countedPublisher struct {
+	nats.JetStreamContext
+	conn  *nats.Conn
+	after func(n int, err error)
+	read  func(sent int)
+	off   atomic.Bool
+	mu    sync.Mutex
+	sent  []uint64
+}
+
+// offStreamPrefix is what a countedPublisher whose off switch is on puts before a publish's
+// subject: no stream on the test's server captures a subject under it.
+const offStreamPrefix = "offstream."
+
+func (p *countedPublisher) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	if p.off.Load() {
+		subject = offStreamPrefix + subject
+	}
+	before := p.conn.Stats().OutMsgs
+	ack, err := p.JetStreamContext.Publish(subject, data, opts...)
+	p.mu.Lock()
+	p.sent = append(p.sent, p.conn.Stats().OutMsgs-before)
+	n := len(p.sent)
+	p.mu.Unlock()
+	if p.after != nil {
+		p.after(n, err)
+	}
+	return ack, err
+}
+
+func (p *countedPublisher) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	info, err := p.JetStreamContext.StreamInfo(stream, opts...)
+	if p.read != nil {
+		p.read(len(p.messages()))
+	}
+	return info, err
+}
+
+func (p *countedPublisher) messages() []uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.sent)
+}
+
+// countedClient is a client owning the notification stream on the test's own server, whose stored
+// path sends through the counting publisher it returns. Its keeper and its own read of the
+// deployed stream's subjects run only every hour, so neither puts back nor reads a change a row
+// makes to the stream.
+func countedClient(t *testing.T) (*Client, *countedPublisher) {
+	t.Helper()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	counted := &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}
+	client.mu.Lock()
+	client.js = counted
+	client.mu.Unlock()
+	return client, counted
+}
+
+// offSubjectClient is countedClient with its publisher's off switch on: the notification stream
+// keeps its subjects, which capture agent notifications, and each stored publish goes where no
+// stream captures it, so it draws "no response from stream" while the stream is there and
+// captures the publish's subject, as a stream whose leader does not serve yet answers. It returns
+// the client and the counting publisher, whose switch a row turns off (counted.off.Store(false))
+// so the next send goes to the publish's own subject.
+func offSubjectClient(t *testing.T) (*Client, *countedPublisher) {
+	t.Helper()
+	client, counted := countedClient(t)
+	counted.off.Store(true)
+	return client, counted
+}
+
+// offSubjectEnvelope is an agent notification, on a subject the notification stream captures
+// until a row moves the stream off it.
+var offSubjectEnvelope = contracts.Envelope{
+	EventID: "event-off-subject", Source: "dispatch",
+	Topic: "notifications.agent.ses_off_subject", DedupeKey: "dispatch.event.off_subject",
+}
+
+// A stored publish sends one request at each send, so every pause between two sends is the bus
+// loop's, which stops before a send once the publish's context has ended. nats.go's own loop sends
+// again with a context that ended in its pause and answers the context's error, which the stored
+// path reads as a send that may have stored the message. Here the stream is there and captures the
+// subject, the publisher sends the publish where no stream captures it (offSubjectClient), and the
+// read of the stream after the second send ends the context: the publish fails with "no response
+// from stream", without ErrUnacknowledged, after two sends of one message each. The context ends
+// after the second send has answered, not inside it: a send runs under the publish's context
+// (Bounded), so a context that ended inside a send could answer that send with its own end, a send
+// that may have stored the message.
+func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	client, counted := offSubjectClient(t)
+	ctx, end := context.WithCancel(forgedWait(t))
+	defer end()
+	counted.read = func(sent int) {
+		if sent == 2 {
+			end()
+		}
+	}
+	_, err := client.PublishStoredAck(ctx, offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("a publish no stream took, its context ended after the second send = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
+	}
+	if sent := counted.messages(); !slices.Equal(sent, []uint64{1, 1}) {
+		t.Fatalf("messages the connection sent during each publish = %v, want [1 1]: one request a send, two sends", sent)
+	}
+}
+
+// A stored publish the server answers "no response from stream" while the stream is there and
+// captures its subject is sent again and stored: here the publisher's off switch is turned off
+// inside the first send that draws that answer, so it sends to the publish's own subject again.
+func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
+	t.Parallel()
+	client, counted := offSubjectClient(t)
+	counted.after = func(n int, err error) {
+		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
+			counted.off.Store(false)
+		}
+	}
+	ack, err := client.PublishStoredAck(forgedWait(t), offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	sent := counted.messages()
+	if err != nil {
+		t.Fatalf("a publish no stream took, then sent to its own subject = %v (messages a send %v)", err, sent)
+	}
+	if ack.Sequence == 0 || ack.Duplicate || len(sent) < 2 {
+		t.Fatalf("the publish was acknowledged %+v after %d sends, want a new message stored by a send after the first", ack, len(sent))
+	}
+}
+
+// A stored publish to a deleted notification stream fails with nats.ErrNoStreamResponse within
+// its context and without ErrUnacknowledged, after one send of one message: the read after the
+// answer finds no stream, so it is not sent again, and no send of it reached a stream.
+func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	client, counted := countedClient(t)
+	if err := client.JS().DeleteStream(Stream); err != nil {
+		t.Fatalf("delete the stream: %v", err)
+	}
+	_, err := client.PublishStoredAck(forgedWait(t), offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("a publish to a stream that is gone = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
+	}
+	if sent := counted.messages(); !slices.Equal(sent, []uint64{1}) {
+		t.Fatalf("messages the connection sent during each publish = %v, want [1]: one send, not sent again", sent)
+	}
+}
+
+// A stored publish to a subject the notification stream does not capture fails with
+// nats.ErrNoStreamResponse without ErrUnacknowledged after one send of one message, and stores
+// nothing: the read after the answer finds the stream, and none of its subjects captures the
+// publish's, so sending it again cannot be taken. It is the case of a keep during a narrowing:
+// a hub move's quiesce moves the stream off a role's kept lane while the listener's
+// client still holds subjects that capture it, so the keep's publish goes through JetStream. Here
+// the stream is moved off the subjects of agent notifications behind the client, which still holds
+// subjects that capture them, and the read of the stream after a second send ends the context, so
+// a loop that sends again fails at once rather than at the row's bound.
+func TestAStoredPublishToASubjectTheStreamDoesNotCaptureIsSentOnceAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	client, counted := countedClient(t)
+	js := client.JS()
+	before, err := js.StreamInfo(Stream, nats.Context(forgedWait(t)))
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	narrowed := before.Config
+	narrowed.Subjects = slices.DeleteFunc(slices.Clone(before.Config.Subjects), func(s string) bool { return s == "notifications.agent.>" })
+	if len(narrowed.Subjects) == len(before.Config.Subjects) {
+		t.Fatalf("the stream carries no notifications.agent.> to move off: %v", before.Config.Subjects)
+	}
+	if _, err := js.UpdateStream(&narrowed, nats.Context(forgedWait(t))); err != nil {
+		t.Fatalf("move the stream off notifications.agent.>: %v", err)
+	}
+	ctx, end := context.WithCancel(forgedWait(t))
+	defer end()
+	counted.read = func(sent int) {
+		if sent == 2 {
+			end()
+		}
+	}
+	_, err = client.PublishStoredAck(ctx, offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("a publish to a subject the stream does not capture = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
+	}
+	if sent := counted.messages(); !slices.Equal(sent, []uint64{1}) {
+		t.Fatalf("messages the connection sent during each publish = %v, want [1]: one send to a subject the stream does not capture, not sent again", sent)
+	}
+	after, err := js.StreamInfo(Stream, nats.Context(forgedWait(t)))
+	if err != nil {
+		t.Fatalf("read the stream again: %v", err)
+	}
+	if after.State.Msgs != before.State.Msgs {
+		t.Fatalf("the stream holds %d messages after the publish, %d before: the publish was stored", after.State.Msgs, before.State.Msgs)
+	}
+}
+
+// closingPublisher is a client's JetStream context whose first publish closes the client's
+// connection and is then sent on it, so it answers that the connection closed and nothing reaches
+// the server. The connection closes without its ClosedCB, so no recovery replaces it in the
+// background: the one replacement is the one sendStored dials (ensureConnWithContext).
+type closingPublisher struct {
+	nats.JetStreamContext
+	client *Client
+	calls  atomic.Int32
+}
+
+func (p *closingPublisher) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	if p.calls.Add(1) == 1 {
+		p.client.mu.Lock()
+		conn := p.client.Conn
+		p.client.mu.Unlock()
+		conn.SetClosedHandler(nil)
+		conn.Close()
+	}
+	return p.JetStreamContext.Publish(subject, data, opts...)
+}
+
+// afterReconnectDeadline is a context that has not ended and whose deadline is an hour away while
+// the client still has the connection it had when the row began, and 99 ms away once the client has
+// replaced it: a publish's deadline that turns near only during its reconnect. It counts the near
+// reads.
+type afterReconnectDeadline struct {
+	context.Context
+	client *Client
+	first  *nats.Conn
+	near   atomic.Int32
+}
+
+func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
+	c.client.mu.Lock()
+	replaced := c.client.Conn != c.first
+	c.client.mu.Unlock()
+	if !replaced {
+		return time.Now().Add(time.Hour), true
+	}
+	c.near.Add(1)
+	return time.Now().Add(99 * time.Millisecond), true
+}
+
+// The stored path's send again after a reconnect starts under the loop's rule, read once the
+// reconnect is done: not within noStreamMargin of the publish's deadline. Here the first send
+// closes the client's connection and answers that it closed, sendStored dials a new one, and the
+// deadline turns 99 ms away only once the new one is in place: the call fails with the first send's
+// answer, nothing is sent again and nothing is stored. A rule read before the reconnect, while the
+// deadline was still an hour away, sends again and stores the message.
+func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	before, err := client.JS().StreamInfo(Stream, nats.Context(forgedWait(t)))
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	client.mu.Lock()
+	first := client.Conn
+	publisher := &closingPublisher{JetStreamContext: client.js, client: client}
+	client.js = publisher
+	client.mu.Unlock()
+	ctx := &afterReconnectDeadline{Context: context.Background(), client: client, first: first}
+	ack, err := client.sendStored(ctx, offSubjectEnvelope.Topic, []byte(`{}`), nats.Context(ctx))
+	client.mu.Lock()
+	replaced := client.Conn != first
+	client.mu.Unlock()
+	if !replaced {
+		t.Fatal("sendStored dialed no new connection, so this row holds nothing")
+	}
+	if !errors.Is(err, nats.ErrConnectionClosed) || ack.Resent {
+		t.Fatalf("a publish whose reconnect brought its deadline within 99 ms = %+v, %v, want nats.ErrConnectionClosed and no send again", ack, err)
+	}
+	if ctx.near.Load() == 0 {
+		t.Fatal("the deadline was never read after the reconnect, so the rule was not read where this row holds it")
+	}
+	after, err := client.JS().StreamInfo(Stream, nats.Context(forgedWait(t)))
+	if err != nil {
+		t.Fatalf("read the stream again: %v", err)
+	}
+	if after.State.Msgs != before.State.Msgs {
+		t.Fatalf("the stream holds %d messages after the publish, %d before: the publish was sent again and stored", after.State.Msgs, before.State.Msgs)
+	}
+}

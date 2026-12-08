@@ -25,6 +25,13 @@ import (
 // a key an earlier build stored past the write bound still lists and deletes, and still reads
 // while its get fits: a store serves it or skips it, and a reaper removes it.
 //
+// A write the server answers "no response from stream" while the bucket's stream is there is sent
+// again within its bound (writtenOn, sentAgainWhileNoStream), since a stream whose leader has just
+// taken the lead answers so until it serves. Put, PutString, Create, Update, Delete and Purge send
+// again for up to the handle's noStreamWait from the first send, RequestTimeout by default. No
+// send again starts within noStreamMargin of that span's end; a send already out runs to its own
+// wait, so a legacy write can take about two RequestTimeouts.
+//
 // Every read and write goes through the bucket's legacy nats.KeyValue, except these. What
 // nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's
 // history (ReadHistory), goes through the same bucket's jetstream.KeyValue instead.
@@ -68,6 +75,9 @@ type KeyValue struct {
 	// built (clientOwning), whose record of the server's refusals the handle's calls read
 	// (refusedOn, refusedAfterOn, watchRefused); nil on a connection no client owns.
 	owner *Client
+	// noStreamWait is how long a write the server answers "no response from stream" is sent again
+	// (writtenOn): RequestTimeout when zero, as every constructor leaves it. A test sets its own.
+	noStreamWait time.Duration
 }
 
 // RequestTimeout bounds a JetStream request or call where its caller sets it: one send of a
@@ -82,7 +92,9 @@ type KeyValue struct {
 // the client that owns the connection (WithClock, clientOwning), through clock.WithShownTimeout so
 // nats.go still reads a deadline, and on the wall clock for a connection no client owns. A client
 // that set WithBucketReadTimeout bounds each such send by that bound instead
-// (ownBucketReadTimeout).
+// (ownBucketReadTimeout). The one exception is the span a write no stream took is sent again over
+// (noStreamWait, writtenOn), which RequestTimeout sets too: the bus arms it on the wall clock,
+// where the legacy handle's own wait runs, whatever clock the owning client holds.
 const RequestTimeout = 10 * time.Second
 
 // WithBucketReadTimeout sets the bound the bus arms itself, on the client's clock, in place of
@@ -813,7 +825,7 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Put(key, value) })
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Put(key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -821,7 +833,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.PutString(key, value) })
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.PutString(key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -835,7 +847,7 @@ func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Create(key, value) })
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Create(key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -851,7 +863,7 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Update(key, value, last) })
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Update(key, value, last) })
 	if errors.Is(err, nats.ErrKeyRevisionMismatch) && !errors.Is(err, nats.ErrKeyExists) {
 		err = fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}
@@ -886,7 +898,7 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	_, err := refusedAfterOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })
+	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })
 	return kvAnswer(key, err)
 }
 
@@ -984,7 +996,7 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	_, err := refusedAfterOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) })
+	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) })
 	return kvAnswer(key, err)
 }
 

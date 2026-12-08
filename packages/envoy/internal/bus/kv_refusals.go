@@ -5,6 +5,7 @@
 package bus
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"time"
@@ -49,6 +50,60 @@ func (kv KeyValue) watchRefused(create watchCreate, watch func() (jetstream.KeyW
 // lists, and one it does not send is another call's to answer.
 func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T, error)) (T, error) {
 	return refusedAfter(kv.owner, subjects, call)
+}
+
+// writtenOn is refusedAfterOn for send, a write of one key through the legacy handle (Put,
+// PutString, Create, Update, Delete, Purge), sent again while the server answers that no stream
+// took it (sentAgainWhileNoStream): for up to kv's noStreamLimit from the first send
+// (RequestTimeout, the JetStream wait every production handle is opened with), no send again
+// starting within noStreamMargin of that span's end. The span is armed only once the first send
+// draws that answer, so a write the stream takes arms none. The legacy handle's calls take no
+// context, so the send in flight when the span ends runs out its own wait, nats.go's own sends
+// again included, and such a write costs at most about two RequestTimeouts. The refusal of the
+// key's subject is read around the whole of it: a write whose last send the server left unanswered
+// names the refusal after that send's own wait (refusedAfterOn).
+func writtenOn[T any](kv KeyValue, subjects func() []string, send func() (T, error)) (T, error) {
+	return refusedAfterOn(kv, subjects, func() (T, error) {
+		started := time.Now()
+		value, err := send()
+		if !isNoStreamResponse(err) {
+			return value, err
+		}
+		span, cancel := context.WithDeadline(context.Background(), started.Add(kv.noStreamLimit()))
+		defer cancel()
+		return sentAgainOn(kv, span, value, err, send)
+	})
+}
+
+// noStreamLimit is how long a write of kv's that no stream took is sent again for (writtenOn):
+// kv's noStreamWait, RequestTimeout when zero. It runs on the wall clock, as the legacy handle's
+// own wait does (RequestTimeout).
+func (kv KeyValue) noStreamLimit() time.Duration {
+	if kv.noStreamWait > 0 {
+		return kv.noStreamWait
+	}
+	return RequestTimeout
+}
+
+// sentAgainOn is sentAgainWhileNoStream within span for a write whose first send answered value
+// and err, "no response from stream": that answer is the loop's first, each later one is send's,
+// and kv's bucket stream is read after each such answer (streamGone).
+func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, send func() (T, error)) (T, error) {
+	first := true
+	replay := func() (T, error) {
+		if first {
+			first = false
+			return value, err
+		}
+		return send()
+	}
+	gone := func(ctx context.Context) bool {
+		return kv.streams != nil && streamGone(ctx, func() error {
+			_, err := kv.streams.Stream(ctx, "KV_"+kv.Bucket())
+			return err
+		})
+	}
+	return sentAgainWhileNoStream(span, replay, gone)
 }
 
 // keySubjects is the subject a write of key publishes to: "$KV.<bucket>.<key>" (nats.go@v1.55.0
