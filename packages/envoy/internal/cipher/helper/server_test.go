@@ -299,10 +299,8 @@ func goroutineState(id uint64) (trace, state string) {
 func TestDrainRefusesARegisterThatArrivesAfterIt(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
-	// The peer is pinned by pid rather than read off the socket: a kernel without SO_PEERPIDFD
-	// (gVisor) identifies no peer at all and answers the register PEER_UNIDENTIFIED before it
-	// reaches the drain, and what is under test here is the drain's refusal, not how the helper
-	// learns who called it.
+	// Pin the caller by pid: this tests the drain's refusal, not socket peer discovery,
+	// which needs SO_PEERPIDFD and is unavailable on gVisor.
 	r.callerPID.Store(int64(os.Getpid()))
 	if d := r.call(t, Request{Op: "drain"}); !d.OK || len(d.Sessions) != 0 {
 		t.Fatalf("drain: %+v", d)

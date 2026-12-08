@@ -173,15 +173,19 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 	ctx := testnats.Context(t)
 	// Both servers listen at one loopback address of the test's own (hubServer.host).
 	host := testport.LoopbackIP().String()
-	b := r.newHubServer(t, r.release+"-1", binary, natsConf, host, reservePortsOn(t, host, 3))
-	b.peers = []*hubServer{b}
-	b.start(t)
+	b := startHubServers(t, "B", host, 1, func(ports []int) []*hubServer {
+		b := r.newHubServer(t, r.release+"-1", binary, natsConf, host, ports)
+		b.peers = []*hubServer{b}
+		return []*hubServer{b}
+	})[0]
 	proxy := testnats.StartProxy(t, "nats://"+net.JoinHostPort(b.host, strconv.Itoa(b.route)), testnats.ProxyRate(routeRate))
 	quick := *r
 	quick.authConf = strings.TrimSuffix(r.authConf, calloutPingLines) + routePingLines
-	a := quick.newHubServer(t, r.release+"-0", binary, natsConf, host, reservePortsOn(t, host, 3))
-	a.routeURLs = []string{proxy.URL()}
-	a.start(t)
+	a := startHubServers(t, "A", host, 1, func(ports []int) []*hubServer {
+		a := quick.newHubServer(t, r.release+"-0", binary, natsConf, host, ports)
+		a.routeURLs = []string{proxy.URL()}
+		return []*hubServer{a}
+	})[0]
 	within(t, "A routes to B", func() error {
 		remotes, err := a.routeRemotes()
 		if err != nil {
