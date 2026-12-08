@@ -729,14 +729,18 @@ func (r *intakeRig) holdRunner(key string) (release func()) {
 	return release
 }
 
-// rigState is what quiet reads of the rig before and after its barriers: the durable's counts of
-// the messages not yet delivered (pending) and of those delivered and not acknowledged
-// (ackPending), and its delivered and acknowledged consumer sequences, which each delivery and
-// each acknowledgement moves; whether the running intake has a message waiting on a runner, a call
-// queued for an owed read or a whole read in flight (busy); the hand-backs the rig holds parked and
-// how many it has parked; the deadlines armed on the rig's clock; the calls deferred and made; the
-// wakes sent, handled and waiting to be heard; and the log's length.
+// rigState is what quiet reads of the rig before and after its barriers: the stream's last sequence
+// (streamLast), read first, and the stream sequence the durable has delivered through
+// (streamDelivered), so a message the stream held at the first read shows as not delivered until
+// the durable has delivered it; the durable's counts of the messages not yet delivered (pending)
+// and of those delivered and not acknowledged (ackPending), and its delivered and acknowledged
+// consumer sequences, which each delivery and each acknowledgement moves; whether the running
+// intake has a message waiting on a runner, a call queued for an owed read or a whole read in
+// flight (busy); the hand-backs the rig holds parked and how many it has parked; the deadlines
+// armed on the rig's clock; the calls deferred and made; the wakes sent, handled and waiting to be
+// heard; and the log's length.
 type rigState struct {
+	streamLast, streamDelivered           uint64
 	pending                               uint64
 	ackPending                            int
 	delivered, acknowledged               uint64
@@ -749,9 +753,12 @@ type rigState struct {
 
 // idle reports whether s is a state quiet answers true for, once it holds across the barriers:
 // every message delivered, the only messages not acknowledged the hand-backs the rig holds parked,
-// nothing in hand, and every wake sent handled.
+// nothing in hand, and every wake sent handled. Every message delivered is the durable's delivered
+// stream sequence at the stream's last, and not its pending count alone, which counts a message
+// only after the server has answered its publish (judgedOrWaiting).
 func (s rigState) idle() bool {
-	return s.pending == 0 && s.ackPending == s.parked && !s.busy && s.wakesHandled == s.wakesSent && s.wakesWaiting == 0
+	return s.streamDelivered >= s.streamLast && s.pending == 0 && s.ackPending == s.parked && !s.busy &&
+		s.wakesHandled == s.wakesSent && s.wakesWaiting == 0
 }
 
 // state reads the rig's state (rigState) as it stands. It fails the test where the rig's intakes
@@ -759,9 +766,10 @@ func (s rigState) idle() bool {
 // wait for.
 func (r *intakeRig) state() rigState {
 	r.t.Helper()
+	last := r.lastStreamSeq()
 	info := r.consumerInfo()
-	s := rigState{pending: info.NumPending, ackPending: info.NumAckPending, delivered: info.Delivered.Consumer,
-		acknowledged: info.AckFloor.Consumer, armed: len(r.clock.Armed()), logged: r.logs.Len()}
+	s := rigState{streamLast: last, streamDelivered: info.Delivered.Stream, pending: info.NumPending, ackPending: info.NumAckPending,
+		delivered: info.Delivered.Consumer, acknowledged: info.AckFloor.Consumer, armed: len(r.clock.Armed()), logged: r.logs.Len()}
 	s.deferred, s.made = r.clock.deferrals()
 	in := r.intake
 	in.mu.Lock()
