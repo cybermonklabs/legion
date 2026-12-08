@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestWorkPoolReusesFourConnectionsAndKeepsRequestCapacity(t *testing.T) {
@@ -335,4 +336,131 @@ func TestWorkPoolConnectionFailureNeverUsesTheRequestPool(t *testing.T) {
 	if err := s.Pool.Ping(ctx); err != nil {
 		t.Fatalf("existing request connection after work failure: %v", err)
 	}
+}
+
+// TestContractAcquisitionsUseTheWorkPool is the inventory of the grant-log contract's database
+// acquisitions: the period marks' tick, their pruning and the closure read before a page, the
+// legacy page, and the bounded page, its size classification of an event and an event part's fill.
+// Each takes its connection from Store.WorkPool and its lock, where it takes one, from the
+// store/advisory registry, and none moves to the request pool when its work acquisition is
+// saturated, fails or is cancelled. The inventory does not by itself classify refusal
+// reconciliation.
+//
+// A member whose acquisition this head has runs on a migrated store of its own. A member whose
+// acquisition is not written yet skips, naming the plan task that writes it and replaces the skip
+// with the member's run: such a skip is no pass of the member.
+func TestContractAcquisitionsUseTheWorkPool(t *testing.T) {
+	const marks, boundedPages = "marks", "bounded-pages (after frozen-reader and wire)"
+	for _, member := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"mark tick", acquisitionNotWritten(marks, "the mark tick (elected under its store/advisory lock, inserting the active generation's mark)")},
+		{"pruning", acquisitionNotWritten(marks, "mark pruning (marks older than 24 hours, the newest kept)")},
+		{"closure read", acquisitionNotWritten(marks, "the closure read (PERIOD_NOT_CLOSED, its own short statement before the page transaction)")},
+		{"legacy page", legacyPageAcquiresOnlyTheWorkPool},
+		{"bounded page", acquisitionNotWritten(boundedPages, "the bounded page (a bounded-v1 page's READ ONLY source transaction)")},
+		{"classification", acquisitionNotWritten(boundedPages, "the classification (an event as ordinary or parts, within the 4-MiB page budget)")},
+		{"part-fill", acquisitionNotWritten(boundedPages, "the part fill (one event part's source operation)")},
+	} {
+		t.Run(member.name, member.run)
+	}
+}
+
+// acquisitionNotWritten is an inventory member whose acquisition this head does not have: it
+// skips, naming the acquisition and the plan task that writes it on Store.WorkPool and makes the
+// member run.
+func acquisitionNotWritten(task, acquisition string) func(t *testing.T) {
+	return func(t *testing.T) {
+		t.Skipf("first-written inventory member, not run: %s is not written at this head; plan task %s writes it on Store.WorkPool, with no request-pool fallback, and makes this member run", acquisition, task)
+	}
+}
+
+// legacyPageAcquiresOnlyTheWorkPool is the inventory's legacy page, the numeric-cursor page
+// ReadGrantLog reads, on a migrated store of its own. With every work connection held and request
+// capacity free, the read waits for a work connection until its context's deadline and fails with
+// that deadline, and the request pool counts no acquisition of it, granted or given up. Once the
+// work connections are released the same read answers the period's row, through the work pool
+// again and still not the request pool. A work connection that fails to sign in is
+// TestWorkPoolConnectionFailureNeverUsesTheRequestPool's case.
+func legacyPageAcquiresOnlyTheWorkPool(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	const actor = "launcher:6f1d3c2e-8a4b-4f5e-9c7d-0b1a2e3f4d5c"
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := AppendAudit(ctx, tx, loginEvent(strings.TrimPrefix(actor, "launcher:"))); err != nil {
+		t.Fatalf("write the period's audit row: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var since time.Time
+	if err := s.Pool.QueryRow(ctx, `select at from audit where actor = $1`, actor).Scan(&since); err != nil {
+		t.Fatalf("read the period's database timestamp: %v", err)
+	}
+	page := GrantLogQuery{Since: since, Until: since.Add(time.Hour), Limit: 1}
+	work, err := s.WorkPool(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := make([]*pgxpool.Conn, 0, WorkPoolSize)
+	defer func() {
+		for _, conn := range held {
+			conn.Release()
+		}
+	}()
+	for range WorkPoolSize {
+		conn, err := work.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("hold work connection %d of %d: %v", len(held)+1, WorkPoolSize, err)
+		}
+		held = append(held, conn)
+	}
+	// Request capacity is free: a request statement runs while every work connection is held,
+	// and gives its connection back.
+	var one int
+	if err := s.Pool.QueryRow(ctx, "select 1").Scan(&one); err != nil || one != 1 {
+		t.Fatalf("request statement with every work connection held = %d, %v", one, err)
+	}
+	request, saturated := s.Pool.Stat(), work.Stat()
+	if request.AcquiredConns() != 0 || saturated.AcquiredConns() != WorkPoolSize {
+		t.Fatalf("request pool holds %d of %d connections and work pool %d of %d; want request capacity free and every work connection held",
+			request.AcquiredConns(), request.MaxConns(), saturated.AcquiredConns(), saturated.MaxConns())
+	}
+	untouched := func(when string) {
+		t.Helper()
+		if now := s.Pool.Stat(); now.AcquireCount() != request.AcquireCount() || now.CanceledAcquireCount() != request.CanceledAcquireCount() {
+			t.Fatalf("legacy page %s acquired %d request connections and gave up %d; want the request pool untouched",
+				when, now.AcquireCount()-request.AcquireCount(), now.CanceledAcquireCount()-request.CanceledAcquireCount())
+		}
+	}
+	readCtx, cancelRead := context.WithTimeout(ctx, 100*time.Millisecond)
+	events, err := ReadGrantLog(readCtx, s, page)
+	cancelRead()
+	if !errors.Is(err, context.DeadlineExceeded) || events != nil {
+		t.Fatalf("legacy page with every work connection held = %d events, %v; want the work acquisition's deadline (no request fallback)", len(events), err)
+	}
+	if gaveUp := work.Stat().CanceledAcquireCount() - saturated.CanceledAcquireCount(); gaveUp != 1 {
+		t.Fatalf("legacy page with every work connection held gave up %d work acquisitions at its deadline, want 1", gaveUp)
+	}
+	untouched("with every work connection held")
+	for _, conn := range held {
+		conn.Release()
+	}
+	held = nil
+	events, err = ReadGrantLog(ctx, s, page)
+	if err != nil {
+		t.Fatalf("legacy page after the work connections were released: %v", err)
+	}
+	if len(events) != 1 || events[0].Kind != "launcher_credential.token_login" || events[0].Actor != actor || !events[0].At.Equal(since) {
+		t.Fatalf("legacy page after the work connections were released = %+v, want the period's one launcher_credential.token_login row", events)
+	}
+	if work.Stat().AcquireCount() <= saturated.AcquireCount() {
+		t.Fatal("legacy page after the work connections were released acquired no work connection")
+	}
+	untouched("after the work connections were released")
 }
