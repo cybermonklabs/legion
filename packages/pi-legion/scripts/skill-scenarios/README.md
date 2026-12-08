@@ -318,7 +318,13 @@ That check builds the parser program in a fresh checkout of `servedCommit(world)
 It keeps no binary: the run builds its own parser independently.
 It refuses the case only when Go completes the build and its compiler rejects the parser program, with a diagnostic (`<file>.go:<line>:<col>: …`) under a `# <package>` heading.
 Such a refusal comes before any staging upload and records `{"event":"parser","result":"refused","commit":"<commit>","reason":"<first error line>"}` in `rebuild.jsonl`, and the error names that commit and that first diagnostic, past Go's package headings and download progress.
-Every other failure stops the stage with an error that names the commit and what failed, and records no `parser` row: unsupported or ambiguous glue declarations, a checkout or fetch that fails, a build a signal killed (a pod's memory guard among them), a module download, network or toolchain failure of the go command, or an error reading the checkout.
+Every other failure stops the stage with an error and records no `parser` row.
+Selection and build failures name the commit and the cause.
+These include unsupported or ambiguous glue declarations, checkout-read errors, signal-killed builds, and module, network or toolchain failures.
+A signal can come from the pod's memory guard.
+Checkout and fetch errors propagate without an added commit.
+A failed Git command reports its subcommand and exit status.
+Git writes its own diagnostic to the stage's stderr.
 None of these is evidence that the parser does not build, so each is a rig error, and a rerun of the stage builds the parser again.
 No check refuses a case for an empty task list.
 
