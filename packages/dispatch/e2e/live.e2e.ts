@@ -641,9 +641,11 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     `/api/v1/issues/${issue.key}`,
     // The active-sessions read.
     "/api/v1/agents",
-    // The primary artifact's comments, which the Conversation's own list shares rather than
-    // fetching again.
+    // The review margin's flat list of the issue's comments.
     `/api/v1/issues/${issue.key}/comments`,
+    // The Conversation's first page of comment threads, read from the paged route rather than
+    // the margin's flat list. The seeded issue holds no comment, so no later page follows.
+    `/api/v1/issues/${issue.key}/comments?limit=100&order=activity`,
     // The margin's own list of the issue's asks, and the Conversation's, which asks the same
     // route for each ask's thread (`?thread=1`) and so is a request of its own, not the
     // margin's shared.

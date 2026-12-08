@@ -1310,8 +1310,10 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
 });
 
 /** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, and the one read R21 adds. In particular a document read here must be for the
- *  document actually drawn, never another document on a surface that shows only a decision card. */
+ *  already use, the one read R21 adds, and the Conversation's comment threads, which it reads a
+ *  page at a time from the paged comments route. In particular a document read here must be for
+ *  the document actually drawn, never another document on a surface that shows only a decision
+ *  card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
@@ -1436,7 +1438,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
-        (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
+        (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1") ||
+        // The Conversation walks the paged comments route from the newest activity down; a page
+        // after the first names the last one's position (`before`).
+        (sent.pathname === `${issue}/comments` &&
+          sent.searchParams.get("order") === "activity" &&
+          sent.searchParams.get("limit") === "100" &&
+          [...sent.searchParams.keys()].every((name) =>
+            ["before", "limit", "order"].includes(name)
+          )))
     );
   };
   expect(
