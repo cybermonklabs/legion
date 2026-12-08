@@ -128,14 +128,14 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 	// The architect's claim readies, and the ready route queues the publication of its issue
 	// (roleHoldersChanged) while that worker is still inside the PUT of the empty set.
 	const session = "ses-architect"
-	r.seedClaim(issue, claim.RoleArchitect, session, supervise.StateReady, 0)
+	architectClaim := r.seedClaim(issue, claim.RoleArchitect, session, supervise.StateReady, 0)
 	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: gatePublishProject, log: quietLogger()}
 	if err := w.roleHoldersChanged(r.ctx, supervise.Claim{Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleArchitect}); err != nil {
 		t.Fatalf("the ready's queue of the publication of %s: %v", issue, err)
 	}
 	end()
 
-	want := []dispatch.RoleHolder{{Role: "architect", Session: session}}
+	want := []dispatch.RoleHolder{{Role: "architect", Session: session, Claim: string(architectClaim), WorksStep: true}}
 	if named := scratchRoleHolders(t, baseURL, token, issue); !reflect.DeepEqual(named, want) {
 		t.Fatalf("Dispatch names %+v on %s once the publication in flight at its ready ended, want %+v: the outbox holds %s",
 			named, issue, want, roleHoldersRowsOf(t, r.pool, issue, clock.Now()))
