@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/contracttest"
+	"github.com/sjawhar/legion/daemon/internal/capabilities/comparisondata"
 	"github.com/sjawhar/legion/daemon/internal/capabilities/fixturetext"
 )
 
@@ -49,19 +50,6 @@ const (
 // and prints the case's name and want, which this test reads from the copy's output.
 var sentinel = map[string]string{"sameoutput": "sentinel"}
 
-// readersJob is one table both readers read: the old layout at contracts/fixtures/
-// capability-redaction.json three directories above Old, which the old reader runs from, and the
-// harness layout at Path under Root, which Cases runs from ("" for this test's own directory, in
-// the repository).
-type readersJob struct {
-	Name      string `json:"name"`
-	Generated bool   `json:"generated"`
-	Branches  bool   `json:"branches"`
-	Old       string `json:"old"`
-	Root      string `json:"root"`
-	Path      string `json:"path"`
-}
-
 // readersRecord is one line of the copy's log: a reader took a job's table, with the cases the old
 // reader read, or Cases handed the copy one case's input, in the table's order.
 type readersRecord struct {
@@ -85,7 +73,7 @@ func TestRedactionReadersChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var jobs []readersJob
+	var jobs []comparisondata.ReadersJob
 	if err := json.Unmarshal(raw, &jobs); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +144,7 @@ var jobRun = regexp.MustCompile(`^=== RUN   TestRedactionReadersChild/(old|harne
 
 // runReaders runs the jobs in a copy of this test binary and returns what it logged and printed
 // for each.
-func runReaders(t *testing.T, directory string, jobs []readersJob) []readersRun {
+func runReaders(t *testing.T, directory string, jobs []comparisondata.ReadersJob) []readersRun {
 	t.Helper()
 	jobsFile, logFile := filepath.Join(directory, "jobs.json"), filepath.Join(directory, "log.jsonl")
 	raw, err := json.Marshal(jobs)
@@ -314,7 +302,7 @@ func caseTableFault(t *testing.T, path string) string {
 // inputs it changes, and whether it allows a job's verdicts.
 type allowedDifference struct {
 	names, inputs string
-	allows        func(job readersJob, fault string, oldTook, newReads bool) bool
+	allows        func(job comparisondata.ReadersJob, fault string, oldTook, newReads bool) bool
 }
 
 // allowedDifferences is every difference row 10d allows. Each names a finding or a requirement,
@@ -322,7 +310,7 @@ type allowedDifference struct {
 var allowedDifferences = []allowedDifference{{
 	names:  "R9 (dispatch://INFRA-7112/spec#b-r9)",
 	inputs: "a generated table the case-table form makes malformed (an empty case list, a case without a name, an input or a want, two cases of one name), which json.Unmarshal in the old reader takes with zero values and the harness refuses",
-	allows: func(job readersJob, fault string, oldTook, newReads bool) bool {
+	allows: func(job comparisondata.ReadersJob, fault string, oldTook, newReads bool) bool {
 		return job.Generated && fault != "" && oldTook && !newReads
 	},
 }}
@@ -352,14 +340,14 @@ func TestTheHarnessReadsTheRedactionTablesAsTheOldReadersDid(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorded := writeOld(t, filepath.Join(directory, "old", "recorded"), kept)
-	jobs := []readersJob{
+	jobs := []comparisondata.ReadersJob{
 		{Name: "the recorded patterns", Old: recorded, Path: patternsTable},
 		{Name: "the recorded branches", Branches: true, Old: recorded, Path: branchesTable},
 	}
 	r := rand.New(rand.NewPCG(6472, 0))
 	for i := range generatedTables {
 		branches, old, harness := generatedTable(r, i)
-		job := readersJob{
+		job := comparisondata.ReadersJob{
 			Name:      fmt.Sprintf("generated table %d (seed 6472)", i),
 			Generated: true,
 			Branches:  branches,
@@ -442,7 +430,7 @@ func writeOld(t *testing.T, directory string, fixture []byte) string {
 }
 
 // sameCases is how the cases Cases read differ from what the old reader read, or "".
-func sameCases(t *testing.T, job readersJob, oldCases json.RawMessage, read []any, named []harnessCase) string {
+func sameCases(t *testing.T, job comparisondata.ReadersJob, oldCases json.RawMessage, read []any, named []harnessCase) string {
 	t.Helper()
 	if job.Branches {
 		var old []redactionBranch
@@ -488,7 +476,7 @@ func sameCases(t *testing.T, job readersJob, oldCases json.RawMessage, read []an
 
 // oldPads is, for each pattern of the job's old table, whether it holds a pad: what the old reader,
 // which reads an absent pad as 0, does not say.
-func oldPads(t *testing.T, job readersJob) []bool {
+func oldPads(t *testing.T, job comparisondata.ReadersJob) []bool {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(job.Old, "..", "..", "..", "contracts", "fixtures", "capability-redaction.json"))
 	if err != nil {

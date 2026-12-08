@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
+	"github.com/sjawhar/legion/daemon/internal/capabilities/comparisondata"
 	"github.com/sjawhar/legion/daemon/internal/capabilities/fixturetext"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -18,15 +19,6 @@ import (
 // sharedDirectory holds row 10a's two files, which packages/pi-legion/src/sameoutput/
 // clean-detail.test.ts writes from the recordings, seed 6472 and the plugin's old cleaner.
 var sharedDirectory = filepath.Join("..", "..", "..", "..", "pi-legion", "src", "sameoutput")
-
-// cleanerInput is one input of clean-detail-inputs.json: a text, or a unit repeated until the text
-// holds MinimumBytes UTF-8 bytes, as the TypeScript test builds it.
-type cleanerInput struct {
-	Name         string  `json:"name"`
-	Text         *string `json:"text"`
-	Unit         string  `json:"unit"`
-	MinimumBytes int     `json:"minimum_bytes"`
-}
 
 // readShared decodes one file of sharedDirectory into into.
 func readShared(t *testing.T, name string, into any) {
@@ -47,14 +39,11 @@ func readShared(t *testing.T, name string, into any) {
 // difference, so each one fails, naming the input.
 func TestTheOldPluginCleanerAnswersAsTheDaemonCleans(t *testing.T) {
 	var inputs struct {
-		Seed   int            `json:"seed"`
-		Inputs []cleanerInput `json:"inputs"`
+		Seed   int                           `json:"seed"`
+		Inputs []comparisondata.CleanerInput `json:"inputs"`
 	}
 	var answers struct {
-		Answers []struct {
-			Name   string `json:"name"`
-			Answer string `json:"answer"`
-		} `json:"answers"`
+		Answers []comparisondata.CleanerAnswer `json:"answers"`
 	}
 	readShared(t, "clean-detail-inputs.json", &inputs)
 	readShared(t, "clean-detail-answers.json", &answers)
