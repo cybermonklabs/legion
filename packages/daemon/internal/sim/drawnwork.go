@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -221,7 +222,7 @@ func (r *run) personAnswer(in *window.Issue, start time.Time) time.Time {
 				if ask.ID != wait.Ask {
 					continue
 				}
-			} else if wait.Artifact == "" || ask.Kind != "approval" || ask.Artifact != wait.Artifact {
+			} else if wait.Artifact == "" || ask.Kind != record.AskApproval || ask.Artifact != wait.Artifact {
 				continue
 			}
 			if match >= 0 {

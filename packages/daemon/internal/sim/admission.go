@@ -163,8 +163,9 @@ type slotRule struct {
 	// its work starts again from where it stopped when it comes back. It is also what makes an
 	// open child hold a parent whose phases have started at all: under a rule where it stops
 	// none, as under each recorded release, an open child holds only the first worker phase of
-	// a parent standing at admitted (run.holdsStarted). A wait on a link and a wait on a person
-	// stop the work of no rule (alwaysChildrenWaitStopsPhase).
+	// a parent standing at admitted (run.holdsStarted). A wait on a link stops the work of no
+	// rule (alwaysChildrenWaitStopsPhase). A genuine wait on a person runs as an explicit
+	// awaiting_person piece, not as a generic hold of a standing ask.
 	childrenWaitStopsPhase bool
 	// criteriaJoinsGate says whether a criteria row a tree root's architect registered joins the
 	// steps the tree's design gate waits on, where the deployment gates spec and not criteria

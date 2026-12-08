@@ -58,24 +58,28 @@ func (r *run) slotDemand(iss *issueRun) SlotDemand {
 // recordedDemand applies only exemptions proved by the recorded rule and facts. Its rule map
 // is shared by every course of the timeline, not rebuilt per issue or per stint. inPhase is the
 // caller's reading of stood.in(at); recordedReady still reads stood for the current merging visit.
-func recordedDemand(w window.Window, rules map[string]slotRule, in *window.Issue, stood phases, inPhase phase.Phase, at time.Time) SlotDemand {
+// root is the tree treeAt reads the issue in at at. recordedDemand reads it only under a known
+// rule, and root is "" under an unknown one, so a caller that also places the issue in the line
+// reuses it (recordPlace) rather than walking the tree again.
+func recordedDemand(w window.Window, rules map[string]slotRule, in *window.Issue, stood phases, inPhase phase.Phase, at time.Time) (demand SlotDemand, root string) {
 	rule, known := recordedRuleAt(w, rules, at)
 	if !known {
-		return SlotUnknown
+		return SlotUnknown, ""
 	}
-	if root := w.Issues[treeAt(w, in.Key, at)]; root != nil && leftByRecord(root, at) {
-		return SlotExempt
+	root = treeAt(w, in.Key, at)
+	if above := w.Issues[root]; above != nil && leftByRecord(above, at) {
+		return SlotExempt, root
 	}
 	if inPhase == "" {
-		return SlotUnknown
+		return SlotUnknown, root
 	}
 	if !rule.keepsSlot(inPhase) || (rule.releaseAtReady && inPhase == phase.Merging && recordedReady(in, stood, at)) {
-		return SlotExempt
+		return SlotExempt, root
 	}
 	if rule.bindsPastReview && record.PastReviewSlotPhase(inPhase) {
-		return SlotBindingUnknown
+		return SlotBindingUnknown, root
 	}
-	return SlotRequired
+	return SlotRequired, root
 }
 
 // recordedReady reads a ready mark of the current merging visit, never one from an earlier

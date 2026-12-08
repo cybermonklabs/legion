@@ -94,11 +94,16 @@ type windowFit struct {
 // seeds (RunSeeds).
 func fitWindow(w window.Window, opts Options) windowFit {
 	fitted := windowFit{flights: make(map[string][]window.Span, len(w.Issues))}
-	if opts.Conflicts == nil {
-		fitted.conflicts = FitConflicts(WindowStretches(w))
-	}
-	if opts.Loops == nil {
-		fitted.loops = WindowLoops(w)
+	if opts.Conflicts == nil || opts.Loops == nil {
+		// Both own-window models read the window's send-backs through one reading, which
+		// reads the index of each branch once (ConflictMoves).
+		moves := ReadConflictMoves(w)
+		if opts.Conflicts == nil {
+			fitted.conflicts = FitConflicts(moves.Stretches())
+		}
+		if opts.Loops == nil {
+			fitted.loops = moves.Loops()
+		}
 	}
 	end := w.End()
 	if opts.Lengths == nil {
@@ -1476,6 +1481,9 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	if admitted {
 		gateOpen, gateSince = r.gateOf(tree)
 	}
+	// The gate of a tree holds a first worker start alone. A tree's own root whose next piece is
+	// admitted or awaiting_person runs that housekeeping past its own closed gate, and a member
+	// of the tree still waits for the gate before its first worker start.
 	rootHousekeeping := false
 	if stage := iss.current(); tree == iss.key && stage != nil && iss.piece < len(stage.pieces) {
 		next := stage.pieces[iss.piece].phase

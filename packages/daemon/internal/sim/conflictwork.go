@@ -261,7 +261,6 @@ func (r *run) endHeldPieces() {
 // asks it of the implementer there (merge_forward.go at legion-v22.14.1). Under a path that moves
 // the head back, a read where the issue stands in implementing or before moves nothing either
 // (conflictStays). Each such read is decided and counted all the same (decideRead).
-// conflictBack decides whether a send-back is a conflict's.
 //
 // Under a rule that lets a conflict in testing or reviewing wait for the round, a loop of a round
 // under way waits for its end (endPiece); every other loop is added at once, which ends the work
@@ -284,7 +283,7 @@ func (r *run) addConflictLoop(iss *issueRun, ending bool) bool {
 		in = iss.standsAt()
 	}
 	switch {
-	case r.conflictBack(iss, stood):
+	case r.conflictBack(iss, &stood):
 		return false
 	case (ending || !iss.running) && stood.sentToWork():
 		return false
@@ -436,7 +435,7 @@ func (r *run) conflictPath(in phase.Phase) (phase.Phase, string) {
 // even under the legacy ambiguous cause. A send-back that the models drew does not keep it. The
 // cause still counts each round in the scorecard. The cause does not decide whether a clean
 // answer can remove the rework.
-func (r *run) conflictBack(iss *issueRun, sent piece) bool {
+func (r *run) conflictBack(iss *issueRun, sent *piece) bool {
 	switch {
 	case sent.back == "":
 		return false
@@ -472,7 +471,7 @@ func (r *run) dropConflictLoop(iss *issueRun, back *sendBackRead) bool {
 		return false
 	}
 	sent := &stage.pieces[place]
-	if !r.conflictBack(iss, *sent) {
+	if !r.conflictBack(iss, sent) {
 		return false
 	}
 	in := sent.backFrom
@@ -506,8 +505,8 @@ func (r *run) dropConflictLoop(iss *issueRun, back *sendBackRead) bool {
 	if !sent.backAt.IsZero() {
 		// Move only the surviving send-back's placement, after removing the loop's
 		// facts. The read itself keeps the head, base and moment it originally asked.
-		for place := range stage.marks {
-			fact := &stage.marks[place]
+		for each := range stage.marks {
+			fact := &stage.marks[each]
 			if fact.ends && fact.rec.Equal(returned.backAt) {
 				fact.rec = sent.backAt
 			}

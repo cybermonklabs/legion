@@ -32,6 +32,8 @@ func Fit(windows []Window, commit string) Models {
 		models.Manifest.Windows = append(models.Manifest.Windows, Fitted{
 			Name: each.Name, SHA256: each.SHA256, Project: w.Project, From: w.From, To: w.To,
 		})
+		// One reading of the window's send-backs serves its send-back chances, its conflict
+		// stretches and its loops, so the fit reads the index of each branch once per window.
 		moves := sim.ReadConflictMoves(w)
 		for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 			iss := w.Issues[key]
@@ -44,8 +46,8 @@ func Fit(windows []Window, commit string) Models {
 		for _, name := range slices.Sorted(maps.Keys(w.Repositories)) {
 			fitRepository(w, name, checks, queues)
 		}
-		stretches = append(stretches, sim.WindowStretches(w)...)
-		models.Loops = append(models.Loops, sim.WindowLoops(w)...)
+		stretches = append(stretches, moves.Stretches()...)
+		models.Loops = append(models.Loops, moves.Loops()...)
 		models.Load = addLoad(models.Load, w)
 	}
 	models.Conflicts = sim.FitConflicts(stretches)

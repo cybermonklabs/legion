@@ -275,9 +275,15 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 		stand.InTurn = stand.InTurn && stand.InFlight
 		stand.Waiting = stand.InFlight && !stand.InTurn
 		stand.PastReview = stand.PastReview && stand.InFlight
-		stand.Demand = recordedDemand(w, recorded, in, stood, inPhase, at)
+		// The line place reuses the root the demand read, and walks the tree itself only where
+		// an unknown rule left the demand to read none.
+		var root string
+		stand.Demand, root = recordedDemand(w, recorded, in, stood, inPhase, at)
 		if stand.Holds || waitsForSlot(stand) {
-			stand.Place = recordPlace(w, in, at, stand)
+			if root == "" {
+				root = treeAt(w, in.Key, at)
+			}
+			stand.Place = recordPlace(w, in, root, at, stand)
 		}
 		course.add(at, stand)
 	}
@@ -345,11 +351,10 @@ func (c *Course) add(at time.Time, stand Stand) {
 }
 
 // recordPlace is what the line's order reads of in at at in the record: its priority, its board
-// rank, the root of the tree the daemon's record names it in with that root's rank (treeAt), and
-// where its work came back to the line (placed.cameBack): its last segment's end by then, or its
-// last slot's release for a wait where it holds none.
-func recordPlace(w window.Window, in *window.Issue, at time.Time, stand Stand) placed {
-	root := treeAt(w, in.Key, at)
+// rank, the root of the tree the daemon's record names it in with that root's rank (root, the
+// caller's reading of treeAt), and where its work came back to the line (placed.cameBack): its
+// last segment's end by then, or its last slot's release for a wait where it holds none.
+func recordPlace(w window.Window, in *window.Issue, root string, at time.Time, stand Stand) placed {
 	place := placed{
 		key: in.Key, root: root, rank: rankOf(in, at), priority: priorityOf(in, at),
 		arrived: arrivalOf(in).UTC(),

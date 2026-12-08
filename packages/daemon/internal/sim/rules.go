@@ -111,7 +111,7 @@ type IssueState struct {
 	// Returned says the issue has run work since it arrived: its work came back to the line.
 	Returned bool
 	// Waiting says the issue waits on something outside it: a hold, a design gate, another
-	// issue, its children or a person.
+	// issue or its children.
 	Waiting bool
 	// WaitKind is what it waits on (WaitHeld, WaitGate, WaitLink or WaitChildren),
 	// "" where it waits on nothing.

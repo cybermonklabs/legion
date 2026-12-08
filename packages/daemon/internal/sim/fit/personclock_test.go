@@ -50,9 +50,17 @@ func TestAForecastIgnoresHeldOutApprovalAnswersAndStates(t *testing.T) {
 	held.W.Signals.Asks[0].Answered, held.W.Signals.Asks[0].State = one.Asks[0].Answered, "resolved"
 	after := forecasts(forecastOf(t, held, models, seeds))
 	if !reflect.DeepEqual(before, after) {
+		t.Error("the forecast changed after only held-out approval answers/states changed")
 		for _, name := range sortedNames(before) {
-			if before[name] != after[name] {
-				t.Errorf("%s forecast changed from %v to %v after only held-out approval answers/states changed", name, before[name], after[name])
+			if now, found := after[name]; !found {
+				t.Errorf("%s forecast of %v is gone after only held-out approval answers/states changed", name, before[name])
+			} else if before[name] != now {
+				t.Errorf("%s forecast changed from %v to %v after only held-out approval answers/states changed", name, before[name], now)
+			}
+		}
+		for _, name := range sortedNames(after) {
+			if _, found := before[name]; !found {
+				t.Errorf("%s forecast of %v appeared after only held-out approval answers/states changed", name, after[name])
 			}
 		}
 	}

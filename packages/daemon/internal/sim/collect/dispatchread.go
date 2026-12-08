@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -174,7 +175,7 @@ func (c *collection) readDispatch(ctx context.Context) error {
 	if err := c.readIssues(ctx, sortedKeys(rest)); err != nil {
 		return err
 	}
-	if err := c.readAncestors(ctx, sortedKeys(c.issues)); err != nil {
+	if err := c.readAncestors(ctx, slices.Collect(maps.Keys(c.issues))); err != nil {
 		return err
 	}
 	return c.finishIssueReads()
@@ -440,8 +441,9 @@ func (f *issueFacts) keep(event raw.DispatchEvent, element json.RawMessage) {
 }
 
 // readAncestors reads each parent chain above keys, up to raw.AncestorLevels, and keeps each
-// missing ancestor. It walks held ancestors too, without another read, so a finished resume
-// follows new links without restarting the depth bound above every held ancestor.
+// missing ancestor. It reads keys as a set in sorted order, so a caller passes them in any order.
+// It walks held ancestors too, without another read, so a finished resume follows new links
+// without restarting the depth bound above every held ancestor.
 func (c *collection) readAncestors(ctx context.Context, keys []string) error {
 	tried := map[string]bool{}
 	for _, key := range keys {

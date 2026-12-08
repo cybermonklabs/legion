@@ -573,46 +573,29 @@ func choleskySolve(l []float64, k int, g, z []float64) {
 // WindowStretches is every stretch of the window's own project the conflict model is fitted on:
 // one for each stretch of an issue's recorded work that began at or after the window's start
 // and ended before its end, so a fit reads the window's own span alone and no stretch of the
-// reach around it, which another release may have run.
+// reach around it, which another release may have run. It reads the window once
+// (ConflictMoves.Stretches).
 func WindowStretches(w window.Window) []ConflictStretch {
-	var out []ConflictStretch
-	bases := &baseIndexes{repos: w.Repositories}
-	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
-		iss := w.Issues[key]
-		if iss.Project != w.Project {
-			continue
-		}
-		out = append(out, issueStretches(w, bases, iss)...)
-	}
-	return out
+	return ReadConflictMoves(w).Stretches()
 }
 
 // WindowLoops is every conflict loop of the window's own project, which a run draws the loop a
 // decision adds from (ConflictLoop): one for each backward move a conflict made inside the
 // window's own span, with the work segments the issue ran from that move until its return into
 // the phase the move left. A loop the window's span does not hold whole is left out, as a fit
-// reads that span alone (reading 10), and so is a move the issue never came back from.
-// ConflictMoves decides which moves a conflict made.
+// reads that span alone (reading 10), and so is a move the issue never came back from. It reads
+// the window once (ConflictMoves.Loops).
 //
 // R5's forecast fits the same loops on the other windows and gives them to its runs
 // (Options.Loops); a run that is given none draws from the loops of its own window.
 func WindowLoops(w window.Window) []ConflictLoop {
-	var out []ConflictLoop
-	moves := ReadConflictMoves(w)
-	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
-		iss := w.Issues[key]
-		if iss.Project != w.Project {
-			continue
-		}
-		out = append(out, issueLoops(w, moves, iss)...)
-	}
-	return out
+	return ReadConflictMoves(w).Loops()
 }
 
 // ConflictMoves reads which recorded send-backs a conflicting head made. It uses the same
 // original git interpretation as runtime and conflict fitting (provedClean). Ordinary send-back
-// fitting and donor selection ask about many moves through it. It reads the native index of each
-// branch once for all of those moves.
+// fitting, the window's conflict stretches and loops (Stretches, Loops) and donor selection ask
+// about many moves through it. It reads the native index of each branch once for all of them.
 type ConflictMoves struct {
 	w     window.Window
 	bases baseIndexes
@@ -621,6 +604,34 @@ type ConflictMoves struct {
 // ReadConflictMoves is the reading of the window w's send-backs (ConflictMoves).
 func ReadConflictMoves(w window.Window) *ConflictMoves {
 	return &ConflictMoves{w: w, bases: baseIndexes{repos: w.Repositories}}
+}
+
+// Stretches is the window's conflict stretches (WindowStretches). It reads each branch through
+// the index that c's other questions use.
+func (c *ConflictMoves) Stretches() []ConflictStretch {
+	var out []ConflictStretch
+	for _, key := range slices.Sorted(maps.Keys(c.w.Issues)) {
+		iss := c.w.Issues[key]
+		if iss.Project != c.w.Project {
+			continue
+		}
+		out = append(out, issueStretches(c.w, &c.bases, iss)...)
+	}
+	return out
+}
+
+// Loops is the window's conflict loops (WindowLoops). It reads each branch through the index
+// that c's other questions use.
+func (c *ConflictMoves) Loops() []ConflictLoop {
+	var out []ConflictLoop
+	for _, key := range slices.Sorted(maps.Keys(c.w.Issues)) {
+		iss := c.w.Issues[key]
+		if iss.Project != c.w.Project {
+			continue
+		}
+		out = append(out, issueLoops(c.w, c, iss)...)
+	}
+	return out
 }
 
 // Conflict says whether a conflicting head made this send-back. A conflict cause remains a

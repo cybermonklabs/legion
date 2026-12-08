@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -250,9 +251,9 @@ func TestConsecutiveNoWorkerSendBacksKeepTheirOwnReadsWhenALoopDisappears(t *tes
 				work(t, phase.Accepting, "14:30", "15:00"))
 			iss.Repo = conflictRepo
 			iss.Timeline.Moves = []window.PhaseMove{
-				{At: at(t, "11:30"), From: "testing", To: "reviewing", Trigger: "tester_passed"},
+				{At: at(t, "11:30"), From: "testing", To: "reviewing", Trigger: string(raw.TriggerTesterPassed)},
 				sentBack(t, "11:30:01", phase.Reviewing, "conflict", "conflict"),
-				{At: at(t, "13:00"), From: "reviewing", To: "accepting", Trigger: "reviewer_approved"},
+				{At: at(t, "13:00"), From: "reviewing", To: "accepting", Trigger: string(raw.TriggerReviewApproved)},
 				sentBack(t, row.secondAt, phase.Accepting, "conflict", "conflict"),
 			}
 			first := stateRead(t, "11:30:01", firstPull, "h1", "c0", true)
