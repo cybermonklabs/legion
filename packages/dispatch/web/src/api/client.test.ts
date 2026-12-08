@@ -33,6 +33,7 @@ import {
   type ReadAdmission,
   type UploadImplementation,
 } from "./client";
+import { eventRefreshTargets } from "./event-refresh";
 import { DispatchQueryClient, queryRetry } from "./query-client";
 import {
   MIN_REFETCH_INTERVAL_MS,
@@ -49,6 +50,7 @@ import {
   readInBackground,
 } from "./read-purpose";
 import { type WebReadKind, webBrowserIdentifier, webTabIdentifier } from "./request-context";
+import type { DispatchEvent } from "./types";
 
 // While a release rolls out, an older Dispatch process answers a route only the newer build serves
 // with this 404. No handler ran, so the page sends the request again, and the next attempt may
@@ -1089,6 +1091,118 @@ test("in one tab, a targeted refresh whose test accepts the answer held by a que
     });
   });
 });
+
+// A no-route attempt has already handed the recovery fetch to transport. Its retry waits behind
+// an older unrelated recovery read, and a comment edit must move that retry ahead immediately,
+// without waiting for its answer.
+for (const family of ["comments", "asks"] as const) {
+  test(`a project-document comment edit moves its queued recovery ${family} retry ahead of an older unrelated recovery read`, async () => {
+    await onFakeClock(async () => {
+      const shared = new IDBFactory();
+      const tab = openTab(shared);
+      const sent: string[] = [];
+      const documentPath = `/api/v1/artifacts/artifact-1/${family}${family === "asks" ? "?state=all" : ""}`;
+      const api = createApiClient(
+        async (input) => {
+          const path = String(input);
+          sent.push(path);
+          if (path === documentPath) {
+            return sent.length === 1 ? noRoute("GET", path) : Response.json([]);
+          }
+          return Response.json({ key: "OTHER-1" });
+        },
+        undefined,
+        recordedSleep().sleep,
+        "initial",
+        tab.admission
+      );
+      const queryClient = new DispatchQueryClient({
+        api,
+        defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+      });
+      trackQueryFetches(queryClient);
+      const observers: (() => void)[] = [];
+      try {
+        queryClient.setQueryData(["artifact", "artifact-1", family], []);
+        queryClient.setQueryData(["issue", "OTHER-1"], { key: "OTHER-1" });
+        observers.push(
+          new QueryObserver(queryClient, {
+            queryFn: (context: QueryFunctionContext) =>
+              family === "comments"
+                ? readerOf(context).listArtifactComments("artifact-1")
+                : readerOf(context).listArtifactAsks("artifact-1"),
+            queryKey: ["artifact", "artifact-1", family],
+          }).subscribe(() => {})
+        );
+        observers.push(
+          new QueryObserver(queryClient, {
+            queryFn: (context: QueryFunctionContext) => readerOf(context).getIssue("OTHER-1"),
+            queryKey: ["issue", "OTHER-1"],
+          }).subscribe(() => {})
+        );
+        await budgetOf(shared, 1);
+        refreshQueries(queryClient);
+        // Move no clock: the only token starts the document read, and the unrelated read is
+        // already waiting when the no-route answer queues the document's retry.
+        await turnsUntil(
+          () => sent.length === 1 && tab.waiting() === 2,
+          "the unrelated recovery read and document retry waiting for admission"
+        );
+        expect(sent).toEqual([documentPath]);
+
+        const actor = { id: "alice", kind: "user" } as const;
+        const edited: DispatchEvent = {
+          actor,
+          artifact_id: "artifact-1",
+          created_at: "2026-12-08T00:00:00Z",
+          id: 1,
+          issue_key: null,
+          notify: true,
+          payload: {
+            anchor: null,
+            answers: null,
+            artifact_id: "artifact-1",
+            artifact_name: "Plan",
+            artifact_slug: "plan",
+            ask_id: null,
+            author: actor,
+            body: "Edited discussion",
+            created_at: "2026-12-07T00:00:00Z",
+            deleted_at: null,
+            deleted_by: null,
+            deliveries: [],
+            edited_at: "2026-12-08T00:00:00Z",
+            id: "11111111-2222-4333-8444-555555555555",
+            issue_key: null,
+            mentions: [],
+            project_key: "CORE",
+            reply_block: null,
+            reply_to: null,
+            resolved: false,
+            resolved_at: null,
+            resolved_by: null,
+            suggestion: null,
+            turn: null,
+          },
+          project: "CORE",
+          seq: 1,
+          type: "comment.edited",
+        };
+        refreshQueries(queryClient, eventRefreshTargets(edited));
+        await runUntil(
+          [tab],
+          [tab.waits],
+          () => sent.length === 2,
+          "the next physical request sent"
+        );
+        expect(sent).toEqual([documentPath, documentPath]);
+      } finally {
+        for (const unsubscribe of observers) unsubscribe();
+        queryClient.clear();
+      }
+    });
+  });
+}
 
 // The same target, whose test rejects the answer the query holds, moves nothing: the read keeps
 // its place behind the recovery reads asked before it. Its test would accept any other answer,
