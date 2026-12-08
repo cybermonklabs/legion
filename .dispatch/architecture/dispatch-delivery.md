@@ -48,7 +48,8 @@ The first `legion-envoy` release that carries pull request #4274 serves the `/ap
 `Intake` records merge window facts for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names (`window_facts.go`, `RecordWindowEnvelope`): reviews, check settlements, queue moves, draft flags, stack membership and merge groups.
 It stores them in `pull_request_reviews`, `pull_request_window_facts`, `pull_request_window_checks`, `merge_window_repositories` and `merge_window_merge_groups`.
 Each table notifies `dispatch_merge_window` only when a statement changes a row.
-`Intake` does not decode these events for other repositories.
+`Intake` does not decode a review or a check settlement of any other repository (`intakeKey`).
+It decodes a merge group of a repository that this list or `DISPATCH_MERGE_GROUP_CANCELS` names, and records window facts only for a repository of this list.
 The listener's CI record (`cistore.Reader`) and check settlements use the same rule for each head (`window_checks.go`), without GitHub's check rollup.
 The same file derives from the head's one reduced view which checks failed, which passed and which still run (`windowCheckResults`), and the window reads all three from that view; the stored `failed_checks` column is written beside it and read by no window code.
 A standing approval counts only once a writers-only GitHub read returns it.
@@ -197,3 +198,14 @@ Its GitHub is `mergebot.GitHubReads`, which holds no write; `mergebot/mergebotgi
 Each queue read (`readQueue`) also writes `merge_bot_queue_reads` with its own SQL, in the read's transaction: one row per read, its entries by the merge group GitHub builds for them, and the read deletes its repository's rows older than 30 days; `delivery` imports nothing of `mergebot`.
 `GET /api/v2/merge-bot/groups` answers a repository's groups of one UTC day in pass order, naming a pull request's issue only to a caller who sees its project.
 `GET /api/v2/merge-bot/shadow` answers the bot's print-only day beside GitHub's merge-group runs of `.github/workflows/ci.yaml` created that day, read with `delivery.ListWorkflowEventRuns` (which refuses a window GitHub lists short): each run's members from the first queue read that holds its merge group, each member's outcome, the bot's group beside it, a failed run's cause from its recorded run, attempt and merge-group commit, the bot's own CI runs on `automation/merge-bot/` branches, and each reason the day fails as a print-only day.
+
+`DISPATCH_MERGE_GROUP_CANCELS` names `owner/name/workflow file` entries for the merge-group cancel (`mergewindow/cancel`), apart from the window: either list runs without the other.
+For a repository of an entry, `Intake` records each `checks_requested` and `destroyed` merge group event of a `gh-readonly-queue/` branch in `merge_group_cancel_events`, once for each workflow the entries name for it, before it acknowledges the envelope (`intake_merge_group_cancel.go`, `cancel.RecordEvent`).
+A record that fails hands the envelope back for redelivery, since nothing else records the event.
+A record that inserts an event or opens one again notifies `dispatch_merge_group_cancel` (`cancel.Channel`).
+
+The cancel worker (`cancel.Worker`) is a woken loop with no lease: it wakes on `dispatch_merge_group_cancel` and at each due time a pass persisted, and a durable claim on each event, under an owner token, is the one exclusion between processes.
+It calls GitHub as a second App (`githubapp.CancelClient`, the `DISPATCH_CANCEL_APP_*` settings), each token for one repository, and hands the runs it reads to the shared decision (`mergegroupcancel.DecideStarted`, `mergegroupcancel.DecideRemoval`).
+Each force-cancel is a row of `merge_group_cancel_calls`, recorded `attempting` before its POST by a compare-and-set on the row as the pass read it (`cancel.RecordAttempt`), and answered after it (`cancel.RecordAnswer`).
+An event the worker cannot decide safely is handed to CI's own acts, which run whether or not the cancel does.
+A pass deletes, at most once an hour in each process, the events and calls past their retention of 72 hours (`cancel.Retention`, `cancel.Purge`).
