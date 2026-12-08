@@ -91,13 +91,21 @@ Each added migration gets five verdicts for four rules, since the read bound has
 
 A failure names the migration, the table, the lock mode, the rule and its remedy:
 `set local lock_timeout = '500ms'` in the migration for the write bound, and one transaction per table, or a table of its own, for the other three.
-With a session holding its lock through every attempt, the job also proves the runner's three bounded attempts, its failed exit with no row in `schema_migrations`, and a fresh process on the same database that completes once the lock is released.
+Where an added migration can be blocked on an existing relation it touches, a session holds its lock through every attempt.
+The job proves the runner's three bounded attempts, its failed exit with no row in `schema_migrations`, and completion by a fresh process on the same database once the lock is released.
+Where the migration touches no existing relation, no retry proof applies.
+The discovery run must still apply the complete statement and record its version.
+Existing effects with no supported SQL blocker distinct from the runner's version-table preparation fail the retry proof.
 Where the session can block only the runner's first lock, the attempts time out in that phase, and the log names it.
-Only a concurrent index build's proof gives the build a lock bound of one second, so that proof shows the retry, the cleanup and the restart, and it does not measure production's five-minute wait, which every safety run keeps.
+A concurrent build's or drop's retry proof gives only its failed process a one-second lock bound.
+For concurrent builds and drops, every safety run and the proof's fresh process keep production's five-minute bound.
+The proof shows retries and restart, plus INVALID-index cleanup for a build, without measuring production's five-minute wait.
 Where the change adds no forward migration, the job says so and passes.
 From `packages/envoy`, `go run ./cmd/dispatch-migration-locks check --database-url <url> [--repository <dir>] [--summary <file>]` runs the check, and `../../../cmd/dispatch/README.md` ("Database migrations") describes it whole.
 The job reads nothing of the production deployment: production can lag the base, drift from it or serve another build, and those, with real data and production's hold times, stay the rollout's checks.
-It judges added migrations only, since `edited-migrations` refuses an edit of a migration that the base holds.
+It judges added forward migrations only.
+The separate `edited-migrations` check requires a migration file for every version that the base holds.
+It permits edits that preserve the base's first identity and compatible `replaces` history (`../../../cmd/dispatch/README.md`, "A recorded version under another file").
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
@@ -219,6 +227,7 @@ To keep deleted posts out of that ranking without fetching the matched posts' ro
 Two concurrent partial indexes serve those anti-joins, each with a `select 0` census:
 
 - `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
+
 - `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.

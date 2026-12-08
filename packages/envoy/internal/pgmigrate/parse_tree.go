@@ -19,38 +19,37 @@ import (
 // byte is, a comment included: PostgreSQL refuses such a text, and the census refuses it too.
 var errNotUTF8 = errors.New("the text is not valid UTF-8")
 
-// errParserPanicked is the error parseTree answers where go-pgquery's Parse panics on a text.
+// errParserPanicked is the error guardedParse answers when its parsing callback panics.
 var errParserPanicked = errors.New("the parser panicked")
 
-// trappedLine is the firstLine of the first text on which go-pgquery's Parse panicked in this
-// process, nil until one has. go-pgquery turns a wasm trap into a panic and puts the trapped
-// instance back into its pool, where later parses on it answer wrong or trap again; so the census
-// refuses every later text as a text that does not parse, which tableSizeExemption's doc comment
-// states for a failure of the parser.
+// trappedLine is the firstLine of the text from the first recorded panic in guarded SQL or
+// PL/pgSQL parsing in this process, nil until one is recorded. go-pgquery turns a wasm trap into a
+// panic and puts the trapped instance back into its pool, where later parses on it answer wrong
+// or trap again. Later guardedParse calls refuse the text before calling either parser, as
+// tableSizeExemption's doc comment states for a failure of the parser.
 var trappedLine atomic.Pointer[string]
 
-// parserTrappedError is the error parseTree answers for every text once Parse has panicked in this
-// process (trappedLine): first is the firstLine of the text that trapped.
+// parserTrappedError is the error guardedParse answers once a parsing panic is recorded in this
+// process (trappedLine): first is the firstLine of the text whose panic was recorded first.
 type parserTrappedError struct{ first string }
 
 func (e parserTrappedError) Error() string {
 	return fmt.Sprintf("the parser trapped earlier in this process, on a text whose first line of SQL is %q", e.first)
 }
 
-// parseTree reads sql with Postgres's own parser into its typed parse tree. Once Parse has panicked
-// in this process, it answers every text a parserTrappedError, naming the firstLine of the text
-// that trapped, and calls Parse no more (trappedLine). Otherwise it first checks the whole text with
-// utf8.ValidString and answers errNotUTF8 for a text that is not valid UTF-8, wherever the bad
-// byte is, a comment included: without the check, Parse refuses a bad byte in a literal, a quoted
-// name or a dollar-quoted body and reads one in a comment. It then calls go-pgquery's Parse, the
-// one call of go-pgquery outside the tests, and turns a panic into errParserPanicked. The first
-// panic in the process keeps the text's firstLine, which the check has made valid UTF-8.
+// parseTree reads sql with Postgres's SQL parser into its typed parse tree. It calls go-pgquery's
+// Parse through guardedParse, which checks UTF-8, recovers a panic and shares trap state with
+// PL/pgSQL parsing. Parse itself refuses a bad byte in a literal, a quoted name or a dollar-quoted
+// body but accepts one in a comment; guardedParse refuses it anywhere in the text.
 func parseTree(sql string) (*pg_query.ParseResult, error) {
 	return guardedParse(sql, func() (*pg_query.ParseResult, error) { return pgquery.Parse(sql) })
 }
 
-// guardedParse shares the process-wide trap guard across the SQL and PL/pgSQL parsers.
-// parse includes all processing that must recover a panic as a parser failure.
+// guardedParse guards the SQL and PL/pgSQL parsing entry points, not go-pgquery's Scan calls.
+// Once trappedLine records a panic, a later call answers parserTrappedError without calling parse.
+// Otherwise it refuses invalid UTF-8 with errNotUTF8 before calling parse. A panic in parse answers
+// the zero result and errParserPanicked and records the text's firstLine if no earlier panic was
+// recorded. parse includes all processing that must recover a panic as a parser failure.
 func guardedParse[T any](sql string, parse func() (T, error)) (result T, err error) {
 	if first := trappedLine.Load(); first != nil {
 		return result, parserTrappedError{first: *first}

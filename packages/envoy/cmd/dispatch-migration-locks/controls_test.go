@@ -798,8 +798,8 @@ insert into control_source (id) select generate_series(1, 100);
 	}
 }
 
-// The controls: each row runs a migration that breaks one rule, or none, through the check's own
-// runs (checker.run: the real runner in a fresh apply child, the observer, the commit audit and
+// The controls: each row runs a migration that breaks one or more rules, or none, through the
+// check's own runs (checker.run: the real runner in a fresh apply child, the observer, the commit audit and
 // the probes) on its own copy of the base with its catalog pre-state, and asserts each of the five
 // verdicts, P or F, as the plan's control table gives them, each failure naming the migration,
 // the relation, the lock mode, the rule and its remedy. The base is every embedded migration

@@ -41,11 +41,7 @@ func run() error {
 	defer database.Pool.Close()
 	var failures error
 	for _, invocation := range invocations {
-		var options []store.MigrateOptions
-		if invocation.IndexBuildTimeout != 0 {
-			options = []store.MigrateOptions{{IndexBuildTimeout: invocation.IndexBuildTimeout}}
-		}
-		if err := database.MigrateSet(ctx, os.DirFS(invocation.Directory), options...); err != nil {
+		if err := database.MigrateSet(ctx, os.DirFS(invocation.Directory), store.MigrateOptions{IndexBuildTimeout: invocation.IndexBuildTimeout}); err != nil {
 			failures = errors.Join(failures, err)
 		}
 	}

@@ -3730,7 +3730,9 @@ Its `apply` command is the runner process that each run starts, not a command to
 
 The job builds the schema that the base's migrations make, and reads nothing of the production deployment.
 Production can lag the base: it then applies the base's pending migrations in the runner's order before the added one, and each of them that was added after the job became required passed this job.
-The job judges added migrations only: `edited-migrations` (above) refuses an edit of a migration that the base holds.
+The job judges added forward migrations only.
+The separate `edited-migrations` check (above) requires a migration file for every version that the base holds.
+It permits edits that preserve the base's first identity and its ordered `replaces` history, including the base file's name and checksum.
 Production can also drift from the base, by a change that no migration made, such as an index left invalid, and it can serve a build other than the newest release.
 That drift, that build, real data and production's hold times stay the rollout's checks.
 

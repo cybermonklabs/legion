@@ -19,7 +19,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -163,10 +162,11 @@ func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
 }
 
 // The retry proof changes only one invocation's concurrent-index bound. Its writer stays until
-// every attempt has timed out and the child has failed. An ordinary call on that same Store uses
-// the production bound on another table, so mutating Store.locking cannot pass unnoticed. After
-// the failed child exits, a fresh process repairs the same database, including its INVALID index.
-// This measures the one-second proof, not a wait of production's five-minute index bound.
+// every attempt has timed out. The child then makes an ordinary call on the same Store, using the
+// production bound on another table, before it exits with the proof's failure. The SQL-observed
+// bounds catch a change to that child Store's defaults. After the child exits, a fresh process
+// repairs the same database, including its INVALID index. This measures the one-second proof,
+// not a wait of production's five-minute index bound.
 func TestMigrateSetIndexTimeoutIsPerInvocation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -348,8 +348,5 @@ func TestMigrateSetIndexTimeoutIsPerInvocation(t *testing.T) {
 	}
 	if wrongVersionBounds != 0 {
 		t.Errorf("%d version inserts lost the transactional default of 5s", wrongVersionBounds)
-	}
-	if store.locking.Timeout != 0 || store.locking.IndexBuildTimeout != 0 || store.locking.Clock != nil || store.clk() != clock.Real() {
-		t.Errorf("ordinary Store's defaults changed: %+v, clock %T", store.locking, store.clk())
 	}
 }

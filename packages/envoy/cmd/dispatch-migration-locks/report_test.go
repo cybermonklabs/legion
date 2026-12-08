@@ -130,8 +130,15 @@ func TestEveryRuleHasAVerdictInEveryReport(t *testing.T) {
 
 	// verdicts() is what the summary prints and what passed() reads: each field once, by rule.
 	var r report
+	listedVerdicts := r.verdicts()
+	if len(listedVerdicts) != 5 {
+		t.Errorf("verdicts() lists %d verdicts, want exactly five", len(listedVerdicts))
+	}
 	listed := map[*verdict]string{}
-	for _, v := range r.verdicts() {
+	for _, v := range listedVerdicts {
+		if rule, ok := listed[v.Verdict]; ok {
+			t.Errorf("verdicts() lists the same verdict more than once, as %q and %q", rule, v.Rule)
+		}
 		listed[v.Verdict] = v.Rule
 	}
 	value := reflect.ValueOf(&r).Elem()
