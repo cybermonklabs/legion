@@ -51,7 +51,7 @@ type sample struct {
 	MemStatsHeapInuse float64   `json:"heap_inuse,omitzero"`
 	HeapAt            time.Time `json:"heap_at,omitzero"`
 	HeapInWindow      bool      `json:"heap_in_window,omitempty"`
-	// Metrics keeps dispatch_* and the created-spec index-lag series, by metricKey.
+	// Metrics keeps the dispatch_* series, by metricKey.
 	// It is absent if the scrape failed or retained none of those series; FailedReads
 	// distinguishes the two. Advisory-lock timers are kept apart (lockScrapes).
 	Metrics  map[string]float64 `json:"metrics,omitempty"`
