@@ -71,8 +71,8 @@ import (
 //     from the evaluator's pass (mergewindow.Run and Evaluator.Pass), whose first call, the check
 //     token's mint, stands for its contents token's mint, its renewal of the check token
 //     (Evaluator.renew, through mintCheckToken), its read of a held repository's installation
-//     (RepositoryInstallation), its App identity read, its check-run reads and its check-run
-//     writes, all on the context of the pass.
+//     (RepositoryInstallation), its conflict-merge account reads (conflictMergeAccounts), its App
+//     identity read, its check-run reads and its check-run writes, all on the context of the pass.
 //   - webhook_intake: delivery/intake.go, github_prs.go, github_runs.go and github_pages.go, from
 //     the GitHub intake and the job intake; and delivery/ci_results.go, from the GitHub intake's
 //     read of a completed CI-results run (readCIResultsRun), whose row reads a push run as far as
@@ -329,7 +329,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				GitHub: appCtx.GitHub(),
 				Repos:  []string{"acme/evaluated"},
 				Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-					return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+					return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 				},
 			}
 			evaluator.Pass(t.Context())

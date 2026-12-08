@@ -36,19 +36,24 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. Eighteen migrations stand above it. The
+// the merge-unread notices, and keeps every other notice. Twenty-two migrations stand above it. The
 // store is migrated through the outbox kinds' 20261203030347, so it holds five of them, and their
 // ways back run before this one, newest first: the outbox kinds', which writes outbox_kind_check
 // again from its table, the stacked merge record's 20261203030000_merged_into_issue_base, the
 // branch refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
 // copies', which writes the check again last, over the seeded merge read, which both lists keep.
-// The store holds no migration above 20261203030347, so none of the thirteen above it,
-// 20261203085337_phase_step_key, 20261203110224_claim_session_agent, 20261204000100_task_held,
-// 20261204000200_step_wait, 20261204000201_waited_starts, 20261204000300_delivery_branch,
-// 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
+// The following list is a version-order schema inventory, not a way-back execution sequence.
+// The store holds no migration above 20261203030347, so none of the seventeen above it,
+// 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
+// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
+// 20261203182606_release_suspends_claims, 20261204000100_task_held, 20261204000200_step_wait,
+// 20261204000201_waited_starts, 20261204000300_delivery_branch, 20261204000400_tree_run,
+// 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
 // 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
-// 20261205212853_claim_launch_failure_times and 20261207001429_production_check_of_each_merge,
-// whose own ways back would run before theirs, newest first.
+// 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending and
+// 20261207001429_production_check_of_each_merge.
+// The index of pod releases has no way back and stays; the others' ways back would run before
+// theirs, newest release first.
 // It is then exactly the store the release before migrated, every migration below this one, which
 // is the store that release boots on.
 //
@@ -165,19 +170,19 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through 20261204000400_tree_run, and the ways back of the twelve of the eighteen
-// migrations above this one that it holds run first, newest first, as a rollback runs them:
-// the tree run's, those of the four below it, the delivery branch's 20261204000300, the waited
-// starts' 20261204000201, the step wait's 20261204000200 and the held task's 20261204000100,
-// the claim session agent's 20261203110224, the phase step key's 20261203085337, the outbox
-// kinds' 20261203030347, the stacked merge record's 20261203030000_merged_into_issue_base,
-// the branch refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The
-// store holds no migration above 20261204000400, so none of the six above it,
-// 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
-// 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
-// 20261205212853_claim_launch_failure_times and 20261207001429_production_check_of_each_merge,
-// whose own ways back would run before theirs, newest first. So the release before done-by-checks
-// is the database of every migration below 20261201223437.
+// migrated through 20261204000400_tree_run, so it holds fifteen of the twenty-two migrations
+// above this one, and their ways back run first, newest release first, as a rollback past them
+// runs them: the three whose releases reached main last first of all,
+// 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
+// 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then those from
+// the tree run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies).
+// The store holds none of the seven above 20261204000400: 20261204000500_stacked_merge_snapshots,
+// 20261204085751_cap_prompt, 20261205154717_claim_starting_since,
+// 20261205174728_release_cyber_policy_holds, 20261205212853_claim_launch_failure_times,
+// 20261205224500_pod_releases_issue_suspending and 20261207001429_production_check_of_each_merge.
+// The index of pod releases has no way back and stays; the others' ways back would run after the
+// three and before the tree run's. So the release before done-by-checks is the database of every
+// migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
@@ -188,6 +193,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	runTheClaimTokenWaysBack(t, conn)
 	runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
 	if _, err := conn.run(t, blockA, "ACME"); err != nil {
 		t.Fatalf("run block A of the done-by-checks way back for ACME: %v", err)
