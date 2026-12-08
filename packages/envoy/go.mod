@@ -167,8 +167,8 @@ require (
 // The fork of ygo keeps the upstream module path; consume its published tag through a remote
 // versioned replacement. Its releases are cut on cybermonklabs/ygo with knives, as the cuts
 // release/v1.55.1/<date> of the series v1.55.1, each tagged v1.55.1-legion.<n>; none is cut on a
-// personal account. RELEASE_NOTES.md in the tagged fork lists every member with its upstream pull
-// request.
+// personal account. RELEASE_NOTES.md in the tagged fork describes its members and their
+// behavior changes.
 // v1.55.1-legion.14 is the cut release/v1.55.1/2026-12-08 (commit 49a6a991), on the line of
 // v1.55.1-legion.13. It holds every member of v1.55.1-legion.7, the cut
 // release/v1.55.1/2026-11-29.2: every member of v1.55.1-legion.6, which brings ApplyBudget and
