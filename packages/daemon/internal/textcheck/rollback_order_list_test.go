@@ -5,12 +5,18 @@ package textcheck
 //ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads the targets of rollback-order links for TestRollbackOrderList
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	gmtext "github.com/yuin/goldmark/text"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -238,25 +244,25 @@ func rollbackOrderGroupBlock(pages *rollbackOrderPages, unit rollbackOrderUnit) 
 }
 
 // rollbackOrderPages is the pages that rollback-order links name, by their paths from the
-// repository root (shippedPages). A check run reads each page as a reader sees it (readShownPage),
-// and the text that each page and anchor reach (reach), once, however many links name them.
+// repository root (shippedPages). A check run parses each page (readMarkdownPage), and reads the
+// text that each page and anchor reach (reach), once, however many links name them.
 type rollbackOrderPages struct {
-	text  map[string]string
-	shown map[string]shownPage
+	text   map[string]string
+	parsed map[string]markdownPage
 	// reaches is keyed by the page and the anchor as a link joins them: page#anchor.
 	reaches map[string]rollbackOrderReach
 }
 
 // newRollbackOrderPages holds text, each page's text by its path, with nothing of it read yet.
 func newRollbackOrderPages(text map[string]string) *rollbackOrderPages {
-	return &rollbackOrderPages{text: text, shown: make(map[string]shownPage), reaches: make(map[string]rollbackOrderReach)}
+	return &rollbackOrderPages{text: text, parsed: make(map[string]markdownPage), reaches: make(map[string]rollbackOrderReach)}
 }
 
 // rollbackOrderReach is the text that a link reaches, as a reader sees it: the section that its
 // anchor's heading opens, from that heading to the next heading of its level or above, or the
-// whole page where the link names no anchor. found is false where no heading outside a fenced
-// block has that anchor. text is its lines joined, which namesMigration reads, and blocks its
-// declared blocks (declaredBlocks).
+// whole page where the link names no anchor. found is false where the page shows no heading with
+// that anchor. text is what the page shows of it (markdownPage.shown), which namesMigration reads,
+// and blocks the names of each of its declared blocks (declaredBlock).
 type rollbackOrderReach struct {
 	found  bool
 	text   string
@@ -269,163 +275,245 @@ func (p *rollbackOrderPages) reach(page, anchor string) rollbackOrderReach {
 	if reach, read := p.reaches[key]; read {
 		return reach
 	}
-	shown, read := p.shown[page]
+	parsed, read := p.parsed[page]
 	if !read {
-		shown = readShownPage(p.text[page])
-		p.shown[page] = shown
+		parsed, _ = readMarkdownPage(p.text[page])
+		p.parsed[page] = parsed
 	}
-	lines, found := shown.lines, true
+	start, stop, found := 0, len(parsed.source), true
 	if anchor != "" {
-		at := slices.IndexFunc(shown.headings, func(heading shownHeading) bool { return sectionAnchor(heading.words) == anchor })
+		at := slices.IndexFunc(parsed.headings, func(heading pageHeading) bool { return sectionAnchor(heading.words) == anchor })
 		if found = at >= 0; found {
-			lines = shown.section(at)
+			start, stop = parsed.section(at)
 		}
 	}
 	reach := rollbackOrderReach{found: found}
 	if found {
-		reach.text, reach.blocks = strings.Join(lines, "\n"), declaredBlocks(lines)
+		reach.text = parsed.shown(start, stop)
+		for _, block := range parsed.blocks {
+			if start <= block.at && block.at < stop {
+				reach.blocks = append(reach.blocks, block.names)
+			}
+		}
 	}
 	p.reaches[key] = reach
 	return reach
 }
 
-// shownPage is a Markdown page as a reader sees it: its lines (shownLines), and each heading among
-// them that stands outside a fenced block (codeFence), in page order.
-type shownPage struct {
-	lines    []string
-	headings []shownHeading
+// markdownPage is a Markdown page as a reader sees it, read from the one parse of it that
+// readMarkdownPage makes: its source, where each of its lines starts, each run of the source that
+// an HTML comment hides (hiddenRanges), each heading it shows among its blocks outside every
+// container (pageHeading), and each declared block it shows (declaredBlock), in page order.
+type markdownPage struct {
+	source   []byte
+	starts   []int
+	hidden   []byteRange
+	headings []pageHeading
+	blocks   []declaredBlock
 }
 
-// shownHeading is a heading of a shownPage: the index of its line, its level and its words.
-type shownHeading struct {
-	line, level int
-	words       string
+// pageHeading is a heading of a markdownPage: where its line starts, its level and its words as
+// the page shows them.
+type pageHeading struct {
+	start, level int
+	words        string
 }
 
-// readShownPage reads text, a Markdown page, as a reader sees it.
-func readShownPage(text string) shownPage {
-	page := shownPage{lines: shownLines(text)}
-	var fence codeFence
-	for i, line := range page.lines {
-		if fence.read(line) != outsideFence {
+// declaredBlock is a fenced block of a markdownPage, in any container, that holds an SQL statement
+// and stands directly under a wayBackDeclaration (markdownPage.declaration): where it opens, and
+// the migrations that line names, in its order. A block that its container never closes runs to
+// that container's end, as CommonMark reads it. Indented code, and a fence inside a block of HTML,
+// is no fenced block.
+type declaredBlock struct {
+	at    int
+	names []string
+}
+
+// byteRange is the bytes of a source from start up to stop.
+type byteRange struct{ start, stop int }
+
+// readMarkdownPage parses text, a Markdown page, once, as CommonMark reads it, and reads the page
+// from that parse. root is the parsed document, whose nodes keep their places in page.source.
+func readMarkdownPage(text string) (page markdownPage, root ast.Node) {
+	page.source = []byte(text)
+	root = goldmark.DefaultParser().Parse(gmtext.NewReader(page.source))
+	page.starts = []int{0}
+	for i, char := range page.source {
+		if char == '\n' && i+1 < len(page.source) {
+			page.starts = append(page.starts, i+1)
+		}
+	}
+	page.hidden = hiddenRanges(root, page.source)
+	for node := root.FirstChild(); node != nil; node = node.NextSibling() {
+		heading, isHeading := node.(*ast.Heading)
+		if !isHeading || page.hides(heading.Pos()) {
 			continue
 		}
-		if heading := markdownHeading.FindStringSubmatch(line); heading != nil {
-			page.headings = append(page.headings, shownHeading{line: i, level: len(heading[1]), words: heading[2]})
+		var words []string
+		for _, line := range heading.Lines().Sliced(0, heading.Lines().Len()) {
+			words = append(words, page.lineText(line))
 		}
+		page.headings = append(page.headings, pageHeading{start: page.starts[page.lineOf(heading.Pos())], level: heading.Level, words: strings.Join(words, " ")})
 	}
-	return page
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		fence, isFence := node.(*ast.FencedCodeBlock)
+		if !entering || !isFence {
+			return ast.WalkContinue, nil
+		}
+		if names := page.declaration(fence); names != nil && !page.hides(fence.Pos()) && page.holdsStatement(fence) {
+			page.blocks = append(page.blocks, declaredBlock{at: fence.Pos(), names: names})
+		}
+		return ast.WalkSkipChildren, nil
+	})
+	return page, root
 }
 
-// section is the lines of the section that heading at of the page opens: from that heading to the
-// next heading of its level or above, or to the end of the page.
-func (p shownPage) section(at int) []string {
-	heading, end := p.headings[at], len(p.lines)
-	for _, next := range p.headings[at+1:] {
-		if next.level <= heading.level {
-			end = next.line
+// hiddenRanges is each run of source, which root was parsed from, that an HTML comment hides: from
+// a "<!--" that the page passes on as raw HTML, in a block of HTML or inside a line, to the next
+// "-->" it passes on so, wherever that is, or to the end of the page where none follows. The page
+// escapes its text and code, a "-->" among them, so a comment hides each block between its two
+// ends. A "<!--" that the page escapes, in code or in a paragraph that closes no comment it opens,
+// hides nothing. "<!-->" and "<!--->" close the comment they open, as HTML reads them.
+func hiddenRanges(root ast.Node, source []byte) []byteRange {
+	var hidden []byteRange
+	open := -1 // where the comment being read opens, -1 outside one
+	read := func(raw gmtext.Segment) {
+		for at := raw.Start; at < raw.Stop; {
+			if open < 0 {
+				found := bytes.Index(source[at:raw.Stop], []byte("<!--"))
+				if found < 0 {
+					return
+				}
+				// The search for its "-->" starts at its "--", which "<!-->" and "<!--->" end with.
+				open = at + found
+				at = open + len("<!")
+				continue
+			}
+			found := bytes.Index(source[at:raw.Stop], []byte("-->"))
+			if found < 0 {
+				return
+			}
+			at += found + len("-->")
+			hidden, open = append(hidden, byteRange{open, at}), -1
+		}
+	}
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch node := node.(type) {
+		case *ast.HTMLBlock:
+			for _, line := range node.Lines().Sliced(0, node.Lines().Len()) {
+				read(line)
+			}
+			if node.HasClosure() {
+				read(node.ClosureLine)
+			}
+		case *ast.RawHTML:
+			for _, segment := range node.Segments.Sliced(0, node.Segments.Len()) {
+				read(segment)
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	if open >= 0 {
+		hidden = append(hidden, byteRange{open, len(source)})
+	}
+	return hidden
+}
+
+// lineOf is the index of the page's line that holds the byte at offset.
+func (p markdownPage) lineOf(offset int) int {
+	return sort.SearchInts(p.starts, offset+1) - 1
+}
+
+// hiddenFrom is the index of the first of the page's hidden runs that stops past offset.
+func (p markdownPage) hiddenFrom(offset int) int {
+	return sort.Search(len(p.hidden), func(i int) bool { return p.hidden[i].stop > offset })
+}
+
+// hides is whether a comment hides the byte at offset of the page.
+func (p markdownPage) hides(offset int) bool {
+	i := p.hiddenFrom(offset)
+	return i < len(p.hidden) && p.hidden[i].start <= offset
+}
+
+// shown is the page's bytes from start up to stop that no comment hides. Each line feed of a hidden
+// run stays, so every line keeps its number.
+func (p markdownPage) shown(start, stop int) string {
+	var text strings.Builder
+	for _, hidden := range p.hidden[p.hiddenFrom(start):] {
+		if hidden.start >= stop {
 			break
 		}
+		if start < hidden.start {
+			text.Write(p.source[start:hidden.start])
+			start = hidden.start
+		}
+		end := min(stop, hidden.stop)
+		text.WriteString(strings.Repeat("\n", bytes.Count(p.source[start:end], []byte("\n"))))
+		start = end
 	}
-	return p.lines[heading.line:end]
+	text.Write(p.source[start:stop])
+	return text.String()
 }
 
-// shownLines is text's lines as the rendered page shows them, each at its own number. It is
-// visibleMarkdown's reading, read a second time with the lines of each fenced block (codeFence)
-// blanked. visibleMarkdown takes only a line that opens "```" for a fence line. So after a block
-// of tildes, or of a longer run of backticks, that holds such a line, it reads the lines that
-// follow as a block, and shows a comment among them. The second reading holds no fence line, so
-// it hides that comment. The lines of each block stay as the first reading shows them.
-func shownLines(text string) []string {
-	lines := strings.Split(visibleMarkdown(text), "\n")
-	outside := make([]string, len(lines))
-	var fence codeFence
-	for i, line := range lines {
-		if fence.read(line) == outsideFence {
-			outside[i] = line
-		}
-	}
-	for i, line := range strings.Split(visibleMarkdown(strings.Join(outside, "\n")), "\n") {
-		if line != outside[i] {
-			lines[i] = line
-		}
-	}
-	return lines
+// lineText is what the page shows of line, a line of a block, without its indent or line ending.
+// It reads the page's own bytes: a segment's Value may write a line feed into them.
+func (p markdownPage) lineText(line gmtext.Segment) string {
+	return strings.TrimSpace(p.shown(line.Start, line.Stop))
 }
 
-// fenceLine is what a line of a Markdown text is to the text's fenced blocks (codeFence).
-type fenceLine int
-
-const (
-	outsideFence fenceLine = iota // a line of no fenced block
-	openingFence                  // the fence line that opens a block
-	insideFence                   // a line between a block's fence lines
-	closingFence                  // the fence line that closes a block
-)
-
-// codeFence reads the fenced blocks of a Markdown text one line at a time. A fence line is a run
-// of three or more backticks, or of three or more tildes, after any indent. A fence line opens a
-// block, whatever follows its run. The block closes at the next line that holds only a run of the
-// same character, at least as long, or at the end of the text. A shorter run, a run of the other
-// character, and a run with text after it are lines of the block. CommonMark allows an indent of
-// at most three spaces outside a list item, and a run of backticks that a backtick follows on its
-// line opens no block there. This reader allows any indent, so it reads a block inside a list
-// item. It takes every run for a fence line, so no line that opens "```" stands outside a block
-// (shownLines).
-type codeFence struct {
-	opening string // the run of the open block's opening fence line, empty where no block is open
-}
-
-// read reads the text's next line.
-func (f *codeFence) read(line string) fenceLine {
-	trimmed := strings.TrimSpace(line)
-	if f.opening != "" {
-		if strings.HasPrefix(trimmed, f.opening) && strings.TrimLeft(trimmed, f.opening[:1]) == "" {
-			f.opening = ""
-			return closingFence
-		}
-		return insideFence
-	}
-	for _, char := range []string{"`", "~"} {
-		if run := len(trimmed) - len(strings.TrimLeft(trimmed, char)); run >= 3 {
-			f.opening = trimmed[:run]
-			return openingFence
+// section is where the section that heading at of the page opens starts and stops: from that
+// heading's line up to the line of the next heading of its level or above, or to the page's end.
+func (p markdownPage) section(at int) (start, stop int) {
+	heading := p.headings[at]
+	for _, next := range p.headings[at+1:] {
+		if next.level <= heading.level {
+			return heading.start, next.start
 		}
 	}
-	return outsideFence
+	return heading.start, len(p.source)
 }
 
-// declaredBlocks is, for each fenced block of lines (codeFence) that holds an SQL statement and
-// stands directly under a wayBackDeclaration, the migrations that line names, in its order. A block
-// that lines never close runs to their end.
-func declaredBlocks(lines []string) [][]string {
-	var declared [][]string
+// declaration is the migrations that the wayBackDeclaration directly above fence names, in its
+// order: the last line of the paragraph that stands before fence in its container, on the line
+// above fence's opening line, as the page shows it. It is nil where no such line stands there.
+func (p markdownPage) declaration(fence *ast.FencedCodeBlock) []string {
+	lines := paragraphLines(fence.PreviousSibling())
+	if len(lines) == 0 {
+		return nil
+	}
+	last := lines[len(lines)-1]
+	if p.lineOf(last.Start)+1 != p.lineOf(fence.Pos()) {
+		return nil
+	}
+	declaration := wayBackDeclaration.FindStringSubmatch(p.lineText(last))
+	if declaration == nil {
+		return nil
+	}
 	var names []string
-	var fence codeFence
-	statement := false
-	for i, line := range lines {
-		switch fence.read(line) {
-		case openingFence:
-			names, statement = nil, false
-			if i > 0 {
-				if declaration := wayBackDeclaration.FindStringSubmatch(strings.TrimSpace(lines[i-1])); declaration != nil {
-					for _, name := range backquoted.FindAllStringSubmatch(declaration[1], -1) {
-						names = append(names, name[1])
-					}
-				}
-			}
-		case insideFence:
-			statement = statement || sqlStatementLine.MatchString(strings.TrimSpace(line))
-		case closingFence:
-			if names != nil && statement {
-				declared = append(declared, names)
-			}
-		}
+	for _, name := range backquoted.FindAllStringSubmatch(declaration[1], -1) {
+		names = append(names, name[1])
 	}
-	if fence.opening != "" && names != nil && statement {
-		declared = append(declared, names)
+	return names
+}
+
+// holdsStatement is whether a line of fence's code opens an SQL statement, whatever its info string.
+func (p markdownPage) holdsStatement(fence *ast.FencedCodeBlock) bool {
+	return slices.ContainsFunc(fence.Lines().Sliced(0, fence.Lines().Len()), func(line gmtext.Segment) bool {
+		return sqlStatementLine.Match(bytes.TrimSpace(p.source[line.Start:line.Stop]))
+	})
+}
+
+// paragraphLines is the lines of node where it is a paragraph, which goldmark makes a text block in
+// a tight list, and nil where it is not.
+func paragraphLines(node ast.Node) []gmtext.Segment {
+	switch node.(type) {
+	case *ast.Paragraph, *ast.TextBlock:
+		return node.Lines().Sliced(0, node.Lines().Len())
 	}
-	return declared
+	return nil
 }
 
 // namesMigration is whether text names migration: its name, or its version as a number of its own.
@@ -452,86 +540,35 @@ func headerDeletesItsVersion(migration migrations.Migration) bool {
 	return false
 }
 
-// Only numbered items in the visible section are units. Commented examples, fenced examples of
-// either fence character and other sections cannot fill a missing migration's place, and a heading
-// inside a fenced block ends no section. An indented line belongs to the item above it, and to a
-// group's member where it is indented past that member's bullet.
+// Only numbered items that the section shows are units: the items of each ordered list among the
+// section's blocks outside every container, as CommonMark reads the page (readMarkdownPage). An
+// item in a comment, in a fenced block of either fence character, or in another section is none,
+// and a heading in a fenced block or a comment ends no section. Each other line of an item's
+// paragraphs is the item's, and each item of a list inside a group's item is a member, whose own
+// paragraphs' lines are the member's.
 func readRollbackOrderList(text string) ([]rollbackOrderUnit, error) {
 	const heading = "Rollback order"
 	if err := sectionHeadingIn(text, heading); err != nil {
 		return nil, fmt.Errorf("%s: %w", rollbackReadme, err)
 	}
-	page := readShownPage(text)
-	at := slices.IndexFunc(page.headings, func(shown shownHeading) bool { return shown.words == heading })
+	page, root := readMarkdownPage(text)
+	at := slices.IndexFunc(page.headings, func(shown pageHeading) bool { return shown.words == heading })
 	if at < 0 {
 		return nil, fmt.Errorf("%s: %q: the rendered page shows no heading of it outside a fenced block", rollbackReadme, heading)
 	}
-	start, lines := page.headings[at].line, page.section(at)
+	start, stop := page.section(at)
 	var units []rollbackOrderUnit
-	current, bullet := -1, -1
-	var fence codeFence
-	for i := 1; i < len(lines); i++ {
-		line, number := lines[i], start+i+1
-		if fence.read(line) != outsideFence {
-			current = -1
+	for node := root.FirstChild(); node != nil; node = node.NextSibling() {
+		list, isList := node.(*ast.List)
+		if !isList || !list.IsOrdered() || list.Pos() < start || list.Pos() >= stop {
 			continue
 		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if markdownHeading.MatchString(line) {
-			current = -1
-			continue
-		}
-		malformed := func(why string) error {
-			return fmt.Errorf("%s:%d: %s: %q", rollbackReadme, number, why, line)
-		}
-		if indent := len(line) - len(strings.TrimLeft(line, " \t")); indent == 0 {
-			current, bullet = -1, -1
-			item := numberedRollbackItem.FindStringSubmatch(line)
-			if item == nil {
-				continue
-			}
-			unit := rollbackOrderUnit{Line: number}
-			if group := rollbackOrderGroup.FindStringSubmatch(item[1]); group != nil {
-				unit.Group = group[1]
-			} else if entry, err := readRollbackOrderEntry(item[1], number); err != nil {
-				return nil, malformed(err.Error())
-			} else {
-				unit.Entries = []rollbackOrderEntry{entry}
-			}
-			units, current = append(units, unit), len(units)
-			continue
-		} else if current < 0 {
-			continue
-		} else if rest, isBullet := strings.CutPrefix(trimmed, "- "); isBullet {
-			if units[current].Group == "" {
-				return nil, malformed("a bullet stands under an entry; only a group has members")
-			}
-			entry, err := readRollbackOrderEntry(rest, number)
+		for _, item := range page.shownItems(list) {
+			unit, err := page.readRollbackOrderUnit(item)
 			if err != nil {
-				return nil, malformed(err.Error())
+				return nil, err
 			}
-			units[current].Entries, bullet = append(units[current].Entries, entry), indent
-			continue
-		} else if unit := &units[current]; unit.Group != "" && bullet >= 0 && indent > bullet {
-			if strings.HasPrefix(trimmed, orderMark) {
-				return nil, malformed("a member carries an order mark; the group's line carries it")
-			}
-			if strings.HasPrefix(trimmed, notWayBackMark) {
-				unit.Entries[len(unit.Entries)-1].NotWayBack = true
-			}
-		} else if strings.HasPrefix(trimmed, orderMark) {
-			if unit.Reason != "" || strings.TrimSpace(strings.TrimPrefix(trimmed, orderMark)) == "" {
-				return nil, malformed("an item carries one order mark, with its reason")
-			}
-			unit.Reason = strings.TrimPrefix(trimmed, orderMark)
-		} else if strings.HasPrefix(trimmed, notWayBackMark) {
-			if unit.Group != "" {
-				return nil, malformed("a group carries no mark of migrations.WayBack; each member carries its own")
-			}
-			unit.Entries[0].NotWayBack = true
+			units = append(units, unit)
 		}
 	}
 	for _, unit := range units {
@@ -540,6 +577,112 @@ func readRollbackOrderList(text string) ([]rollbackOrderUnit, error) {
 		}
 	}
 	return units, nil
+}
+
+// readRollbackOrderUnit reads item, a numbered item of the list: an entry, or a group and its
+// members, with the marks of each.
+func (p markdownPage) readRollbackOrderUnit(item ast.Node) (rollbackOrderUnit, error) {
+	opening, lines, members, err := p.readListItem(item)
+	if err != nil {
+		return rollbackOrderUnit{}, err
+	}
+	unit := rollbackOrderUnit{Line: p.lineOf(item.Pos()) + 1}
+	if group := rollbackOrderGroup.FindStringSubmatch(opening); group != nil {
+		unit.Group = group[1]
+	} else if entry, err := readRollbackOrderEntry(opening, unit.Line); err != nil {
+		return unit, p.malformed(item.Pos(), err.Error())
+	} else if len(members) > 0 {
+		return unit, p.malformed(members[0].Pos(), "a bullet stands under an entry; only a group has members")
+	} else {
+		unit.Entries = []rollbackOrderEntry{entry}
+	}
+	for _, line := range lines {
+		switch text := p.lineText(line); {
+		case strings.HasPrefix(text, orderMark):
+			if unit.Reason != "" || strings.TrimSpace(strings.TrimPrefix(text, orderMark)) == "" {
+				return unit, p.malformed(line.Start, "an item carries one order mark, with its reason")
+			}
+			unit.Reason = strings.TrimPrefix(text, orderMark)
+		case strings.HasPrefix(text, notWayBackMark):
+			if unit.Group != "" {
+				return unit, p.malformed(line.Start, "a group carries no mark of migrations.WayBack; each member carries its own")
+			}
+			unit.Entries[0].NotWayBack = true
+		}
+	}
+	for _, member := range members {
+		entry, err := p.readRollbackOrderMember(member)
+		if err != nil {
+			return unit, err
+		}
+		unit.Entries = append(unit.Entries, entry)
+	}
+	return unit, nil
+}
+
+// readRollbackOrderMember reads member, an item of a list inside a group's item, and its mark.
+func (p markdownPage) readRollbackOrderMember(member ast.Node) (rollbackOrderEntry, error) {
+	opening, lines, items, err := p.readListItem(member)
+	if err != nil {
+		return rollbackOrderEntry{}, err
+	}
+	entry, err := readRollbackOrderEntry(opening, p.lineOf(member.Pos())+1)
+	if err != nil {
+		return entry, p.malformed(member.Pos(), err.Error())
+	}
+	if len(items) > 0 {
+		return entry, p.malformed(items[0].Pos(), "a bullet stands under a member; a group's members stand in one list")
+	}
+	for _, line := range lines {
+		text := p.lineText(line)
+		if strings.HasPrefix(text, orderMark) {
+			return entry, p.malformed(line.Start, "a member carries an order mark; the group's line carries it")
+		}
+		entry.NotWayBack = entry.NotWayBack || strings.HasPrefix(text, notWayBackMark)
+	}
+	return entry, nil
+}
+
+// readListItem reads item, a list item, as the page shows it: the words of the line that opens it,
+// the first line of its first block, which is a paragraph; each other line of its paragraphs; and
+// each item of each list it holds that no comment hides.
+func (p markdownPage) readListItem(item ast.Node) (opening string, lines []gmtext.Segment, items []ast.Node, err error) {
+	first := paragraphLines(item.FirstChild())
+	if len(first) == 0 {
+		return "", nil, nil, p.malformed(item.Pos(), "malformed rollback-order entry")
+	}
+	opening = p.lineText(first[0])
+	lines = append(lines, first[1:]...)
+	for child := item.FirstChild().NextSibling(); child != nil; child = child.NextSibling() {
+		if list, isList := child.(*ast.List); isList {
+			items = append(items, p.shownItems(list)...)
+		} else {
+			lines = append(lines, paragraphLines(child)...)
+		}
+	}
+	return opening, lines, items, nil
+}
+
+// shownItems is each item of list that no comment hides.
+func (p markdownPage) shownItems(list *ast.List) []ast.Node {
+	var items []ast.Node
+	for item := list.FirstChild(); item != nil; item = item.NextSibling() {
+		if !p.hides(item.Pos()) {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+// malformed is the error that why gives for the list's line that holds offset, quoted as the page
+// shows it.
+func (p markdownPage) malformed(offset int, why string) error {
+	line := p.lineOf(offset)
+	start, stop := p.starts[line], len(p.source)
+	if feed := bytes.IndexByte(p.source[start:], '\n'); feed >= 0 {
+		stop = start + feed
+	}
+	return fmt.Errorf("%s:%d: %s: %q", rollbackReadme, line+1, why, p.shown(start, stop))
 }
 
 // readRollbackOrderEntry reads the link that opens an entry or a member: the migration's name in
@@ -589,6 +732,14 @@ func TestRollbackOrderListReadsVisibleEntries(t *testing.T) {
 		{name: "order mark on a member", text: "## Rollback order\n" + group + "     " + orderMark + "why.\n", wantErr: true},
 		{name: "mark on a group", text: "## Rollback order\n2. Group: [the block](example.md)\n   " + notWayBackMark + ".\n" +
 			"   - [`20990101000002_one`](example.md)\n   - [`20990101000001_two`](example.md)\n", wantErr: true},
+		{name: "bullet under a member", text: "## Rollback order\n" + group + "       - [`20990101000003_three`](example.md)\n", wantErr: true},
+		// A line indented four spaces closes no fence, and a line whose info string holds a backtick
+		// opens none. A "<!--" in a paragraph that a fence ends opens no comment, and one that a block
+		// of HTML opens and never closes hides the rest of the page.
+		{name: "indented pseudo-closer", text: "## Rollback order\n```md\n    ```\n" + entry},
+		{name: "backtick in an info string", text: "## Rollback order\n```a`b\n```\n" + entry + "```\n"},
+		{name: "tilde fence after a paragraph's unclosed comment", text: "## Rollback order\nintro <!-- n\n~~~\n-->\n" + entry},
+		{name: "comment a block of HTML leaves open", text: "## Rollback order\n<div><!--\n\n" + entry},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			units, err := readRollbackOrderList(tt.text)
@@ -635,9 +786,26 @@ func TestRollbackOrderListReadsDeclaredBlocks(t *testing.T) {
 			want: [][]string{{"20990101000001_example"}}},
 		{name: "example in a tilde fence", text: "~~~md\nWay back of `20990101000001_example`:\n" + block + "\n~~~"},
 		{name: "example in a longer fence", text: "````md\n```\nWay back of `20990101000001_example`:\n" + block + "\n````"},
+		{name: "unlabeled fence", text: "Way back of `20990101000001_example`:\n```\ndelete from outbox where kind = 'example';\n```",
+			want: [][]string{{"20990101000001_example"}}},
+		{name: "never closed", text: "Way back of `20990101000001_example`:\n```sql\ndelete from outbox where kind = 'example';",
+			want: [][]string{{"20990101000001_example"}}},
+		// Indented four spaces, fence text under a paragraph is a line of that paragraph, but in a
+		// list item whose text stands at that indent it is a fence.
+		{name: "four-space fence text", text: "Way back of `20990101000001_example`:\n    " + strings.ReplaceAll(block, "\n", "\n    ")},
+		{name: "four-space fence in an ordered item", text: "1. Step.\n\n    Way back of `20990101000001_example`:\n    " + strings.ReplaceAll(block, "\n", "\n    "),
+			want: [][]string{{"20990101000001_example"}}},
+		{name: "four-space fence in a nested item", text: "- Step.\n  - Step.\n\n    Way back of `20990101000001_example`:\n    " + strings.ReplaceAll(block, "\n", "\n    "),
+			want: [][]string{{"20990101000001_example"}}},
+		{name: "fence text in a block of HTML", text: "<div>\nWay back of `20990101000001_example`:\n" + block + "\n</div>"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := declaredBlocks(strings.Split(tt.text, "\n")); !slices.EqualFunc(got, tt.want, slices.Equal[[]string]) {
+			page, _ := readMarkdownPage(tt.text)
+			var got [][]string
+			for _, declared := range page.blocks {
+				got = append(got, declared.names)
+			}
+			if !slices.EqualFunc(got, tt.want, slices.Equal[[]string]) {
 				t.Fatalf("declared %q, want %q", got, tt.want)
 			}
 		})
@@ -646,8 +814,10 @@ func TestRollbackOrderListReadsDeclaredBlocks(t *testing.T) {
 
 // A heading inside a fenced block is a line of the block and opens no section, whatever the fence:
 // backticks or tildes, indented or not, with a shorter run or the other character inside it, or
-// with a run inside it that text follows, which closes nothing. So is a heading in a block that
-// the text never closes, and one in a comment after a block that visibleMarkdown reads otherwise.
+// with a run inside it that text follows or that four spaces indent, which closes nothing. So is a
+// heading in a block that the text never closes, one in the block that a backtick fence opens after
+// a line whose info string holds a backtick, which opens none, and one in a comment after a block.
+// So is a heading in a tilde fence after a "<!--" that the fence's paragraph never closes.
 func TestRollbackOrderListReadsHeadingsOutsideFencedBlocks(t *testing.T) {
 	for _, tt := range []struct{ name, text string }{
 		{name: "backticks", text: "```sh\n# a shell comment\n```\n## Shown"},
@@ -659,10 +829,14 @@ func TestRollbackOrderListReadsHeadingsOutsideFencedBlocks(t *testing.T) {
 		{name: "closing run with text after it", text: "```md\n```sql\n## Example\n```\n## Shown"},
 		{name: "never closed", text: "## Shown\n```\n## Example"},
 		{name: "comment after a tilde fence that holds a backtick fence", text: "~~~md\n```\n~~~\n<!--\n## Example\n-->\n## Shown"},
+		{name: "indented run inside", text: "```md\n    ```\n## Example\n```\n## Shown"},
+		{name: "backtick in an info string", text: "```a`b\n```\n## Example\n```\n## Shown"},
+		{name: "tilde fence after a paragraph's unclosed comment", text: "intro <!-- n\n~~~\n-->\n## Example\n~~~\n## Shown"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string
-			for _, heading := range readShownPage(tt.text).headings {
+			page, _ := readMarkdownPage(tt.text)
+			for _, heading := range page.headings {
 				got = append(got, heading.words)
 			}
 			if !slices.Equal(got, []string{"Shown"}) {
