@@ -1,4 +1,4 @@
-package access
+package app
 
 import (
 	"bytes"
@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // invitationsSigningKey is the key the invitations' tests seal each refresh token under.
@@ -20,14 +20,9 @@ var invitationsSigningKey = auth.SingleSigningKey("signing-key")
 // errInvitationsRead is the failure of an invitation read a row makes fail.
 var errInvitationsRead = errors.New("the invitation read failed")
 
-// invitations is the invited sign-in over the rig's database and bucket.
-func (r *bucketRig) invitations() *Invitations {
-	return NewInvitations(r.database.Pool, r.bucket, store.NewPgPeopleStore(r.database.Pool, invitationsSigningKey, nil))
-}
-
 // signInRow is the people row of email as one text, nothing when there is none, and the generation
 // of email's sessions.
-func signInRow(t *testing.T, q Querier, email string) string {
+func signInRow(t *testing.T, q access.Querier, email string) string {
 	t.Helper()
 	var row string
 	if err := q.QueryRow(context.Background(), `select coalesce((select concat_ws(' | ', member_kind, coalesce(sub, ''),
@@ -69,7 +64,7 @@ func TestInvitationsConfirmReadsAndWritesInOneTransaction(t *testing.T) {
 	signedIn := func(t *testing.T, email string) auth.PersonMembership {
 		t.Helper()
 		exec(t, `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', $1, '{"kind":"user","id":"olga@example.com"}')`, email)
-		if err := NewInvitations(database.Pool, NoBucket(), people).SignIn(ctx, email, "subject-1", "refresh-1"); err != nil {
+		if err := NewInvitations(database.Pool, access.NoBucket(), people).SignIn(ctx, email, "subject-1", "refresh-1"); err != nil {
 			t.Fatalf("sign %s in: %v", email, err)
 		}
 		if _, err := sessions.EnsureSession(ctx, email); err != nil {
@@ -90,8 +85,8 @@ func TestInvitationsConfirmReadsAndWritesInOneTransaction(t *testing.T) {
 		reads int
 	}
 	newReading := func(fail error) *reading {
-		r := &reading{Invitations: NewInvitations(database.Pool, NoBucket(), people)}
-		r.Invitations.invited = func(ctx context.Context, q Querier, email string) (bool, error) {
+		r := &reading{Invitations: NewInvitations(database.Pool, access.NoBucket(), people)}
+		r.Invitations.invited = func(ctx context.Context, q access.Querier, email string) (bool, error) {
 			r.reads++
 			if err := q.QueryRow(ctx, `select now()`).Scan(&r.now); err != nil {
 				return false, err
@@ -99,7 +94,7 @@ func TestInvitationsConfirmReadsAndWritesInOneTransaction(t *testing.T) {
 			if fail != nil {
 				return false, fail
 			}
-			return Invited(ctx, q, email)
+			return access.Invited(ctx, q, email)
 		}
 		return r
 	}
@@ -189,9 +184,9 @@ func TestInvitationsConfirmReadsAndWritesInOneTransaction(t *testing.T) {
 // nothing: no row for a new address, the kind, subject and sign-in of an existing one as they were,
 // and nothing asked of the bucket.
 func TestInvitationsSignInReadsTheInvitationUnderTheRowLock(t *testing.T) {
-	r := startBucketHub(t).rig(t)
+	r := newInvitationBucketRig(t)
 	r.reconcile()
-	limited := r.hub.value(t, privatebucket.LimitedMembersKey)
+	limited := r.limited()
 	asked := r.connects.Load()
 	invitations := r.invitations()
 	for _, row := range []struct{ name, email string }{
@@ -218,7 +213,7 @@ func TestInvitationsSignInReadsTheInvitationUnderTheRowLock(t *testing.T) {
 			if got := r.connects.Load(); got != asked {
 				t.Fatalf("the refused sign-in asked for the bus %d times, want none", got-asked)
 			}
-			if got := r.hub.value(t, privatebucket.LimitedMembersKey); !bytes.Equal(got, limited) {
+			if got := r.limited(); !bytes.Equal(got, limited) {
 				t.Fatalf("the refused sign-in changed limited-members from %s to %s", limited, got)
 			}
 		})

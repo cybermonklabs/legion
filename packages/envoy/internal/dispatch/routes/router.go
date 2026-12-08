@@ -450,12 +450,16 @@ var errNoEventLog = errors.New("this server holds no store, so no event log to r
 
 // registrationKind is the member kind a sign-in under rule gives an address no administrator
 // registered, which an administrator's removal of a registration leaves on a signed-in person's
-// row (api.Deps.RegistrationKind): the domain rule's, limited outside the Workspace and full on
-// it (identity.DomainRule.KindWithoutRegistration), and full under every other rule or none, by
-// which no sign-in makes a person limited.
+// row (api.Deps.RegistrationKind): limited where the domain rule requires an invitation, full on
+// the Workspace and under every other rule or none.
 func registrationKind(rule identity.SignInRule) func(email string) model.MemberKind {
 	if domain, ok := rule.(identity.DomainRule); ok {
-		return domain.KindWithoutRegistration
+		return func(email string) model.MemberKind {
+			if domain.RequiresInvitation(email) {
+				return model.MemberRestricted
+			}
+			return model.MemberFull
+		}
 	}
 	return func(string) model.MemberKind { return model.MemberFull }
 }
@@ -646,7 +650,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 // their pool username carries; under a domain, by the email of a Google account of the domain, or
 // of a verified Google account outside the Workspace whom an invitation admits, and the account's
 // subject is recorded with the sign-in, which ends the address's sessions when another account
-// held it (auth.PeopleStore.SignInSubject, access.Invitations.SignIn). A refusal (an error that
+// held it (auth.PeopleStore.SignInSubject, app.Invitations.SignIn). A refusal (an error that
 // matches identity.ErrRefused), whether Person answers it or the sign-in's write does, since the
 // write reads an invitation again and refuses one withdrawn since Person read it, is the 403
 // refusal page and a `dispatch: sign-in refused` line; any other error of Person, such as

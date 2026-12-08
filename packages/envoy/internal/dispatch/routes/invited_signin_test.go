@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -72,14 +73,14 @@ func invitedSignInSigningKey(t *testing.T) *oidctest.Key {
 	return invitedSignInKey
 }
 
-// standInInvitations is the rig's invitations (*access.Invitations), whose read of whether an
+// standInInvitations is the rig's invitations (*app.Invitations), whose read of whether an
 // invitation stands a row may answer in their stead for a while (answer): the callback's read
 // (Invited) then answers what the row's read answers, and the hourly check's (Confirm) answers the
 // row's read's error, when it has one, and writes nothing, as the real check answers a read that
 // failed. Its sign-in (SignIn) is always the real one, which reads the invitation again under the
 // person's row lock.
 type standInInvitations struct {
-	*access.Invitations
+	*app.Invitations
 	mu   sync.Mutex
 	read func() (bool, error)
 }
@@ -135,7 +136,7 @@ func unreadable() (bool, error) {
 // callbacks of the canonical address, tableCanonical, and of the served one, tableServed. Its rule
 // admits the Workspace of rigDomain, whose other domain is alias.example, by the ID token's hd, and
 // every verified email outside the Workspace that an access list or a registration invites
-// (identity.NewDomainRule over access.Invitations). rigGoogleEmail, a person of the Workspace,
+// (identity.NewDomainRule over app.Invitations). rigGoogleEmail, a person of the Workspace,
 // signs in first: they are the administrator (DISPATCH_ADMINS), own the projects the rows create,
 // and write each project, access list, group and registration through the API's routes with their
 // cookie, from a page of the canonical address. Two writes go round the routes, each for the
@@ -182,7 +183,7 @@ func newInvitedSignInRig(t *testing.T) *invitedSignInRig {
 	rig.bucket = access.NewBucket(func(context.Context) (access.BusClient, error) {
 		return privatebucket.NewClient(rig.bucketClient.Load()), nil
 	}, 1, database.Pool)
-	rig.invitations = &standInInvitations{Invitations: access.NewInvitations(database.Pool, rig.bucket, people)}
+	rig.invitations = &standInInvitations{Invitations: app.NewInvitations(database.Pool, rig.bucket, people)}
 	key := invitedSignInSigningKey(t)
 	rig.issuer.Publish(key)
 	rig.issuer.EnableCodeFlow(key, rigClientID, "dispatch-secret", tableCanonical+"/auth/callback", tableServed+"/auth/callback")

@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -44,7 +44,7 @@ func (startup *startupState) prepareServices() {
 	// and writes an invited person's sign-in through (on the system pool, as the owner of every
 	// table, with the bucket a change of who is limited writes, and the people store), and handed
 	// to the request identity, the router (configureRuntime) and the boot line.
-	rule, err := signInRule(boot, access.NewInvitations(database.Pool, startup.privateBucket, people))
+	rule, err := signInRule(boot, app.NewInvitations(database.Pool, startup.privateBucket, people))
 	if err != nil {
 		slog.Error("dispatch: build the sign-in rule", "error", err)
 		os.Exit(1)

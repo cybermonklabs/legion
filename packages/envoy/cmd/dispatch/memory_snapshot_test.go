@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -81,7 +82,7 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 		return fmt.Errorf("open the memory seed people store: %w", err)
 	}
 	sessions := store.NewPgSessionStore(database.Pool)
-	rule, err := signInRule(boot, access.NewInvitations(database.Pool, access.NoBucket(), people))
+	rule, err := signInRule(boot, app.NewInvitations(database.Pool, access.NoBucket(), people))
 	if err != nil {
 		return fmt.Errorf("build the memory seed sign-in rule: %w", err)
 	}

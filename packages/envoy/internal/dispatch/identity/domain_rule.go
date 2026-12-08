@@ -8,15 +8,15 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Invitations is the sign-in of a person an invitation admits, a verified Google email outside the
 // Workspace that a project's access list names, directly or through a group, or that an admin
-// registered, and the hourly check of such a sign-in: *access.Invitations, over the server's
-// system store and its bucket. Each email is the canonical address that keys the people row.
+// registered, and the hourly check of such a sign-in: *app.Invitations, over the server's system
+// store and its bucket. Each email is the canonical address that keys the people row.
 type Invitations interface {
 	// Invited reports whether an invitation stands for email. A read that fails answers an error
 	// that matches ErrInvitationsUnreadable.
@@ -115,14 +115,10 @@ func (r DomainRule) Confirm(ctx context.Context, claims oidc.Claims, invitedSign
 	return login, nil
 }
 
-// KindWithoutRegistration is the member kind of email, a person no admin registered, when a sign-in
-// admits them: limited for an address outside the Workspace, which only an invitation admits, and
-// full for an address of it.
-func (r DomainRule) KindWithoutRegistration(email string) model.MemberKind {
-	if r.onWorkspace(model.CanonicalLogin(email)) {
-		return model.MemberFull
-	}
-	return model.MemberRestricted
+// RequiresInvitation reports whether email is outside the Workspace, so only an invitation can
+// admit it under this rule. Callers choose their member-kind representation from that fact.
+func (r DomainRule) RequiresInvitation(email string) bool {
+	return !r.onWorkspace(fold.Login(email))
 }
 
 // RefusalLogFields names the email and hd Google's token carried.

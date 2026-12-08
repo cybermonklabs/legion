@@ -349,7 +349,7 @@ func lockDowngradeProjects(ctx context.Context, tx pgx.Tx, login string) ([]stri
 // lock (store.LockOwner), then the people rows. Grants take the prospective owner's row for share.
 // Removals take the people who lose their last grant for share, even if they are full members.
 // A downgrade takes no group lock and locks its member's row for update, and so do an invited
-// sign-in (Invitations.SignIn) and the removal of a registration (RemoveRegistration), which take
+// sign-in (PrepareInvitedMember) and the removal of a registration (RemoveRegistration), which take
 // its locks (lockForDowngrade) whether or not the locked row then changes a kind. Each either
 // commits before a grant or removal checks the kind, or waits for that write to commit. A removal
 // waits on approval locks before taking group or project locks, so an approval waiting on the

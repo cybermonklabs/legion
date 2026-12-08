@@ -134,7 +134,7 @@ func outsideMemberClaims() map[string]any {
 
 // newInvitedMembershipRig signs memberEmail in with Google, at rig.now, as a person outside
 // invitingWorkspace whom an invitation admits: the domain rule over invitations, a stub in which an
-// invitation stands and whose sign-in records the sign-in as an invited one, as access.Invitations
+// invitation stands and whose sign-in records the sign-in as an invited one, as app.Invitations
 // does. It returns the rig and the invitations, which a test changes to withdraw the invitation or
 // fail its read.
 func newInvitedMembershipRig(t *testing.T) (*membershipRig, *stubInvitations) {

@@ -142,7 +142,7 @@ func (s *testPeopleStore) signInSubject(ctx context.Context, email, subject, ref
 	return nil
 }
 
-// confirmInvited is access.Invitations.Confirm's one transaction over email's row: it answers a
+// confirmInvited is app.Invitations.Confirm's one transaction over email's row: it answers a
 // miss while the row no longer records the sign-in checked names; else it reads the invitation
 // (invited), and a read that fails changes nothing, none standing ends the sign-in (the session
 // generation rises, the refresh token goes) and answers ErrNotInvited, and one standing records

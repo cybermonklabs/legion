@@ -1,4 +1,4 @@
-package access
+package app
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,7 +45,7 @@ func TestRefusedInvitedSignInKeepsItsExistingPlainToken(t *testing.T) {
 	revoker := &signInRevoker{}
 	people := store.NewPgPeopleStore(database.Pool, invitationsSigningKey, revoker)
 	before := signInRow(t, database.Pool, email)
-	err := NewInvitations(database.Pool, NoBucket(), people).SignIn(ctx, email, "new-subject", "new-refresh-token")
+	err := NewInvitations(database.Pool, access.NoBucket(), people).SignIn(ctx, email, "new-subject", "new-refresh-token")
 	if !errors.Is(err, identity.ErrNotInvited) {
 		t.Fatalf("SignIn = %v, want ErrNotInvited", err)
 	}
@@ -59,7 +60,7 @@ func TestRefusedInvitedSignInKeepsItsExistingPlainToken(t *testing.T) {
 
 // A refused bucket rolls back the sign-in and leaves its earlier token usable and unchanged.
 func TestBucketRefusedInvitedSignInKeepsItsExistingPlainToken(t *testing.T) {
-	r := startBucketHub(t).rig(t)
+	r := newInvitationBucketRig(t)
 	if _, err := r.database.Pool.Exec(r.ctx, `update people set refresh_token = $1, confirmed_at = now(), sub = 'old-subject' where email = 'erin@example.com'`, "old-plain-token"); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestBucketRefusedInvitedSignInKeepsItsExistingPlainToken(t *testing.T) {
 	revoker := &signInRevoker{}
 	people := store.NewPgPeopleStore(r.database.Pool, invitationsSigningKey, revoker)
 	before, tables := signInRow(t, r.database.Pool, erin), r.tables()
-	if err := NewInvitations(r.database.Pool, r.refused, people).SignIn(r.ctx, erin, "new-subject", "new-refresh-token"); !errors.Is(err, ErrBucketUnavailable) {
+	if err := NewInvitations(r.database.Pool, r.refused, people).SignIn(r.ctx, erin, "new-subject", "new-refresh-token"); !errors.Is(err, access.ErrBucketUnavailable) {
 		t.Fatalf("SignIn = %v, want ErrBucketUnavailable", err)
 	}
 	if after := signInRow(t, r.database.Pool, erin); after != before {
@@ -124,7 +125,7 @@ func TestInvitedSignInRetiresItsPlainTokenOnlyAfterCommit(t *testing.T) {
 				return nil
 			}}
 			people := store.NewPgPeopleStore(database.Pool, invitationsSigningKey, revoker)
-			invitations := NewInvitations(database.Pool, NoBucket(), people)
+			invitations := NewInvitations(database.Pool, access.NoBucket(), people)
 			if err := invitations.SignIn(ctx, email, "same-subject", "new-refresh-token"); err != nil {
 				t.Fatalf("SignIn = %v, want the committed sign-in to succeed", err)
 			}
@@ -217,7 +218,7 @@ func TestSubjectChangeWarnsOnlyAfterTheSignInCommits(t *testing.T) {
 			}
 			signIn := people.SignInSubject
 			if invited {
-				signIn = NewInvitations(database.Pool, NoBucket(), people).SignIn
+				signIn = NewInvitations(database.Pool, access.NoBucket(), people).SignIn
 			}
 			before := signInRow(t, database.Pool, email)
 			if err := signIn(ctx, email, "new-subject", "new-refresh-token"); err == nil || !strings.Contains(err.Error(), "the test refuses the sign-in commit") {

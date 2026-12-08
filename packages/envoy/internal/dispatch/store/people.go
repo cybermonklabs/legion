@@ -137,7 +137,7 @@ type SignInEffects struct {
 // SignInSubjectIn records a sign-in under the Google account subject in tx, the caller's
 // transaction, replacing any membership email held before, confirmed at the database's now() (the
 // start of tx), with invited the rule that admitted it: true for an invitation
-// (access.Invitations.SignIn), false for the Workspace's hd (SignInSubject). It returns the effects
+// (app.Invitations.SignIn), false for the Workspace's hd (SignInSubject). It returns the effects
 // its caller must apply through SignInCommitted only after a successful commit. It creates email's
 // row when there is none and then locks it, so two sign-ins to one address take turns, two first
 // sign-ins included: the second waits on the first's insert, then reads the subject it committed.
@@ -358,7 +358,7 @@ func checkedSignInArgs(email string, checked auth.PersonMembership) []any {
 
 // LockCheckedSignIn locks email's row for the rest of tx and reports whether it still records the
 // sign-in checked names (checkedSignInSQL), the membership a check read; false for no row. A write
-// of the check that decides on more than the row, as access.Invitations.Confirm does on the
+// of the check that decides on more than the row, as app.Invitations.Confirm does on the
 // invitation, takes it first, so a sign-in recorded since cannot land between its read and its
 // write.
 func (s *PgPeopleStore) LockCheckedSignIn(ctx context.Context, tx pgx.Tx, email string, checked auth.PersonMembership) (bool, error) {

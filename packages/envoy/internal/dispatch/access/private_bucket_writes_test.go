@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,6 +48,22 @@ var errRolledBack = errors.New("the test rolls the write back")
 // noBucket is the bucket write of a test that calls an access write directly in a transaction of
 // its own: NoBucket's, which writes nothing.
 func noBucket() *BucketWrite { return NoBucket().newWrite() }
+
+// recordInvitedSignIn exercises the access operation and the real subject write in the writer
+// matrix's caller transaction. The matrix owns commit and rollback and checks the writes before
+// commit; the application adapter's regressions cover the commit-only effects.
+func (r *bucketRig) recordInvitedSignIn(tx pgx.Tx, write *BucketWrite, login, subject, refreshToken string) error {
+	invited, err := PrepareInvitedMember(r.ctx, tx, write, login)
+	if err != nil {
+		return err
+	}
+	if !invited {
+		return errors.New("the access writer row has no invitation")
+	}
+	people := store.NewPgPeopleStore(r.database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	_, err = people.SignInSubjectIn(r.ctx, tx, login, subject, refreshToken, true)
+	return err
+}
 
 // bucketHub is one nats-server with JetStream for a test of the bucket's writes: writer, a client
 // that does not connect by an nkey seed (as a service-token Dispatch does) whose user holds every
@@ -524,8 +541,7 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 			name: "invited_first_sign_in", key: privatebucket.LimitedMembersKey,
 			setup: `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'nora@outside.example', ` + byOlga + `);`,
 			write: func(r *bucketRig, tx pgx.Tx, w *BucketWrite) error {
-				_, err := r.invitations().signIn(r.ctx, tx, w, "nora@outside.example", "subject-nora", "refresh-nora")
-				return err
+				return r.recordInvitedSignIn(tx, w, "nora@outside.example", "subject-nora", "refresh-nora")
 			},
 			committed: wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}}),
 			during:    wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}, "nora@outside.example": {"PRIV"}}),
@@ -536,8 +552,7 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 			name: "invited_sign_in_restricts_a_full_row", key: privatebucket.LimitedMembersKey,
 			setup: `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'erin@example.com', ` + byOlga + `);`,
 			write: func(r *bucketRig, tx pgx.Tx, w *BucketWrite) error {
-				_, err := r.invitations().signIn(r.ctx, tx, w, erin, "subject-erin", "refresh-erin")
-				return err
+				return r.recordInvitedSignIn(tx, w, erin, "subject-erin", "refresh-erin")
 			},
 			committed: wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}}),
 			during:    wantLimited(t, map[string][]string{bob: {"OTHER"}, erin: {"PRIV"}, lena: {}}),

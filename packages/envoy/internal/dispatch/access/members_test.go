@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -238,7 +239,7 @@ func TestSetMemberKindRecordsTheRegistration(t *testing.T) {
 	})
 	t.Run("header_and_dev_records_register_nobody", func(t *testing.T) {
 		const email = "header@example.com"
-		people := store.NewPgPeopleStore(database.Pool, invitationsSigningKey, nil)
+		people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 		if err := people.Record(ctx, email); err != nil {
 			t.Fatalf("record %s: %v", email, err)
 		}

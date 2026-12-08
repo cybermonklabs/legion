@@ -22,8 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -471,7 +471,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 	if err != nil {
 		return nil, err
 	}
-	rule, err := signInRule(boot, access.NewInvitations(system, built.PrivateBucket, people))
+	rule, err := signInRule(boot, app.NewInvitations(system, built.PrivateBucket, people))
 	if err != nil {
 		return nil, err
 	}

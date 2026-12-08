@@ -1660,16 +1660,16 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   The sign-in writes a new row limited, keeps an admin-registered row's kind, and makes a `full` row limited if no registration stands.
   The person keeps any project or group they own, and still sees projects they own.
   A sign-in the Workspace rule admits keeps the kind the row holds, `full` for a new row.
-  `access.Invitations.SignIn` records the kind and sign-in in one system-pool transaction through `access.WriteWithBucket`.
-  It follows the access-write lock order and reads the invitation again under the person's row lock.
-  It also records the Google account's `sub`, the admitting rule, and any change to the bucket's `limited-members` entry (The bucket of closing and private projects, below).
+  `app.Invitations.SignIn` records the kind and sign-in in one system-pool transaction through `access.WriteWithBucket`.
+  `access.PrepareInvitedMember` follows the access-write lock order, reads the invitation again under the person's row lock, and writes the kind and bucket changes before the people store records the sign-in.
+  The people store records the Google account's `sub` and the admitting rule in that same transaction; the bucket's `limited-members` entry follows each change of who is limited (The bucket of closing and private projects, below).
   An invitation withdrawn since the callback's first read refuses the sign-in with the 403 page, and a bucket that does not take the write answers `500 SIGNIN_RECORD_FAILED`;
   either way no cookie is set and nothing is written.
   A failed first read of the invitations answers `500 IDENTITY_ERROR`; a failed read in the sign-in transaction answers `500 SIGNIN_RECORD_FAILED`.
   Neither sets a cookie.
 
 - The hourly check of an invited sign-in needs two facts, whatever `hd` the refreshed token carries: Google's refresh names the same Google account (`sub`) and email, and an invitation still stands.
-  It reads the invitation in the transaction that writes the confirmation (`access.Invitations.Confirm`), so the hour runs from no later than the read that found one.
+  It reads the invitation in the transaction that writes the confirmation (`app.Invitations.Confirm`), so the hour runs from no later than the read that found one.
   With none standing, the transaction ends every browser session of the person: the session generation rises and the refresh token goes.
   No cookie, including an idle one, authenticates a later request; a route that needs a person answers `401 NO_IDENTITY`.
   No request is served as that person more than an hour after the last invitation goes.
@@ -5735,7 +5735,7 @@ The admin member list includes pre-registered rows and answers `signed_in: false
 An admin removes a registration with `DELETE /api/v2/members/{email}` (Routes, below; `access.RemoveRegistration`), and no operator command does.
 It takes its locks in the order every access write takes them, as a change to limited does, and decides from the person's locked row.
 After removal the email has no registration.
-A signed-in person becomes limited if their address is outside the Workspace under Google sign-in with a domain (`identity.DomainRule.KindWithoutRegistration`), full otherwise.
+A signed-in person becomes limited if their address is outside the Workspace under Google sign-in with a domain (`identity.DomainRule.RequiresInvitation`, mapped to a member kind by `routes.registrationKind`), full otherwise.
 A row no sign-in has stamped is deleted; a signed-in person's row stays, so what they wrote keeps its author.
 Without another invitation, an outside person's next sign-in is refused and their browser sessions end at the next hourly check.
 The removal changes nothing if no registration stands, or if it would leave a project or group owner limited or delete their row.

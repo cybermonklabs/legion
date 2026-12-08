@@ -8,15 +8,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// stubInvitations is Invitations in memory, in access.Invitations' place: invited is whether an
+// stubInvitations is Invitations in memory, in app.Invitations' place: invited is whether an
 // invitation stands for every email, and failed, when set, is what each read of it fails with, as a
 // database that does not answer fails it. Its sign-in writes people's row as one an invitation
 // admitted, and its check (Confirm) reads the invitation and writes what it found to the row the
-// check read, as access.Invitations' one transaction does: a miss when the row records another
+// check read, as app.Invitations' one transaction does: a miss when the row records another
 // sign-in, the sign-in ended (ErrNotInvited) when none stands, the confirmation when one does.
 // people is nil for a stub no sign-in reaches. reads counts the reads of the invitation.
 type stubInvitations struct {
@@ -239,17 +238,17 @@ func TestDomainRuleIsBuiltOverInvitationsAndKnowsTheWorkspacesAddresses(t *testi
 		t.Error("NewDomainRule with no invitations: no error, want a refusal")
 	}
 	rule := newDomainRule(t, &stubInvitations{})
-	for email, want := range map[string]model.MemberKind{
-		"a.person@example.com":     model.MemberFull,
-		"a.person@alias.example":   model.MemberFull,
-		"a.person@eng.example.com": model.MemberFull,
-		"A.Person@EXAMPLE.com":     model.MemberFull,
-		"nora@outside.example":     model.MemberRestricted,
-		"pat@partner.example":      model.MemberRestricted,
-		"x@notexample.com":         model.MemberRestricted,
+	for email, want := range map[string]bool{
+		"a.person@example.com":     false,
+		"a.person@alias.example":   false,
+		"a.person@eng.example.com": false,
+		"A.Person@EXAMPLE.com":     false,
+		"nora@outside.example":     true,
+		"pat@partner.example":      true,
+		"x@notexample.com":         true,
 	} {
-		if got := rule.KindWithoutRegistration(email); got != want {
-			t.Errorf("KindWithoutRegistration(%q) = %q, want %q", email, got, want)
+		if got := rule.RequiresInvitation(email); got != want {
+			t.Errorf("RequiresInvitation(%q) = %t, want %t", email, got, want)
 		}
 	}
 }
