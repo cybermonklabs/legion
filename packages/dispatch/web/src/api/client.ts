@@ -1815,8 +1815,8 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/comments?order=activity`: one page of the issue's comment threads,
    *  the newest last activity first, from `query.before` when it names the last page's position;
    *  `artifact`, `limit`, `before`, `author` and `person` (`in` alone) as the route takes them.
-   *  A build from before the page answers the bare list, every comment of the issue, whatever the
-   *  query asked. A caller that reads every thread, with no filter, gives `whole`, and the read
+   *  A build from before the page answers the bare list.
+   *  A caller that reads every thread, with no filter, gives `whole`, and the read
    *  answers the page `whole` makes of that list; for any other caller the read rejects
    *  (`threadPageNotOffered`). */
   async listCommentThreads(
