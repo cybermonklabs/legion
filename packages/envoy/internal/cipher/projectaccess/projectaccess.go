@@ -92,6 +92,27 @@ const KeptAnswerTTL = time.Hour
 // did not answer.
 const RelayedReadBound = 2 * time.Second
 
+// boundEndKey records a route's bound on the clock that arms it.
+type boundEndKey struct{}
+
+// WithBoundEnd records end on ctx for reads that keep time before a route's bound. end is an
+// instant on the caller's clock, which the read must also use; it need not be a deadline ctx
+// reports. It changes neither ctx's deadline nor how ReadContext bounds a Dispatch read.
+func WithBoundEnd(ctx context.Context, end time.Time) context.Context {
+	return context.WithValue(ctx, boundEndKey{}, end)
+}
+
+// BoundEnd is the earlier of the route end WithBoundEnd recorded and ctx's deadline, or false
+// when neither exists. Both are instants on the caller's clock. A caller with no recorded route
+// end keeps ctx's deadline, so a read outside the API keeps its existing bound.
+func BoundEnd(ctx context.Context) (time.Time, bool) {
+	end, recorded := ctx.Value(boundEndKey{}).(time.Time)
+	if deadline, ok := ctx.Deadline(); ok && (!recorded || deadline.Before(end)) {
+		return deadline, true
+	}
+	return end, recorded
+}
+
 // ReadContext is ctx for one read of Dispatch made under a bounded route (the bounds of
 // internal/cipher/wire: ReleaseDeadline, RelayedDeadline, OAuthDeadline), when what the request
 // does after the read needs time of its own: the answer kept while Dispatch cannot be asked, and

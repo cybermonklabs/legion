@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -293,6 +294,7 @@ type providerConfig struct {
 	accessLifetime time.Duration
 	projectAccess  projectaccess.Access
 	hold           *hold.Gate
+	exchangeClock  clock.Clock
 	// identities is the identity registry NewRig built and whose listed identities it gives the
 	// request machine too; nil has NewOAuthProvider build its own (newIdentities).
 	identities *identity.Registry
@@ -303,6 +305,12 @@ type providerConfig struct {
 	// google is WithGoogleIssuer's issuer; nil configures no Google issuer, as a broker with
 	// BROKER_GOOGLE_OIDC_AUDIENCE unset has none.
 	google *oidctest.Issuer
+}
+
+// WithExchangeClock sets the exchange's clock for its key-set deadline and access lifetime.
+// Nil keeps the real clock, as an unconfigured provider does.
+func WithExchangeClock(clk clock.Clock) ProviderOption {
+	return func(c *providerConfig) { c.exchangeClock = clk }
 }
 
 // WithGoogleIssuer gives the provider's token exchange google as its Google issuer, as a broker
@@ -789,6 +797,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Registry: identities,
 		Projects: config.projectAccess,
 		Hold:     config.hold,
+		Clock:    config.exchangeClock,
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = (&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}).MachineCredentials()

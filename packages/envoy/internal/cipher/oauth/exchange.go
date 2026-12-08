@@ -198,9 +198,9 @@ type ExchangeConfig struct {
 	// again (hold.Gate.Decide), built on the Dispatch client Projects is, so the two share one
 	// cache of person answers. Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
-	// Clock is the clock the exchange reads the moment its project check returned, the moment a
-	// lifetime its decision held a token to counts from (StartAccessLifetime). Nil is the real
-	// clock, which every deployment uses; a test sets a fake one.
+	// Clock is the clock the exchange arms its key-set deadline on and reads the moment its
+	// project check returned, the moment a lifetime its decision held a token to counts from
+	// (StartAccessLifetime). Nil is the real clock, which every deployment uses; a test sets a fake.
 	Clock clock.Clock
 }
 
@@ -428,16 +428,24 @@ func keySetUnreadable(ctx context.Context, err error) *Refusal {
 
 // exchangeKeysContext is ctx, an exchange's, carrying the keys deadline every key lookup of its
 // JWT types waits by (oidc.WithKeysDeadline): a context that ends exchangeReadLimit from now, or
-// exchangeReadReserve before ctx's own deadline, whichever comes first, as a read of Dispatch's
-// does (projectaccess.ReadContext). The library reads the token types in its request step and
-// again in its response step, so it runs twice per exchange; the actor and subject tokens' key
-// lookups both run in the request step, so they share one keys deadline, and the second read makes
-// no lookup. A wait it ends leaves ctx itself live, so the key source answers from its cached set
+// exchangeReadReserve before the earlier recorded route end or ctx deadline
+// (projectaccess.BoundEnd), whichever comes first, on the exchange's clock. The library reads the
+// token types in its request step and again in its response step, so it runs twice per exchange;
+// the actor and subject tokens' key lookups both run in the request step, so they share one keys
+// deadline, and the second read makes no lookup. A wait it ends leaves ctx itself live, so the key
+// source answers from its cached set
 // where that set holds the key, however stale. The token types live as long as the exchange, with
 // no step after their last lookup to release the deadline's timer, so ctx's end releases it, if
 // the deadline has not.
-func exchangeKeysContext(ctx context.Context) context.Context {
-	deadline, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+func (c *ExchangeConfig) exchangeKeysContext(ctx context.Context) context.Context {
+	clk := c.lifetimeClock()
+	end := clk.Now().Add(exchangeReadLimit)
+	if bound, ok := projectaccess.BoundEnd(ctx); ok {
+		if last := bound.Add(-exchangeReadReserve); last.Before(end) {
+			end = last
+		}
+	}
+	deadline, cancel := clk.WithDeadline(ctx, end)
 	context.AfterFunc(ctx, cancel)
 	return oidc.WithKeysDeadline(ctx, deadline)
 }
@@ -455,7 +463,7 @@ type exchangeTypes struct {
 
 // GetRFC8693TokenTypes is the exchange's token types, each JWT type's key lookup waiting on ctx.
 func (c exchangeTypes) GetRFC8693TokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
-	return c.exchange.tokenTypes(exchangeKeysContext(ctx))
+	return c.exchange.tokenTypes(c.exchange.exchangeKeysContext(ctx))
 }
 
 // customJWTTypeFactory is compose.RFC8693CustomJWTTypeFactory reading its token types through
