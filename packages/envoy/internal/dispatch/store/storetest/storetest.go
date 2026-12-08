@@ -1125,7 +1125,7 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // line, read on that connection under the same bound (listSharedTemplates): `storetest: shared
 // templates on <host:port> after this binary's tests: <names>`, each database on the server whose
 // name begins with Open's scheme's prefix. Where a drop did not end it writes none.
-func Run(run func() int) int { return runPackage(run, nil, nil) }
+func Run(run func() int) int { return runPackage(run, nil) }
 
 // MainEager is Main for a package whose tests should not pay for its filled templates either:
 // before the tests it resolves Open's template, as Main does, then makes each of filled's
@@ -1151,7 +1151,15 @@ func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, fill
 // made after <d>: <error>`. A template that could not be made does not stop the run: its entry
 // keeps the error, and each test that asks for the template fails with it, as each test that asks
 // for one whose first maker failed does under Main. It makes nothing where Run makes nothing.
-func RunEager(run func() int, filled ...Filled) int { return runPackage(run, filled, nil) }
+func RunEager(run func() int, filled ...Filled) int {
+	eager := make([]eagerTemplate, len(filled))
+	for i, each := range filled {
+		eager[i] = eagerTemplate{key: each.Key, make: func(end time.Time, bounded bool) (string, error) {
+			return makeFilled(each, end, bounded)
+		}}
+	}
+	return runPackage(run, eager)
+}
 
 // MainEagerBuilt is MainEager for a package whose tests pass Built templates to OpenBuilt: before
 // the tests it resolves Open's template, as Main does, then makes each of built's, as
@@ -1166,16 +1174,30 @@ func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.R
 // is made once. Its admin pool, its bounds and a template that could not be made are as RunEager
 // says, and it writes RunEager's line for each of built's, whose time takes in each From it made
 // first. Run drops each template it made after run, each From among them. With no built it is Run.
-func RunEagerBuilt(run func() int, built ...Built) int { return runPackage(run, nil, built) }
+func RunEagerBuilt(run func() int, built ...Built) int {
+	eager := make([]eagerTemplate, len(built))
+	for i, each := range built {
+		eager[i] = eagerTemplate{key: each.Key, make: func(end time.Time, bounded bool) (string, error) {
+			return makeBuilt(each, end, bounded)
+		}}
+	}
+	return runPackage(run, eager)
+}
+
+// eagerTemplate is one template runPackage makes before the tests (makeEagerly).
+type eagerTemplate struct {
+	key  string
+	make func(end time.Time, bounded bool) (string, error)
+}
 
 // runPackage is what Run, RunEager and RunEagerBuilt do: before run, where a test could ask for a
 // database (eagerServer), the step makeEagerly takes; then run; then the drops of the binary's own
 // templates beside its databases', the wait for all of them under the teardown's bound, and the
 // listing of the server's templates.
-func runPackage(run func() int, filled []Filled, built []Built) int {
+func runPackage(run func() int, eager []eagerTemplate) int {
 	shared.main = true
 	if raw, ok := eagerServer(); ok {
-		makeEagerly(raw, filled, built)
+		makeEagerly(raw, eager)
 	}
 	started := time.Now()
 	code := run()
@@ -1223,39 +1245,32 @@ func eagerServer() (string, bool) {
 
 // makeEagerly is the step Run, RunEager and RunEagerBuilt take before the tests, on the server raw
 // names, under TestMain's connect end (testwait.MainGiveUpAt): it resolves Open's template
-// (makeOpen) on the template connection alone, and, where filled or built names a template, opens
-// the admin pool, as ready would, and makes each of filled's (makeFilled), then each of built's
-// (makeBuilt), writing one line to stderr for each. Where the admin pool could not be opened it
-// makes none of them, and each line says why; ready then fails each test that asks with the same
-// error, as under Main.
-func makeEagerly(raw string, filled []Filled, built []Built) {
+// (makeOpen) on the template connection alone, and, where eager names a template, opens the admin
+// pool, as ready would, and makes each template in order, writing one line to stderr for each.
+// Where the admin pool could not be opened it makes none of them, and each line says why; ready
+// then fails each test that asks with the same error, as under Main.
+func makeEagerly(raw string, eager []eagerTemplate) {
 	end, bounded := testwait.MainGiveUpAt()
 	// Its error stays in Open's entry, for each test that asks; resolveOpen wrote its line.
 	_, _ = makeOpen(end, bounded)
-	if len(filled) == 0 && len(built) == 0 {
+	if len(eager) == 0 {
 		return
 	}
 	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
-	made := func(key string, build func() (string, error)) {
+	for _, each := range eager {
 		began := time.Now()
 		var err error
 		if shared.err != nil {
 			err = fmt.Errorf("open the admin pool: %w", shared.err)
 		} else {
-			_, err = build()
+			_, err = each.make(end, bounded)
 		}
 		took := time.Since(began).Round(time.Millisecond)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "storetest: template %q could not be made after %s: %v\n", key, took, err)
-			return
+			fmt.Fprintf(os.Stderr, "storetest: template %q could not be made after %s: %v\n", each.key, took, err)
+			continue
 		}
-		fmt.Fprintf(os.Stderr, "storetest: template %q made in %s\n", key, took)
-	}
-	for _, each := range filled {
-		made(each.Key, func() (string, error) { return makeFilled(each, end, bounded) })
-	}
-	for _, each := range built {
-		made(each.Key, func() (string, error) { return makeBuilt(each, end, bounded) })
+		fmt.Fprintf(os.Stderr, "storetest: template %q made in %s\n", each.key, took)
 	}
 }
 

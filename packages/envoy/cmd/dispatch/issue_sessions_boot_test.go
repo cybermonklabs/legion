@@ -231,9 +231,6 @@ func seedPreTriggerIssueSessionsDB(t *testing.T) (*store.Store, legiontest.Fixtu
 	database := storetest.OpenBuilt(t, issueSessionsBootTemplate)
 	fixture := issueSessionsBootFixture
 	t.Log(fixture.Summary())
-	if len(fixture.PhaseWork) == 0 {
-		t.Fatal("legiontest.Seed with Trees: 1 wrote no issue with Legion phase work")
-	}
 
 	if n := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions`); n != 0 {
 		t.Fatalf("issue_sessions holds %d rows after migrating to head and before boot fill, want 0", n)

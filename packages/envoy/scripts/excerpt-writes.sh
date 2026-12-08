@@ -208,10 +208,15 @@ fail() {
   exit 1
 }
 
+# psql_batch runs psql on the measured database unaligned, tuples-only, quiet, stopping on error.
+psql_batch() {
+  psql "$database_url" -X -A -t -q -v ON_ERROR_STOP=1 "$@"
+}
+
 # sql runs one statement on the measured database, in a psql session of its own, and prints its
 # rows unaligned, one value per line.
 sql() {
-  psql "$database_url" -X -A -t -q -v ON_ERROR_STOP=1 -c "$1"
+  psql_batch -c "$1"
 }
 
 # table_present prints 1 where the measured database holds the table public.<name>, 0 where it
@@ -238,7 +243,7 @@ table_present() {
 # and those with no row, so the check starts one psql where a look and a count would start two.
 fleet_check() {
   local counts live unregistered
-  counts="$(psql "$database_url" -X -A -t -q -v ON_ERROR_STOP=1 -f - <<'PSQL'
+  counts="$(psql_batch -f - <<'PSQL'
 select to_regclass('public.server_process_excerpts_owed_by_document') is not null as present \gset
 \if :present
 select count(*) || ' ' || count(*) filter (where not exists (

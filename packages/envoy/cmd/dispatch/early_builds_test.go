@@ -18,7 +18,6 @@ import (
 // still in flight, or builds it itself if it asks first.
 // The returned function waits until every started build has ended.
 func startDispatchEarlyBuilds() func() {
-	env := os.Environ()
 	// Without a database URL, these tests skip at storetest.Open before they ask for a binary.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		return func() {}
@@ -45,6 +44,7 @@ func startDispatchEarlyBuilds() func() {
 	// A queued build can start while a serial test has changed the process's environment.
 	// Capture the environment before any test, so parallel callers name the same memoised build
 	// after the serial tests restore it.
+	env := os.Environ()
 	for i := range stamped {
 		stamped[i].Env = env
 	}
