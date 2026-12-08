@@ -263,7 +263,6 @@ export function AskCard({
       agentNames="live"
       artifactSlug={artifactSlug}
       ask={ask}
-
       documentLink={documentLink}
       form={form}
       frame={frame}

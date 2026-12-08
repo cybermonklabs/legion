@@ -101,7 +101,6 @@ const ON_PAGE = {
   filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   ink: pageInkText,
   link: pageInkText,
-  muted: pageMutedText,
   prose:
     "[&_p]:my-0 [&_p+p]:mt-2 [&_p:not(:first-child)]:text-sm [&_p:not(:first-child)]:leading-6 [&_p:not(:first-child)]:font-normal [&_p:not(:first-child)]:text-page-muted",
   warning: pageStateText.waiting,
@@ -888,7 +887,7 @@ export function AskBody({
             onStop={mutation.stop}
             stopping={mutation.late.stopping}
             text={ASK_FORM_WORDS.stopped.answer_late}
-            tone={tooltips ? textSecondaryOnSurface : ON_PAGE.muted}
+            tone={tooltips ? textSecondaryOnSurface : pageMutedText}
           />
         )}
         {answerFailure !== null ? (

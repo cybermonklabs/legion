@@ -116,9 +116,7 @@ export function AskTurnLine({
         </div>
       ) : null}
       {/* The body's own words, as the form's kept answer draws them (`AskBody`). */}
-      {handOn.kept === undefined ? null : (
-        <KeptNoteNotice className="mt-1.5" kept={handOn.kept} />
-      )}
+      {handOn.kept === undefined ? null : <KeptNoteNotice className="mt-1.5" kept={handOn.kept} />}
     </>
   );
 }
