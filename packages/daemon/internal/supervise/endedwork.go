@@ -414,7 +414,8 @@ var (
 // next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped) or
 // suspension. Any other end — a daemon's park or close, a pause, a retirement — keeps no position
 // of its own: the waiting launch gives its place up, and a position an earlier suspension or stop
-// kept stays as it stands, until the claim's next let-out or ready agent (Machine.letGo).
+// kept stays as it stands unless the pacer let out a place it returned, which spends it, or the
+// claim's next let-out or ready agent ends it (Machine.letGo).
 func keepsWakePlace(cause string) bool {
 	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
 }

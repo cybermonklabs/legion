@@ -441,11 +441,11 @@ func (m *Machine) stopAtResult(ctx context.Context) error {
 	return m.suspendHeld(ctx)
 }
 
-// wakeLetOut is the pacer's let-out of this claim's paced launch: at the wake's turn (wakeNow), or
-// at once at the wake gate (reserveWake) or at the pause's let-out (letOutHeldLaunch). The let-out
-// spends the position a suspension or stop kept for this launch (Machine.keptPlace), however the
-// turn then ends — the launch, a held suspension's end, a lifecycle refusal — and the daemon is told
-// of it (tellWaitEnded).
+// wakeLetOut handles the pacer's let-out of this claim's paced launch: at the wake's turn
+// (wakeNow), or at once at the wake gate (reserveWake) or the pause's let-out (letOutHeldLaunch).
+// The pacer has spent any kept position the place returned; this ends the machine's copy
+// (Machine.keptPlace), however the turn then ends — the launch, a held suspension's end, a lifecycle
+// refusal — and tells the daemon of it (tellWaitEnded).
 func (m *Machine) wakeLetOut(at time.Time) {
 	m.keptPlace = wakepace.KeptPlace{}
 	m.tellWaitEnded(at)

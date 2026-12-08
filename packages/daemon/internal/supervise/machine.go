@@ -1963,11 +1963,11 @@ type Machine struct {
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
 
-	// keptPlace is the position a controller's or an operator's suspension or stop kept for this
-	// claim's waiting launch (keepWakePlace), which the claim's next launch takes back (placeFor)
-	// and its next let-out or ready agent ends (wakeLetOut, spendKeptPlace, ready), and the zero
-	// KeptPlace while none is kept (wakepace.KeptPlace.IsZero). It is mu's, held in memory alone,
-	// and survives a refused claim write, which moves nothing in the pacing.
+	// keptPlace is the position a controller's or operator's suspension or stop kept for this
+	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
+	// pacer's let-out of a returned place spends it, even if the wake event is dropped; the claim's
+	// next let-out or ready agent also ends it (wakeLetOut, spendKeptPlace, ready). IsZero reports
+	// none for a zero or spent position. It is mu's, held in memory across refused claim writes.
 	keptPlace wakepace.KeptPlace
 
 	timers map[TimerKind]armed
@@ -6351,11 +6351,12 @@ const (
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
-	// Every end settles the launch's place against the pacer's turn before its timer is disarmed
-	// (keepWakePlace). Only the controller's or the operator's suspension or stop saves a waiting
-	// position (keepsWakePlace); other ends preserve an earlier unspent position, but a place
-	// already let out has spent it regardless of this end's cause.
-	m.keepWakePlace(keepsWakePlace(cause))
+	// Only the controller's or operator's suspension or stop keeps a waiting launch's position.
+	// Other ends leave an earlier unspent position as it stands; the pacer's let-out of a returned
+	// place spends it whatever the cause (wakepace.KeptPlace.IsZero).
+	if keepsWakePlace(cause) {
+		m.keepWakePlace()
+	}
 	m.recordEnd(ctx, cause, "", false, false, false)
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil

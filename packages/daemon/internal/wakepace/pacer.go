@@ -42,9 +42,9 @@ func (q Queue) String() string {
 }
 
 // Pacer is two queues in front of one Limiter. A Join takes the back of its queue, a Mark moves a
-// Second place to the back of First, and a returned kept place goes back before the first place of
-// its queue whose original join came after its own, or to the back where none did
-// (KeptPlace.Rejoin). The limiter's token bucket gives the turns and so keeps the rate; the pacer
+// Second place to the back of First, and an unspent kept position returns before every later join
+// of its queue (KeptPlace.Rejoin). A returned place's let-out spends the position; its next Rejoin
+// joins afresh. The limiter's token bucket gives the turns and so keeps the rate; the pacer
 // decides only which waiting wake takes each turn. A turn goes to the head of First, except that
 // while both queues hold places the turn after three First let-outs in a row goes to the head of
 // Second: First takes three turns in a row and Second the fourth while both wait.
@@ -109,12 +109,12 @@ type Place struct {
 	// Every field below is the pacer's, read and written under its mu.
 	queue Queue
 	state placeState
-	// seq is the place's order among the pacer's joins, joinedAt the caller's now at its join
-	// (JoinedAt), and kept whether it is a kept position's return (KeptPlace.Rejoin), which keeps
-	// the seq and joinedAt of its original join.
+	// seq is the place's order among the pacer's joins and joinedAt the caller's now at its join
+	// (JoinedAt). A returned kept place retains both from its original join.
 	seq      uint64
 	joinedAt time.Time
-	kept     bool
+	// kept is the shared token of the position this place returned or Keep made from it, or nil.
+	kept *keptToken
 	// joined is the pacer's turns at the original Join, from which Let.Turns counts.
 	joined int
 	// passed is how many wakes went ahead of this one after it joined, and left how many waiting
@@ -135,8 +135,8 @@ type Place struct {
 	release  func(Let)
 }
 
-// placeState is where a place is in its life: waiting in a queue, let out, or gone by a Leave or a
-// Keep.
+// placeState is where a place is in its life: waiting, let out, or gone by Leave, Keep or a later
+// Rejoin.
 type placeState int
 
 const (
@@ -163,7 +163,7 @@ type Let struct {
 	// the line the wake writes when a turn is more than one interval late, which is a delay no
 	// queue and no estimate accounts for.
 	Late time.Duration
-	// KeptPlace is whether the place was a kept position's return (KeptPlace.Rejoin).
+	// KeptPlace reports an unspent position's return, whose let-out spent it (KeptPlace.Rejoin).
 	KeptPlace bool
 	// JoinedAt is the caller's now at the place's original join, stripped of its monotonic reading
 	// as At is: for a returned kept place, the join of the place Keep gave up. Neither a Mark nor
@@ -180,43 +180,59 @@ func (p *Pacer) Join(q Queue) *Place {
 	return p.join(q, nil)
 }
 
-// KeptPlace is the position of a place Keep gave up: its queue, its order among the pacer's joins,
-// its original join time and the pacer's turns at that join. The pacer keeps no record of it: its
-// holder keeps it and hands it back by Rejoin, and may hand it back again until the let-out of a
-// place a Rejoin returned spends the position. The zero KeptPlace holds no position (IsZero).
+// KeptPlace is the position Keep gave up: its queue, join sequence, original join time and turns.
+// Copies and returned places share one token. Rejoin replaces any earlier returned place still
+// waiting; a returned place's let-out spends the position, which then reads as zero (IsZero).
 type KeptPlace struct {
 	pacer    *Pacer
 	Queue    Queue
 	JoinedAt time.Time
 	seq      uint64
 	joined   int
+	token    *keptToken
 }
 
-// IsZero reports whether kept holds no position, as the zero KeptPlace does: the position a Keep
-// of a waiting place answers always names its pacer.
+// keptToken records a position's spend and its one live returned place, under the pacer's mu.
+type keptToken struct {
+	spent bool
+	live  *Place
+}
+
+// IsZero reports whether kept is the zero KeptPlace or its position has been spent.
 func (kept KeptPlace) IsZero() bool {
-	return kept.pacer == nil
+	if kept.pacer == nil {
+		return true
+	}
+	kept.pacer.mu.Lock()
+	defer kept.pacer.mu.Unlock()
+	return kept.token.spent
 }
 
-// Rejoin takes the kept position back as a place in q, which may be First for a position kept in
-// Second, with the original join time and turn count, and otherwise as Join takes a place. The
-// place goes before the first place of q with a higher original join sequence, or at the back of q
-// where none has one, so it is ahead of every place of q that joined after the original join. It
-// is not always behind every place that joined before: a Mark moves a place to the back of First
-// with its original join sequence, so First need not stand in join order. Its Let says it was kept
-// (Let.KeptPlace).
+// Rejoin returns an unspent position in q, or in First if kept there, retaining its original join
+// time and turns. Any earlier returned place still waiting leaves first. The new place goes before
+// the first later join of its queue, or at the back if none; a Mark can leave earlier joins behind
+// it. Its Let names the return (Let.KeptPlace). A spent position instead joins afresh in q, as Join
+// does. The spend check, departure and queue choice are one decision under the pacer's mu.
 func (kept KeptPlace) Rejoin(q Queue) *Place {
 	return kept.pacer.join(q, &kept)
 }
 
-// join is Join, and Rejoin of kept where kept is not nil.
+// join takes a fresh place for Join or a spent kept position; otherwise it replaces the position's
+// earlier waiting return and takes its kept queue position, all under mu.
 func (p *Pacer) join(q Queue, kept *KeptPlace) *Place {
 	now := p.now().Round(0)
 	pl := &Place{pacer: p, queue: q}
 
 	p.mu.Lock()
-	if kept != nil {
-		pl.seq, pl.joinedAt, pl.joined, pl.kept = kept.seq, kept.JoinedAt, kept.joined, true
+	if kept != nil && !kept.token.spent {
+		if previous := kept.token.live; previous != nil {
+			p.leave(previous)
+		}
+		if kept.Queue == First {
+			pl.queue = First
+		}
+		pl.seq, pl.joinedAt, pl.joined, pl.kept = kept.seq, kept.JoinedAt, kept.joined, kept.token
+		pl.kept.live = pl
 	} else {
 		p.seq++
 		pl.seq, pl.joinedAt, pl.joined = p.seq, now, p.turns
@@ -245,15 +261,13 @@ func (p *Pacer) join(q Queue, kept *KeptPlace) *Place {
 	return pl
 }
 
-// enqueue puts pl in its queue: at the back, or, for a returned kept place, before the first place
-// there with a higher original join sequence (Place.seq), and at the back where there is none, so
-// it goes before every later join of its queue. It does not go behind every earlier join: a Mark
-// appends a place to First with the seq of its original join, so First is not in seq order. The
-// caller holds mu.
+// enqueue puts a fresh join at the back of its queue, and an unspent position's return before the
+// first higher join sequence (Place.seq), or at the back if none. A Mark appends a place to First
+// with its original seq, so an earlier join can stand behind a return. The caller holds mu.
 func (p *Pacer) enqueue(pl *Place) {
 	queue := p.queues[pl.queue]
 	i := len(queue)
-	if pl.kept {
+	if pl.kept != nil {
 		if later := slices.IndexFunc(queue, func(other *Place) bool { return other.seq > pl.seq }); later >= 0 {
 			i = later
 		}
@@ -282,9 +296,13 @@ func (p *Pacer) dueAfter(turns int) time.Time {
 
 // letOut lets pl out at now, turns turns after its original join and late after the moment the
 // limiter reserved for that turn: it records the turn's Let while pl is still the head of its
-// queue, then takes pl off that queue and counts it in the share's run. The caller holds mu.
+// queue, then takes pl off that queue, spends any kept position it returned and counts it in the
+// share's run. The caller holds mu.
 func (p *Pacer) letOut(pl *Place, now time.Time, turns int, late time.Duration) {
-	pl.let = Let{At: now, Queue: pl.queue, Turns: turns, Late: max(late, 0), KeptPlace: pl.kept, JoinedAt: pl.joinedAt}
+	pl.let = Let{At: now, Queue: pl.queue, Turns: turns, Late: max(late, 0), KeptPlace: pl.kept != nil, JoinedAt: pl.joinedAt}
+	if pl.kept != nil {
+		pl.kept.spent, pl.kept.live = true, nil
+	}
 	queue := p.queues[pl.queue]
 	queue[0] = nil
 	p.queues[pl.queue] = queue[1:]
@@ -434,7 +452,7 @@ func (pl *Place) Leave() {
 }
 
 // leave gives up pl where it still waits, as Leave states, and reports whether it waited. It is
-// the one statement of a departure, for Leave and Keep. The caller holds mu.
+// the one statement of a departure, for Leave, Keep and Rejoin. The caller holds mu.
 func (p *Pacer) leave(pl *Place) bool {
 	if pl.state != stateWaiting {
 		return false
@@ -442,6 +460,9 @@ func (p *Pacer) leave(pl *Place) bool {
 	p.countLeave(pl)
 	p.remove(pl)
 	pl.state, pl.release = stateGone, nil
+	if pl.kept != nil {
+		pl.kept.live = nil
+	}
 	return true
 }
 
@@ -557,13 +578,10 @@ func (p *Pacer) reorder(pl *Place, move func()) {
 	})
 }
 
-// Keep gives up a waiting place and answers its position, for its holder to hand back later
-// (KeptPlace.Rejoin), and false for a place let out already, or gone: a turn that let the place
-// out under the pacer's lock before this Keep spent the position, and nothing is kept. Like a
-// Leave it charges nothing, gives the turn the place would have taken to the next head and never
-// calls the place's release, and every place still waiting that the share rule would have let out
-// after it counts the departure (countLeave); the position's return counts its passes as a join
-// does (pass).
+// Keep gives up a waiting place and answers its position, or false for a place let out or gone.
+// A returned place shares its position's token; a fresh place gets a new one. Like Leave it charges
+// nothing, gives its turn to the next head and never calls its release. Later waiting places count
+// the departure (countLeave); the position's return counts its passes as a join does (pass).
 func (pl *Place) Keep() (KeptPlace, bool) {
 	p := pl.pacer
 	p.mu.Lock()
@@ -571,7 +589,10 @@ func (pl *Place) Keep() (KeptPlace, bool) {
 	if !p.leave(pl) {
 		return KeptPlace{}, false
 	}
-	return KeptPlace{pacer: p, Queue: pl.queue, JoinedAt: pl.joinedAt, seq: pl.seq, joined: pl.joined}, true
+	if pl.kept == nil {
+		pl.kept = &keptToken{}
+	}
+	return KeptPlace{pacer: p, Queue: pl.queue, JoinedAt: pl.joinedAt, seq: pl.seq, joined: pl.joined, token: pl.kept}, true
 }
 
 // JoinedAt is the caller's now at the place's original join: for a returned kept place, the join

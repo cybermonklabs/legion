@@ -107,11 +107,11 @@ func wakeReason(c *Claim) WakeReason {
 
 // placeFor is the place a paced launch of this claim waits in: carried, the place its caller took
 // for it (RequestSpawn.Place, RecordedDeath.Place), by the rule RequestSpawn.Place states; else,
-// where a suspension or stop kept a position for the claim's launch (Machine.keptPlace), that
-// position taken back (wakepace.KeptPlace.Rejoin), in the first queue where it was kept there or
-// where the claim's current reason names the first, and in the second otherwise; and otherwise a
-// place joined now at the back of the queue WakeQueue names. A carried place that waits in the
-// second queue while the claim's current reason names the first moves there
+// where a suspension or stop kept an unspent position for the claim's launch (Machine.keptPlace),
+// that position taken back (wakepace.KeptPlace.Rejoin), in the first queue where it was kept there
+// or where the claim's current reason names the first, and in the second otherwise. A position
+// spent before Rejoin joins afresh, as does a launch with no position. A carried place that waits
+// in the second queue while the claim's current reason names the first moves there
 // (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage, markSignOff). A carried
 // place the pacer let out an interval or more before now is not run at once: the launch joins its
 // queue afresh, and the gate says so.
@@ -119,9 +119,6 @@ func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Pla
 	queue := WakeQueue(&m.claim)
 	if carried == nil {
 		if kept := m.keptPlace; !kept.IsZero() {
-			if kept.Queue == wakepace.First {
-				queue = wakepace.First
-			}
 			return kept.Rejoin(queue)
 		}
 		return m.deps.WakePace.Pacer.Join(queue)
@@ -339,24 +336,17 @@ func (m *Machine) moveWakeToFirst(line string, markedAt time.Time) {
 	m.log.Info(line, "kind", w.kind, "markedAt", markedAt, "wasDue", was, "due", w.place.Estimate())
 }
 
-// keepWakePlace gives up the launch's place before letGo disarms its timer, keeping its position
-// for the claim's next launch (Machine.keptPlace, placeFor) only when keep is true
-// (keepsWakePlace). Only a wake that starts a process holds such a position (StartsProcess).
-// Keep and a racing turn are decided under the pacer's one lock (wakepace.Place.Keep): if the
-// departure wins, the place can no longer be let out, and an earlier position survives when keep
-// is false; if the turn wins, even an earlier kept position is spent, whatever letGo's cause.
-func (m *Machine) keepWakePlace(keep bool) {
+// keepWakePlace keeps a waiting launch's position before letGo disarms its timer, for the claim's
+// next launch (Machine.keptPlace, placeFor), at a controller's or operator's suspension or stop
+// (keepsWakePlace). Only a wake that starts a process holds one (StartsProcess). Keep and a racing
+// turn are decided under the pacer's lock: a returned place let out first has spent its position,
+// and Keep answers nothing (wakepace.Place.Keep).
+func (m *Machine) keepWakePlace() {
 	w := m.wake
 	if w == nil || w.place == nil || !StartsProcess(w.kind) {
 		return
 	}
 	if kept, waiting := w.place.Keep(); waiting {
-		if keep {
-			m.keptPlace = kept
-		}
-	} else if _, out := w.place.Let(); out {
-		// The turn may have beaten the let-go while its TimerWake
-		// still waits in the machine's inbox. That old position is spent.
-		m.keptPlace = wakepace.KeptPlace{}
+		m.keptPlace = kept
 	}
 }
