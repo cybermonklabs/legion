@@ -93,7 +93,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
-      # hold: the Dispatch server (the eight Dispatch suites), the NATS auth service (the broker
+      # hold: the Dispatch server (the Dispatch suites), the NATS auth service (the broker
       # credential tests), the secrets broker, the cluster token issuer, the airlock's authority
       # and fronts and agent-secrets (the three CI-result suites), and ci-report and spec-check (the
       # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite compiles one
@@ -346,6 +346,13 @@ jobs:
       # own Go rows of that route cannot show for the CLI.
       - name: Typed-block insert of the real CLI against a real Dispatch
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/typed-block-insert.live.test.ts ../../.github/scripts/bun_test_run.py typed-block-insert bun test src/__tests__/typed-block-insert.live.test.ts
+        working-directory: packages/envoy-client
+      # A retired document over the same real CLI and real Dispatch: the CLI reads a document the
+      # pre-mortem conversion retired by its slug, its whole id and a pinned version, and prints that
+      # it is retired from the Dispatch-Document-Retired header Dispatch answers at the read's cut,
+      # while the issue's lists leave it out and a write to it is still refused.
+      - name: Retired-document reads of the real CLI against a real Dispatch
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/retired-document-read.live.test.ts ../../.github/scripts/bun_test_run.py retired-document-read bun test src/__tests__/retired-document-read.live.test.ts
         working-directory: packages/envoy-client
       # The role a recorded result stores, over the same real CLI and real Dispatch
       # (dispatch://INFRA-3994): Dispatch stores the role the recording session holds on the issue,

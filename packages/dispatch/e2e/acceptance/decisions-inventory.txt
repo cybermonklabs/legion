@@ -295,7 +295,9 @@ docs/rollbacks/20261203182606_release_suspends_claims.md	no
 docs/rollbacks/20261205154717_claim_starting_since.md	no
 docs/rollbacks/20261205212853_claim_launch_failure_times.md	no
 docs/rollbacks/20261205224500_pod_releases_issue_suspending.md	no
+docs/rollbacks/20261206053940_sign_off_wake.md	no
 docs/rollbacks/20261207001429_production_check_of_each_merge.md	no
+docs/rollbacks/20261207052802_status_write_ids.md	no
 docs/rollbacks/README.md	no
 docs/site/.gitignore	no
 docs/site/README.md	no
@@ -1958,6 +1960,7 @@ packages/envoy/infra/README.md	no
 packages/envoy/internal/cipher/identity/README.md	no
 packages/envoy/internal/cipher/proxyrules/lean/README.md	no
 packages/envoy/internal/dispatch/deliveryaudit/README.md	no
+packages/envoy/internal/dispatch/mergewindow/cancel/testdata/README.md	no
 packages/envoy/internal/dispatch/store/README.md	no
 packages/envoy/loadtest/README.md	no
 packages/envoy/scripts/README.md	no
