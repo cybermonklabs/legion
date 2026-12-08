@@ -27,6 +27,7 @@ go_test(
         "goextract_test.go",
         "hook_test.go",
         "refuse_test.go",
+        "scoped_symbols_test.go",
         "settle_test.go",
         "split_test.go",
         "typescript_test.go",
