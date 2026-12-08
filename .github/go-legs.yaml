@@ -325,6 +325,7 @@ packages/envoy:
       - internal/dispatch/specgraph/specgraphtest
       - dispatchblocks
       - internal/dispatch/legion/legiontest
+      - internal/dispatch/processes/processestest
       - internal/dispatch/legionfacts/independent
       - internal/dispatch/evals/independent
       - internal/dispatch/evals/independent/cmd
@@ -434,6 +435,7 @@ packages/envoy:
       - internal/stacktest
       - internal/redact
       - natsgrant
+      - cmd/dispatch-grant
       - envoybus
       - awsbody
       - internal/oauthrefusal
