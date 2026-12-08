@@ -29,10 +29,11 @@ import (
 // with no prefix changes the paragraph: Go's reader refuses a line continuing a typed block's
 // paragraph from outside a container around the block. The line above a line ending changes the
 // paragraph too where it leaves the paragraph itself and no line ending of code stands before it:
-// a code span that opens its line - the paragraph's first, or one after a hard break or a line
-// ending of text - with a fence of three backticks or more opens a fenced code block there unless
-// the line holds a backtick after the fence, so each line ending of its code before its first
-// backtick is written as a space, and the line holds it.
+// a code span that opens its line - the paragraph's first, where no task item's checkbox stands
+// before it on that line, or one after a hard break or a line ending of text - with a fence of
+// three backticks or more opens a fenced code block there unless the line holds a backtick after
+// the fence, so each line ending of its code before its first backtick is written as a space, and
+// the line holds it.
 //
 // A line ending is decided once the run holding it is written, against the markdown written
 // (codeLinesWritten), so the line above it holds the escapes and the markers written there and the
@@ -263,7 +264,9 @@ func (p *codeLineProbe) joinOnward(written []byte, breaks []codeBreak, reads []c
 // codeLineAbove appends the preceding line, including a CRLF's CR, and returns its text offset and
 // whether a code break immediately precedes it (afterBreak). Without that earlier code break, the
 // line begins at the paragraph boundary or after an ordinary soft/hard break. The paragraph's first
-// line uses the continuation prefix instead of the container openers (paragraphProbeHead).
+// line uses the continuation prefix instead of the container openers (paragraphProbeHead), then
+// the checkbox a task item writes before the run on that line: the readers read it as the line's
+// text, so a code span after it does not open the line.
 func (r *renderer) codeLineAbove(dst []byte, breaks []codeBreak, index, from int, prefix string) (line []byte, text int, afterBreak bool) {
 	written := r.b.Bytes()
 	at := breaks[index].at
@@ -280,7 +283,12 @@ func (r *renderer) codeLineAbove(dst []byte, breaks []codeBreak, index, from int
 	}
 	if start < from {
 		dst = append(dst, prefix...)
-		start = from
+		// A checkbox that starts on this line and ends before the run is read on the line.
+		if checkbox := r.checkboxEnd - len("[ ] "); start <= checkbox && r.checkboxEnd <= from {
+			start = checkbox
+		} else {
+			start = from
+		}
 	}
 	return append(dst, written[start:end]...), text, afterBreak
 }
