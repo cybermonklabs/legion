@@ -246,6 +246,11 @@ type bootConfig struct {
 	// leaves it under no labelled issue, but for the status write of the architect of an issue
 	// above (api's legion_status_scope.go). Unset or off, it is false (api.Deps.LegionStatusScope).
 	LegionStatusScope bool
+	// LegionStateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, trimmed: the directory of the
+	// read-only bearers the Legion state intake's whole reads present, a file per project key
+	// (legion.StartIntake, daemon API contract entry 20261130025255). It is read at each whole
+	// read, never here; "" for none, and the reads then present no credential.
+	LegionStateTokenDir string
 	// ProofOrigins is DISPATCH_PROOF_ORIGINS read (proofOriginEntries): the origins Dispatch is
 	// reached at beside DISPATCH_SERVER_URL's, each written scheme://host, which a broker token's
 	// proof may name in its 'htu' (proofOrigins). Empty, unset, adds none.

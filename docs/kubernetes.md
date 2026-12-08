@@ -3466,6 +3466,48 @@ The rows with the empty role stay: the earlier build prints such a result as `re
 While the earlier build serves, the role each request names is stored again, as before this release.
 Do not put the narrower check back: it refuses each row with the empty role.
 
+#### Who reads the state
+
+`GET /legion/v1/state`, its observed view (`?view=observed`) and `GET /legion/v1/issues/{key}/record` answer only a caller that presents a credential of the daemon, and refuse every other with `403 Invalid state read credential` before the state is read (daemon API contract entry 20261130025255, state-read-credential).
+Each daemon serves one project, so a credential of it reads that project's state and no other.
+Three credentials are admitted:
+
+- the operator's bearer, the value of `operator_token_file`, which `legion state` and `legion controller start` present (`legion state --operator-token-file <file>`, else the `operator_token_file` of the `legion.yaml` it reads);
+
+- the read-only bearer of `state_token_file`, which Dispatch's whole read presents and which opens no other route;
+
+- the secret a registration of the daemon issued, as the bearer, with the claim it was issued for in the `Legion-Claim` header:
+  a role's own claim token, or the project's controller token for the controller.
+  A role's `legion` tool presents its own on `read_record` and on the record read before each `handoff_complete`, and the controller's on `read_state`; a secret a later registration replaced is refused.
+
+A caller's address and the contract it states still choose the shape it is served, never whether it is served.
+
+#### Rolling out the release that requires a credential of each state read
+
+Roll it out in this order:
+
+1. **A read-only token per project.**
+   Make one long random string per project (`openssl rand -hex 32`), never the operator's, and keep it in Secret Manager.
+   Mount it into that project's daemon pod and name the file as `state_token_file` in its `legion.yaml`.
+   A daemon of an earlier release refuses the unknown key, so write the key with the daemon release (step 3), and mount the file first.
+
+2. **The Dispatch release, with `legionStateTokens`.**
+   The `envoy-infra` Dispatch component's `legionStateTokens` mounts each project's token as the file of its key under `/var/run/secrets/legion-state-tokens`, the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, and the intake's whole read presents it.
+   A daemon of an earlier release ignores the header, so this release reads it as before.
+   The mount is written when a Dispatch pod starts, and the component's cluster turns on no Secret Manager rotation, so after a later rotation of a token restart that project's daemon and then Dispatch; between the two restarts, Dispatch's reads of that daemon answer the 403.
+
+3. **The daemon release, with the worker image built from it.**
+   Pin the daemon's image and `runtime.kubernetes.image` to this release together: the image probe refuses a worker image whose `pi-legion` declares another daemon API contract, and the worker image's own claude-envoy is the plugin a Claude Code role runs.
+   Add `state_token_file` to each project's `legion.yaml` in the same change, naming the file step 1 mounted.
+   The daemon refuses a state read without a credential from its first request.
+   A role on an earlier plugin reads its record with no credential, so until it runs this release's plugin it cannot complete a step: the record read that comes before each `handoff_complete` answers the 403, and so do its `read_record` and the controller's `read_state`.
+   Its contract number is one above the release before, so every such role is moved onto this release's plugin: an Oh My Pi role when the stale-plugin lane relaunches it, a Claude Code role only when its pod's update round replaces the pod with one of the new worker image, since no relaunch reaches the claude-envoy of the pod it runs in.
+   Scripts that read `GET /legion/v1/state` with `curl` must send a bearer: `scripts/e2e/multi-repo-acceptance.sh` reads `LEGION_E2E_DAEMON_TOKEN_FILE`.
+
+**Rolling back.**
+The daemon of the release before answers every caller, credential or none, and ignores `Legion-Claim`; it refuses `state_token_file` as an unknown key, so remove the key from `legion.yaml` before you roll the daemon back.
+Dispatch's token mount can stay.
+
 #### Rolling out and rolling back the release that publishes the daemon's state events
 
 This release has the daemon publish each change of what Dispatch observes as a state event, and Dispatch writes its Legion observations from those events (dispatch://INFRA-3931).
@@ -8429,7 +8471,8 @@ a session whose accepted report had every row present measures no more, and a re
 So a role's rows read `unchecked` from its ready until its first idle measurement (30 s to 55 s for a role that is not prompted, and until the first idle tick after its turn for one that is), where before this change a check that lost the boot race read `open` for the session's life (INFRA-927).
 A check that fails, throws or runs past its budget is a failing row carrying the reason, never a stopped session, and the daemon normalises what arrives (a live row the session left out reads `not
 reported by this session`, a name the table has no live row for is dropped, a detail is one line with every credential it quotes redacted, cut at 1024 bytes) and never refuses a ready for what it reports.
-The state route answers without authentication, so the extension cleans each detail the same way before it sends it, and the daemon cleans a report it reads back from the store at boot too.
+The state route requires a valid daemon credential.
+The extension still cleans each detail before it sends the report, and the daemon cleans each report it reads from the store at boot.
 The cleaning covers the fixed list of shapes in `packages/contracts/fixtures/capability-redaction.json` and nothing else:
 after a `Bearer` or an API-key label the word up to the next whitespace or quote is masked, whatever its shape, except a trailing run of backslashes, closing brackets and `,;:.!?`, which stays outside the word where only whitespace, a quote or the line's end follows it;
 such a run that any other character follows is masked with the word;
@@ -15004,6 +15047,7 @@ It holds the controller's record and reads the session's liveness from the Envoy
 `operator_token_file` in `legion.yaml` names a file holding one long random string (`openssl rand -hex 32`).
 The Go daemon requires it under every runtime, because the operator routes that spawn and drive claims authenticate against it as well as the controller's (`operator_token_file is required: the operator routes that spawn and drive claims authenticate
 against the bearer it names`).
+It is also one of the credentials `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` admit, which answer no caller without one ([Who reads the state](#who-reads-the-state)).
 It is read once at boot, and is never an environment variable or a flag.
 
 **The operator-side file.**
@@ -15031,7 +15075,7 @@ In order, and keeping nothing until the daemon has answered, the command:
    print mode, …; run `legion controller start` at a terminal``), since given step 6's positional word with no terminal Oh My Pi runs headless print mode, which would run the start command only after step 3's mint had revoked the running controller;
    then a `dispatch_url` whose file names neither Dispatch credential, a blank or unreadable Envoy or Dispatch token file, a secrets broker that refuses this machine under `dispatch_token_broker` (which also refuses a machine proving no identity and a deployment naming no broker), a `nats_nkey_seed_file` that is blank, unreadable, readable by its group or others, or holds no nkey user seed, a missing or blank instructions file, and an Oh My Pi invocation that does not resolve;
 
-2. reads the `repositories` block of the daemon's unauthenticated `GET /legion/v1/state`, and refuses a daemon that does not answer, a body with no `repositories` object, and a `live` entry that is not `owner/name`;
+2. reads the `repositories` block of the daemon's `GET /legion/v1/state` with the operator's bearer, and refuses a daemon that does not answer, a body with no `repositories` object, and a `live` entry that is not `owner/name`;
    an empty `live` list, or one whose every repository a role App is missing from, launches the controller all the same, its addressing naming the owners the review App is installed on, or saying it is installed on no owner, so the controller has no GitHub owner, while `legion state` names each repository a role App cannot work and why.
    Then it probes that Oh My Pi as the controller will run it, with `omp models`, which starts no session, and refuses a pi-legion it does not load, or one speaking another daemon API contract, loaded without pi-envoy or with a pi-envoy at another plugin interface version, or loaded beside the pre-split package;
 
@@ -15077,8 +15121,8 @@ Running the command again mints a new capability and takes the role.
 Closing the terminal leaves the project without a controller until you run it again.
 Failures name what to fix:
 
-- a wrong token: `<daemon_url>/legion/v1/controller/secret: the daemon answered 403 Forbidden: Invalid
-  operator token — the operator token does not match the daemon's operator_token_file`;
+- a wrong token: `<daemon_url>/legion/v1/state: the daemon answered 403: {"error":"Invalid state read credential: …"} — the
+  operator token does not match the daemon's operator_token_file`, from the state read that comes before the mint, so nothing is minted;
 
 - an unreachable daemon: `could not reach the Legion daemon at <daemon_url>: …; is the port-forward
   running? (never falls back to another address)`.

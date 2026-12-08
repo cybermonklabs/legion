@@ -954,40 +954,6 @@ func TestStateAddressDialsLoopbackForAWildcardBind(t *testing.T) {
 	}
 }
 
-// Every Go role prompt tells a worker to re-read its issue record with `legion state` on relaunch.
-// A pane has no legion.yaml; it has the daemon's URL (LEGION_DAEMON_URL) and its issue
-// (LEGION_ISSUE), which the daemon names on every pane. From there `legion state` reads the state
-// the daemon serves and prints the pane's issue record. The state carries no admission block: the
-// record is all this reads, and an issue at testing holds a slot (record.PhaseKeepsSlot), which an
-// empty `active` would deny.
-func TestStateInAPaneReadsTheDaemonItNamesAndPrintsTheIssueRecord(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
-	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"issues":{"LEGION-208":{"key":"LEGION-208","generation":2,"phase":"testing","status":"testing","workers":{}}},"pendingStatusWrites":[]}`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/state" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(served))
-	}))
-	defer server.Close()
-	t.Chdir(t.TempDir())
-	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "LEGION-208")
-
-	var out, errb bytes.Buffer
-	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
-		t.Fatalf("legion state in a pane = %d, stderr %q", code, errb.String())
-	}
-	for _, want := range []string{"LEGION-208", `"phase": "testing"`, `"generation": 2`} {
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("legion state printed %q, want the pane's issue record naming %s", out.String(), want)
-		}
-	}
-}
-
 // workflowConfig writes a Stage 3 configuration whose two GitHub Apps read their keys through a
 // private_key_command that leaves marker behind and fails: a command that ran it is seen twice
 // over, in the marker and in the refusal. The operator and Dispatch bearer files it names exist, and
@@ -2386,7 +2352,6 @@ func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -2442,7 +2407,6 @@ func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -2525,7 +2489,6 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -2584,7 +2547,6 @@ func TestPlainStateSummarizesTheOpenProductionChecks(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -2722,7 +2684,6 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -2774,7 +2735,6 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3013,7 +2973,6 @@ func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3060,7 +3019,6 @@ func TestPlainStateCountsTheMemoryBlocksArmsWithNoExperimentsKey(t *testing.T) {
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3109,7 +3067,7 @@ func TestStateNamesTheDaemonWithoutLEGIONDAEMONURLsUserinfo(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", tc.url)
-			t.Setenv("LEGION_ISSUE", "")
+
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "state"}, &out, &errb)
 			if code != tc.code || !strings.Contains(out.String()+errb.String(), tc.want) {
@@ -3131,7 +3089,7 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 		const head = "madeUpStateHead0123"
 		t.Chdir(t.TempDir())
 		t.Setenv("LEGION_DAEMON_URL", "http://legion:"+head+"/tail@127.0.0.1:1")
-		t.Setenv("LEGION_ISSUE", "")
+
 		var out, errb bytes.Buffer
 		code := run(context.Background(), []string{"legion", "state"}, &out, &errb)
 		if want := "legion state: read the daemon: its address does not parse as a URL\n"; code != 1 || errb.String() != want {
@@ -3259,7 +3217,6 @@ func TestPlainStateCountsTheMemoryArmsOfAProjectThatWritesNoBlock(t *testing.T) 
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3309,7 +3266,6 @@ func TestPlainStateLeavesAMemoryUnitSettledAtNoArmOutOfTheMemoryLine(t *testing.
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3380,7 +3336,6 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3554,7 +3509,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 			}))
 			defer server.Close()
 			t.Chdir(t.TempDir())
-			t.Setenv("LEGION_ISSUE", "")
+
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
 
 			args := []string{"legion", "state"}
@@ -3616,7 +3571,6 @@ func TestPlainStateNamesTheWakesThePacingHolds(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3759,7 +3713,6 @@ func plainStateOf(t *testing.T, served string) string {
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3900,7 +3853,6 @@ func TestPlainStatePrintsNoControlCharacterOfAGiveUp(t *testing.T) {
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3982,7 +3934,6 @@ func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -4089,7 +4040,6 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {

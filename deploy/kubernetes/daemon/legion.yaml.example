@@ -91,6 +91,9 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # The value must exceed worker_silence_minutes.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
+# state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
+#                                      # state (GET /legion/v1/state); opens no other route. The same
+#                                      # value goes in Dispatch's legionStateTokens for this project.
 dispatch_url: https://dispatch.example.com
 dispatch_token_file: ./dispatch-token
 envoy_url: http://envoy.example.com:9020

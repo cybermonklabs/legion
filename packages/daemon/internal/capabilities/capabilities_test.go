@@ -269,9 +269,10 @@ type redactionCase struct {
 }
 
 // Normalize cleans every detail as the shared fixture's cases say — one line, every credential
-// redacted, cut at MaxReportDetail — since a kept detail reaches the unauthenticated state route,
-// the log and the store whatever the session sent. Cleaning is idempotent: the session's plugin
-// cleans its report the same way before the daemon cleans it again, so each want stays as it is.
+// redacted, cut at MaxReportDetail — since a kept detail reaches the state route, which every role
+// of the project reads with its own secret, the log and the store whatever the session sent.
+// Cleaning is idempotent: the session's plugin cleans its report the same way before the daemon
+// cleans it again, so each want stays as it is.
 func TestNormalizeCleansEachDetailAsTheSharedFixtureSays(t *testing.T) {
 	var fixture struct {
 		Patterns []redactionCase `json:"patterns"`

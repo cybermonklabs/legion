@@ -26,6 +26,9 @@ import (
 // instant the state is projected at.
 const treeRunsProject = "LEGION"
 
+// treeRunsOperator is the operator bearer of this file's daemon, which its state read presents.
+const treeRunsOperator = "tree-runs-operator-bearer"
+
 var treeRunsNow = time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
 
 // projectedState is the daemon's own state source over a real store: the state the projection
@@ -113,8 +116,10 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 
 	handler := api.NewServer("127.0.0.1", 8437, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), State: projectedState{}, StateTransactions: st.Pool(),
+		OperatorToken: treeRunsOperator,
 	}).Handler
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+treeRunsOperator)
 	request.RemoteAddr = "192.0.2.1:41000"
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)

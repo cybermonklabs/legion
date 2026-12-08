@@ -21,8 +21,13 @@
  *     itself (`executePhaseOp`), with `report` as what the pane's handoff record answers;
  *   - `complete` (args `summary`, `verdict`): `client.handoffComplete` with a fresh grant and
  *     `report`, for a client whose phase op cannot run (one whose state read refuses);
- *   - `state` (args `issue`, `project`): `client.state()`, answering that issue's record, its
- *     `admission.held` rows and the project's settings;
+ *   - `state` (args `issue`, `project`, and `bare` to send the request as the client makes it):
+ *     `client.state(...)`, answering that issue's record, its `admission.held` rows and the
+ *     project's settings. The claim's token and secret are the credential the daemon requires of
+ *     a state read (daemon API contract entry 20261130025255). This checkout's client presents
+ *     them itself; a client of a tree before that entry presents none, so the driver lays them on
+ *     its state read (`presenting`) unless `bare` is set, and the older tree's schemas still read
+ *     what this daemon serves its contract;
  *   - `register` (args as `RegisterInput`: `bootToken`, `sessionId`, `ompSessionFile`, `agentId`,
  *     `pluginContract`): `client.register`, the pane's own registration, answering the claim's
  *     role and generation (never its secret).
@@ -64,13 +69,32 @@ const phaseOps = await import(resolve(root, "packages/pi-shared/src/legion-phase
 const manifest = await import(resolve(root, "packages/pi-legion/package.json"), {
   with: { type: "json" },
 });
-const client = clientModule.createLegionDaemonClient(request.daemon, {
-  pluginContract: daemonContract(manifest.default, resolve(root, "packages/pi-legion")),
-});
-const methods = Object.keys(client).sort();
 const claim = request.claim;
 const args = request.args;
-
+/** The credential the daemon requires of a state or record read: the claim's token and secret. */
+const reader = { claimToken: String(claim.claimToken), secret: String(claim.secret) };
+/** fetch, laying `reader` on a state or record read that carries no credential of its own, as a
+ * client of a tree before daemon API contract entry 20261130025255 sends it; `bare` leaves every
+ * request as the client made it. */
+const presenting: typeof fetch = Object.assign(
+  (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    const headers = new Headers(init?.headers);
+    const stateRead =
+      path === "/legion/v1/state" || /^\/legion\/v1\/issues\/[^/]+\/record$/.test(path);
+    if (stateRead && args.bare !== true && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${reader.secret}`);
+      headers.set("Legion-Claim", reader.claimToken);
+    }
+    return fetch(input, { ...init, headers });
+  },
+  { preconnect: fetch.preconnect }
+);
+const client = clientModule.createLegionDaemonClient(request.daemon, {
+  pluginContract: daemonContract(manifest.default, resolve(root, "packages/pi-legion")),
+  fetch: presenting,
+});
+const methods = Object.keys(client).sort();
 async function call(): Promise<unknown> {
   switch (request.call) {
     case "register_plan":
@@ -108,7 +132,7 @@ async function call(): Promise<unknown> {
       return { role: registration.role, generation: registration.generation };
     }
     case "state": {
-      const state = await client.state();
+      const state = await client.state(reader);
       const issue = String(args.issue);
       const held = (state.admission?.held ?? []).filter(
         (row: { issue?: string }) => row.issue === issue

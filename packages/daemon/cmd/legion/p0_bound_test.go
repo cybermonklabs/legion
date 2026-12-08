@@ -116,7 +116,7 @@ func TestP0BoundCommands(t *testing.T) {
 	}
 	const stateLine = "P0: 1 of the 2 issues holding a slot are P0 and hold it outside the cap of 2; P0 bound 2 in force, 4 in legion.yaml; " +
 		"set to 2 by the operator at 2026-11-24T06:00:00Z: runaway"
-	if lines := stateLines(d.succeed("state"), "P0: "); len(lines) != 1 || lines[0] != stateLine {
+	if lines := stateLines(d.succeed(append([]string{"state"}, reach...)...), "P0: "); len(lines) != 1 || lines[0] != stateLine {
 		t.Fatalf("legion state printed %q, want the one line %q", lines, stateLine)
 	}
 

@@ -788,7 +788,7 @@ func (f *lookIDFixture) reports() int {
 func (f *lookIDFixture) surfaces(moment string) {
 	f.t.Helper()
 	for _, route := range []string{"/legion/v1/state", "/legion/v1/issues/" + f.key + "/record"} {
-		status, body := f.d.request(http.MethodGet, route, nil, false)
+		status, body := f.d.request(http.MethodGet, route, nil, true)
 		if status != http.StatusOK {
 			f.t.Fatalf("GET %s = %d %s, want 200", route, status, body)
 		}
@@ -1705,7 +1705,7 @@ type lookIDRecord struct {
 func (f *lookIDFixture) recordCheck(moment string) lookIDRecord {
 	f.t.Helper()
 	route := "/legion/v1/issues/" + f.key + "/record"
-	status, body := f.d.request(http.MethodGet, route, nil, false)
+	status, body := f.d.request(http.MethodGet, route, nil, true)
 	if status != http.StatusOK {
 		f.t.Fatalf("GET the record of %s = %d %s, want 200", f.key, status, body)
 	}
