@@ -5819,9 +5819,8 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 // issue's pod was built without the slot its claim runs in or the role of its step, or, for a start
 // on a task's own branch, by a daemon whose shim cannot adopt that branch
 // (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the order of its
-// oldest row, each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its row names,
-// else the role's own), the slot that claim runs in (claim.Token.Slot), its branch, the row's task
-// branch, "" for the issue's own, and when its wait began: the oldest awaits_pod_since of its rows
+// oldest row, each with the claim and slot it acts on (claim.ResolveSlot), its task branch
+// ("" for the issue's own), and when its wait began: the oldest awaits_pod_since of its rows
 // that wait. RetryOutbox writes that column, by the daemon's clock, at the first try of a row that
 // ends in the wait and keeps it at each later one, so it is the moment the wait began; a row's
 // created_at is not, since a start may begin to wait long after its row was queued. It is the
@@ -5847,14 +5846,9 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		if start.Token, err = (SuperviseRequest{Role: start.Role, Claim: claim.Token(claimed)}).ClaimOf(token, issue); err != nil {
+		if start.Token, start.Slot, err = claim.ResolveSlot(token, issue, start.Role, claim.Token(claimed)); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		slot, ok := start.Token.Slot()
-		if !ok {
-			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: the claim %s a start of %s acts on names no slot", project, start.Token, issue)
-		}
-		start.Slot = slot
 		// The rows come ordered by id; the starts that resolve to one (role, claim, branch) — an
 		// unnamed start and one naming the role's own token among them — are merged here, at the
 		// oldest row's place and the earliest wait, so this loop is the one statement of the

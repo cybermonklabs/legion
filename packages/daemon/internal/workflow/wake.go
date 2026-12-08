@@ -905,10 +905,6 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || !found {
 		return intake.Result{}, err
 	}
-	issue, err := e.store.Issue(ctx, tx, released.Issue)
-	if err != nil || issue == nil {
-		return intake.Result{}, err
-	}
 	starts, err := e.cfg.Pods.SlotWaitingStarts(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err

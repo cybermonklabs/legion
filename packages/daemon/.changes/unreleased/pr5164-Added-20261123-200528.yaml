@@ -19,6 +19,9 @@ body: |-
   `deployment-roles`: a move back takes the target `step` and may name `returnTo`, the place of
   the step it returns to.
 
+  Queued starts use one project-scoped claim and pod slot in the idle view, state and launch
+  path. A start of a numbered agent uses that agent's slot rather than its step's role.
+
   Roll this release's worker image out before the first `roles` entry. Each workflow role's launch
   carries `LEGION_ROLE_IDENTITIES`, the table of each role's git identity, and once the deployment
   defines a role the table holds that role beside Legion's six. A `legion` that takes no role but

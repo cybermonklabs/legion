@@ -159,8 +159,8 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 
 // checkerRunning is the running steps of an issue whose one task a stands at the checker's step,
 // step 2 of `implementer checker`, which runs as step (RunningStep, as a read of its plan rows
-// answers it).
-var checkerRunning = []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step, Agent: "checker"}}
+// answers it), on the checker's own claim (RunsAsAgent, as PlaceAgents names it).
+var checkerRunning = []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step, Agent: "checker", RunsAsAgent: "checker"}}
 
 // DeliveryHolds is the one choice of the judge of what the supervisor asks about: at step, with the
 // checker's step running, a task of the implementer's step, which the task has left, holds no

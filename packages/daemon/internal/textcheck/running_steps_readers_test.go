@@ -177,11 +177,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{
 		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
 		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
-	// The role of the deployment of each running step of a member a promotion brings back, of every
-	// task of the member and not only of the task at the phase the member stands in.
-	{file: "internal/admit/admit.go", fn: "promotedRoles"}: {calls: 1, tests: []string{
-		"TestReadmissionStartsTheTreesMidPhaseChildren", "TestTheAdmissionReadsTheRunningDeploymentRole",
-		"TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother"}},
 	{file: "internal/api/handoff.go", fn: "heldTaskNotCurrent"}: {calls: 1, tests: []string{"TestAHeldStepTaskBacksOnlyTheRunningStepsRole"}},
 	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}: {calls: 1, tests: []string{
 		"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit"}},

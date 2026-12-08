@@ -675,8 +675,7 @@ type populatedRows struct {
 // in place of a launch, workflow.Config.Reserve); a start of checker on LEGION-240 and a start of
 // checker on LEGION-220, a role the deployment defined after each issue's pod was built, each
 // tried once and waiting on its backoff for that pod (the outbox's roleWaitsForItsPod,
-// record.Store.RetryOutbox), which the state names on both issues (`startWaitsForPod`,
-// record.Store.StartsWaitingForPod).
+// record.Store.RetryOutbox), which the state names on both issues (`startWaitsForPod`).
 func populatedOutbox(s *seeding) populatedRows {
 	started := s.enqueue("LEGION-211", record.SuperviseRequest{Op: "start", Tree: "LEGION-200", Role: claim.RoleImplementer,
 		Generation: 2, Phase: phase.Implementing, Entry: 1, Task: populatedTask}, at(22, 8, 54, 0))

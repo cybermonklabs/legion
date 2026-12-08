@@ -231,23 +231,6 @@ type PodWaitingStart struct {
 	Branch string
 }
 
-// StartSlot is the slot a start acts on, the one rule a start's slot is resolved by, which the
-// record (record.Store.StartsWaitingForPodSince), the idle view and the outbox all read: the slot
-// of the claim its row names (claim.Token.Slot) where it names one, else the role's own
-// (claim.Agent of role) where it names none. A named claim that names no slot is malformed and is
-// an error, which the row decoder refuses at enqueue (validateOutboxPayload), so a persisted row's
-// claim always resolves; a reader never takes a malformed claim as none.
-func StartSlot(role claim.Role, named claim.Token) (claim.Agent, error) {
-	if named == "" {
-		return claim.Agent(role), nil
-	}
-	slot, ok := named.Slot()
-	if !ok {
-		return "", fmt.Errorf("the claim %q a start names has no slot", named)
-	}
-	return slot, nil
-}
-
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
 // roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim

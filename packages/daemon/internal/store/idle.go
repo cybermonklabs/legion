@@ -1096,9 +1096,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	// Each start's slot is the one its claim runs in (claim.Token.Slot), and its role's own where
-	// its row names no claim, by the one rule of a start's slot (pods.StartSlot); its branch is the
-	// task branch its row names, "" for the issue's own.
+	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check;
+	// its branch is the task branch its row names, "" for the issue's own.
 	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
@@ -1109,7 +1108,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		if err := row.Scan(&role, &claimed, &branch); err != nil {
 			return pods.PodWaitingStart{}, err
 		}
-		slot, err := pods.StartSlot(claim.Role(role), claim.Token(claimed))
+		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
 		if err != nil {
 			return pods.PodWaitingStart{}, err
 		}

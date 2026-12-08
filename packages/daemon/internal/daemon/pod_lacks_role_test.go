@@ -532,13 +532,19 @@ func (r *lacksRoleRig) awaitRound(why string) {
 }
 
 // replacedAtTheBound moves the test clock past the round's bound and waits for the round to
-// replace the pod.
+// replace the rig's pod, whose uid newLacksRoleRig records before the daemon boots. The mark that
+// a replacement took the pod is temporary: the issue's next launch builds a new pod and clears it,
+// so a pod of another uid shows the replacement too. An issue whose Sandbox holds no pod shows
+// neither.
 func (r *lacksRoleRig) replacedAtTheBound(why string) {
 	r.t.Helper()
+	if r.pod == "" {
+		r.t.Fatalf("%s: the rig records no pod for the round to replace", why)
+	}
 	r.clock.advance(pauseRigPodUpdateGrace + time.Minute)
 	r.await(why+": the round to replace the pod at its bound", func() bool {
-		_, gone := r.pods.podOf(r.issue)
-		return gone
+		uid, gone := r.pods.podOf(r.issue)
+		return uid != "" && (gone || uid != r.pod)
 	})
 }
 
