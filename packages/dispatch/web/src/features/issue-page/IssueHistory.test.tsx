@@ -9,7 +9,15 @@ import {
   test,
 } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  type RenderResult,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
@@ -45,6 +53,7 @@ import type {
   MessageRead,
   StepRecord,
 } from "../../api/types";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import * as readersPlace from "../doc/readers-place";
@@ -3238,6 +3247,38 @@ test("a reply sent to a turn of the history takes the focus to the reader's new 
     intoView.mockRestore();
     focus.mockRestore();
     restore();
+  }
+});
+
+// Keeps the send's watch through the read drawing its turn; the module doc of
+// `components/focus-place.ts` states the rule.
+test("a reply's landing leaves the focus where the reader moved before its new turn was drawn", async () => {
+  const { box, field, queryClient, restore, writer } = await drawLandingHistory();
+  const { result, unmount } = renderHook(() => useLeavingWatch());
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  try {
+    result.current.start(true, (node) => field.parentElement?.contains(node) === true);
+    act(() =>
+      writer()?.land({
+        mayFocus: () => result.current.held() !== undefined,
+        to: "newest",
+        under: { id: "m-root", kind: "message" },
+      })
+    );
+    act(() => elsewhere.focus());
+    expect(elsewhere).toHaveFocus();
+    const before = box.scrollTop;
+    act(() => {
+      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+    });
+    await waitFor(() => expect(writer()?.landing).toBeUndefined());
+    expect(box.querySelector('[data-history-item="m-mine"]')).not.toBeNull();
+    expect(elsewhere).toHaveFocus();
+    expect(box.scrollTop).toBe(before);
+  } finally {
+    unmount();
+    restore();
+    elsewhere.remove();
   }
 });
 

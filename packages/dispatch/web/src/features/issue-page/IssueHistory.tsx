@@ -714,17 +714,17 @@ export function IssueHistory({
     keeping.current = false;
     anchor.current?.keepRow(null);
   });
-  // A write from the line at the foot that answered a turn of a thread this history holds is the
-  // history's to land (`useHistoryLanding`). A landing whose thread is not drawn yet waits while
-  // the history reads the log on for that thread, and no longer: a read that failed stops that
-  // reading (`seeksThread`) and ends the landing, and the reader has the failed read's Retry line
-  // where the next page's read failed, or Show more under the entries where a refetch over the
-  // pages held failed.
+  // The write's watch gates both the turn's scroll and its first control's focus;
+  // the module doc of `components/focus-place.ts` states the rule.
   useHistoryLanding({
-    bringIntoBox,
+    bringIntoBox: (element) => {
+      if (landing?.mayFocus?.() !== false) bringIntoBox(element);
+    },
     days,
     endLanding: writer?.landed,
-    handTo,
+    handTo: (element) => {
+      if (landing?.mayFocus?.() !== false) handTo(element);
+    },
     landing,
     list: anchorRoot,
     open,

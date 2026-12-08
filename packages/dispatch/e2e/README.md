@@ -778,6 +778,10 @@ that an epic group's Merge hands the focus to the Epic actions of the heading li
 their place, whose heading line the merge takes away with the focused Epic actions, and
 `inbox-reading-pane`'s row that a question the server withdraws below 1280 px under the focus
 in its reading view leaves the focus on the body, whose answer box the view's going takes away.
+`issue-page-l`'s three rows of a send landing after a live update removed the parent's link
+the reader moved to cover the same removal: a comment from the line at the foot, a reply to a
+turn of the history, and a reply under a view; the module doc of
+`web/src/components/focus-place.ts` states the hand-off rule.
 Measured in WebKit as well as Firefox:
 neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
 focus, whose row the virtual list takes away out of sight: `table-controls`'s

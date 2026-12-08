@@ -1534,6 +1534,29 @@ test("under a view a sent write leaves no landing and gives the focus back where
   expect(composerBox()).toHaveAttribute("hidden");
 });
 
+// Holds the view's send across a focus move; the module doc of
+// `components/focus-place.ts` states the rule.
+test("under a view a send leaves the focus where the reader moved during the send", async () => {
+  const user = userEvent.setup();
+  const sent = Promise.withResolvers<CommentWithTrees>();
+  const createComment = stub(spyOn(api, "createComment").mockReturnValue(sent.promise));
+  const page = renderPage({ viewOn: true });
+  await user.click(screen.getByRole("button", { name: "Reply" }));
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  await user.keyboard("Under the view{Enter}");
+  await waitFor(() => expect(createComment).toHaveBeenCalled());
+  const elsewhere = screen.getByRole("button", { name: "Answer" });
+  await act(async () => elsewhere.focus());
+  expect(elsewhere).toHaveFocus();
+  await act(async () => {
+    sent.resolve(commentRecord("comment-9", ALICE, "Under the view", { reply_to: "comment-1" }));
+  });
+  await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
+  expect(page.writer().reply).toBeNull();
+  expect(page.writer().landing).toBeUndefined();
+  expect(elsewhere).toHaveFocus();
+});
+
 // R11: `r` on a statement aims the box at it: the target line names it by the page's word for its
 // kind and draws none of its words, and the placeholder says the comment is on the
 // statement. The comment sent carries the statement's whole words as its anchor's quote, with no

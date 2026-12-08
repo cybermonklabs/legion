@@ -254,8 +254,9 @@ export function IssueTree({
   // the reader's own folds (`unfold`), so the cycle's first state, which the next press brings
   // back, keeps it.
   const [foldedInEverything, setFoldedInEverything] = useState<ReadonlySet<string>>(NO_FOLDS);
-  // The node a key is taking the reader to, once the row it asked for is on the page.
-  const [wanted, setWanted] = useState<string | undefined>(undefined);
+  // A row requested by a key or a send, with the send's watch through its drawing commit;
+  // the module doc of `components/focus-place.ts` states the rule.
+  const [wanted, setWanted] = useState<{ id: string; mayFocus?: () => boolean }>();
   // The last zoom the reader made, which the effect that places a zoom places once its rows and
   // the focus are on the page (`zoomTo`): whether it draws the crumb line (`lined`). Each zoom is
   // a new value, so a zoom made before the last one's placing has been drawn is placed too, and
@@ -594,10 +595,10 @@ export function IssueTree({
   // the row takes the focus once this render has drawn it. Answers the ids above the node, the
   // outermost first.
   const unfoldTo = useCallback(
-    (id: string): readonly string[] => {
+    (id: string, mayFocus?: () => boolean): readonly string[] => {
       const above = (pathTo(root, id) ?? []).slice(0, -1).map((node) => node.id);
       unfoldPath(above);
-      setWanted(id);
+      setWanted({ id, mayFocus });
       return above;
     },
     [root, unfoldPath]
@@ -605,8 +606,8 @@ export function IssueTree({
   // Takes the reader to one node, wherever it is: the path down to it is unfolded, a zoom it
   // sits outside of is left, and the row takes the focus once this render has drawn it.
   const goToNode = useCallback(
-    (id: string) => {
-      const above = unfoldTo(id);
+    (id: string, mayFocus?: () => boolean) => {
+      const above = unfoldTo(id, mayFocus);
       // Where the tree is read one node at a time, the outline draws one level below the zoomed
       // node (`NARROW_LEVELS`), and deeper only along the frontier or a branch opened deeper
       // (`treeRows`), so a key that takes the reader to a node zooms to that node's parent: the
@@ -634,9 +635,10 @@ export function IssueTree({
   /** The row of `id` where it is drawn already, focused where it stands; else `goToNode`, which
    *  unfolds the path to it and, where the tree is read one node at a time, zooms to it. */
   const reach = useCallback(
-    (id: string) => {
+    (id: string, mayFocus?: () => boolean) => {
+      if (mayFocus?.() === false) return;
       const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(id));
-      if (row === null || row === undefined) goToNode(id);
+      if (row === null || row === undefined) goToNode(id, mayFocus);
       else row.focus();
     },
     [goToNode]
@@ -645,7 +647,8 @@ export function IssueTree({
   useEffect(() => {
     if (wanted === undefined) return;
     setWanted(undefined);
-    body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted))?.focus();
+    if (wanted.mayFocus?.() === false) return;
+    body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id))?.focus();
   }, [wanted]);
 
   // A zoom draws the crumb line above the rows it roots the tree at, and the line is the way
@@ -712,7 +715,7 @@ export function IssueTree({
     if (request === undefined || !takeRequest(request)) return;
     if (request.focusBranch && request.id !== undefined) {
       setZoom(request.id);
-      setWanted(request.id);
+      setWanted({ id: request.id });
       return;
     }
     setZoom(undefined);
@@ -1183,37 +1186,16 @@ export function IssueTree({
     heldRow.current = focused === undefined ? undefined : { ...focused, following, root };
   }, [editingRow, following, leave, root, rows, setFocusedNode, stopEditing]);
 
-  // A write from the line at the foot takes the reader to what they wrote: their newest
-  // node under what the write answered - the reply, the comment, the question - its branch
-  // unfolded, inside the viewport and focused, or, for a `self` landing, `under`'s own row. The
-  // send has landed when the line asks, but the read that draws it is still out, so the nodes
-  // already under it are noted first (`newOwnNode`) and their one that is new is gone to once a
-  // read draws it. A read that never draws one where it was looked for - a filter's view that holds
-  // no such row - leaves the reader on their newest node there, or on the row they wrote under,
-  // unless they have acted since the landing (`READER_ACTS`): the focus is then where they put
-  // it, and the fallback only ends the landing. A landing the writer already holds as the tree
-  // mounts was asked for while no outline was drawn - under a view drawn in its place, or before
-  // a reload - so the reader has been elsewhere since, and it ends with the focus where it is.
-  // Each landing goes to its node as `reach` does and notes that node (`landedOn`): a read that
-  // drops its row before the reader's next key or press is their write's (`heldRow`). A write
-  // that answered a turn of a thread the panel's history holds, of which the tree draws no row,
-  // is the history's to land (`HeldLanding.in`), and the tree leaves it alone. A landing under a
-  // node the tree draws no row of - one a filter's view holds no row of - ends at once with the
-  // focus where it is, so the row drawn again later, as the filter is cleared, takes the reader
-  // to no earlier node of theirs under it. A reply that took such a thread out of the history - a
-  // person's reply to an agents' comment thread tied to no text (`agents-only.ts`) - is the
-  // tree's, and the writer says so (`HeldLanding.leavesHistory`): the comment it answers is a row
-  // only from the read that brings the reply, so the tree waits for that row as it waits for the
-  // new one, with none of the reader's nodes under it before, since it drew no row there to hold
-  // one. Where no read draws that row, the late fallback ends the landing with the focus where it
-  // is.
+  // Finds the new own node from the reads after a send, then carries its watch through `reach`;
+  // the module doc of `components/focus-place.ts` states the rule.
   const landing = writer?.landing?.in === "outline" ? writer.landing : undefined;
   const heldAtMount = useRef(landing);
   const landedFrom = useRef<LandingSight | undefined>(undefined);
   const reachWritten = useCallback(
-    (id: string) => {
+    (id: string, mayFocus?: () => boolean) => {
+      if (mayFocus?.() === false) return;
       landedOn.current = { node: id, presses: presses.current };
-      reach(id);
+      reach(id, mayFocus);
     },
     [reach]
   );
@@ -1233,7 +1215,7 @@ export function IssueTree({
     }
     if (landing.to === "self") {
       line.landed();
-      if (parent !== undefined) reachWritten(parent.id);
+      if (parent !== undefined) reachWritten(parent.id, landing.mayFocus);
       return;
     }
     const look = newOwnNode(landing, landedFrom.current, parent?.children ?? [], reader);
@@ -1243,7 +1225,7 @@ export function IssueTree({
     }
     if (look.made === undefined) return;
     line.landed();
-    reachWritten(look.made.id);
+    reachWritten(look.made.id, landing.mayFocus);
   }, [landing, reachWritten, reader, root]);
   useEffect(() => {
     if (landing === undefined || landing === heldAtMount.current) return;
@@ -1261,7 +1243,7 @@ export function IssueTree({
             last === undefined || (child.at ?? "") >= (last.at ?? "") ? child : last,
           undefined
         );
-      now.reachWritten((newest ?? parent).id);
+      now.reachWritten((newest ?? parent).id, landing.mayFocus);
     }, LANDING_WAIT_MS);
     return () => {
       window.clearTimeout(late);

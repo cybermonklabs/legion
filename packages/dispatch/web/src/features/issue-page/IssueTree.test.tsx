@@ -25,7 +25,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -56,6 +56,7 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -555,8 +556,8 @@ function renderPageTree(
     ask: (id: string | undefined, focusBranch: boolean) =>
       act(async () => held.ask?.(id, focusBranch)),
     focusBranch: (next: boolean) => act(async () => held.focusBranch?.(next)),
-    land: (under: string, to: Landing["to"] = "newest") =>
-      act(async () => held.writer?.land({ to, under: { id: under, kind: "comment" } })),
+    land: (under: string, to: Landing["to"] = "newest", mayFocus?: () => boolean) =>
+      act(async () => held.writer?.land({ mayFocus, to, under: { id: under, kind: "comment" } })),
     redraw: (drawn: TreeNode) => view.rerender(draw(drawn)),
     show: (shown: boolean) => act(async () => held.show?.(shown)),
     view,
@@ -8671,6 +8672,33 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
   await waitFor(() => expect(focusedRow(container)).toBe("comment-3"));
   expect(rowsFor(container, "comment-2")).toHaveLength(1);
   expect(tree.writer()?.landing).toBeUndefined();
+});
+
+// Keeps the send's watch through the read drawing its row; the module doc of
+// `components/focus-place.ts` states the rule.
+test("a write's landing leaves the focus where the reader moved before its new row was drawn", async () => {
+  setViewport(1440);
+  const comment = (id: string) =>
+    node({ author: { id: "alice", kind: "user" }, id, text: id, type: "comment" });
+  const root = node({
+    children: [comment("comment-1"), comment("comment-2")],
+    id: KEY,
+    type: "issue",
+  });
+  const tree = renderPageTree(root);
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+  const { result, unmount } = renderHook(() => useLeavingWatch());
+  const from = rowsFor(container, "comment-1")[0];
+  if (from === undefined) throw new Error("the first row was not drawn");
+  result.current.start(true, (node) => from.contains(node));
+  await tree.land(KEY, "newest", () => result.current.held() !== undefined);
+  await userEvent.keyboard("j");
+  expect(focusedRow(container)).toBe("comment-2");
+  tree.redraw({ ...root, children: [...root.children, comment("comment-3")] });
+  await waitFor(() => expect(tree.writer()?.landing).toBeUndefined());
+  expect(focusedRow(container)).toBe("comment-2");
+  unmount();
 });
 
 // The reviewer's finding on the landing: one the writer already holds as the tree mounts was

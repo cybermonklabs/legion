@@ -4,6 +4,7 @@
 import type { Locator, Page } from "@playwright/test";
 
 import type { ArtifactBlock } from "../web/src/api/types";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -14,9 +15,11 @@ import {
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
   answerAsk,
+  createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
+  createMessage,
   createProject,
   getArtifactBlocks,
   getIssueEvents,
@@ -24,8 +27,9 @@ import {
   getMyState,
   listComments,
 } from "./api";
+import { holdFirstRequest } from "./editor";
 import { updateBanner } from "./foot-floats";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { seedReplyNesting } from "./issue-layout-seed";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import {
@@ -33,6 +37,7 @@ import {
   DESKTOP,
   drawnRows,
   expectIssuePageDrawn,
+  expectOpeningLanded,
   focusRow,
   issuePage,
   nodeRow,
@@ -45,6 +50,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   branchMoreRows,
   expectActivePreset,
@@ -82,7 +88,7 @@ import {
   sendWithKeys,
   wordsInField,
 } from "./issue-page-l";
-import { focusedNodeFacts, historyItem, historyPanel } from "./issue-page-m";
+import { daemonOf, focusedNodeFacts, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
@@ -838,6 +844,236 @@ test("what the reader sends from the box as a reply to an agent's comment in the
     await expect
       .poll(() => clearOfBox(nodeRow(page, reply)), { message: "the reply's row is off screen" })
       .toBe(true);
+  });
+});
+
+// Records focus moves while the landing's own wait runs; the module doc of
+// `components/focus-place.ts` states the rule.
+async function watchLandingFocus(page: Page): Promise<() => Promise<string[]>> {
+  const moves = await page.evaluateHandle(() => {
+    const seen: string[] = [];
+    document.addEventListener("focusin", (event) => {
+      seen.push(event.target instanceof Element ? event.target.tagName : "null");
+    });
+    return seen;
+  });
+  return () => moves.evaluate((seen) => [...seen]);
+}
+
+async function seedSendLanding(): Promise<{ key: string; parent: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const parent = await createIssue({ project: "CORE", title: "The parent the reader moves to" });
+  const issue = await createIssue({
+    parent: parent.key,
+    project: "CORE",
+    title: "A comment that lands after a live update",
+  });
+  await createComment(issue.key, { body: "A comment bob wrote first." }, { login: "bob" });
+  return { key: issue.key, parent: parent.key };
+}
+
+// @webkit: the configuration's focused-control removal with no focusout, here the parent's
+// link; the module doc of `components/focus-place.ts` states the rule.
+// SLOW(>=2s): a held send across a live update, then 12 s covering the landing's 10 s fallback.
+test("a comment from the line at the foot that lands after a live update took away the control the reader moved to leaves the focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedSendLanding, async (page, seeded) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    await openDetails(page);
+    const words = "A comment sent from the line at the foot.";
+    const field = composerField(page);
+    await field.fill(words);
+    await expect(field, "the line at the foot took no caret").toBeFocused();
+    const { held } = await holdFirstRequest(
+      page,
+      new RegExp(`/api/v1/issues/${seeded.key}/comments(?:\\?|$)`),
+      { method: "POST" }
+    );
+    await field.press("Enter");
+    const send = await held;
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parent);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    const moves = await watchLandingFocus(page);
+    await nextFrames(page);
+    expect(await moves(), "the focus left the page's body before the comment landed").toEqual([]);
+    await send.continue();
+    const comment = await commentWithBody(seeded.key, undefined, words);
+    await expect(
+      nodeRow(page, comment.id),
+      "the comment landed and the outline draws no row of it"
+    ).toHaveCount(1);
+    const deadline = Date.now() + 12_000;
+    while ((await moves()).length === 0 && Date.now() < deadline) await nextFrames(page);
+    await expectStillOnBody(page, offsets, before, "the comment from the line at the foot landed");
+  });
+});
+
+// @webkit: the configuration's focused-control removal with no focusout, here the parent's
+// link; the module doc of `components/focus-place.ts` states the rule.
+// SLOW(>=2s): a held reply across a live update, then 12 s covering the history landing's wait.
+test("a reply to a turn of the history that lands after a live update took away the control the reader moved to leaves the focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(
+    browser,
+    async () => {
+      const issue = await seedSendLanding();
+      const daemon = await createMessage(
+        issue.key,
+        { body: "The planner's session was replaced; its claim moves to the new one." },
+        daemonOf("CORE")
+      );
+      return { ...issue, daemon: daemon.id };
+    },
+    async (page, seeded) => {
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      await openDetails(page);
+      const turn = historyItem(page, seeded.daemon);
+      await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
+      await turn.locator(`[data-history-reply="${seeded.daemon}"]`).click();
+      await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
+      const words = "A reply to the daemon's turn, from the history.";
+      const field = composerField(page);
+      await field.fill(words);
+      await expect(field, "the line at the foot took no caret").toBeFocused();
+      const { held } = await holdFirstRequest(
+        page,
+        new RegExp(`/api/v1/issues/${seeded.key}/messages(?:\\?|$)`),
+        { method: "POST" }
+      );
+      await field.press("Enter");
+      const send = await held;
+      await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parent);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+      const moves = await watchLandingFocus(page);
+      await nextFrames(page);
+      expect(await moves(), "the focus left the page's body before the reply landed").toEqual([]);
+      await send.continue();
+      const sent = await replyToMessage(seeded.key, seeded.daemon, words);
+      await expect(
+        historyItem(page, sent),
+        "the reply landed and the panel's history draws no turn of it"
+      ).toHaveCount(1);
+      const deadline = Date.now() + 12_000;
+      while ((await moves()).length === 0 && Date.now() < deadline) await nextFrames(page);
+      await expectStillOnBody(page, offsets, before, "the reply to the history's turn landed");
+    }
+  );
+});
+
+async function seedViewSendLanding(): Promise<{ ask: string; key: string; parent: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const parent = await createIssue({ project: "CORE", title: "The parent the reader moves to" });
+  const issue = await createIssue({
+    parent: parent.key,
+    project: "CORE",
+    title: "A question replied to under the Decisions view",
+  });
+  const ask = await createAsk(
+    issue.key,
+    { question: "Which transport do the services speak?" },
+    { actor: { id: "e2e-view-asker", kind: "session" }, as: "agent" }
+  );
+  return { ask: ask.id, key: issue.key, parent: parent.key };
+}
+
+const VIEW_SEND_WORDS = "A reply sent under the Decisions view.";
+
+async function sendUnderView(page: Page, seeded: { ask: string; key: string }) {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await gotoIssue(page, `/issues/${seeded.key}/decisions`);
+  await expect(
+    nodeRow(page, seeded.ask),
+    "the Decisions view draws no row of the open question"
+  ).toHaveCount(1);
+  await openDetails(page);
+  const row = await focusRow(page, seeded.ask);
+  await rowAct(row, "reply").click();
+  await expect(composerTarget(page), "Reply under the view draws no target line").toBeVisible();
+  const field = composerField(page);
+  await expect(field, "Reply under the view put no caret in the line").toBeFocused();
+  await field.fill(VIEW_SEND_WORDS);
+  const { held } = await holdFirstRequest(
+    page,
+    new RegExp(`/api/v1/issues/${seeded.key}/comments(?:\\?|$)`),
+    { method: "POST" }
+  );
+  await field.press("Enter");
+  return held;
+}
+
+// @webkit: the configuration's focused-control removal with no focusout, here the parent's
+// link; the module doc of `components/focus-place.ts` states the rule.
+// SLOW(>=2s): a held reply across a live update, then a 3 s watch after the box hides.
+test("under a view a reply that lands after a live update took away the control the reader moved to leaves the focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedViewSendLanding, async (page, seeded) => {
+    const send = await sendUnderView(page, seeded);
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parent);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    const moves = await watchLandingFocus(page);
+    await nextFrames(page);
+    expect(await moves(), "the focus left the page's body before the reply landed").toEqual([]);
+    await send.continue();
+    await commentWithBody(seeded.key, undefined, VIEW_SEND_WORDS);
+    await expect(
+      composer(page),
+      "the reply landed and the box under the view is still drawn"
+    ).toBeHidden();
+    const deadline = Date.now() + 3_000;
+    while ((await moves()).length === 0 && Date.now() < deadline) await nextFrames(page);
+    await expectStillOnBody(page, offsets, before, "the reply sent under the view landed");
+  });
+});
+
+// Reads the give-back after a focus move during the send; the module doc of
+// `components/focus-place.ts` states the rule.
+// SLOW(>=2s): a held reply across a focus move, then a 3 s watch after the box hides.
+test("under a view a reply that lands after the reader moved the focus elsewhere leaves the focus where the reader put it", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedViewSendLanding, async (page, seeded) => {
+    const send = await sendUnderView(page, seeded);
+    const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
+      exact: true,
+      name: seeded.parent,
+    });
+    await expect(parentLink, "Details draws no link to the parent").toHaveCount(1);
+    await parentLink.evaluate((link) => (link as HTMLElement).focus({ preventScroll: true }));
+    await expect(parentLink, "the parent's link in Details took no focus").toBeFocused();
+    const moves = await watchLandingFocus(page);
+    await nextFrames(page);
+    expect(await moves(), "the focus moved off the parent's link before the reply landed").toEqual(
+      []
+    );
+    await send.continue();
+    await commentWithBody(seeded.key, undefined, VIEW_SEND_WORDS);
+    await expect(
+      composer(page),
+      "the reply landed and the box under the view is still drawn"
+    ).toBeHidden();
+    const deadline = Date.now() + 3_000;
+    while ((await moves()).length === 0 && Date.now() < deadline) await nextFrames(page);
+    await nextFrames(page);
+    await expect(
+      parentLink,
+      "the reply landed and took the focus from the parent's link the reader had moved to"
+    ).toBeFocused();
   });
 });
 
