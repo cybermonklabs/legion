@@ -2,280 +2,146 @@ package main
 
 import rego.v1
 
-# fixtures.json holds two things. ci_tools_fixture is the document .github/scripts/ci-tools-input.py
-# wrote over a miniature tree, with the three commands' results as .github/scripts/check-ci-tools.sh
-# runs them: the six rows of check-ci-tools.test.sh's green tree, one no_second_source entry its
-# workflow fetches and pins, an action, a file that is not UTF-8, find's listing, repo-paths.sh's
-# answer, and a pairing check that failed because that tree holds no helper, which nothing there
-# asks for. ci_tools_guard_cases are texts and the addresses the gate's own Python patterns, start
-# guard and all, found in each, computed with Python's re. A case below changes one thing in the
-# document and says what the policy then refuses.
+# Native manifest and Dockerfile documents, with original-byte facts beside them.
+# Each query evaluates the full gate once; Conftest gives each test a five-second deadline.
 fixture := data.ci_tools_fixture
+fixture_input := [{"path": ci_tools, "contents": fixture.manifest}, {"path": worker_dockerfile, "contents": fixture.worker}]
+fixture_bytes := object.union({p: base64.encode(t) | some p, t in fixture.text}, {".github/actions/install-tool/binary.dat": "/w=="})
+fixture_context := {"ci_file_bytes": fixture_bytes, "ci_scan_paths": fixture.scan_paths, "ci_scan_listing": base64.encode(concat("", [concat("", [p, "\u0000"]) | some p in fixture.scan_paths])), "ci_own_url": base64.encode(fixture.own_url), "ci_model_tools_present": false}
 
-given(document) := [{"path": "ci-tools.json", "contents": document}]
-
-refusals(document) := {p.msg | some p in result} if result := deny with input as given(document)
-
-summaries(document) := result if result := warn with input as given(document)
-
-patched(operations) := json.patch(fixture, operations)
-
-# with_file(path, text): the fixture with one more file under .github, in the walk and in find's
-# listing alike.
-with_file(path, text) := patched([
-	{"op": "add", "path": "/files/-", "value": {"path": path, "state": "text", "text": text}},
-	{"op": "replace", "path": "/children/0/stdout", "value": concat("", [fixture.children[0].stdout, path, "\u0000"])},
-])
-
-# OPA holds each test query to its default five-second deadline, and the lint job runs this check
-# beside its other checks. So no test rule below evaluates the policy more than once: a case that
-# holds one document to a refusal and to no summary is two rules, and the guard cases run in
-# shards.
-test_clean_tree_passes if count(refusals(fixture)) == 0
-
-test_clean_tree_has_its_summary if {
-	summaries(fixture) == {".github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it, and 1 no_second_source entry; 2 tool URL(s) fetched by the 3 file(s) under .github that rule 3 reads, this manifest not among them, name one of those; of 4 file(s) under .github swept, none names a tool blob by a registry reference; 1 file(s) under .github are not valid UTF-8, so neither rule read them: .github/actions/install-tool/binary.dat"}
+refusals(given, context) := {p.msg | some p in result} if {
+	result := deny with input as given with data.ci_tools_context as context
 }
 
-# An input that is not one JSON document fails closed: a preparation refusal, and no summary.
-not_one_document_refused(bad) if {
-	result := deny with input as bad
-	some p in result
-	startswith(p.msg, "preparation error: expected one JSON document")
+has_refusal(given, context, fragment) if {
+	some message in refusals(given, context)
+	contains(message, fragment)
 }
 
-not_one_document_unsummarised(bad) if {
-	nothing := warn with input as bad
-	count(nothing) == 0
-}
+patched(operations) := json.patch(fixture_input, operations)
+context_patch(operations) := json.patch(fixture_context, operations)
+changed_row(index, patch) := patched([{"op": "replace", "path": sprintf("/0/contents/tools/%d", [index]), "value": object.union(fixture.manifest.tools[index], patch)}])
+with_file(path, text) := object.union(fixture_context, {
+	"ci_file_bytes": object.union(fixture_bytes, {path: base64.encode(text)}),
+	"ci_scan_paths": array.concat(fixture.scan_paths, [path]),
+	"ci_scan_listing": base64.encode(concat("", [concat("", [p, "\u0000"]) | some p in array.concat(fixture.scan_paths, [path])])),
+})
 
-test_not_one_document_empty_object_refused if not_one_document_refused({})
+test_clean_native_tree if count(refusals(fixture_input, fixture_context)) == 0
 
-test_not_one_document_empty_object_has_no_summary if not_one_document_unsummarised({})
-
-test_not_one_document_empty_list_refused if not_one_document_refused([])
-
-test_not_one_document_empty_list_has_no_summary if not_one_document_unsummarised([])
-
-test_not_one_document_two_documents_refused if {
-	not_one_document_refused([{"path": "a", "contents": fixture}, {"path": "b", "contents": fixture}])
-}
-
-test_not_one_document_two_documents_have_no_summary if {
-	not_one_document_unsummarised([{"path": "a", "contents": fixture}, {"path": "b", "contents": fixture}])
-}
-
-test_not_one_document_text_contents_refused if not_one_document_refused([{"path": "a", "contents": "text"}])
-
-test_not_one_document_text_contents_have_no_summary if not_one_document_unsummarised([{"path": "a", "contents": "text"}])
-
-# Every key of the document is required: without it, a preparation refusal that names it, and no
-# summary.
-required_key_refused(key) if {
-	result := refusals(object.remove(fixture, [key]))
+test_invalid_scan_is_named_skip if {
+	result := warn with input as fixture_input with data.ci_tools_context as fixture_context
 	some message in result
-	startswith(message, "preparation error: the collected document carries no ")
-	endswith(message, key)
+	contains(message, ".github/actions/install-tool/binary.dat")
+	contains(message, "not valid UTF-8")
 }
 
-required_key_unsummarised(key) if count(summaries(object.remove(fixture, [key]))) == 0
+# N-identity: explicit combined records, not repeated CLI arguments.
+test_no_combined_array if has_refusal({}, fixture_context, "combined input")
+test_no_records if has_refusal([], fixture_context, ci_tools)
+test_duplicate_manifest_record if has_refusal(array.concat(fixture_input, [fixture_input[0]]), fixture_context, "exactly one")
+test_wrong_manifest_path if has_refusal(patched([{"op":"replace","path":"/0/path","value":"elsewhere/ci-tools.yaml"}]), fixture_context, ci_tools)
+test_manifest_not_object if has_refusal(patched([{"op":"replace","path":"/0/contents","value":"text"}]), fixture_context, "object")
+test_manifest_multiple_documents if has_refusal(patched([{"op":"replace","path":"/0/contents","value":[fixture.manifest, fixture.manifest]}]), fixture_context, "object")
+test_worker_missing if has_refusal([fixture_input[0]], fixture_context, worker_dockerfile)
+test_worker_duplicate if has_refusal(array.concat(fixture_input, [fixture_input[1]]), fixture_context, worker_dockerfile)
+test_worker_not_array if has_refusal(patched([{"op":"replace","path":"/1/contents","value":{}}]), fixture_context, "instruction array")
+test_worker_bad_instruction if has_refusal(patched([{"op":"add","path":"/1/contents/-","value":{"Cmd":"arg","Value":[7]}}]), fixture_context, "instruction")
+test_reordered_native_inputs if count(refusals(array.reverse(fixture_input), fixture_context)) == 0
 
-test_required_key_manifest_refused if required_key_refused("manifest")
+# N-types: jv and Rego both guard each declared native class.
+test_tools_not_array if has_refusal(patched([{"op":"replace","path":"/0/contents/tools","value":{}}]), fixture_context, "/tools")
+test_row_not_object if has_refusal(patched([{"op":"add","path":"/0/contents/tools/-","value":7}]), fixture_context, "/tools/6")
+test_version_not_string if has_refusal(changed_row(0, {"version":true}), fixture_context, "/version")
+test_unicode_blank_name if has_refusal(changed_row(0, {"name":"\u3000\u0085"}), fixture_context, "/name")
+test_trimmed_name_duplicate if has_refusal(patched([{"op":"add","path":"/0/contents/tools/-","value":object.union(fixture.manifest.tools[0], {"name":" tool "})}]), fixture_context, "also the name")
+test_max_time_zero if has_refusal(changed_row(0, {"max_time":0}), fixture_context, "/max_time")
+test_max_time_false if has_refusal(changed_row(0, {"max_time":false}), fixture_context, "/max_time")
+test_max_time_null if has_refusal(changed_row(0, {"max_time":null}), fixture_context, "/max_time")
+test_max_time_negative_allowed if count(refusals(changed_row(0, {"max_time":-1}), fixture_context)) == 0
+test_permitted_null_fields if count(refusals(changed_row(0, {"primary":null,"primary_digest":null,"primary_digest_of":null,"primary_member":null,"mirror_member":null}), fixture_context)) == 0
 
-test_required_key_manifest_has_no_summary if required_key_unsummarised("manifest")
+# Required facts cannot default to an empty successful evaluation.
+required_fact_refused(key) if has_refusal(fixture_input, object.remove(fixture_context, [key]), key)
+test_missing_file_bytes if required_fact_refused("ci_file_bytes")
+test_missing_scan_paths if required_fact_refused("ci_scan_paths")
+test_missing_listing if required_fact_refused("ci_scan_listing")
+test_missing_own_url if required_fact_refused("ci_own_url")
+test_missing_model_directory_fact if required_fact_refused("ci_model_tools_present")
+test_model_directory_fact_not_boolean if has_refusal(fixture_input, object.union(fixture_context, {"ci_model_tools_present":"false"}), "ci_model_tools_present")
+test_file_bytes_not_string if has_refusal(fixture_input, context_patch([{"op":"replace","path":"/ci_file_bytes/.bun-version","value":7}]), ".bun-version")
+test_scan_path_not_string if has_refusal(fixture_input, context_patch([{"op":"add","path":"/ci_scan_paths/-","value":7}]), "ci_scan_paths")
 
-test_required_key_inputs_refused if required_key_refused("inputs")
+# N-framing and N-inventory: original listing bytes, supplied names and loaded keys agree.
+test_listing_unterminated if has_refusal(fixture_input, object.union(fixture_context, {"ci_scan_listing":base64.encode(".github/ci-tools.yaml")}), "NUL-terminated")
+test_listing_invalid_filename_utf8 if has_refusal(fixture_input, object.union(fixture_context, {"ci_scan_listing":"LmdpdGh1Yi//AA=="}), "UTF-8")
+test_listing_duplicate if has_refusal(fixture_input, object.union(fixture_context, {"ci_scan_listing":base64.encode(".github/ci-tools.yaml\u0000.github/ci-tools.yaml\u0000")}), "duplicate")
+test_scan_paths_duplicate if has_refusal(fixture_input, object.union(fixture_context, {"ci_scan_paths":array.concat(fixture.scan_paths, [fixture.scan_paths[0]])}), "duplicate")
+test_listed_file_unloaded if has_refusal(fixture_input, context_patch([{"op":"remove","path":"/ci_file_bytes/.github~1workflows~1solo.yaml"}]), ".github/workflows/solo.yaml")
+test_loaded_file_unlisted if has_refusal(fixture_input, context_patch([{"op":"add","path":"/ci_file_bytes/.github~1extra","value":""}]), ".github/extra")
+test_supplied_file_omitted if has_refusal(fixture_input, object.union(fixture_context, {"ci_scan_paths":array.slice(fixture.scan_paths, 1, count(fixture.scan_paths))}), "listing")
+test_original_listing_omitted if has_refusal(fixture_input, object.union(fixture_context, {"ci_scan_listing":base64.encode(concat("", [concat("", [p,"\u0000"]) | some p in array.slice(fixture.scan_paths, 1, count(fixture.scan_paths))]))}), "listing")
+test_unrequired_outside_record if has_refusal(fixture_input, context_patch([{"op":"add","path":"/ci_file_bytes/elsewhere~1x","value":""}]), "elsewhere/x")
+test_invalid_required_utf8 if has_refusal(fixture_input, context_patch([{"op":"replace","path":"/ci_file_bytes/.bun-version","value":"/w=="}]), ".bun-version")
+test_missing_required_file if has_refusal(fixture_input, context_patch([{"op":"remove","path":"/ci_file_bytes/.bun-version"}]), ".bun-version")
+test_missing_declared_pin if has_refusal(fixture_input, context_patch([{"op":"remove","path":"/ci_file_bytes/.github~1workflows~1solo.yaml"}]), "/no_second_source/0/pinned_in")
+test_malformed_file_base64 if has_refusal(fixture_input, context_patch([{"op":"replace","path":"/ci_file_bytes/.bun-version","value":"!not-base64!"}]), "base64")
+test_malformed_own_base64 if has_refusal(fixture_input, object.union(fixture_context, {"ci_own_url":"!"}), "ci_own_url")
+test_own_not_an_address if has_refusal(fixture_input, object.union(fixture_context, {"ci_own_url":base64.encode("not-an-address")}), "release-asset address")
+test_own_repository_casefolded if count(refusals(fixture_input, with_file(".github/workflows/publish.yaml", "curl https://github.com/CyberMonkLabs/Legion/releases/download/v1/a"))) == 0
 
-test_required_key_inputs_has_no_summary if required_key_unsummarised("inputs")
+# Pinned-runtime UTF-8 round trips distinguish replacement text from invalid bytes.
+test_utf8_invalid_matrix if { every encoded in ["wK8=", "7aCA", "4oI=", "gA==", "/w=="] { not valid_utf8(encoded) } }
+test_utf8_valid_matrix if { every encoded in ["w6k=", "77++", "77u/", "YQBi", "77+9", ""] { valid_utf8(encoded) } }
 
-test_required_key_directories_refused if required_key_refused("directories")
-
-test_required_key_directories_has_no_summary if required_key_unsummarised("directories")
-
-test_required_key_pins_refused if required_key_refused("pins")
-
-test_required_key_pins_has_no_summary if required_key_unsummarised("pins")
-
-test_required_key_files_refused if required_key_refused("files")
-
-test_required_key_files_has_no_summary if required_key_unsummarised("files")
-
-test_required_key_children_refused if required_key_refused("children")
-
-test_required_key_children_has_no_summary if required_key_unsummarised("children")
-
-# find and the walk must list one tree.
-test_one_tree_listed_file_unrecorded if {
-	"preparation error: find lists .github/actions/install-tool/action.yml, and the collector carries no record of it" in refusals(patched([{"op": "remove", "path": "/files/0"}]))
+# N-pairing: a separate availability predicate must work before iterating the deny set.
+test_pairing_directory_trigger if has_refusal(fixture_input, object.union(fixture_context, {"ci_model_tools_present":true}), "quint row is missing")
+test_pairing_missing_package if {
+	result := deny with input as fixture_input with data.ci_tools_context as object.union(fixture_context, {"ci_model_tools_present":true}) with data.ci_tools.pairing as {}
+	some p in result
+	contains(p.msg, "pairing policy is unavailable")
 }
-
-test_one_tree_recorded_file_unlisted if {
-	"preparation error: the collector carries .github/extra, which find does not list" in refusals(patched([{"op": "add", "path": "/files/-", "value": {"path": ".github/extra", "state": "text", "text": ""}}]))
+test_pairing_empty_or_wrong_package if {
+	result := deny with input as fixture_input with data.ci_tools_context as object.union(fixture_context, {"ci_model_tools_present":true}) with data.ci_tools.pairing as {"other":[]}
+	some p in result
+	contains(p.msg, "pairing policy is unavailable")
 }
+test_pairing_apalache_arm_trigger if has_refusal(patched([{"op":"add","path":"/0/contents/tools/-","value":object.union(fixture.manifest.tools[0], {"name":"apalache-aarch64"})}]), fixture_context, "quint row is missing")
 
-test_one_tree_file_recorded_twice if {
-	"preparation error: the collector carries more than one record of .github/actions/install-tool/action.yml" in refusals(patched([{"op": "add", "path": "/files/-", "value": fixture.files[0]}]))
-}
-
-test_one_tree_record_outside_github if {
-	"preparation error: the collector carries a record of elsewhere/x, which is not a read of a file under .github" in refusals(patched([{"op": "replace", "path": "/files/0/path", "value": "elsewhere/x"}]))
-}
-
-test_one_tree_find_failed if {
-	some failed in refusals(patched([{"op": "replace", "path": "/children/0/status", "value": 1}]))
-	startswith(failed, "preparation error: find exited 1 listing .github")
-}
-
-test_one_tree_listing_not_nul_terminated if {
-	"preparation error: find's listing of .github is not NUL-terminated" in refusals(patched([{"op": "replace", "path": "/children/0/stdout", "value": ".github/ci-tools.yaml"}]))
-}
-
-# Each input is required once.
-test_input_once_worker_dockerfile_missing if {
-	"preparation error: expected one record of packages/daemon/docker/worker.Dockerfile among the collected inputs, found 0" in refusals(patched([{"op": "remove", "path": "/inputs/1"}]))
-}
-
-test_input_once_worker_dockerfile_twice if {
-	"preparation error: expected one record of packages/daemon/docker/worker.Dockerfile among the collected inputs, found 2" in refusals(patched([{"op": "add", "path": "/inputs/-", "value": fixture.inputs[1]}]))
-}
-
-test_input_once_pairing_result_missing if {
-	"preparation error: expected one result of the pairing command, found 0" in refusals(patched([{"op": "remove", "path": "/children/2"}]))
-}
-
-test_input_once_repo_paths_result_unreadable if {
-	some missing in refusals(patched([{"op": "replace", "path": "/children/1", "value": {"name": "repo-paths", "state": "missing", "error": "no status"}}]))
-	startswith(missing, "preparation error: the repo-paths command left no result the collector could read")
-}
-
-test_input_once_file_record_not_a_record if {
-	"preparation error: the collected files hold 7, which is not a record" in refusals(patched([{"op": "add", "path": "/files/-", "value": 7}]))
-}
-
-# A missing or undecodable pin input is refused.
-test_pin_input_undecodable_refused if {
-	"packages/daemon/docker/worker.Dockerfile:1: this file is missing or is not readable as text, and the mise, jj and uv rows of .github/ci-tools.yaml carry the versions its ARG MISE_VERSION, ARG JJ_TOOL and ARG UV_VERSION pin" in refusals(patched([{"op": "replace", "path": "/inputs/1", "value": {"path": "packages/daemon/docker/worker.Dockerfile", "state": "undecodable", "error": "invalid start byte"}}]))
-}
-
-test_pin_input_missing_refused if {
-	".bun-version:1: this file is missing, and every bun row of .github/ci-tools.yaml carries the version it pins" in refusals(patched([{"op": "replace", "path": "/inputs/0", "value": {"path": ".bun-version", "state": "missing"}}]))
-}
-
-# repo-paths.sh must answer, with an address of this repository's own.
-test_repo_paths_unanswered_refused if {
-	failed := refusals(patched([
-		{"op": "replace", "path": "/children/1/status", "value": 2},
-		{"op": "replace", "path": "/children/1/stderr", "value": "no answer\n"},
-	]))
-	"::error file=.github/ci-tools.yaml::.github/scripts/repo-paths.sh did not answer plugin_download_url (it exited 2: no answer), and this gate allows a release-asset URL of this repository's own by reading that answer. Without it every rule below would judge this repository's own published address as a fetch." in failed
-}
-
-test_repo_paths_not_an_address_refused if {
-	"::error file=.github/ci-tools.yaml::.github/scripts/repo-paths.sh answered plugin_download_url with not-an-address, which is not a GitHub release-asset address, so this gate cannot read this repository's own name out of it." in refusals(patched([{"op": "replace", "path": "/children/1/stdout", "value": "not-an-address\n"}]))
-}
-
-test_own_repository_is_compared_casefolded if {
-	count(refusals(with_file(".github/workflows/publish.yaml", "curl -O https://github.com/CyberMonkLabs/Legion/releases/download/v1/a.tar.gz"))) == 0
-}
-
-# The pairing is read where the model installer's directory is or a bundle row is: the
-# fixture's failed check asks for nothing, and the same failure behind the directory is refused.
-pairing_with(stdout, status, stderr) := patched([
-	{"op": "replace", "path": "/directories/0/is_dir", "value": true},
-	{"op": "replace", "path": "/children/2/stdout", "value": stdout},
-	{"op": "replace", "path": "/children/2/status", "value": status},
-	{"op": "replace", "path": "/children/2/stderr", "value": stderr},
-])
-
-test_pairing_failure_behind_the_installer_refused if {
-	".github/ci-tools.yaml:1: cannot check the Quint release pairing: ci-tools: line 1: .github/scripts/ci-tools.sh: No such file or directory" in refusals(patched([{"op": "replace", "path": "/directories/0/is_dir", "value": true}]))
-}
-
-test_pairing_missing_row_refused if {
-	".github/ci-tools.yaml:3: the quint row is missing from the Quint release pairing" in refusals(pairing_with("quint\tversion\tthe quint row is missing from the Quint release pairing\n", 0, ""))
-}
-
-test_pairing_message_keeps_its_tab if {
-	".github/ci-tools.yaml:5: the tool row's version is wrong\twith a tab" in refusals(pairing_with("tool\tversion\tthe tool row's version is wrong\twith a tab\n", 0, ""))
-}
-
-test_pairing_garbage_record_refused if {
-	".github/ci-tools.yaml:1: cannot check the Quint release pairing: .github/scripts/ci-tools.sh printed garbage, which is not a <row>\\t<field>\\t<message> record" in refusals(pairing_with("garbage\n", 0, ""))
-}
-
-test_pairing_warning_alone_refuses_nothing if {
-	count(refusals(pairing_with("", 0, "a warning of the check\n"))) == 0
-}
-
-# The start guard reads what the look-behind read: each guard case's addresses, by both bodies,
-# are the ones Python's re found. The cases run in shards of consecutive indices, and the last
-# shard runs to the end of the list, so each case of fixtures.json is read by exactly one shard.
+# All 26 measured URL guards remain byte-for-byte semantic fixtures.
 start_guard_cases_read(low, high) if {
 	every case in array.slice(data.ci_tools_guard_cases, low, high) {
-		found := sort([[a.line, a.url, a.group] |
-			some body in [asset_body, api_body]
-			some h in hits(sweep(body), case.text)
-			a := address(h)
-		])
+		found := sort([[a.line, a.url, a.group] | some body in [asset_body, api_body]; some h in hits(sweep(body), case.text); a := address(h)])
 		found == sort([[f.line, f.url, f.repository] | some f in case.found])
 	}
 }
-
 test_start_guard_cases_0_to_8 if start_guard_cases_read(0, 9)
-
 test_start_guard_cases_9_to_17 if start_guard_cases_read(9, 18)
-
 test_start_guard_cases_from_18 if start_guard_cases_read(18, count(data.ci_tools_guard_cases))
-
-test_python_readings_of_text if {
+test_unicode_text_boundaries if {
 	py_strip("\u001c x \u3000") == "x"
 	one_line("a\u2028b \u00a0 c\n") == "a b c"
 	splitlines("a\r\nb\u0085c\n") == ["a", "b", "c"]
 	splitlines("") == []
 	splitlines("\n") == [""]
-	fold("STRASSE") == fold("stra\u00dfe")
-	fold("\ufb01le") == fold("FILE")
-	fold("\u017f") == fold("S")
-	fold("\u212a") == fold("k")
-	fold("\u0130") != fold("i")
+	fold("STRASSE") == fold("straße")
+	fold("ﬁle") == fold("FILE")
+	fold("ſ") == fold("S")
+	fold("K") == fold("k")
+	fold("İ") != fold("i")
 }
 
-# Rule three reads no test file, and reads the same fetch in a script beside it.
-test_rule_three_skips_a_test_file if {
-	count(refusals(with_file(".github/scripts/thing.test.sh", "curl -O https://github.com/other/thing/releases/download/v1/thing.tar.gz"))) == 0
-}
+test_rule_three_skips_test_basename if count(refusals(fixture_input, with_file(".github/scripts/thing.test.sh", "curl https://github.com/other/thing/releases/download/v1/a"))) == 0
+test_rule_three_reads_script if has_refusal(fixture_input, with_file(".github/scripts/thing.sh", "curl https://github.com/other/thing/releases/download/v1/a"), ".github/scripts/thing.sh:1: this file fetches")
+test_rule_family_primary_url if has_refusal(changed_row(0, {"primary":"https://github.com/example/tool/releases/download/v0.9.0/a"}), fixture_context, "which that URL does not hold")
+test_rule_family_bun_pin if has_refusal(fixture_input, object.union(fixture_context, {"ci_file_bytes":object.union(fixture_bytes, {".bun-version":base64.encode("9.9.8\n")})}), "and .bun-version pins 9.9.8")
+test_rule_family_decline_why if has_refusal(patched([{"op":"replace","path":"/0/contents/no_second_source/0/why","value":"TODO"}]), fixture_context, "says nothing a reader")
+test_rule_family_blob_reference if has_refusal(fixture_input, with_file(".github/notes.md", "ghcr.io/example/fixture/ci@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "a registry reference")
+test_rule_family_download_host if has_refusal(fixture_input, with_file(".github/scripts/cli.sh", "x\ncurl https://GET.pulumi.com/releases/sdk/pulumi-v1.tar.gz"), ".github/scripts/cli.sh:2: this file fetches a download")
+test_rule_family_arm_orphan if has_refusal(changed_row(0, {"name":"orphan-aarch64"}), fixture_context, "base name")
 
-test_rule_three_reads_a_script if {
-	".github/scripts/thing.sh:1: this file fetches a release asset of other/thing at https://github.com/other/thing/releases/download/v1/thing.tar.gz, and no row of .github/ci-tools.yaml names that URL. A tool CI installs from a release asset has a second source, and a fetch nothing names has none. Add a row naming its second source and fetch it with .github/scripts/ci-tools.sh, or, where those bytes are published nowhere but there, a no_second_source entry carrying url, digest, pinned_in, why." in refusals(with_file(".github/scripts/thing.sh", "curl -O https://github.com/other/thing/releases/download/v1/thing.tar.gz"))
-}
-
-# Each rule family refuses.
-test_rule_family_primary_url_refuses if {
-	some url in refusals(patched([{"op": "replace", "path": "/manifest/root/fields/tools/items/0/fields/primary/text", "value": "https://github.com/example/tool/releases/download/v0.9.0/tool.tar.gz"}]))
-	contains(url, "the tool row's primary is https://github.com/example/tool/releases/download/v0.9.0/tool.tar.gz and this row's version is 1.0.0")
-}
-
-test_rule_family_bun_pin_refuses if {
-	some bun in refusals(patched([{"op": "replace", "path": "/inputs/0/text", "value": "9.9.8\n"}]))
-	contains(bun, "the bun-linux-x64 row's version is 9.9.9 and .bun-version pins 9.9.8")
-}
-
-test_rule_family_decline_why_refuses if {
-	some why in refusals(patched([{"op": "replace", "path": "/manifest/root/fields/no_second_source/items/0/fields/why/text", "value": "TODO"}]))
-	contains(why, "this entry's why is TODO, which says nothing a reader could act on")
-}
-
-test_rule_family_blob_reference_refuses if {
-	some short in refusals(with_file(".github/notes.md", "image ghcr.io/example/fixture/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071"))
-	startswith(short, ".github/notes.md:1: this file names the tool row's blob as ghcr.io/example/fixture/ci@sha256:")
-}
-
-test_rule_family_download_host_refuses if {
-	some host in refusals(with_file(".github/scripts/cli.sh", "x\ncurl -O https://GET.pulumi.com/releases/sdk/pulumi-v1.tar.gz"))
-	startswith(host, ".github/scripts/cli.sh:2: this file fetches a download from get.pulumi.com at https://GET.pulumi.com/releases/sdk/pulumi-v1.tar.gz")
-}
-
-test_rule_family_arm_row_refuses if {
-	some arm in refusals(patched([{"op": "replace", "path": "/manifest/root/fields/tools/items/1/fields/name/text", "value": "mise-aarch64"}]))
-	contains(arm, "the mise-aarch64 row is the arm64 build of a mise row this file does not hold")
-}
+# N-ARG-host: instruction and assignment order, later bare redeclarations, source claims.
+test_last_assigned_arg if assigned_arg("PIN", [{"Cmd":"arg","Value":["PIN=old","PIN=new"]},{"Cmd":"arg","Value":["PIN"]}]) == "new"
+test_host_userinfo_case_port if url_host("HTTPS://user:password@GET.PULUMI.COM:443/releases/v1") == "get.pulumi.com"
+test_host_brackets if url_host("https://[2001:db8::1]:443/v1") == "2001:db8::1"
+test_malformed_host_claim if has_refusal(changed_row(5, {"second_url":"get.pulumi.com/plugin-v4.4.4"}), fixture_context, "cannot name the host")

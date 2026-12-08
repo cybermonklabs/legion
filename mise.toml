@@ -33,15 +33,14 @@
 description = "Every tracked path has a quality-class value, and declared classes equal the base's set"
 run = ".github/scripts/census-input.sh"
 
-# The gate on .github/ci-tools.yaml, whose header states its rules: the policy's own tests over
-# a document the collector wrote, then the gate itself, which collects the tree and runs jv with
-# .github/ci-tools.schema.json and Conftest with rules/conftest/ci-tools over it.
+# Verify both native manifest/pairing policy directories, then run the gate once.
+# jv reads the manifest directly; Conftest combines native YAML and Dockerfile inputs.
 [tasks."check:ci-tools"]
 description = "Every tool row has its shape and its pins, and no file under .github fetches a tool asset no row names"
 shell = "bash -c"
 run = '''
 set -euo pipefail
-conftest verify --policy rules/conftest/ci-tools --data rules/conftest/ci-tools/fixtures.json
+conftest verify --policy rules/conftest/ci-tools --policy rules/conftest/quint-pairing --data rules/conftest/ci-tools/fixtures.json
 .github/scripts/check-ci-tools.sh
 '''
 
