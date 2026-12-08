@@ -201,10 +201,10 @@ def check_merge_group_base(repo):
     select = next(s for s in yaml.safe_load((repo / ".github/workflows/ci-job-formal-models.yaml").read_text())
                   ["jobs"]["formal-models"]["steps"] if s.get("id") == "select")
 
-    # The fixture is judged on git's defaults and the runner's inputs the case sets, wherever the
-    # harness runs: no inherited git, workspace or runner variable reaches git or the step (a Legion
-    # pod sets core.hooksPath through GIT_CONFIG_COUNT, and names its own workspace and GitHub
-    # credential), as edited-migrations-base.test.sh's fixtures are.
+    # The fixture uses git's defaults except for its identity, disabled automatic maintenance and
+    # reachable-SHA serving. No inherited git, workspace or GitHub variable reaches git or the step
+    # (a Legion pod sets core.hooksPath through GIT_CONFIG_COUNT and names its own workspace and
+    # GitHub credential). The case sets its own runner inputs, as edited-migrations-base.test.sh does.
     clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_", "LEGION_", "JJ_", "GH_"))}
     clean.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
 
@@ -235,10 +235,14 @@ def check_merge_group_base(repo):
             raise AssertionError(f"merge group: this case needs {', '.join(sorted(missing))} in the manifest")
         manifest_path.write_text(json.dumps(manifest) + "\n")
         git(work, "init", "-q", "-b", "main")
+        git(work, "config", "gc.auto", "0")
+        git(work, "config", "maintenance.auto", "false")
         git(work, "add", "-A")
         git(work, "commit", "-qm", "main")
         main = git(work, "rev-parse", "HEAD")
         git(tmp, "init", "-q", "--bare", str(origin))
+        git(origin, "config", "gc.auto", "0")
+        git(origin, "config", "maintenance.auto", "false")
         # GitHub serves any commit reachable from a ref by its sha; a bare repository serves only
         # its tips unless told otherwise.
         git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
