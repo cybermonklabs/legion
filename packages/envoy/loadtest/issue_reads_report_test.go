@@ -222,9 +222,11 @@ var reportRowTargets = issueReadsTargets{
 // and, per variant, counts other than the lines' own (offered, sent and answered each the
 // variant's count of lines).
 type reportStep struct {
-	lines  []accessLine
-	cohort []string
-	counts map[string]requestCounts
+	lines     []accessLine
+	cohort    []string
+	counts    map[string]requestCounts
+	runFloors map[string]int
+	rates     map[string]float64
 }
 
 // gen is n lines of variant from the template of its form, each at path with elapsed_ms ms and
@@ -316,8 +318,12 @@ func (s *reportStep) write(t *testing.T) string {
 		if !given {
 			counts = requestCounts{Offered: n, Sent: n, Answered: n}
 		}
+		rate, configured := s.rates[v.Name]
+		if !configured {
+			rate = float64(max(counts.Offered, 1)) / 1800
+		}
 		driver.Variants = append(driver.Variants, driverRecord{Name: v.Name, Route: v.Route, UserAgent: v.UserAgent,
-			RatePerSecond: float64(max(counts.Offered, 1)) / 1800, ExpectedStatus: v.ExpectedStatus, requestCounts: counts})
+			RatePerSecond: rate, ExpectedStatus: v.ExpectedStatus, RunFloorRequests: s.runFloors[v.Name], requestCounts: counts})
 	}
 	meta := map[string]string{"window_start": driver.WindowStart, "window_end": driver.WindowEnd}
 	forms := issueReadsForms{Choices: []formChoice{}}
@@ -383,8 +389,10 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 		head bool
 		gens []gen
 		// cohort and counts, where the row sets them.
-		cohort []string
-		counts map[string]requestCounts
+		cohort    []string
+		counts    map[string]requestCounts
+		runFloors map[string]int
+		rates     map[string]float64
 		// fails is the check and the subject the report fails, "" for a row that passes.
 		fails, subject string
 		check          func(t *testing.T, rep issueReadsReportFile)
@@ -418,6 +426,16 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 		{name: "a variant with a rate and no request offered fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 10, elapsed: 10}},
 			counts: map[string]requestCounts{"v1-issue-steps": {}},
 			fails:  "rate", subject: "variant v1-issue-steps"},
+		{name: "a per-run floor leaves the configured rate and newest-window floor distinct",
+			gens:      []gen{{variant: "v2-artifact", path: v2row, n: 30, elapsed: 5}},
+			runFloors: map[string]int{"v2-artifact": 30},
+			rates:     map[string]float64{"v2-artifact": 0.0001},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if len(rep.Rates) != 1 || rep.Rates[0].RunFloorRequests != 30 || rep.Rates[0].RatePerSecond != 0.0001 ||
+					!strings.HasPrefix(rep.Rates[0].Window, windowRecent) {
+					t.Errorf("rates %+v, want run floor 30, configured rate 0.0001/s and the newest count window", rep.Rates)
+				}
+			}},
 		{name: "a cohort issue's p99 of 1,001 ms fails though its variant's passes", cohort: []string{"PRJA-1"}, gens: []gen{
 			{variant: "v1-issue-read", path: issue2, n: 1000, elapsed: 10},
 			{variant: "v1-issue-read", path: issue1, n: 98, elapsed: 10}, {variant: "v1-issue-read", path: issue1, n: 2, elapsed: 1001}},
@@ -490,7 +508,7 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
-			step := reportStep{cohort: r.cohort, counts: r.counts}
+			step := reportStep{cohort: r.cohort, counts: r.counts, runFloors: r.runFloors, rates: r.rates}
 			templates := base
 			if r.head {
 				templates = head
@@ -499,6 +517,12 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 			dir := step.write(t)
 			err := issueReadsReport([]string{dir}, io.Discard)
 			rep := reportOf(t, dir)
+			for _, rate := range rep.Rates {
+				if rate.RunFloorRequests != r.runFloors[rate.Variant] {
+					t.Errorf("%s report floor %d, want driver-recorded %d; old records must not acquire a floor",
+						rate.Variant, rate.RunFloorRequests, r.runFloors[rate.Variant])
+				}
+			}
 			var failed []string
 			for _, v := range rep.Verdicts {
 				if !v.Pass {

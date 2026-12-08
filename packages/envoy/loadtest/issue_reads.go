@@ -23,17 +23,19 @@ import (
 	"time"
 )
 
-// loadgen issue-reads is the issue-read run's driver (plan task 6 step 3): it sends every variant
-// of the workload file as an open-loop Poisson process at its rate, each request with its
-// variant's own user agent (P5) and its target drawn by the variant's weights, for the run's
-// duration, against the stack in stack.json. It writes, per variant and per cohort issue, the
-// requests offered, sent, answered, dropped at the in-flight cap and failed on transport
-// (issue-reads-driver.json), and the window it sent in (meta.json), which the report reads with the
-// stack's dispatch.log.
+// loadgen issue-reads sends every executable variant of the workload file at its configured
+// Poisson rate, or exactly variantMinRequests evenly spread requests when its expected count in
+// the run is lower. Each request uses its variant's user agent and weighted target draw. It writes
+// the configured rates, applied run floors and actual per-variant and per-cohort request counts
+// to issue-reads-driver.json, and the window to meta.json, which the report reads with dispatch.log.
 
 // issueReadsPerson is the person the stack's header sign-in names for a variant sent under a
 // person's credential.
 const issueReadsPerson = "person-issue-reads"
+
+// variantMinRequests is the per-run floor, independent of the rate builder's floors and the
+// cohort's minimum number of v1 issue reads.
+const variantMinRequests = 30
 
 // issueReadsTargets is targets.json, which the Job writes after the seed from the stack's API:
 // each seeded issue, each seeded artifact by its placeholder with its stack id, and each document
@@ -244,15 +246,37 @@ type plannedArrival struct {
 	target int32
 }
 
-// planIssueReads walks each variant's open-loop schedule over the run's duration without a clock,
-// each variant on its own stream of rngSeed (its place in the workload, from 1), drawing each
-// arrival and then its target from the stream. The schedule is a pure function of the seed, the
-// workload and the duration, so it can be judged before the clock starts.
+// runFloorRequests is the floor applied to an executable variant in this run, or zero when its
+// configured rate already expects enough requests or it has no weighted target to send.
+func (v *driverVariant) runFloorRequests(duration time.Duration) int {
+	if duration > 0 && len(v.requests) > 0 && v.cumulative[len(v.cumulative)-1] > 0 &&
+		v.RatePerSecond*duration.Seconds() < variantMinRequests {
+		return variantMinRequests
+	}
+	return 0
+}
+
+// planIssueReads plans each variant without a clock, on its own stream of rngSeed (its place in
+// the workload, from 1). Below the expected-count floor it spaces exactly variantMinRequests
+// arrivals over [0, duration), drawing only their targets. Otherwise openLoopPlan draws each
+// Poisson arrival and then its target as before. The seed, workload and duration fix the plan,
+// so it can be judged before the clock starts.
 func planIssueReads(variants []driverVariant, rngSeed uint64, duration time.Duration) [][]plannedArrival {
 	start := time.Unix(0, 0)
 	plans := make([][]plannedArrival, len(variants))
 	for i := range variants {
 		v := &variants[i]
+		if floor := v.runFloorRequests(duration); floor > 0 {
+			r := rand.New(rand.NewPCG(rngSeed, uint64(i+1)))
+			plans[i] = make([]plannedArrival, floor)
+			interval, remainder := duration/time.Duration(floor), duration%time.Duration(floor)
+			for j := range floor {
+				// Split the product to avoid overflowing duration*j; round each offset down to ns.
+				at := interval*time.Duration(j) + remainder*time.Duration(j)/time.Duration(floor)
+				plans[i][j] = plannedArrival{at: at, target: int32(v.pick(r.Float64()))}
+			}
+			continue
+		}
 		if v.RatePerSecond <= 0 || len(v.requests) == 0 {
 			continue
 		}
@@ -325,6 +349,9 @@ type driverRecord struct {
 	UserAgent      string  `json:"user_agent"`
 	RatePerSecond  float64 `json:"rate_per_second"`
 	ExpectedStatus int     `json:"expected_status"`
+	// RunFloorRequests records the applied per-run floor, never a replacement for RatePerSecond.
+	// Older drivers recorded no floor.
+	RunFloorRequests int `json:"run_floor_requests,omitempty"`
 	requestCounts
 }
 
@@ -508,7 +535,8 @@ func runIssueReads(args []string) error {
 	}
 	for i, v := range variants {
 		rec.Variants = append(rec.Variants, driverRecord{Name: v.Name, Route: v.Route, UserAgent: v.UserAgent,
-			RatePerSecond: v.RatePerSecond, ExpectedStatus: v.ExpectedStatus, requestCounts: s.counts[i].record()})
+			RatePerSecond: v.RatePerSecond, ExpectedStatus: v.ExpectedStatus, RunFloorRequests: v.runFloorRequests(*duration),
+			requestCounts: s.counts[i].record()})
 		st := variantStatus{Name: v.Name, Statuses: map[string]int{}}
 		for status, n := range s.statuses[i] {
 			st.Statuses[strconv.Itoa(status)] = n

@@ -181,15 +181,16 @@ func (v reportVerdict) String() string {
 
 // rateRow is one variant's requests: the driver's counts, the lines found and its rate's count.
 type rateRow struct {
-	Variant       string  `json:"variant"`
-	RatePerSecond float64 `json:"rate_per_second"`
-	Offered       int64   `json:"offered"`
-	Sent          int64   `json:"sent"`
-	Answered      int64   `json:"answered"`
-	Dropped       int64   `json:"dropped_at_in_flight_cap"`
-	Transport     int64   `json:"failed_on_transport"`
-	Lines         int     `json:"lines"`
-	Window        string  `json:"count_window"`
+	Variant          string  `json:"variant"`
+	RatePerSecond    float64 `json:"rate_per_second"`
+	RunFloorRequests int     `json:"run_floor_requests,omitempty"`
+	Offered          int64   `json:"offered"`
+	Sent             int64   `json:"sent"`
+	Answered         int64   `json:"answered"`
+	Dropped          int64   `json:"dropped_at_in_flight_cap"`
+	Transport        int64   `json:"failed_on_transport"`
+	Lines            int     `json:"lines"`
+	Window           string  `json:"count_window"`
 }
 
 // issueReadsReportFile is issue-reads-report.json.
@@ -552,8 +553,9 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsRepor
 				judge(row, "form "+d.Name+" "+shape, limit)
 			}
 		}
-		rr := rateRow{Variant: d.Name, RatePerSecond: d.RatePerSecond, Offered: d.Offered, Sent: d.Sent, Answered: d.Answered,
-			Dropped: d.Dropped, Transport: d.TransportFailed, Lines: lineCount[d.Name], Window: window}
+		rr := rateRow{Variant: d.Name, RatePerSecond: d.RatePerSecond, RunFloorRequests: d.RunFloorRequests,
+			Offered: d.Offered, Sent: d.Sent, Answered: d.Answered, Dropped: d.Dropped,
+			Transport: d.TransportFailed, Lines: lineCount[d.Name], Window: window}
 		out.Rates = append(out.Rates, rr)
 		switch {
 		case d.RatePerSecond > 0 && d.Offered == 0:
@@ -630,9 +632,13 @@ func issueReadsMarkdown(rep issueReadsReportFile) string {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("## Requests\n\n| Variant | Rate /s | Its count's window | Offered | Sent | Answered | Dropped | Transport | Lines |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("## Requests\n\nThe per-run floor adds load without changing the configured rate or its count's window. A dash means no per-run floor was recorded.\n\n| Variant | Configured rate /s | Its count's window | Per-run floor | Offered | Sent | Answered | Dropped | Transport | Lines |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, r := range rep.Rates {
-		fmt.Fprintf(&b, "| %s | %.4f | %s | %d | %d | %d | %d | %d | %d |\n", r.Variant, r.RatePerSecond, r.Window, r.Offered, r.Sent, r.Answered, r.Dropped, r.Transport, r.Lines)
+		floor := "—"
+		if r.RunFloorRequests > 0 {
+			floor = fmt.Sprintf("%d evenly spread requests", r.RunFloorRequests)
+		}
+		fmt.Fprintf(&b, "| %s | %.4f | %s | %s | %d | %d | %d | %d | %d | %d |\n", r.Variant, r.RatePerSecond, r.Window, floor, r.Offered, r.Sent, r.Answered, r.Dropped, r.Transport, r.Lines)
 	}
 	return b.String()
 }

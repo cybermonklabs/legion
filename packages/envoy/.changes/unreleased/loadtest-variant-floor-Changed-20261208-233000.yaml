@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The issue-read driver sends exactly 30 evenly spread requests for each executable variant
+  whose configured rate expects fewer than 30 requests in the run. Target weights and seeded
+  draws are preserved, and variants at or above 30 expected requests keep their Poisson
+  schedules. Driver records retain the configured rate and record the applied per-run floor
+  separately. The report shows that floor without relabelling older driver records or changing
+  the rate, missing-request, status, latency or cohort checks.
+time: 2026-12-08T23:30:00Z
+custom:
+  Issue: loadtest-variant-floor

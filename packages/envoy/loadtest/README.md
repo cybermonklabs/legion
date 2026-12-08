@@ -3957,11 +3957,19 @@ The rates name each route's window (`routes[].window`, `from`, `to`) and each va
 target two files name read once, and `-map-out` is read where it exists, so a second run (after
 `issue-reads-shapes`, with the newest window) keeps every placeholder an earlier one gave.
 
-`issue-reads` plans each variant's open-loop Poisson schedule from `-rng-seed` before it sends,
-and refuses a plan that gives a cohort issue fewer than 30 v1 issue reads. It writes
-`issue-reads-driver.json` (per variant, and per cohort issue and variant, the requests offered,
-sent, answered, dropped at `-max-in-flight` and failed on transport, and each variant's answer
-statuses) and `meta.json` (`window_start`, `window_end`) into the step directory.
+`issue-reads` plans each variant from `-rng-seed` before it sends.
+An executable variant whose configured `rate_per_second * duration.Seconds()` is below 30
+gets exactly 30 requests evenly spread within `[0, duration)`, starting at zero.
+Targets still follow the variant's weights and its seeded RNG stream.
+At or above 30 expected requests, the Poisson schedule and target draws are unchanged,
+even if that schedule happens to draw fewer than 30 requests.
+This per-run floor adds load; it changes neither the configured rate nor the rate builder's
+independent newest-window floor.
+The driver still refuses a plan that gives a cohort issue fewer than 30 v1 issue reads.
+It writes `issue-reads-driver.json` (each variant's original `rate_per_second`, applied
+`run_floor_requests` when any, and answer statuses; per variant, and per cohort issue and
+variant, the actual requests offered, sent, answered, dropped at `-max-in-flight` and failed
+on transport) and `meta.json` (`window_start`, `window_end`) into the step directory.
 
 `issue-reads-forms` is the dry pass of P10 (the architect's decision,
 dispatch://INFRA-7290/comment/07a8867a-c014-4511-bdea-c13e1398d7e7): for each target of each
@@ -3989,6 +3997,11 @@ store is a local S3-compatible server (the architect's decision,
 dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4). It writes
 `issue-reads-report.json` and `ISSUE-READS.md` into the step directory, prints one verdict line
 per limit (a cohort issue's lines name its key), and exits 1 on any miss.
+The Requests table and JSON rate rows show the per-run floor separately from the configured
+rate and its count's window.
+Older driver records without `run_floor_requests` remain readable and are not labelled as floored.
+The floor changes no limit: more than 5% unanswered requests or a sent request missing its
+access line still fails.
 
 An answer's skeleton (`skeletonOf`, `skeleton.go`) is its status and type, a download's length (an
 answer whose `Content-Disposition` is `attachment`, a JSON file's among them, on both sides),

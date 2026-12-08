@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -719,6 +720,95 @@ func TestTheDriverSpreadsEachVariantByItsWeights(t *testing.T) {
 		short := cohortShortfall(w, variants, plans)
 		if !slices.Equal(short, []string{"PRJC-9: 0"}) {
 			t.Fatalf("cohortShortfall = %q, want only PRJC-9, which no target of the v1 issue read names", short)
+		}
+	})
+}
+
+// TestTheDriverFloorsOnlyVariantsBelowThirtyExpectedRequests checks the expected-count boundary,
+// even spacing, weighted target stream and the original Poisson schedule above the boundary.
+func TestTheDriverFloorsOnlyVariantsBelowThirtyExpectedRequests(t *testing.T) {
+	const seed = 20261203
+	duration := 30 * time.Second
+	w := issueReadsWorkload{}
+	for i, rate := range []float64{0.0001, math.Nextafter(1, 0), 1, 2, 0} {
+		w.Variants = append(w.Variants, workloadVariant{
+			Name: fmt.Sprintf("variant-%d", i), Method: "GET", Path: "/api/v1/issues/{key}",
+			TargetKind: targetIssue, Credential: credentialAgent, RatePerSecond: rate,
+			Weights: []targetWeight{
+				{Target: readTarget{Issue: "PRJA-0"}, Weight: 0},
+				{Target: readTarget{Issue: "PRJA-1"}, Weight: 1},
+				{Target: readTarget{Issue: "PRJA-2"}, Weight: 3},
+				{Target: readTarget{Issue: "PRJB-1"}, Weight: 6},
+			},
+		})
+	}
+	w.Variants = append(w.Variants, workloadVariant{
+		Name: "no-targets", Method: "GET", TargetKind: targetIssue, Credential: credentialAgent,
+	})
+	variants, err := prepareIssueReads(w, issueReadsTargets{}, issueReadsForms{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := planIssueReads(variants, seed, duration)
+	for i, v := range variants {
+		t.Run(v.Name, func(t *testing.T) {
+			if len(v.requests) == 0 {
+				if len(plans[i]) != 0 || v.runFloorRequests(duration) != 0 {
+					t.Fatal("a variant with no executable target received a plan or floor")
+				}
+				return
+			}
+			if i == 2 || i == 3 {
+				start := time.Unix(0, 0)
+				var original []plannedArrival
+				openLoopPlan(seed, uint64(i+1), []rateSegment{{from: start, rate: v.RatePerSecond}},
+					start, start.Add(duration), func(r *rand.Rand, next time.Time, _ bool) bool {
+						original = append(original, plannedArrival{at: next.Sub(start), target: int32(v.pick(r.Float64()))})
+						return true
+					})
+				if !slices.Equal(plans[i], original) || v.runFloorRequests(duration) != 0 {
+					t.Fatal("a variant at or above 30 expected requests changed its Poisson schedule or acquired a floor")
+				}
+				return
+			}
+			if len(plans[i]) != 30 || v.runFloorRequests(duration) != 30 {
+				t.Fatalf("planned %d requests with floor %d, want exactly 30", len(plans[i]), v.runFloorRequests(duration))
+			}
+			r := rand.New(rand.NewPCG(seed, uint64(i+1)))
+			picks := [4]int{}
+			for j, a := range plans[i] {
+				if a.at != time.Duration(j)*time.Second || a.at < 0 || a.at >= duration {
+					t.Errorf("arrival %d at %s, want %s within [0, %s)", j, a.at, time.Duration(j)*time.Second, duration)
+				}
+				u := r.Float64()
+				wantTarget := int32(3)
+				switch {
+				case u < 0.1:
+					wantTarget = 1
+				case u < 0.4:
+					wantTarget = 2
+				}
+				if a.target != wantTarget {
+					t.Fatalf("arrival %d picked target %d, want weighted draw %d", j, a.target, wantTarget)
+				}
+				picks[a.target]++
+			}
+			if picks[0] != 0 || picks[1] == 0 || picks[2] == 0 || picks[3] == 0 {
+				t.Errorf("weighted picks %v, want each positive-weight target and no zero-weight target", picks)
+			}
+		})
+	}
+	t.Run("spacing rounds each offset to nanoseconds", func(t *testing.T) {
+		window := duration + 7*time.Nanosecond
+		plan := planIssueReads(variants[:1], seed, window)[0]
+		if len(plan) != 30 {
+			t.Fatalf("%d arrivals, want 30", len(plan))
+		}
+		for j, a := range plan {
+			skew := a.at*30 - window*time.Duration(j)
+			if a.at < 0 || a.at >= window || skew > 0 || skew < -29*time.Nanosecond {
+				t.Errorf("arrival %d at %s is not its evenly spread offset rounded down within [0, %s)", j, a.at, window)
+			}
 		}
 	})
 }
