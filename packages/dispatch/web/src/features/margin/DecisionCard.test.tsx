@@ -24,6 +24,7 @@ import type {
   ReferenceTarget,
   ReferenceTargets,
 } from "../../api/types";
+import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -471,6 +472,70 @@ test("the decisions' region follows its card's height when the card resizes, wit
   } finally {
     view.unmount();
     resize.restore();
+  }
+});
+
+// A reader's selection in a decision's passage stays on its words while the margin draws the card
+// again for what is not its text: the block it stands beside moved by the document's layout, the
+// pointer over it, the card selected. The card hands its renderer a new text object on each of
+// those renders, and a passage painted again from it put new words on the page, which left the
+// selection on words the page no longer held. A decision whose words change still draws them.
+test("a selection in a decision's passage outlasts the card's move, hover and selection, and new words still draw", async () => {
+  const shown = item({});
+  // `useMarginItems` makes a new item for each placement it reads, holding the same entry.
+  const list = (top: number, hovered?: string, selected?: string, entry = shown) => (
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={new Map([["p-plan", { pos: 5, top }]])}
+        decisions={[{ ...entry }]}
+        hoveredItemId={hovered}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={selected}
+      />
+    </MemoryRouter>
+  );
+  const passage = "A table keeps them through a restart.";
+  const picked = "keeps them";
+  const selection = document.getSelection() as Selection;
+  const view = render(list(120));
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    const said = (await within(card).findByText(passage)).firstChild;
+    if (!(said instanceof Text)) throw new Error("the passage holds no words");
+    const start = said.data.indexOf(picked);
+    act(() => {
+      selection.setBaseAndExtent(said, start, said, start + picked.length);
+    });
+    expect(selection.toString()).toBe(picked);
+    // Both ends of the selection stand in the passage the page draws now, round the same words.
+    const kept = (): void => {
+      const drawn = within(card).getByText(passage);
+      expect(drawn.contains(selection.anchorNode)).toBe(true);
+      expect(drawn.contains(selection.focusNode)).toBe(true);
+      expect(selection.toString()).toBe(picked);
+    };
+
+    view.rerender(list(300));
+    expect(card.parentElement?.style.top).toBe("300px");
+    kept();
+    view.rerender(list(300, shown.id));
+    expect(card.className).toContain(selectedCardBg);
+    kept();
+    view.rerender(list(300, shown.id, shown.id));
+    expect(card).toHaveAttribute("aria-current", "true");
+    kept();
+
+    const changed = words.replace("through a restart.", "through a restart and a deploy.");
+    view.rerender(list(300, shown.id, shown.id, item({ text: changed })));
+    expect(
+      await within(card).findByText("A table keeps them through a restart and a deploy.")
+    ).toBeDefined();
+    expect(within(card).queryByText(passage)).toBeNull();
+  } finally {
+    view.unmount();
+    selection.removeAllRanges();
   }
 });
 
