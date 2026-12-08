@@ -5,7 +5,8 @@
 # dependencies' code and holds no credential, and a publish job, which holds
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential` and `fold-notes` are the build job's;
-# `release`, `release-section`, `restart` and `push-tag` the publish job's;
+# `release`, `add-asset`, `release-section`, `restart` and `push-tag` the
+# publish job's;
 # `tag`, `tagged`, `pair-version`, `handed` and `legion-targets` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
@@ -128,6 +129,24 @@
 #            upload fails, so only a job cancelled or lost mid-upload leaves
 #            one, possibly short of assets. A failed upload leaves the draft
 #            unpublished; either failure fails the step, naming the release.
+# add-asset: put <asset>, one file, on the published GitHub release of <tag>,
+#            in $GITHUB_REPOSITORY, as a new asset named for the file, and
+#            never over an asset the release holds. The release is read
+#            through GitHub's REST route for a tag, which answers a published
+#            release alone: its 404 (a draft, or no release), any other failed
+#            read and an answer whose draft is not false are each an ::error::
+#            and exit 1, with nothing written. The asset then passes the leak
+#            guard, and `gh release upload` runs without --clobber: gh refuses
+#            a name the release holds by its own read of the release, and
+#            GitHub refuses one an asset took after that read (422,
+#            already_exists), so neither replaces an asset. After a failed
+#            upload the release is read again, and when it holds an asset of
+#            that name the command says so and exits 3, for the caller to
+#            compare that asset with <asset>; any other failure exits 1, and a
+#            usage error 2. It creates no release, publishes no draft and
+#            edits nothing. The read and gh's upload are separate requests, so
+#            a release made a draft between them can still get the asset, and
+#            stays a draft.
 # release-section: write one section into the body of the GitHub release of
 #            <tag>, in $GITHUB_REPOSITORY: the <heading> line, a blank line and
 #            the bytes of <content-file>, which is '-' to read the content from
@@ -147,12 +166,12 @@
 #            stand over nothing: either is an ::error:: naming it, with nothing
 #            written. It runs gh, awk, the shell and the leak guard below
 #            alone, as every caller is a job holding a credential.
-# Every GitHub call of `restart`, `release` and `release-section` goes
-#            through gh_wait_reset of gh-read.sh, beside this file, which
-#            waits out a spent API budget within the step's
-#            JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh, the
-#            shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk and
-#            getconf, reads /proc, and sources nothing. A `release` create
+# Every GitHub call of `restart`, `release`, `add-asset` and
+#            `release-section` goes through gh_wait_reset of gh-read.sh,
+#            beside this file, which waits out a spent API budget within the
+#            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
+#            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk
+#            and getconf, reads /proc, and sources nothing. A `release` create
 #            GitHub refuses after gh created the draft leaves the draft, which
 #            the step's re-run publishes, as any other failed upload does.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
@@ -328,11 +347,11 @@
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to
 #            a draft, that draft's publish and its upload to a published
-#            release, `release-section`'s edit of a release body, and
-#            `push-tag`'s push of a tag. leak_guard below is the whole of it,
-#            and says what each write is checked over, what a refusal prints
-#            and why it prints no more, and how the engine is pinned, fetched
-#            and stood in for.
+#            release, `add-asset`'s upload, `release-section`'s edit of a
+#            release body, and `push-tag`'s push of a tag. leak_guard below is
+#            the whole of it, and says what each write is checked over, what a
+#            refusal prints and why it prints no more, and how the engine is
+#            pinned, fetched and stood in for.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a
@@ -345,7 +364,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -1301,6 +1320,52 @@ case "$command" in
         exit 1
         ;;
     esac
+    ;;
+  add-asset)
+    usage='usage: release-push.sh add-asset <tag> <asset>'
+    if [ $# -ne 3 ]; then
+      echo "::error::release-push.sh add-asset: a tag and one asset are needed; $usage" >&2
+      exit 2
+    fi
+    tag=$2 asset=$3 name=${3##*/}
+    repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
+    answers=$(mktemp -d)
+    on_exit_remove "$answers"
+    # shellcheck source=.github/scripts/gh-read.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
+    # GitHub's REST route for a tag answers a published release alone, and a 404 for a draft or
+    # for no release (docs.github.com, REST API, "Get a release by tag name").
+    draft=$(gh_wait_reset --stderr "$answers/read" gh api "repos/$repo/releases/tags/$tag" --jq .draft) &&
+      looked=0 || looked=$?
+    if [ "$looked" -ne 0 ]; then
+      if grep -qF '(HTTP 404)' "$answers/read"; then
+        fail_error "$tag is no published release, so nothing was put on it"
+      fi
+      cat "$answers/read" >&2
+      fail_error "GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it"
+    fi
+    [ "$draft" = false ] ||
+      fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft") for draft, not false, so nothing was put on it"
+    leak_guard 'the new asset upload to the published release' "$asset" --
+    # No --clobber: an asset of that name the release holds is refused, by gh from its own read of
+    # the release, or by GitHub for one an asset took since (docs.github.com, REST API, "Upload a
+    # release asset": a second asset of one name is refused until the first is deleted), and
+    # never replaced.
+    uploaded=0
+    gh_wait_reset gh release upload "$tag" "$asset" --repo "$repo" || uploaded=$?
+    if [ "$uploaded" -eq 0 ]; then
+      echo "Put $name on the published release $tag"
+      exit 0
+    fi
+    # Which refusal it was is read from what the release holds now, not from gh's words: an asset
+    # of that name there is one this upload did not replace, whatever refused it.
+    names=$(gh_wait_reset gh api "repos/$repo/releases/tags/$tag" --jq '.assets[].name') &&
+      looked=0 || looked=$?
+    if [ "$looked" -eq 0 ] && grep -qxF -- "$name" <<< "$names"; then
+      echo "release-push.sh add-asset: $tag holds an asset named $name already, and it was not replaced; compare it with $(quote_all "$asset")" >&2
+      exit 3
+    fi
+    fail_error "uploading $name to the published release $tag failed, as gh says above"
     ;;
   release-section)
     shift
