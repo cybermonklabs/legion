@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -407,6 +410,71 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 		h.pass()
 		if h.pub.count() != 1 {
 			t.Fatalf("the answer to the request %d of the claim on the moved snapshot published %d settlements, want 1", renewed, h.pub.count())
+		}
+	})
+}
+
+// On a no-request resettlement of a settled head (resettles, requested == 0), ClaimStillHeld must
+// still require settlementReady: an intervening overflow or an in-progress merge-window run must
+// refuse publication rather than announcing an incomplete or unconcluded head (R1).
+func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
+	t.Run("overflowed", func(t *testing.T) {
+		h := claimWindowHead(t, windowApp)
+		h.answer(t, h.request, h.ciOK, h.window)
+		h.pass()
+		if h.pub.count() != 1 {
+			t.Fatalf("the initial answer published %d settlements, want 1", h.pub.count())
+		}
+
+		h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
+		st, _ := recordRunsStored(t, h.s)
+		now := h.fake.Now().UnixMilli()
+		claimed, ok, err := h.s.ClaimSettlement(verifyRecordKey, st.Hash(), st.Generation, now, 0)
+		if err != nil || !ok || claimed.Claim == nil || claimed.Claim.Verify {
+			t.Fatalf("ClaimSettlement = ok=%v verify=%v err=%v; want a no-request resettlement claim", ok, claimed.Claim != nil && claimed.Claim.Verify, err)
+		}
+
+		runs := make([]contracts.CIObservation, 0, 200)
+		for i := range 200 {
+			name := fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i)
+			runs = append(runs, recordRunsCheck(name, uint64(1000+i), "completed", "success", "2026-11-22T00:09:00Z"))
+		}
+		if _, err := h.writer.RecordRuns(context.Background(), runs); !errors.Is(err, bus.ErrTooLarge) {
+			t.Fatalf("over-bound RecordRuns = %v, want bus.ErrTooLarge", err)
+		}
+		if overflowed, _ := recordRunsStored(t, h.s); !overflowed.Overflowed {
+			t.Fatalf("the record is not marked Overflowed: %+v", overflowed)
+		}
+
+		h.z.publish(h.pub, logging.New("test"), verifyRecordKey, claimed.SHA, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
+		if h.pub.count() != 1 {
+			t.Fatalf("no-request resettlement published an Overflowed record: %d settlements in all, want 1", h.pub.count())
+		}
+	})
+
+	t.Run("in-progress-window-run", func(t *testing.T) {
+		h := claimWindowHead(t, windowApp)
+		h.answer(t, h.request, h.ciOK, h.window)
+		h.pass()
+		if h.pub.count() != 1 {
+			t.Fatalf("the initial answer published %d settlements, want 1", h.pub.count())
+		}
+
+		h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
+		st, _ := recordRunsStored(t, h.s)
+		now := h.fake.Now().UnixMilli()
+		claimed, ok, err := h.s.ClaimSettlement(verifyRecordKey, st.Hash(), st.Generation, now, 0)
+		if err != nil || !ok || claimed.Claim == nil || claimed.Claim.Verify {
+			t.Fatalf("ClaimSettlement = ok=%v verify=%v err=%v; want a no-request resettlement claim", ok, claimed.Claim != nil && claimed.Claim.Verify, err)
+		}
+
+		inProg := recordRunsCheck("merge-window", 4, "in_progress", "", "2026-11-22T00:09:00Z")
+		inProg.AppID = windowApp
+		h.observe(t, inProg)
+
+		h.z.publish(h.pub, logging.New("test"), verifyRecordKey, claimed.SHA, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
+		if h.pub.count() != 1 {
+			t.Fatalf("no-request resettlement published a head with an in_progress merge-window run: %d settlements in all, want 1", h.pub.count())
 		}
 	})
 }
