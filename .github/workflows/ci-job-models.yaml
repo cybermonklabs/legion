@@ -346,8 +346,9 @@ jobs:
       fail-fast: false
       matrix:
         leg: [checks, approved, witnesses, gen]
-    # These limits are provisional until a run measures the approved text at the final head.
-    timeout-minutes: ${{ fromJSON('{"checks":6,"approved":5,"witnesses":10,"gen":5}')[matrix.leg] }}
+    # These limits are provisional until a run measures the approved text at the final head. The approved and
+    # witnesses legs install Java and can run TLC, so they share the one limit.
+    timeout-minutes: ${{ fromJSON('{"checks":6,"approved":10,"witnesses":10,"gen":5}')[matrix.leg] }}
     env:
       BAZEL_UNIT: model-plan-workflow/model-plan-workflow
       BAZEL_TARGETS: >-
@@ -373,9 +374,9 @@ jobs:
         if: matrix.leg != 'gen'
         uses: ./.github/actions/install-model-tools
         with:
-          java: ${{ matrix.leg == 'witnesses' }}
+          java: ${{ matrix.leg == 'approved' || matrix.leg == 'witnesses' }}
       - name: Start the pinned Apalache server
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && (matrix.leg == 'approved' || matrix.leg == 'witnesses') }}
         run: *apalache-server
 
       - id: check-plan-workflow-checks-typecheck-plan-workflow
@@ -407,10 +408,26 @@ jobs:
         if: *fast-checks
         run: ../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
 
+      # noLostWork breaks in the approved text where a later version removes a stopped task that wrote (README.md, "Lost
+      # work after a version removes a stopped task"), and this module's fixture version-slot reaches that removal. So the
+      # hold run checks the other 23 properties, and noLostWork runs alone, as a property that must break, with TLC where
+      # the simulator finds no trace.
       - id: check-plan-workflow-approved-hold
-        name: Hold all 24 properties in the approved text
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
-        run: ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
+        name: Hold the 23 properties other than noLostWork in the approved text
+        if: &fast-approved ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
+        run: ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
+      - id: check-plan-workflow-approved-no-lost-work
+        name: Break noLostWork in the approved text
+        if: *fast-approved
+        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 noLostWork
+      # The traces quint-check.sh keeps for the leg: noLostWork's, which a pass keeps too, and a broken hold run's.
+      - name: Keep the approved leg's traces
+        if: ${{ !cancelled() && matrix.leg == 'approved' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trace-plan-workflow-approved-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/traces/
+          if-no-files-found: ignore
 
       - id: check-plan-workflow-witnesses-did-merge
         name: Reach didMerge
@@ -613,8 +630,10 @@ jobs:
     # Each part's own limit, read off its leg: the simulator's 200000 samples took 40 s in a pod; TLC's
     # search of the fixture is seconds after the JRE's and Apalache's installs and the server's
     # start; the fuzz part fuzzes for 30 minutes after the build of the model and of the comparison.
-    # Approved-only property lists and limits are provisional until a deep dispatch measures each part.
-    timeout-minutes: ${{ fromJSON('{"fixture-simulate":15,"fixture-tlc":30,"airlock-fuzz":60,"plan-workflow-simulator-approved":60}')[matrix.part] || startsWith(matrix.part, 'plan-workflow-') && 360 }}
+    # Approved-only property lists and limits are provisional until a deep dispatch measures each part. Each
+    # plan-workflow part takes 360 minutes, the simulator's too: its run of noLostWork falls back to TLC where the
+    # simulator finds no trace.
+    timeout-minutes: ${{ fromJSON('{"fixture-simulate":15,"fixture-tlc":30,"airlock-fuzz":60}')[matrix.part] || startsWith(matrix.part, 'plan-workflow-') && 360 }}
     env:
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
       BAZEL_UNIT: formal-models-deep/formal-models-deep
@@ -734,25 +753,29 @@ jobs:
       # plan-workflow's parts (tests/models/plan-workflow/README.md, "The deep run's parts").
       - id: tools
         if: startsWith(matrix.part, 'plan-workflow-')
-        name: Install the pinned Quint, and Java and Apalache on a TLC part
+        name: Install the pinned Quint, Java and Apalache
         uses: ./.github/actions/install-model-tools
         with:
-          java: ${{ !startsWith(matrix.part, 'plan-workflow-simulator-') }}
+          java: 'true'
       # The part's text, shard and plan, off its name; its kind, empty where the install failed; the outcomes step's
       # model id, leg and suffix (OUTCOMES_*); and plan-workflow's properties, each list in this one place (its README,
-      # "The deep run's parts"). All five formerly violate properties are kept provisionally in the approved text.
+      # "The deep run's parts"). HOLDS is the 18 hold properties that every hold run checks. noLostWork breaks in a
+      # run that reaches a later version's removal of a stopped task that wrote (the README's "Lost work after a version
+      # removes a stopped task"): deep.qnt and sim_deep.qnt reach it through the fixture version-slot, so their parts
+      # run it alone, and the family and corpus modules, which have no later version, keep it in FAMILY_KEEPS and
+      # CORPUS_KEEPS. All five formerly violate properties are kept provisionally in the approved text.
       - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-') }}
         name: Read the plan-workflow part's kind, text, shard, plan and properties
         env:
           PART: ${{ matrix.part }}
           TOOLS: ${{ steps.tools.outcome }}
           HOLDS: >-
-            attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone
+            attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays oneFixPerHead fixAlone
             closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures
             attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences
           DEEP_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
-          FAMILY_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
-          CORPUS_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+          FAMILY_KEEPS: '{"approved":"noLostWork attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+          CORPUS_KEEPS: '{"approved":"noLostWork attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
           SIM_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
         run: |
           part=${PART#plan-workflow-} && kind=${part%%-*} && part=${part#*-}
@@ -775,7 +798,7 @@ jobs:
         if: env.KIND == 'shard'
         name: Write the shard
         run: bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 "$SHARD"
-      - if: env.KIND != '' && env.KIND != 'simulator'
+      - if: env.KIND != ''
         name: Start the pinned Apalache server
         run: *apalache-server
       - id: check-plan-workflow-setups-deep-hold
@@ -783,6 +806,12 @@ jobs:
         if: ${{ !cancelled() && env.KIND == 'setups' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc hold deep.qnt "$RUNNER_TEMP/traces/deep-hold-$TEXT.json" ${{ env.HOLDS }} ${{ env.DEEP_KEEPS }}
+      # noLostWork alone, which must break: TLC's run ends at the first violation and keeps its trace.
+      - id: check-plan-workflow-setups-deep-no-lost-work
+        name: Break noLostWork in deep.qnt
+        if: ${{ !cancelled() && env.KIND == 'setups' }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh tlc violation deep.qnt "$RUNNER_TEMP/traces/deep-violate-noLostWork-$TEXT.json" noLostWork
       - id: check-plan-workflow-setups-family-hold
         name: Hold HOLDS and FAMILY_KEEPS in family_1232_${{ env.TEXT }}.qnt
         if: ${{ !cancelled() && env.KIND == 'setups' }}
@@ -806,7 +835,14 @@ jobs:
         if: ${{ !cancelled() && env.KIND == 'simulator' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh hold sim_deep.qnt --seed 0x6542 --samples 2000 --steps 60 ${{ env.HOLDS }} ${{ env.SIM_KEEPS }}
-      # The traces quint-check.sh keeps where a run broke a property, in one artifact for the leg and attempt.
+      # noLostWork alone, which must break, with TLC where the simulator finds no trace.
+      - id: check-plan-workflow-simulator-no-lost-work
+        name: Break noLostWork in sim_deep.qnt
+        if: ${{ !cancelled() && env.KIND == 'simulator' }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh violate sim_deep.qnt --seed 0x6542 --samples 2000 --steps 60 --tlc-fallback noLostWork
+      # The traces quint-check.sh keeps where a run broke a property, those of the runs that must break included, in one
+      # artifact for the leg and attempt.
       - name: Keep the leg's traces
         if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

@@ -921,7 +921,7 @@ nothing of it (the next section says why the job exists). On the daily run it ru
 `private-names (schedule)`, and a failure of it shows in the run's conclusion.
 `formal-models-deep` runs every model's deep parts on the daily schedule and on a deep dispatch.
 It runs on no pull request or merge group, and no gate, approval or merge waits for it.
-The 21 plan-workflow parts have provisional limits of 60 minutes for the simulator and 360 minutes for each TLC part.
+The 21 plan-workflow parts have provisional limits of 360 minutes, including the simulator part with its TLC fallback.
 The verdict's `needs:` would wait for those parts, so it waits for none of them.
 The job carries no ci-ok-report step and receives no `ci-ok-changes`.
 A failed part fails its leg and the run, whose failed conclusion is the alert (#what-formal-models-deep-runs).
@@ -3420,17 +3420,21 @@ checkout, the restores of the corpus and the elan home, and the Go builds.
 model-plan-workflow runs the approved plan-workflow text, which states root spec version 40.
 Its job in .github/workflows/ci-job-models.yaml has four parallel legs: `checks`, `approved`, `witnesses` and `gen`.
 The checks leg typechecks plan_workflow.qnt, deep.qnt and sim_deep.qnt, and tests workflow_test.qnt, faults_test.qnt, faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt.
-The approved leg checks the 19 hold properties and all five formerly violate properties, 24 in total, in one simulator run of plan_workflow.qnt.
-It uses seed 0x6542, 2,000 samples and 30 steps.
+The approved leg holds the 23 properties other than noLostWork in one simulator run of plan_workflow.qnt.
+It then checks noLostWork alone as an expected violation, with TLC fallback where the simulator finds no counterexample.
+Both calls keep seed 0x6542, 2,000 samples and 30 steps.
 The job reports the grouped property-list result, names every property checked and keeps counterexample traces.
 A successful conjunction certifies all listed properties within that run's bounds.
 A failed group does not certify the other properties.
 The witnesses leg keeps all 24 witness checks at the same simulator bounds.
 The gen leg runs the generator tests under .github/scripts/bun_test_run.py, keeps their reports, and typechecks tests/models/plan-workflow/tsconfig.json.
-Among the fast legs, only witnesses installs Java and Apalache and starts the shared server.
-Each witness first runs in the simulator, then uses TLC fallback on the same invariant if the simulator gives `ok`.
-Simulator `violation` or TLC exit 12 passes the witness check; simulator errors and every other TLC exit fail it.
-The timeout-minutes of the four legs are provisionally 6, 5, 10 and 5, pending a measurement at the final head.
+Among the fast legs, approved and witnesses install pinned Java and Apalache and start the shared server.
+Each expected-violation check first runs in the simulator, then uses TLC fallback on the same invariant if the simulator gives `ok`.
+The fast fallback uses a 2G heap and one worker.
+Simulator `violation` or TLC exit 12 passes that check, while simulator errors and every other TLC exit fail it.
+The approved leg uploads its traces as `trace-plan-workflow-approved-<attempt>`, including a passing expected violation's trace.
+The timeout-minutes of the four legs are provisionally 6, 10, 10 and 5, pending a measurement at the final head.
+The approved leg now shares the other Java-enabled leg's provisional limit, not a measured new budget.
 
 Bazel selects the job through the unit `model-plan-workflow/model-plan-workflow`.
 Its targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
@@ -3440,12 +3444,19 @@ The selector reads the called job's BAZEL_UNIT and BAZEL_TARGETS; there is no se
 The ci-filters job checks workflow structure, not a plan-workflow path filter.
 
 formal-models-deep keeps 21 plan-workflow parts, all approved-only: `plan-workflow-setups-approved`, `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-15`, the normal approved corpus parts for INFRA-4681, INFRA-3193 and INFRA-3585, and `plan-workflow-simulator-approved`.
-The setups part checks deep.qnt and family_1232_approved.qnt.
+The setups part holds 23 properties in deep.qnt, breaks noLostWork alone there, then holds all 24 in family_1232_approved.qnt.
 Each shard part writes its shard with gen/families.ts and checks shards/approved_<shard>.qnt.
 Each corpus part checks its corpus_INFRA_<issue>_normal_approved.qnt module.
-The simulator part checks sim_deep.qnt at seed 0x6542, 2,000 samples and 60 steps.
-Every hold run provisionally checks all 24 properties; no expected family-plan violation step is configured.
-The exhaustive lists and limits need new measurements in the approved model: the simulator part has 60 minutes and the TLC parts 360 minutes provisionally.
+The simulator part holds 23 properties in sim_deep.qnt, then checks noLostWork alone as an expected violation with TLC fallback.
+Both simulator calls keep seed 0x6542, 2,000 samples and 60 steps.
+The approved version-slot fixture reaches the loss: a later version removes a stopped task whose implementation commit never reaches main.
+The unconditional Work property still audits removed steps, and version 40's removal rule stays unchanged pending the cancellation decision.
+The model's README, "Lost work after a version removes a stopped task", gives the plan, fixed-action trace and pending ask.
+Version-free family, shard and standalone corpus holds still check all 24 properties, including noLostWork.
+No expected family-plan violation step is configured.
+Every plan-workflow part installs pinned Java and Apalache and starts the shared server, including the simulator part for its fallback.
+All 21 parts now have provisional limits of 360 minutes.
+The new whole-module results, exhaustive timings and runner budgets remain unmeasured.
 Historical variant results do not establish these lists or limits.
 The steps target of formal-models-deep includes the model and the Bun setup its shard generator reads.
 The retained parts keep their result ids, trace uploads and shared outcomes/results steps.
@@ -3453,6 +3464,7 @@ The retained parts keep their result ids, trace uploads and shared outcomes/resu
 Version 37 runs only in the fixed-action tests of findings 1 to 7.
 The four variants have no production legs, parts or declarations; the model's README preserves their measured results, plans, traces and commits as historical evidence.
 Each retained checker step has one declaration in .dispatch/spec/plan-workflow.yaml under the job's check-run name with no matrix leg.
+The three new standalone checks each have their own declaration, for 35 fast checker steps and 24 deep checker steps, 59 in total.
 The jobs still run the ordinary Bun commands and .github/scripts/quint-check.sh, not a separate model runner.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
@@ -3505,21 +3517,25 @@ request or merge group runs it, and no verdict, gate or merge waits for it
   after a run that passed (ci-caches.md#the-fuzz-corpus-family). Go writes an input that fails to
   testdata/fuzz/FuzzAirlock under its hash, and the leg keeps it as the artifact
   `airlock-FuzzAirlock-<hash>`.
-- `plan-workflow-setups-approved`: two TLC checks, `deep.qnt` and `family_1232_approved.qnt`.
-  The latter checks INFRA-1232 normal alone at the family's bounds.
+- `plan-workflow-setups-approved`: three TLC checks.
+  The first holds the other 23 properties in deep.qnt, and the second breaks noLostWork alone there.
+  The third holds all 24 on INFRA-1232 normal alone at the family's bounds in family_1232_approved.qnt.
 - `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-15`: one TLC check per shard of all 16,377 plans.
   Each part first writes its shard with gen/families.ts.
 - `plan-workflow-corpus-INFRA-4681-normal-approved`, `plan-workflow-corpus-INFRA-3193-normal-approved` and
   `plan-workflow-corpus-INFRA-3585-normal-approved`: one TLC check per corpus plan alone.
-- `plan-workflow-simulator-approved`: one simulator check of sim_deep.qnt at seed 0x6542, 2,000 samples and 60 steps.
-  All plan-workflow hold checks include the 19 hold properties and all five formerly violate properties.
-  Their lists and limits remain provisional pending approved-model measurements.
+- `plan-workflow-simulator-approved`: two checks of sim_deep.qnt at seed 0x6542, 2,000 samples and 60 steps.
+  The first holds the other 23 properties, and the second breaks noLostWork alone, with TLC fallback if sampling finishes with `ok`.
+  The fallback uses the script's default 12G heap and 4 workers, as the direct plan-workflow TLC calls do.
+  The family, shards and standalone corpus plans have no later versions and retain noLostWork in their all-24 hold conjunction.
+  The jobs' per-scope classification changes no generator catalogue or export.
+  New whole-module results and timings remain unmeasured.
 
 Each check step prints the model, the commit (`git rev-parse HEAD`), its bounds and, for the
 simulator, the seed before the checker runs, and the result after it. A leg that fails uploads its
 trace as an artifact of the run: `fixture-mutex-<seed>`, named by the model, the property and the
 seed; `fixture-hold-tlc`; or `airlock-FuzzAirlock-<hash>`, named by the model, the fuzz test and
-the hash of the input it failed on. Plan-workflow keeps `$RUNNER_TEMP/traces/` as `trace-<part>-<attempt>`.
+the hash of the input it failed on. Plan-workflow keeps `$RUNNER_TEMP/traces/` as `trace-<part>-<attempt>`, including expected violations whose checks pass.
 TLC searches every state, so its trace is named by the checker rather than a seed.
 A failed leg fails the job and so the run, and that
 failed run is the alert: the Envoy listener publishes each completed workflow run of the default
@@ -3546,7 +3562,7 @@ took 40 s on one thread in a pod; 30 for `fixture-tlc`, whose search of the fixt
 after the installs of the JRE and Apalache and the server's start, which model-fixture's 10
 minutes hold; and 60 for `airlock-fuzz`, its 30 minutes of fuzzing after the restores and the
 builds of the model and of the comparison, which model-airlock's 10 minutes hold.
-Plan-workflow's 21 parts have provisional limits of 60 minutes for its simulator and 360 minutes for each TLC part.
+Plan-workflow's 21 parts have provisional limits of 360 minutes, including the simulator part with its TLC fallback.
 These limits need new measurements in the approved model (#what-model-plan-workflow-runs).
 A leg that reaches its limit is cancelled and gives no pass.
 Each limit is within the 360 minutes a part may take.

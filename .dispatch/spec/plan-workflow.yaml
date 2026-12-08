@@ -177,9 +177,14 @@ text:
   - In the approved text only, each job reports every property's result over its exhaustive plans or fixed-seed simulator samples, with each counterexample's trace in its log.
   - Hold checks report a grouped conjunction result and name every property checked.
   - A successful conjunction certifies all listed properties within that run's bounds. A failed group does not certify the other properties.
-  - Each hold run checks the 19 hold properties together with all five formerly violate properties; the exhaustive lists and timeouts remain provisional until the changed approved model is measured.
-  - The deep run checks the setups, all 16 shards of the family of INFRA-1232 normal's shape (16,377 plans), the corpus parts and the simulator; no known family-plan break has an expected-violation run.
-  - A property that breaks in the approved text is a finding with its plan and trace; historical variant measurements do not prove the approved text.
+  - The fast run, deep setups and deep simulator check 23 properties together and check no lost work alone as an expected violation.
+  - A later version can remove a stopped task whose implementation commit never reaches main, breaking no lost work at closure.
+  - The audit covers every implementation step that wrote, including removed steps, without changing the removal rule or the unconditional Work property.
+  - Family, shard and standalone corpus runs have no later versions and retain all 24 properties in their hold conjunction.
+  - The deep run checks the setups, all 16 shards of the family of INFRA-1232 normal's shape (16,377 plans), the corpus parts and the simulator.
+  - No known family-plan break has an expected-violation run at the family's bounds.
+  - A property that breaks in the approved text is a finding with its plan and retained trace, not a reason to exempt removed tasks.
+  - Results and timeout budgets for the new configured whole-module checks remain unmeasured, and historical variant measurements do not prove the approved text.
 ---
 type: check
 id: plan-workflow-approved-hold
@@ -190,14 +195,44 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-approved-hold
   job: model-plan-workflow / model-plan-workflow
-claim: The 19 hold properties and all five formerly violate properties hold in the sampled runs of the main module of the plan workflow in the approved text, at seed 0x6542.
+claim: The 23 listed properties other than no lost work hold in the sampled runs of the main module of the plan workflow in the approved text, at seed 0x6542.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
   - From the model's directory, run the shared Quint script with the kind hold on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps, the names of the 19 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Check attested done, no own pass, one step per agent, start order, merge order and done stays.
+  - Check one fix per head, fix alone, close only when done and restartable.
+  - Check completion on fixtures, only allowed starts on fixtures, one retro per merge on fixtures and attested merge on fixtures.
+  - Check measure decreases, version editable, version owned and version references.
+  - Check attested merge, only allowed starts, one retro per merge, completion and no silent stuck.
   - The check passes only when Quint gives the status ok.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-approved-no-lost-work
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-approved-no-lost-work
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator or TLC run of the main module breaks no lost work when a later version removes a stopped task whose implementation commit never reaches main.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the approved leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Check only no lost work, with the unchanged module, initialization, bounds, weights, reduction and unconditional property.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
+  - Retain the trace in the log and the approved leg's trace artifact, including when the expected violation passes.
+failing_example:
+  - An audit that ignores a removed implementation step's recorded writes, hiding its missing commit at closure.
 ---
 type: check
 id: plan-workflow-setups-deep-hold-approved
@@ -208,16 +243,44 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-setups-deep-hold-approved
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 19 hold properties and all five formerly violate properties hold in every state that the deep module reaches in the approved text.
+claim: TLC finds that the 23 listed properties other than no lost work hold in every state that the deep module reaches in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the deep module, a trace file, the names of the 19 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
+  - Give it the deep module and a trace file.
+  - Check attested done, no own pass, one step per agent, start order, merge order and done stays.
+  - Check one fix per head, fix alone, close only when done and restartable.
+  - Check completion on fixtures, only allowed starts on fixtures, one retro per merge on fixtures and attested merge on fixtures.
+  - Check measure decreases, version editable, version owned and version references.
+  - Check attested merge, only allowed starts, one retro per merge, completion and no silent stuck.
   - The check passes only when TLC exits 0.
 failing_example:
   - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-no-lost-work-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-no-lost-work-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC breaks no lost work in the approved deep module when a later version removes a stopped task whose implementation commit never reaches main.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the model's directory, run the shared Quint script with the tlc kind and violation.
+  - Give it the deep module, a trace file and only the no lost work property.
+  - Keep the module, initialization, bounds, reduction and unconditional property unchanged.
+  - Use the script's default heap of 12G and 4 workers.
+  - The check passes only when TLC exits 12, not on another violation, error, signal or deadline.
+  - Retain the trace in the log and the part's trace artifact, including when the expected violation passes.
+failing_example:
+  - An audit that ignores a removed implementation step's recorded writes, hiding its missing commit at closure.
 ---
 type: check
 id: plan-workflow-setups-family-hold-approved
@@ -601,14 +664,44 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-simulator-hold-approved
   job: formal-models-deep / formal-models-deep
-claim: The 19 hold properties and all five formerly violate properties hold in every sampled run of the approved deep simulator module at seed 0x6542 and 60 steps, with sim12 plans of at least twelve step-bearing tasks plus sub-owner and added tasks and three levels of parts among its inputs.
+claim: The 23 listed properties other than no lost work hold in every sampled run of the approved deep simulator module at seed 0x6542 and 60 steps, with sim12 plans of at least twelve step-bearing tasks plus sub-owner and added tasks and three levels of parts among its inputs.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
   - From the model's directory, run the shared Quint script with the kind hold on the deep simulator module.
-  - Pass seed 0x6542, 2,000 samples, 60 steps, the names of the 19 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
+  - Pass seed 0x6542, 2,000 samples and 60 steps.
+  - Check attested done, no own pass, one step per agent, start order, merge order and done stays.
+  - Check one fix per head, fix alone, close only when done and restartable.
+  - Check completion on fixtures, only allowed starts on fixtures, one retro per merge on fixtures and attested merge on fixtures.
+  - Check measure decreases, version editable, version owned and version references.
+  - Check attested merge, only allowed starts, one retro per merge, completion and no silent stuck.
   - The check passes only when Quint gives the status ok.
 failing_example:
   - A start rule that lets a part start before the task of its sub-owner runs.
+---
+type: check
+id: plan-workflow-simulator-no-lost-work-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-no-lost-work-approved
+  job: formal-models-deep / formal-models-deep
+claim: A simulator or TLC run of the approved deep simulator module breaks no lost work when a later version removes a stopped task whose implementation commit never reaches main.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the simulator part does.
+  - From the model's directory, run the shared Quint script with kind violate on the deep simulator module.
+  - Pass seed 0x6542, 2,000 samples and 60 steps.
+  - Check only no lost work, with the unchanged module, initialization, bounds, reduction and unconditional property.
+  - Enable TLC fallback with the script's default heap of 12G and 4 workers.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
+  - Retain the trace in the log and the part's trace artifact, including when the expected violation passes.
+failing_example:
+  - An audit that ignores a removed implementation step's recorded writes, hiding its missing commit at closure.
 ---
 type: requirement
 id: plan-workflow-witnesses-are-reachable

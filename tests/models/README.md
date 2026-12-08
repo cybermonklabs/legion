@@ -13,10 +13,12 @@ A model of a protocol across products lives under `tests/models/<protocol>/`, an
 
 Every production check runs only the approved text, which states root spec version 40.
 The fast job's four legs are `checks`, `approved`, `witnesses` and `gen`.
-They typecheck the main modules, run the model tests, check all 24 properties in one approved-text simulator run, reach all 24 witnesses, and test and typecheck the generators.
+They typecheck the main modules, run the model tests, check all 24 properties, reach all 24 witnesses, and test and typecheck the generators.
+The approved leg holds 23 properties together and checks `noLostWork` alone as an expected violation with a retained trace.
 The fast simulator and witness calls use seed 0x6542, 2,000 samples and 30 steps.
-Only the `witnesses` leg installs Java: where a witness's simulator run gives `ok`, TLC checks the same invariant.
-The four leg limits are provisionally 6, 5, 10 and 5 minutes, pending a measurement at the final head.
+The `approved` and `witnesses` legs install pinned Java and Apalache and start the shared server.
+Where an expected-violation sampler finishes with `ok`, TLC checks the same invariant.
+The four leg limits are provisionally 6, 10, 10 and 5 minutes, pending a measurement at the final head.
 Version 37 runs only in the fixed-action tests of findings 1 to 7.
 The four variants have no production executions; their measured results, plans, traces and commits remain historical evidence in the model's README.
 
@@ -28,11 +30,22 @@ The router reads the called job's Bazel metadata, with no model-specific path fi
 
 The deep run keeps 21 approved-only parts: the setups (`deep.qnt` and `family_1232_approved.qnt`), each of the 16 shards, the normal corpus plans INFRA-4681, INFRA-3193 and INFRA-3585, and the simulator (`sim_deep.qnt`).
 The simulator uses seed 0x6542, 2,000 samples and 60 steps.
-The exhaustive property lists and timeouts are provisional until the changed approved model is measured: each hold run keeps all 24 properties, the simulator limit is 60 minutes and each TLC part's limit is 360 minutes.
+The deep setups and simulator hold the other 23 properties and check `noLostWork` alone as an expected violation.
+The setups use TLC directly, while the simulator uses TLC fallback if sampling finishes with `ok`.
+Every plan-workflow part installs Java and Apalache and starts the shared server.
+The version-free family, shards and standalone corpus modules still hold all 24 properties, including `noLostWork`.
+All 21 parts now have provisional 360-minute limits, including the simulator part with its TLC fallback.
+The new whole-module results, exhaustive timings and runner budgets remain unmeasured.
 Old variant measurements do not prove these lists or limits.
+The approved-text finding removes a stopped task that wrote, then closes without merging or replacing its implementation commit.
+The unconditional Work property still audits removed steps, and root version 40's removal rule remains unchanged pending the cancellation decision.
+The model's README, "Lost work after a version removes a stopped task", gives the plan, fixed-action trace and pending ask.
 The family run at `81e94ca5` broke `onlyAllowedStarts` on fifteen shards, a model defect that commit `133718cd` fixes (the model's README, "Provisional v40 evidence before the final head").
 The setups part has no expected family-plan violation run.
 The retained parts keep their result ids and TLC trace uploads.
+The three new standalone checks each have their own declaration.
+The model has 35 fast checker steps and 24 deep checker steps, with 59 declarations in total.
+Expected violations keep their traces even when their checks pass, including the approved fast leg's trace upload.
 The shared outcomes/results steps read the declarations in [`.dispatch/spec/plan-workflow.yaml`](../../.dispatch/spec/plan-workflow.yaml), with job names that omit the matrix leg.
 The target `//.github/ci/jobs:formal-models-deep_steps` holds the model and the Bun setup that writes its shards.
 

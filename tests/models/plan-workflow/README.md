@@ -41,10 +41,10 @@ The script fails when a check step that ran has no declaration, or a declared ch
 Run the commands below from the repository root with Bun and the pinned Quint.
 `.github/actions/install-model-tools/install.sh <tools dir>` prints the settings to export
 (`tests/models/README.md`, "Run a model").
-The `witnesses` leg alone enables Java in `.github/actions/install-model-tools` among the fast legs.
-It installs the pinned JRE and Apalache in the runner, not a repository image.
-After tool installation succeeds, that leg starts the fixture's shared Apalache server on port 8822.
-The witness command requires this Java-enabled setup and runs only in CI, never in a development pod.
+The `approved` and `witnesses` legs enable Java in `.github/actions/install-model-tools`.
+The action installs the pinned JRE and Apalache in the runner, not a repository image.
+After tool installation succeeds, each leg starts the fixture's shared Apalache server on port 8822.
+Their expected-violation commands require this Java-enabled setup, only in CI or a build Job, never in a development pod.
 For that setup, `.github/actions/install-model-tools/install.sh --java <tools dir>` prints the settings to export.
 Each Quint step calls `.github/scripts/quint-check.sh`.
 The script reads the `status` of Quint's `--out` JSON because exit 1 can mean either a violation or an error.
@@ -53,10 +53,11 @@ The job reports one grouped result and names all properties checked.
 A successful conjunction certifies every listed property within that run's bounds.
 A failed group keeps its counterexample trace but does not certify the other properties.
 For `violate`, simulator status `violation` passes immediately.
-If the simulator gives `ok`, the witness command's `--tlc-fallback` checks the same invariant in TLC.
-The fallback uses the fixture's 2G heap and one worker, and passes only on TLC exit 12.
+If the simulator gives `ok`, `--tlc-fallback` checks the same invariant in TLC.
+The fast fallback uses the fixture's 2G heap and one worker, and passes only on TLC exit 12.
 A simulator error or any other TLC exit fails the check.
-On a violation it prints the trace and keeps it under `$RUNNER_TEMP/traces`.
+On a violation the script prints the trace and keeps it under `$RUNNER_TEMP/traces`.
+The approved leg uploads that directory as `trace-plan-workflow-approved-<attempt>`, including the expected violation's trace when its check passes.
 Fast simulator calls use seed `0x6542`, 2,000 samples and 30 steps.
 Test calls use one sample.
 
@@ -75,12 +76,13 @@ cd tests/models/plan-workflow
 ../../../.github/scripts/quint-check.sh test faults_test.qnt --seed 0x6542 --samples 1
 ../../../.github/scripts/quint-check.sh test faults_deep_test.qnt --seed 0x6542 --samples 1
 ../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
-# leg approved: one hold run of all 24 properties
+# leg approved: hold the other 23 properties, then break noLostWork alone
 ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 \
-  attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone \
+  attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays oneFixPerHead fixAlone \
   closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures \
   attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences \
   attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
+../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 noLostWork
 # leg witnesses: each witness's negation on the fast check's module, which must break (violation)
 ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 'not(<witness>)'
 ```
@@ -96,7 +98,7 @@ The non-witness fast check ids are:
 | Leg | Check ids |
 | --- | --- |
 | `checks` | `plan-workflow-checks-typecheck-plan-workflow`, `plan-workflow-checks-typecheck-deep`, `plan-workflow-checks-typecheck-sim-deep`, `plan-workflow-checks-test-workflow`, `plan-workflow-checks-test-faults`, `plan-workflow-checks-test-faults-deep`, `plan-workflow-checks-test-corpus-infra1232-normal` |
-| `approved` | `plan-workflow-approved-hold` |
+| `approved` | `plan-workflow-approved-hold`, `plan-workflow-approved-no-lost-work` |
 | `gen` | `plan-workflow-gen-test`, `plan-workflow-gen-typecheck` |
 
 Each witness has its own `plan-workflow-witnesses-<name>` id, with the camel-case witness split by hyphens.
@@ -104,10 +106,12 @@ For example, `didFixNoCommit` reports `plan-workflow-witnesses-did-fix-no-commit
 The witness table below lists all 24 source names.
 
 
-The current fast limits are provisional: `checks` 6 minutes, `approved` 5, `witnesses` 10 and `gen` 5.
+The current fast limits are provisional: `checks` 6 minutes, `approved` 10, `witnesses` 10 and `gen` 5.
+The approved leg now has the same provisional limit as the other Java-enabled leg, not a measured new budget.
 Final-head measurements must establish the checker times and the five-minute fast-check bound.
-The workflow keeps all 24 properties in the approved hold run.
-That configured expectation is not an exhaustive result or a claim that every witness was reached at the final head.
+The fast job has 35 concrete checker steps and 35 declarations: 7 checks, 2 approved-text checks, 24 witnesses and 2 generator checks.
+All 24 properties remain checked: the hold checks 23, and the separate expected violation checks `noLostWork`.
+These configured expectations are not exhaustive results or claims that every witness was reached at the final head.
 
 `gen/`'s tests compare committed generated files with their writers.
 `gen/texts.ts` now writes only `family_1232_approved.qnt` and the three `corpus_INFRA_<n>_normal_approved.qnt` modules.
@@ -137,8 +141,10 @@ GitHub names a part `formal-models-deep / formal-models-deep (<part>)`.
 Its declaration uses `test.job: formal-models-deep / formal-models-deep`.
 The parts are:
 
-- **setups**, `plan-workflow-setups-approved`: TLC on `deep.qnt`, then on `family_1232_approved.qnt`.
-  The family module checks INFRA-1232 normal alone at the family's bounds.
+- **setups**, `plan-workflow-setups-approved`: three TLC checks.
+  The first holds the other 23 properties in `deep.qnt`.
+  The second breaks `noLostWork` alone in that module.
+  The third holds all 24 on INFRA-1232 normal alone at the family's bounds in `family_1232_approved.qnt`.
 
 - **shard**, `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-15`: one TLC run per shard of
   `ci_shape_1232`.
@@ -147,16 +153,23 @@ The parts are:
 - **corpus**, `plan-workflow-corpus-INFRA-4681-normal-approved`, `plan-workflow-corpus-INFRA-3193-normal-approved` and
   `plan-workflow-corpus-INFRA-3585-normal-approved`: one TLC run per normal plan alone.
 
-- **simulator**, `plan-workflow-simulator-approved`: `sim_deep.qnt`, seed `0x6542`, 2,000 samples and 60 steps.
+- **simulator**, `plan-workflow-simulator-approved`: two checks of `sim_deep.qnt`, seed `0x6542`, 2,000 samples and 60 steps.
+  The first holds the other 23 properties.
+  The second breaks `noLostWork` alone, with TLC fallback if sampling finds no counterexample.
 
-Each hold run checks the 19 `hold` properties and all five properties historically classified as `violate`.
-The workflow's `HOLDS`, `DEEP_KEEPS`, `FAMILY_KEEPS`, `CORPUS_KEEPS` and `SIM_KEEPS` supply those lists.
-Shards declare `SHARD_HOLDS`, `VERSION_HOLDS` and `SHARD_KEEPS` from `gen/families.ts`.
-All kept lists and timeouts remain provisional until the changed approved model is measured.
-The configured TLC limit is 360 minutes per part, and the simulator's is 60 minutes.
+The workflow's `HOLDS` contains the 18 historically `hold` properties other than `noLostWork`.
+`DEEP_KEEPS` and `SIM_KEEPS` each add the five historically `violate` properties, for a 23-property hold.
+`FAMILY_KEEPS` and `CORPUS_KEEPS` also add `noLostWork`, for a 24-property hold in those version-free scopes.
+Shards still declare all 24 through `SHARD_HOLDS`, `VERSION_HOLDS` and `SHARD_KEEPS` from `gen/families.ts`.
+The generator's historical catalogues and exports do not change to match the jobs' per-run classification.
+The version-enabled `version-slot` fixture reaches the known loss in the fast, deep setups and simulator modules.
+Their standalone checks retain that expected violation's trace without exempting removed tasks or changing the unconditional Work property.
+See "Lost work after a version removes a stopped task" for the plan, fixed-action evidence and pending cancellation decision.
+The new whole-module exhaustive and sampled results, timings and limits remain unmeasured.
+Every plan-workflow part now has a provisional limit of 360 minutes, including the simulator part with its TLC fallback.
 No family expected-violation step is configured.
-A new break requires its own plan and trace at that part's bounds.
-The historical results below do not establish that the final approved model holds those properties.
+A new family break requires its own plan and trace at that part's bounds.
+The historical results below do not establish that the final approved model holds the other properties.
 
 The part-reading step sets `KIND`, `TEXT`, `SHARD` and `PLAN`, plus `OUTCOMES_MODEL`, `OUTCOMES_LEG` and
 `OUTCOMES_SUFFIX` for reporting.
@@ -166,12 +179,15 @@ These are the current result ids:
 
 | Part | Check ids |
 | --- | --- |
-| `plan-workflow-setups-approved` | `plan-workflow-setups-deep-hold-approved`, `plan-workflow-setups-family-hold-approved` |
+| `plan-workflow-setups-approved` | `plan-workflow-setups-deep-hold-approved`, `plan-workflow-setups-deep-no-lost-work-approved`, `plan-workflow-setups-family-hold-approved` |
 | `plan-workflow-shard-approved-<n>`, n from 0 to 15 | `plan-workflow-shard-approved-shard<n>` |
 | `plan-workflow-corpus-INFRA-4681-normal-approved` | `plan-workflow-corpus-infra4681-normal-approved` |
 | `plan-workflow-corpus-INFRA-3193-normal-approved` | `plan-workflow-corpus-infra3193-normal-approved` |
 | `plan-workflow-corpus-INFRA-3585-normal-approved` | `plan-workflow-corpus-infra3585-normal-approved` |
-| `plan-workflow-simulator-approved` | `plan-workflow-simulator-hold-approved` |
+| `plan-workflow-simulator-approved` | `plan-workflow-simulator-hold-approved`, `plan-workflow-simulator-no-lost-work-approved` |
+
+The 21 deep parts have 24 concrete checker steps and 24 declarations: 3 setups checks, 16 shards, 3 corpus checks and 2 simulator checks.
+Together with the fast job, the model has 59 checks, each declared exactly once.
 
 Each TLC step is one call of the `tlc` kind of `.github/scripts/quint-check.sh`, TLC's own command: it transpiles the
 main module once (`quint compile --target=tlaplus --main <module> --invariant true`) through the pinned Apalache server
@@ -180,19 +196,26 @@ one `INVARIANT` line for each property, so that TLC names the property that brok
 `-deadlock` and `-dumpTrace json <trace file>`, with a heap of 12G and 4 workers. It passes only on TLC's exit status 0
 for `hold` and 12 (an invariant broken) for `violation`; any other status fails, and the script names it. On a violation
 the trace is in the log and in the trace file that the command names under `$RUNNER_TEMP/traces`; a simulator step
-keeps its trace in that directory too, by module, property and seed (the script's header). The leg's last upload keeps
-the directory as the artifact `trace-<part>-<attempt>`, so a leg's broken checks are one artifact, a file for each. The
-`tlc` kind runs only with the settings that `install.sh --java <tools dir>` prints, in CI or in a build Job; in a
-development pod, which holds no JDK, it refuses with exit 2. These are the parts' commands, from the model's directory:
+keeps its trace in that directory too, by module, property and seed (the script's header).
+Every plan-workflow part installs Java and Apalache and starts the shared server, including the simulator part for its fallback.
+That fallback uses the same 12G heap and 4 workers as the direct TLC calls.
+The leg's last upload keeps the directory as `trace-<part>-<attempt>`, including an expected violation's trace when its check passes.
+The `tlc` kind and TLC fallback need the settings that `install.sh --java <tools dir>` prints, only in CI or a build Job.
+In a development pod, which holds no JDK, they refuse with exit 2.
+These are the parts' commands, from the model's directory:
 
 ```text
 # The variables below name the same property lists as the workflow.
-HOLDS='attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences'
-KEEPS='attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
+HOLDS='attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences'
+DEEP_KEEPS='attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
+FAMILY_KEEPS='noLostWork attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
+CORPUS_KEEPS='noLostWork attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
+SIM_KEEPS='attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
 # part setups
-../../../.github/scripts/quint-check.sh tlc hold deep.qnt "$RUNNER_TEMP/traces/deep-hold-approved.json" $HOLDS $KEEPS
+../../../.github/scripts/quint-check.sh tlc hold deep.qnt "$RUNNER_TEMP/traces/deep-hold-approved.json" $HOLDS $DEEP_KEEPS
+../../../.github/scripts/quint-check.sh tlc violation deep.qnt "$RUNNER_TEMP/traces/deep-violate-noLostWork-approved.json" noLostWork
 ../../../.github/scripts/quint-check.sh tlc hold family_1232_approved.qnt \
-  "$RUNNER_TEMP/traces/family-hold-approved.json" $HOLDS $KEEPS
+  "$RUNNER_TEMP/traces/family-hold-approved.json" $HOLDS $FAMILY_KEEPS
 # part shard: SHARD is a number from 0 to 15
 bun gen/families.ts shards ci_shape_1232 16 "$SHARD"
 module=shards/approved_$SHARD.qnt
@@ -201,9 +224,10 @@ mapfile -t properties < <(sed -n 's/^  val \([A-Za-z]*\) = wf::.*/\1/p' "$module
   "${properties[@]}"
 # part corpus: PLAN is INFRA-4681-normal, INFRA-3193-normal or INFRA-3585-normal
 ../../../.github/scripts/quint-check.sh tlc hold "corpus_${PLAN//-/_}_approved.qnt" \
-  "$RUNNER_TEMP/traces/corpus-$PLAN-approved.json" $HOLDS $KEEPS
+  "$RUNNER_TEMP/traces/corpus-$PLAN-approved.json" $HOLDS $CORPUS_KEEPS
 # part simulator
-../../../.github/scripts/quint-check.sh hold sim_deep.qnt --seed 0x6542 --samples 2000 --steps 60 $HOLDS $KEEPS
+../../../.github/scripts/quint-check.sh hold sim_deep.qnt --seed 0x6542 --samples 2000 --steps 60 $HOLDS $SIM_KEEPS
+../../../.github/scripts/quint-check.sh violate sim_deep.qnt --seed 0x6542 --samples 2000 --steps 60 --tlc-fallback noLostWork
 ```
 
 
@@ -512,8 +536,9 @@ The fixtures in `FIXTURES` of `examples.qnt` that propose versions are:
   `versionStoppedTaskTest` accepts a change of a stopped task and restarts that task.
 
 - `versionAdditionTest` adds task 2 of `version-slot` and runs it to its merge.
-  `versionWaitingRemovalTest` and `versionStoppedRemovalTest` remove that task while it waits and after a stop, and then close the issue.
-  The stopped task keeps its head, writes, stop notice and agent.
+  `versionWaitingRemovalTest` removes that task before it writes, then closes without lost work.
+  `versionStoppedRemovalTest` removes it after a write and stop, then closes with only `noLostWork` violated.
+  The stopped task keeps its head, writes, stop notice and agent in both the removal and the audit.
 
 - `versionAddedCycleRefusedTest` refuses the candidate of `version-add-cycle`.
   Only the delivery list, the version budget, the owner's notice and the measure change, and the earlier plan then runs to closure.
@@ -546,6 +571,78 @@ The planted faults have these fixed-action tests:
 The plain and reduced fault tests are in `faults_test.qnt`, and the deep ones in `faults_deep_test.qnt`.
 The two step-change fault tests are in `workflow_test.qnt`, under `REDUCE_CHAINS_UNCODED`.
 
+### Lost work after a version removes a stopped task
+
+The approved text has a `noLostWork` finding: version 40 permits removal of a stopped task whose implementation commit never reaches main.
+This is a finding of the approved protocol, not a failed regression test or permission to ignore removed tasks.
+The owner decides cancellation in dispatch://INFRA-3570/ask/1eda906c-aae9-4ed4-847d-fb0631c4bdbe.
+Until that decision, version 40's removal rule and the unconditional Work property stay unchanged.
+The direction to retain this counterexample is dispatch://INFRA-6542/comment/85debfe3-9bac-4190-aeaf-740cb41ff267.
+The finding was reported in dispatch://INFRA-6542/comment/72907790-4797-4b7b-989e-e4474f215047.
+
+The monitor fix is local measured commit `8761faa2077f2ceb161556ca5a1fe872a7a05792`.
+`broken` now audits every key in the retained `writes` map at closure, with retained role metadata, not only steps in the accepted plan.
+For each implementation step that wrote, its latest commit must be on main.
+This is the unchanged Work property: each implementation commit is on main, or a later commit of that same step is.
+An accepted removal neither merges nor replaces the removed step's work.
+Earlier 24-property green runs predate this corrected audit and do not establish this case.
+
+The plan is `examples.qnt::versionSlotBase`, with proposals `versionSlotAdded` and then `versionSlotBase`.
+The base has tasks 0 and 1, each with one `Other` step, sharing agent 1.
+The first proposal adds task 2, implementation step 2 with agent 2 and review step 3 with agent 3.
+The fixture `version-slot` has `versions=2`, `stops=1`, every other fixture bound zero and no dropped rule.
+`workflow_test.qnt::versionStoppedRemovalTest` uses that fixture with `reduce=false` and these fixed actions:
+
+1. Initialize `VERSION_SLOT`, then `startTask(0)` and `acquire(0)`.
+2. Accept `versionSlotAdded` with `proposeVersion`.
+3. Run `startTask(2)`, `acquire(2)`, `pass(2, true)` and `settle(2)`, writing commit 21 from implementation step 2.
+4. Stop task 2, then accept `versionSlotBase` with the second `proposeVersion`, removing task 2 and steps 2 and 3.
+5. Run `pass(0, false)`, `settle(0)`, `lastDone(0)`, `ciReport(0, "pass")` and `merge(0)`.
+6. Run `startTask(1)`, `acquire(1)`, `pass(1, false)`, `settle(1)`, `lastDone(1)`, `ciReport(1, "pass")` and `merge(1)`.
+7. Close the issue.
+
+The retained final state has `writes[2]=1`, `head[2]={21}`, accepted steps `{0,1}`, `mainSet={}` and `closed=true`.
+Only `noLostWork` is in `viol`.
+The independently retained 23-state ITF trace is dispatch://INFRA-6542/artifact/plan-workflow-removed-work-8761faa2-itf-json.
+That fixed-action trace is not a future TLC trace or a whole-module simulator trace.
+
+The original fixed-action test alone does not establish reachability under a CI module's reduction.
+`fixture` sets `reduce=true`, while `VERSION_SLOT` in the test explicitly sets it false.
+`enabledWork` prioritizes Legion's in-scope moves, and `othersMayAct` delays owner actions until those moves finish.
+Separate guarded fixed-path probes used source `7d5e5c660723308215fc76fc11b26d47d79f7d41` and the original `reduce=true` fixture.
+Both passed with Quint 0.35.0, seed `0x6542` and one sample, under `REDUCE_ALL` and `REDUCE_CHAINS_UNCODED`.
+Each transition first required its exact action label and arguments to be in `enabledWork`, then called the real action.
+Unlike the unreduced regression, both paths start task 1 before acquiring step 0 and acquire review step 3 before stopping task 2.
+Each guarded ITF trace has 24 states, keeps `info.reduce=true`, and finishes closed with only `noLostWork` violated.
+Each final state has accepted steps `{0,1}` and an empty `mainSet`.
+Both probe modules, both traces and their final-state summaries are in dispatch://INFRA-6542/artifact/plan-workflow-reduced-loss-7d5e5c66-tar-gz.
+These are separate from the original 23-state unreduced regression trace.
+They establish an admitted fixed path under each actual reduction, not a sampled or exhaustive whole-module result.
+
+`plan_workflow.qnt`, `deep.qnt` and `sim_deep.qnt` all include the original fixture with its own version and stop budgets.
+The global `VERSIONS=0` and `STOPS=0` in the first two modules do not override that fixture.
+The first and third use `REDUCE_ALL` for it, and `deep.qnt` uses `REDUCE_CHAINS_UNCODED`.
+Those scopes check `noLostWork` alone as an expected violation, with a retained trace.
+The version-free family, shard and standalone corpus modules contain neither that fixture nor later proposals.
+They retain `noLostWork` in their all-24 hold conjunction.
+
+The unchanged fast sampler at `8761faa2`, without fallback, was measured with this command:
+
+```text
+../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 noLostWork
+```
+
+The Quint run took 43 seconds and returned `status: ok`, with no sampled counterexample.
+The expected-violation check exited 1 because that command had no fallback.
+This is not evidence that no counterexample exists.
+The configured fast check therefore keeps the same sampler and enables TLC fallback.
+At `7d5e5c66`, the simulator's standalone call at seed `0x6542`, 2,000 samples and 60 steps stopped at a 300-second tool deadline.
+It produced no verdict, so it establishes neither a pass nor a property violation.
+Its configured check also enables TLC fallback if the sampler finishes with `ok`.
+New whole-module TLC traces, completed simulator results, exhaustive passes and runner timings remain unmeasured.
+Any such trace is separate from the retained 23-state fixed-action trace above.
+
+
 
 ## Properties
 
@@ -554,8 +651,11 @@ state before and after each action and records the name of each property the act
 from R2's words, not from the guards, so that a planted fault that removes a guard is still seen. `completion`,
 `noSilentStuck` and `restartable` read the current state.
 The Kind column retains the historical `hold` and `violate (finding)` classification used by the generators.
-It does not assert a current break: every production hold run now includes all 24 properties, the table's 21 and the three version properties below.
-Final exhaustive results remain unmeasured here.
+It is not the CI classification for every scope.
+The fast, deep setups and simulator hold the other 23 properties and check `noLostWork` alone as an expected violation.
+Version-free family, corpus and shard runs hold all 24 properties, the table's 21 and the three version properties below.
+The approved-text finding and its fixed-action trace are in "Lost work after a version removes a stopped task".
+New whole-module exhaustive results remain unmeasured here.
 
 
 | R2 paragraph | Property | What it says | Kind |
@@ -570,7 +670,7 @@ Final exhaustive results remain unmeasured here.
 | Order | `startOrder` | A task starts only when what it needs allows it. | hold |
 | Order | `mergeOrder` | A task merges only if it merges by itself, after each task it needs is done, and its merge adds to main exactly its own work not on main. | hold |
 | Order | `doneStays` | A done task never leaves done. | hold |
-| Work | `noLostWork` | At the close, each implementation commit is on main, or a later commit of the same step is. | hold |
+| Work | `noLostWork` | At the close, each implementation commit is on main, or a later commit of the same step is, including steps removed by a later version. | hold |
 | Fixes | `oneFixPerHead` | At most one fix for each check at each head. | hold |
 | Fixes | `fixAlone` | While a fix runs, no other step pushes to its task. | hold |
 | Retro and close | `oneRetroPerMerge` | Each merge has exactly one retro. | violate (finding) |
@@ -1390,17 +1490,18 @@ The historical tables retain the measured sources and do not stand in for these 
 
 | Current run or evidence | Remaining measurement |
 | --- | --- |
-| Fast `checks`, `approved`, `witnesses`, `gen` | Final-head results, checker times and the five-minute fast-check bound. |
-| `deep.qnt` setups and `family_1232_approved.qnt` | Exhaustive grouped property-list results, states, elapsed time and measured timeout. |
+| Fast `checks`, `approved`, `witnesses`, `gen` | Final-head results, checker times and the five-minute fast-check bound. The approved leg needs a 23-property hold result and a standalone `noLostWork` counterexample with its trace. |
+| `deep.qnt` setups and `family_1232_approved.qnt` | The deep module's 23-property hold and standalone `noLostWork` counterexample, the family's 24-property hold, states, elapsed time and measured timeout. |
 | Sixteen approved family shards | Each shard's grouped property-list result, states, elapsed time and measured timeout. |
 | Three approved standalone corpus parts | Each plan's grouped property-list result, states, elapsed time and measured timeout. |
 | Other ten corpus plans | New approved-text exhaustive bound measurements and simulator results beside each finding. Historical 27,000-second runs do not set this cutoff. |
-| `sim_deep.qnt` | Final-head sampled grouped property-list result, traces on a break, elapsed time and measured timeout. |
+| `sim_deep.qnt` | Final-head 23-property sampled hold and standalone `noLostWork` counterexample, its simulator or fallback TLC trace, elapsed time and measured timeout. |
 | Approved `p6031` and removed-rule controls | Final-head all-property result and both controls. The replay control must strand the replayed tester outside its group with the issue open. No fixed trace length is required. |
 
 The jobs report the one approved text through `.github/scripts/model-outcomes.sh` and
 `.github/actions/dispatch-results`, against `.dispatch/spec/plan-workflow.yaml`.
-Logs give each counterexample's trace.
-The deep parts retain `$RUNNER_TEMP/traces` as `trace-<part>-<attempt>`.
+Logs give each counterexample's trace, including expected violations whose checks pass.
+The approved fast leg retains `$RUNNER_TEMP/traces` as `trace-plan-workflow-approved-<attempt>`.
+The deep parts retain that directory as `trace-<part>-<attempt>`.
 The final approved-text evidence must name its measured commit and actual trace before `c-candidates` can pass.
 The provisional pilot is not that evidence.
