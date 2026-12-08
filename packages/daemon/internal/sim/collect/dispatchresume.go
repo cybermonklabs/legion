@@ -278,6 +278,8 @@ func (c *collection) reuseIssue(key string, read issueRead) error {
 
 // restoreDispatch takes a completed Dispatch input set without today's listing or detail reads.
 // A legacy manifest proves the completed file set, not the original edges or no-file outcomes.
+// Held events are reused in place; the issues that still need a read go to one readIssues call
+// after both loops, so no reader writes keptIssues while the second loop reads it.
 func (c *collection) restoreDispatch(ctx context.Context) error {
 	keys := map[string]bool{}
 	var settings bool
@@ -311,14 +313,15 @@ func (c *collection) restoreDispatch(ctx context.Context) error {
 			}
 		}
 	}
+	var reads []string
 	for _, key := range sortedKeys(keys) {
 		read, _ := c.keptIssue(key)
 		if c.takes(rawPath(raw.RawEventsDir, key+".jsonl")) {
 			if err := c.reuseIssue(key, read); err != nil {
 				return err
 			}
-		} else if err := c.readIssue(ctx, key); err != nil {
-			return err
+		} else {
+			reads = append(reads, key)
 		}
 	}
 	for _, key := range sortedKeys(c.keptIssues) {
@@ -327,14 +330,15 @@ func (c *collection) restoreDispatch(ctx context.Context) error {
 			continue
 		}
 		if !c.cfg.RefreshLogs {
-			if err := c.readIssue(ctx, key); err != nil {
-				return err
-			}
+			reads = append(reads, key)
 		} else if read.Missing {
 			c.gone(key)
 		} else {
 			c.issues[key] = &issueFacts{}
 		}
+	}
+	if err := c.readIssues(ctx, reads); err != nil {
+		return err
 	}
 	for _, key := range c.ancestors {
 		c.gone(key)

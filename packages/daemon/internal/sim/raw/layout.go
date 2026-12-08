@@ -80,8 +80,10 @@ type RawManifest struct {
 }
 
 // RawPart names one release part configured by the caller or collector.
-// Start is the earliest time for the part; Build aligns the part's actual From to the first
-// `legion daemon started` boot line at or after Start within the window's reach.
+// Start is the earliest time for the part. Build takes the first completed boot in the window's
+// reach whose `legion daemon started` readiness is at or after Start, and starts the part's From
+// at that boot's process start (Boot.At), before readiness; a boot with no process-start marker
+// starts it at readiness (resolveParts).
 type RawPart struct {
 	Start   time.Time `json:"start"`
 	Release string    `json:"release"`

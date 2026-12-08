@@ -115,9 +115,10 @@ func TestIssueReadsWithoutReusableEventsKeepTheirBehavior(t *testing.T) {
 		key     string
 		remove  bool
 		missing bool
+		cold    bool
 		want    [2]int
 	}{
-		{name: "cold collection", key: "ACME-1", want: [2]int{1, 1}},
+		{name: "cold collection", key: "ACME-1", cold: true, want: [2]int{1, 1}},
 		{name: "404 issue", key: "ACME-404", missing: true, want: [2]int{1, 0}},
 		{name: "issue without reusable events", key: "ACME-1", remove: true, want: [2]int{1, 1}},
 	} {
@@ -143,7 +144,7 @@ func TestIssueReadsWithoutReusableEventsKeepTheirBehavior(t *testing.T) {
 			if got := counts[row.key]; got != row.want {
 				t.Errorf("detail/events requests = %v, want %v", got, row.want)
 			}
-			if row.name == "cold collection" {
+			if row.cold {
 				for _, key := range []string{"ACME-1", "ACME-7", "ACME-9", "LATEST-1", "OTHERA-1", "TOP-1"} {
 					if got := counts[key]; got != [2]int{1, 1} {
 						t.Errorf("cold collection read %s detail/events %v, want [1 1]", key, got)
@@ -213,10 +214,8 @@ func requireIssueEventKeys(t *testing.T, dir string, want []string) {
 	t.Helper()
 	var keys []string
 	for name := range rawFiles(t, dir) {
-		if rest, events := strings.CutPrefix(name, raw.RawEventsDir+"/"); events {
-			if key, file := strings.CutSuffix(rest, ".jsonl"); file {
-				keys = append(keys, key)
-			}
+		if key, events := eventFileKey(name); events {
+			keys = append(keys, key)
 		}
 	}
 	slices.Sort(keys)

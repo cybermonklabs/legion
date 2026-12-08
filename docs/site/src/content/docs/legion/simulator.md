@@ -1029,4 +1029,3 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, `priorityTaken`: Slot demand and priority-taken pairs can run high by including work whose rule requires no slot.
   If it is wrong, `waitingPods`: Waiting-pod hours can run high by including the pods of such work.
   The reading that would test it: Compare each slotless waiting stint with the caller's own slot requirement, including its phase, binding and ready state.
-

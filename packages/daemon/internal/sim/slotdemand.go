@@ -52,10 +52,10 @@ func (r *run) slotDemand(iss *issueRun) SlotDemand {
 }
 
 // recordedDemand applies only exemptions proved by the recorded rule and facts. Its rule map
-// is shared by every course of the timeline, not rebuilt per issue or per stint.
-func recordedDemand(w window.Window, rules map[string]slotRule, in *window.Issue, stood phases, at time.Time) SlotDemand {
+// is shared by every course of the timeline, not rebuilt per issue or per stint. inPhase is the
+// caller's reading of stood.in(at); recordedReady still reads stood for the current merging visit.
+func recordedDemand(w window.Window, rules map[string]slotRule, in *window.Issue, stood phases, inPhase phase.Phase, at time.Time) SlotDemand {
 	rule, known := recordedRuleAt(w, rules, at)
-	inPhase := stood.in(at)
 	if !known || inPhase == "" {
 		return SlotUnknown
 	}

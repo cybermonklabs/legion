@@ -29,7 +29,7 @@ func slotDemandWindow(t *testing.T, in phase.Phase) window.Window {
 
 // Waiting without a turn is not proof of admission demand. The oldest release keeps slots
 // through every past-review phase; the later releases keep none. Opaque rules stay conservative.
-// This regression uses only the scorecard behavior available before the demand repair.
+// The rows read only the public scorecard.
 func TestSlotlessPastReviewWorkDemandsOnlyTheSlotsItsRecordedRuleKeeps(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -246,7 +246,7 @@ func TestUnknownRecordedBindingHasConservativeDemandAndClippedExposure(t *testin
 }
 
 // Each frozen recorded release has zero binding-state exposure, even though 19.57.3 still
-// demands a slot in merging before a ready mark. Decode output instead of reading new fields.
+// demands a slot in merging before a ready mark. The encoded scorecard carries that zero explicitly.
 func TestTheRecordedReleasesExposeNoUnknownBindingHours(t *testing.T) {
 	t.Parallel()
 	for _, rule := range []string{"legion-v19.57.3", "legion-v20.42.5", "legion-v22.14.1"} {
@@ -270,8 +270,7 @@ func TestTheRecordedReleasesExposeNoUnknownBindingHours(t *testing.T) {
 	}
 }
 
-// requireSlotDemandCard reads the existing public outcomes. It does not depend on the new
-// stand enum, so each bug regression compiles on the preceding simulator head.
+// requireSlotDemandCard reads only public scorecard outcomes, never a stand's demand value.
 func requireSlotDemandCard(t *testing.T, card Scorecard, share, podHours float64) {
 	t.Helper()
 	for _, got := range []float64{card.PriorityTaken.Rule, card.PriorityTaken.Rank, card.PriorityTaken.PriorityFirst} {

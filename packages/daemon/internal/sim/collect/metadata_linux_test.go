@@ -69,7 +69,7 @@ func TestACollectorMetadataWriteFailureKeepsThePreviousCheckpoint(t *testing.T) 
 	cfg := fixture.cfg
 	cfg.Resume = true
 	cfg.Collector = newer
-	copyRawDirectory(t, out, uninterrupted)
+	copyRawDir(t, out, uninterrupted)
 	whole := cfg
 	whole.Out = uninterrupted
 	if _, err := Collect(context.Background(), whole); err != nil {
@@ -194,22 +194,5 @@ func collectLimited(t *testing.T) {
 	fmt.Printf("%s%v\n", limitedAnswer, err)
 	if errors.Is(err, syscall.EFBIG) {
 		fmt.Println(limitedTooLarge)
-	}
-}
-
-// copyRawDirectory copies every file of one raw directory into another, which must not exist: a
-// test that reads a directory as the collection that stopped left it, and the directory an
-// uninterrupted collection leaves, needs the two, and the two collections of one window write
-// one directory, byte for byte.
-func copyRawDirectory(t *testing.T, from, to string) {
-	t.Helper()
-	for name, content := range rawFiles(t, from) {
-		file := filepath.Join(to, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, content, 0o644); err != nil {
-			t.Fatal(err)
-		}
 	}
 }

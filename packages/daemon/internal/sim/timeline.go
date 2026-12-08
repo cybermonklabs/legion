@@ -270,18 +270,19 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 	slices.SortFunc(moments, time.Time.Compare)
 	moments = slices.Compact(moments)
 	for _, at := range moments {
+		inPhase := stood.in(at)
 		stand := Stand{
 			InFlight:   inSpans(flights, at, func(f window.Span) (time.Time, time.Time) { return f.From, f.To }),
 			InTurn:     inSpans(in.Timeline.Turns, at, func(t window.Turn) (time.Time, time.Time) { return t.Start, t.End }),
 			Holds:      inSpans(in.Timeline.Slots, at, func(s window.SlotSpan) (time.Time, time.Time) { return s.Start, s.End }),
 			Blocked:    inSpans(in.Timeline.Waits, at, func(w window.Wait) (time.Time, time.Time) { return w.Start, w.End }),
 			Pod:        inSpans(in.Timeline.Pods, at, func(p window.PodSpan) (time.Time, time.Time) { return p.Start, p.End }),
-			PastReview: pastReview(stood.in(at)),
+			PastReview: pastReview(inPhase),
 		}
 		stand.InTurn = stand.InTurn && stand.InFlight
 		stand.Waiting = stand.InFlight && !stand.InTurn
 		stand.PastReview = stand.PastReview && stand.InFlight
-		stand.Demand = recordedDemand(w, recorded, in, stood, at)
+		stand.Demand = recordedDemand(w, recorded, in, stood, inPhase, at)
 		if stand.Holds || waitsForSlot(stand) {
 			stand.Place = recordPlace(w, in, at, stand)
 		}

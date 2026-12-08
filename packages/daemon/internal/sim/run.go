@@ -854,7 +854,7 @@ func (r *run) readReads() {
 			}
 			// A no-worker visit can send the work back after the preceding segment
 			// ended. Its own read belongs to that move, not to an unrelated gap.
-			back := r.lengths == nil && slices.ContainsFunc(stage.pieces, func(each piece) bool {
+			back := ended < 0 && r.lengths == nil && slices.ContainsFunc(stage.pieces, func(each piece) bool {
 				return each.backAt.Equal(read.At)
 			})
 			stage.marks = append(stage.marks, mark{rec: read.At, read: read, ends: ended >= 0 || back})
