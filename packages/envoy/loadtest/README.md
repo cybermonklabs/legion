@@ -3802,7 +3802,7 @@ that holds the capture's commands.
 | `issue_reads_capture.go` | `loadgen issue-reads-capture-writes`: `writes.json` from production's answers, sizes, structures and placeholders alone |
 | `issue_reads_writes.go` | `writes.json`'s form, and `loadgen issue-reads-writes`: the writes on the seeded stack the SQL seed cannot make, then `targets.json` |
 | `issue_reads_text.go` | A document's block structure (`documentStructure`) and synthetic text of a structure at an exact size (`structuredMarkdown`) |
-| `issue_reads_readback.go` | `loadgen issue-reads-readback`: every count of the shapes read back through the stack's API, then the skeleton comparison |
+| `issue_reads_readback.go` | `loadgen issue-reads-readback`: every count of the shapes read back through the stack's API, every timed coverage issue's live requirement IDs against its block index, then the skeleton comparison |
 | `issue_reads_forms.go` | `loadgen issue-reads-forms`, the dry pass of P10: each candidate form of each hidden-query target measured on the stack, the slowest chosen (`forms.json`) |
 | `issue_reads_report.go` | `loadgen issue-reads-report`, the report of one step directory against R1's limits |
 | `skeleton.go` | The answer skeletons (`skeletonOf`), their comparison, and `loadgen issue-reads-skeleton capture` and `compare` |
@@ -3913,10 +3913,12 @@ From the repository root, on the stack:
 packages/envoy/loadtest/stack.sh loadgen issue-reads-writes -shapes "$LOADTEST_ROOT/issue-reads/shapes.json" \
   -writes "$LOADTEST_ROOT/issue-reads/writes.json" -targets-out "$LOADTEST_ROOT/issue-reads/targets.json"
 # Every count of the shapes read back through the stack's API (each issue's asks with those the
-# writes' uploads make, from writes.json), then the skeleton comparison (each schema flag once for
+# writes' uploads make, from writes.json), and live/indexed requirement IDs for the workload's
+# coverage targets and cohort, then the skeleton comparison (each schema flag once for
 # the v1 OpenAPI document and once for the v2 one); exit 1 on a difference.
 packages/envoy/loadtest/stack.sh loadgen issue-reads-readback -shapes "$LOADTEST_ROOT/issue-reads/shapes.json" \
   -writes "$LOADTEST_ROOT/issue-reads/writes.json" -targets "$LOADTEST_ROOT/issue-reads/targets.json" \
+  -workload "$PWD/packages/envoy/loadtest/issue-reads-workload.json" \
   -skeletons "$LOADTEST_ROOT/issue-reads/skeletons.json" \
   [-schemas "$LOADTEST_ROOT/issue-reads/deployed-openapi.json" -schemas "$LOADTEST_ROOT/issue-reads/deployed-openapi-v2.json" \
   -base-schemas "$LOADTEST_ROOT/issue-reads/base-openapi.json" -base-schemas "$LOADTEST_ROOT/issue-reads/base-openapi-v2.json"]
@@ -3933,6 +3935,9 @@ packages/envoy/loadtest/stack.sh loadgen issue-reads -workload "$PWD/packages/en
   -targets "$LOADTEST_ROOT/issue-reads/targets.json" -forms "$LOADTEST_ROOT/issue-reads/forms.json" -duration 30m \
   -out "$LOADTEST_ROOT/runs/<step>" [-rng-seed N] [-max-in-flight N]
 ```
+
+After `issue-reads-writes`, run `seed-finish` with the stack's direct Postgres URL (The seed,
+above) before taking the template or starting read-back.
 
 `issue-reads-rates` holds each route the baseline publishes a count of to that count: a total
 within the sample's error (0.85 to 1.15 of it) is scaled to it, and one outside it stops the
@@ -4060,6 +4065,14 @@ daemon's routes. No route leaves a live text other than the newest version, so f
 production answered as an older version or as none it stores the live state directly: a scratch
 document of project `SRC` is uploaded with the live text, and its stored history replaces the
 target's, the older version's row taking the same text (its doc comment says how).
+The replacement updates are numbered above the target's previous head, so a resident room detects
+the replaced history and the read cache sees a new stamp even when the two histories had equal
+update numbers.
+The replacement transaction marks the target's block index owed through `docs.OweDocumentIndex`.
+Before taking the template, run `seed-finish` while Dispatch runs: its document-index duty reads
+the live rendering and rewrites the target's blocks through the normal docs/refs index path.
+It keeps the target's graph addresses, version and marking-rule fences, and graph cause; no
+scratch document's block-index rows are copied.
 The writes then set what no upload can: each version they uploaded takes the authors its shape
 plans for it (`plannedAuthors`, the seed's rule), and each ask the settlement makes of an
 uploaded ask block takes the state `writes.json` captured of it (`asks`, beside each requirement's
@@ -4078,8 +4091,16 @@ holds under `added`, by its owner, name, slug and id.
 `issue-reads-readback` holds each issue's asks in each state to the shape's and to those the
 writes' uploads make and set of its documents' ask blocks (`-writes writes.json`), each served
 download to its size (its body's length alone where the client decompressed a compressed JSON
-file), and then compares the skeletons, as `issue-reads-skeleton compare` does. Its counts take the
-documents the writes added from `targets.json`'s `added`, by owner and by project, and before the
+file), and then compares the skeletons, as `issue-reads-skeleton compare` does.
+The required `-workload` is the same file the timed run uses.
+Before the skeleton comparison, read-back reads coverage for every coverage-variant target,
+every cohort issue and every `writes.json` coverage target, once per issue.
+It compares the live requirement IDs the API returns with the spec's indexed requirement blocks
+through its isolated stack Postgres pool.
+Missing or stale indexed IDs fail the run even when coverage still lists the expected number of
+requirements; no moved-target exception or skeleton mask applies to this check.
+Its counts take the documents the writes added from `targets.json`'s `added`, by owner and by
+project, and before the
 comparison it takes those documents, by their ids and no other, out of each stack answer that lists
 its owner's documents, printing each such target (`ADDED`) and their counts. Targets
 production moved between the census and the capture—decided from production's skeleton,
@@ -4129,6 +4150,20 @@ changed between the two reads its negative control. In `internal/dispatch/api`, 
 route table, `TestTheIssueReadsWorkloadNamesEveryRouteOfR1` holds the workload to the inventory
 of R1's routes, and `TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery` holds each route's
 forms to its declared query.
+
+`TestTheLiveStatesIndexTheRequirementsCoverageReads` drives real HTTP uploads, stored CRDT
+histories, the document-index duty and coverage reads for live states matching no version and
+an older version.
+It requires 5, 10 and 44 live requirements with matching indexed IDs, unchanged version counts,
+relocated asks and target-owned graph addresses.
+A check and a plan task must serve a live ID.
+Deleting an indexed requirement leaves coverage's list intact but makes the pre-clock read-back
+fail, including for a cohort issue absent from `writes.json` coverage.
+Set `LOADTEST_LIVE_WRITES` to a captured `writes.json` to exercise the three named documents'
+exact sizes, structures, asks and version counts instead of the ordinary synthetic fixture.
+With `LOADTEST_LIVE_LOADGEN` set to a separately built loadgen binary, the same smoke also runs
+the read-back command as a process: the consistent index must exit 0 and the deleted-row control
+must exit 1.
 
 ## The guard
 

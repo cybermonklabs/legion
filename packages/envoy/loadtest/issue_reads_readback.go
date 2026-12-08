@@ -62,6 +62,7 @@ type readbackRun struct {
 	api         *api
 	pool        *pgxpool.Pool
 	shapes      []seedShape
+	workload    issueReadsWorkload
 	writes      writesFile
 	targets     issueReadsTargets
 	differences []string
@@ -138,6 +139,7 @@ func runIssueReadsReadback(args []string) error {
 	writesPath := fs.String("writes", "", "writes.json (loadgen issue-reads-capture-writes): the asks the writes' uploads make, beside the shapes', and the text targets the capture saw production write past the census")
 	targetsFile := fs.String("targets", "", "targets.json (loadgen issue-reads-writes)")
 	skeletons := fs.String("skeletons", "", "skeletons.json (loadgen issue-reads-skeleton capture)")
+	workloadPath := fs.String("workload", "", "the timed run's workload: every coverage target and cohort issue must have its live requirements indexed")
 	var schemas, baseSchemas fileList
 	fs.Var(&schemas, "schemas", "an OpenAPI document of the release production ran at the capture, for the skeleton comparison (the v1 and the v2 document: give it once for each)")
 	fs.Var(&baseSchemas, "base-schemas", "an OpenAPI document of the build the stack runs, for the skeleton comparison (the v1 and the v2 document: give it once for each)")
@@ -147,8 +149,8 @@ func runIssueReadsReadback(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if *shapesFile == "" || *writesPath == "" || *targetsFile == "" || *skeletons == "" {
-		return errors.New("-shapes, -writes, -targets and -skeletons are required")
+	if *shapesFile == "" || *writesPath == "" || *targetsFile == "" || *skeletons == "" || *workloadPath == "" {
+		return errors.New("-shapes, -writes, -targets, -skeletons and -workload are required")
 	}
 	r := &readbackRun{}
 	if err := readJSONFile(*shapesFile, &r.shapes); err != nil {
@@ -158,6 +160,9 @@ func runIssueReadsReadback(args []string) error {
 		return err
 	}
 	if err := readJSONFile(*targetsFile, &r.targets); err != nil {
+		return err
+	}
+	if err := readJSONFile(*workloadPath, &r.workload); err != nil {
 		return err
 	}
 	ctx := context.Background()
@@ -173,14 +178,19 @@ func runIssueReadsReadback(args []string) error {
 	}
 	defer r.pool.Close()
 	r.api = newAPI(e.dispatch, e.token, 16)
+	return r.run(ctx, *skeletons, schemas, baseSchemas)
+}
+
+// run performs the pre-clock checks and returns the error the command exits on.
+func (r *readbackRun) run(ctx context.Context, skeletons string, schemas, baseSchemas []string) error {
 	started := time.Now()
-	for _, check := range []func(context.Context) error{r.checkIssues, r.checkArtifacts, r.checkLists} {
+	for _, check := range []func(context.Context) error{r.checkIssues, r.checkArtifacts, r.checkLists, r.checkCoverageIndex} {
 		if err := check(ctx); err != nil {
 			return err
 		}
 	}
 	counted := len(r.differences)
-	compared, err := compareSkeletonsFile(ctx, r.get, *skeletons, r.targets, schemas, baseSchemas, newMovedCensus(r.shapes, r.writes).moved)
+	compared, err := compareSkeletonsFile(ctx, r.get, skeletons, r.targets, schemas, baseSchemas, newMovedCensus(r.shapes, r.writes).moved)
 	if err != nil {
 		return err
 	}
@@ -207,6 +217,68 @@ func runIssueReadsReadback(args []string) error {
 		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
+}
+
+// checkCoverageIndex compares the live requirement IDs returned by coverage with every
+// requirement block the spec's index holds. Counts alone cannot detect an index of another live
+// state: coverage parses the live spec even when none of its requirement IDs is indexed.
+// Check the workload's coverage weights and cohort (whose coverage the plan pass reads), as well
+// as writes.json's coverage targets. No movement or skeleton exception applies to this invariant.
+func (r *readbackRun) checkCoverageIndex(ctx context.Context) error {
+	issues := map[string]bool{}
+	for _, key := range r.workload.Cohort {
+		issues[key] = true
+	}
+	for _, variant := range r.workload.Variants {
+		if variant.Route == coverageRoute {
+			for _, weight := range variant.Weights {
+				issues[weight.Target.Issue] = true
+			}
+		}
+	}
+	for _, coverage := range r.writes.Coverage {
+		issues[coverage.Issue] = true
+	}
+	for _, key := range slices.Sorted(maps.Keys(issues)) {
+		path := "/api/v1/issues/" + url.PathEscape(key) + "/coverage"
+		var coverage struct {
+			SpecArtifactID string `json:"spec_artifact_id"`
+			Requirements   []struct {
+				BlockID string `json:"block_id"`
+			} `json:"requirements"`
+		}
+		if !r.getJSON(ctx, key, path, who{}, &coverage) || coverage.SpecArtifactID == "" {
+			continue
+		}
+		rows, err := r.pool.Query(ctx, `select block_id from public.document_blocks
+			where artifact_id = $1::uuid and type = 'requirement' order by block_id`, coverage.SpecArtifactID)
+		if err != nil {
+			return fmt.Errorf("read the indexed requirements of %s: %w", key, err)
+		}
+		indexed := []string{}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			indexed = append(indexed, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		live := make([]string, len(coverage.Requirements))
+		for i, requirement := range coverage.Requirements {
+			live[i] = requirement.BlockID
+		}
+		slices.Sort(live)
+		if !slices.Equal(live, indexed) {
+			r.differ(key, path+" .requirements index", "live IDs %q, indexed IDs %q (spec %s)", live, indexed, coverage.SpecArtifactID)
+		}
+	}
+	fmt.Printf("issue-reads-readback: checked the live/indexed requirement IDs of %d coverage issues\n", len(issues))
+	return nil
 }
 
 // checkIssues reads each shaped issue back.

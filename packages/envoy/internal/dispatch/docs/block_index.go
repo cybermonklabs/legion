@@ -987,6 +987,13 @@ func oweDocumentIndex(ctx context.Context, exec refs.Execer, artifactID string, 
 	return nil
 }
 
+// OweDocumentIndex marks a document's block index owed after a stored-history replacement.
+// The caller commits the debt with that replacement; the document-index duty then reads the
+// live rendering and applies its usual version, marking-rule and settlement fences.
+func OweDocumentIndex(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return oweDocumentIndex(ctx, tx, artifactID, refs.BlockIndexMarkingRule)
+}
+
 // queueDocumentIndexOwed is oweDocumentIndex for a version write, which owes the index with its
 // own writes (indexDocument): queued in its write phase (write), after the version's insert,
 // whose artifacts row the statement reads where the transaction creates the document.

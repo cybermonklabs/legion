@@ -128,8 +128,8 @@ commands:
                    on the seeded stack in stack.json, the writes of writes.json through the API (and
                    the live states no route leaves, in Postgres); writes targets.json
   issue-reads-readback
-                   every count of the shapes read back from the stack's API, then the skeleton
-                   comparison; exit 1 on a difference
+                   every count of the shapes and every timed coverage issue's live/indexed requirement
+                   IDs (-workload required), then the skeleton comparison; exit 1 on a difference
 
 Run "loadgen <command> -h" for a command's flags.
 `

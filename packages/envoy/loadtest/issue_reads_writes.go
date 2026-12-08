@@ -1615,13 +1615,13 @@ func (w *issueReadsWriter) writeLive(ctx context.Context) error {
 		if err := w.upload(ctx, scratch, text, 0); err != nil {
 			return err
 		}
-		if err := w.copyLiveState(ctx, scratch.refKey(), target, older); err != nil {
-			return fmt.Errorf("%s: %w", ref.refKey(), err)
-		}
 		if newest, held := asked[ref]; held {
 			if err := w.liveAsks(ctx, newest, askBlockIDs(text)); err != nil {
 				return fmt.Errorf("%s: %w", ref.refKey(), err)
 			}
+		}
+		if err := w.copyLiveState(ctx, scratch.refKey(), target, older); err != nil {
+			return fmt.Errorf("%s: %w", ref.refKey(), err)
 		}
 		w.counts["live states stored directly ("+d.Live.Matches+")"]++
 	}
@@ -1690,7 +1690,11 @@ func (w *issueReadsWriter) ensureScratchProject(ctx context.Context) error {
 // copyLiveState gives the document target the stored history of the document at scratch, under
 // target's advisory lock (docs' lockDocumentRoom), and announces the change as docs announces a
 // rebuild's. Where older is a version number, that version's row first takes the markdown the
-// scratch document's upload stored, the text its live state renders.
+// scratch document's upload stored, the text its live state renders. Replacement updates are
+// numbered above the target's old head, as docs' RebuildTx numbers its seed, so resident rooms
+// detect a replaced history even when the two histories originally had the same update numbers.
+// The same transaction owes the target its canonical document index; seed-finish drains that
+// debt through docs' indexOwedDocument before the template is taken.
 func (w *issueReadsWriter) copyLiveState(ctx context.Context, scratch, target string, older int) error {
 	tx, err := w.pool.Begin(ctx)
 	if err != nil {
@@ -1705,6 +1709,12 @@ func (w *issueReadsWriter) copyLiveState(ctx context.Context, scratch, target st
 		return fmt.Errorf("read the scratch document %s: %w", scratch, err)
 	}
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, target); err != nil {
+		return err
+	}
+	var head int64
+	if err := tx.QueryRow(ctx, `select greatest(
+		coalesce((select max(version) from public.doc_updates where artifact_id = $1), 0),
+		coalesce((select ceiling from public.doc_checkpoints where artifact_id = $1), 0))`, target).Scan(&head); err != nil {
 		return err
 	}
 	if older > 0 {
@@ -1722,11 +1732,15 @@ func (w *issueReadsWriter) copyLiveState(ctx context.Context, scratch, target st
 		batch.Queue(`delete from public.`+table+` where artifact_id = $1`, target)
 	}
 	batch.Queue(`insert into public.doc_updates (artifact_id, version, update, content_changed)
-		select $1, version, update, content_changed from public.doc_updates where artifact_id = $2`, target, source)
+		select $1, $3::bigint + row_number() over (order by version), update, content_changed
+		from public.doc_updates where artifact_id = $2`, target, source, head)
 	batch.Queue(`select pg_notify('dispatch_doc_head', json_build_object('r', $1::text, 'v',
 		(select coalesce(max(version), 0) from public.doc_updates where artifact_id = $1::uuid), 'p', 'loadgen')::text),
 		pg_notify('dispatch_doc_changed', $1::text)`, target)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return err
+	}
+	if err := docs.OweDocumentIndex(ctx, tx, target); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

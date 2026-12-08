@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestThePlannedAuthorsDealTheGroupsOverTheVersionsNoReadNames holds plannedAuthors to the dealing
@@ -658,9 +660,10 @@ func TestTheWritesUploadToAClosedIssueWithItOpen(t *testing.T) {
 const liveStateDDL = `
 create table public.projects (key text primary key);
 create table public.doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, content_changed boolean not null default true);
-create table public.doc_checkpoints (artifact_id uuid not null);
+create table public.doc_checkpoints (artifact_id uuid not null, ceiling bigint);
 create table public.doc_snapshots (artifact_id uuid not null);
-create table public.doc_compaction_owed (artifact_id uuid not null)`
+create table public.doc_compaction_owed (artifact_id uuid not null);
+create table public.document_block_versions (artifact_id uuid primary key, version integer, store_owed_at timestamptz, store_owed_rule integer not null default 0)`
 
 // TestTheLiveTextKeepsTheSpecsRequirementsAndItsAsks holds writeLive to a live text that is no
 // version (live none), against a stub of the stack's upload route that stores the scratch
@@ -749,6 +752,14 @@ func TestTheLiveTextKeepsTheSpecsRequirementsAndItsAsks(t *testing.T) {
 	}
 	if err := w.writeLive(ctx); err != nil {
 		t.Fatal(err)
+	}
+	var owed int
+	if err := pool.QueryRow(ctx, `select count(*) from public.document_block_versions
+		where version is null and store_owed_at is not null and store_owed_rule > 0`).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if owed != 2 {
+		t.Errorf("%d replaced documents owe their canonical block index, want 2", owed)
 	}
 
 	requirements := func(markdown string) (ids []string, sizes []int) {
@@ -1035,7 +1046,7 @@ func compactJSON(t *testing.T, raw string) string {
 // settlement makes it (docs' createAskBlock), served on a test server that takes the shared agent
 // token agent-token and alice through the identity header, as the seed's read server is built
 // (seed-issue-shape's newReadServer). No block-index duty runs on it.
-func newWritesStack(t *testing.T) (*api, *pgxpool.Pool) {
+func newWritesStack(t *testing.T) (*api, *pgxpool.Pool, *docs.Service) {
 	t.Helper()
 	ctx := t.Context()
 	pool, dsn := loopTestDBAt(t)
@@ -1072,7 +1083,7 @@ func newWritesStack(t *testing.T) (*api, *pgxpool.Pool) {
 		t.Fatalf("build the API's dependencies: %v", err)
 	}
 	t.Cleanup(dispatchapi.Register(mux, ctx, deps).Wait)
-	return newAPI(srv.URL, "agent-token", 4), pool
+	return newAPI(srv.URL, "agent-token", 4), pool, documents
 }
 
 // writesStackIssue writes, through the stack's API, project PRJA, its issue PRJA-1 and the
@@ -1173,7 +1184,7 @@ func readStackIssue(t *testing.T, stack *api) (map[string]stackOpenAsk, int) {
 // read before the step: the first block's ask answers the upload's author, no edited_at and no
 // last_reply.
 func TestTheBlockAsksTakeTheirGroupsAuthorEditAndReplies(t *testing.T) {
-	stack, pool := newWritesStack(t)
+	stack, pool, _ := newWritesStack(t)
 	writesStackIssue(t, stack, pool)
 	ctx := t.Context()
 	author := materialiseActor(signature{"kind": "session", "id": "string", "origin": map[string]any{"host": "string", "cwd": "string"}}, 7)
@@ -1258,7 +1269,7 @@ func TestTheBlockAsksTakeTheirGroupsAuthorEditAndReplies(t *testing.T) {
 // answers its revision and an id of each option, and no comment and no ask is owed its index. Its
 // negative control is the read before the step: the ask answers no revision and no option id.
 func TestTheSeededItemsAreIndexedAndAsksAnswerTheirRevision(t *testing.T) {
-	stack, pool := newWritesStack(t)
+	stack, pool, _ := newWritesStack(t)
 	writesStackIssue(t, stack, pool)
 	ctx := t.Context()
 	res := stack.call(ctx, http.MethodPost, "/api/v1/issues/PRJA-1/asks", who{}, map[string]any{
@@ -1313,4 +1324,404 @@ func TestTheSeededItemsAreIndexedAndAsksAnswerTheirRevision(t *testing.T) {
 	if got := w.counts["comments whose blocks the writes indexed"]; got != 3 {
 		t.Errorf("the writes count %d comments indexed, want the 3 writesStackIssue wrote", got)
 	}
+}
+
+// TestTheLiveStatesIndexTheRequirementsCoverageReads runs the real upload, live-copy, document
+// index duty and coverage API. LOADTEST_LIVE_WRITES may name the captured writes.json: only the
+// three named documents are used, retaining their exact structures, sizes, asks and version counts.
+// The ordinary fixture keeps the same live sizes and requirement counts without that private input.
+// A fourth document exercises an older live version. The read-back's actual exit decision is
+// exercised before and after removing an indexed requirement while coverage still lists it.
+func TestTheLiveStatesIndexTheRequirementsCoverageReads(t *testing.T) {
+	stack, pool, documents := newWritesStack(t)
+	ctx := t.Context()
+	captured := writesFile{}
+	if path := os.Getenv("LOADTEST_LIVE_WRITES"); path != "" {
+		if err := readJSONFile(path, &captured); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writes := writesFile{}
+	shapes := []seedShape{}
+	wantCounts := map[string]int{}
+	for _, row := range []struct {
+		key, name          string
+		requirements, size int
+	}{
+		{"PRJA-50", "doc-66074", 5, 18757},
+		{"PRJC-2864", "doc-21212", 10, 39242},
+		{"PRJC-89", "doc-194", 44, 199873},
+		{"PRJA-51", "doc-older", 2, 1200},
+	} {
+		blocks := make([]writesBlock, 0, row.requirements+2)
+		for range row.requirements {
+			blocks = append(blocks, writesBlock{Type: "requirement", Bytes: 120})
+		}
+		blocks = append(blocks, writesBlock{Type: "ask", Bytes: 180}, writesBlock{Type: "paragraph", Bytes: row.size - row.requirements*120 - 180})
+		d := writesDocument{Artifact: row.name, OwnerKind: "issue", Owner: row.key,
+			Newest: writesText{Number: 2, Bytes: row.size + 100, Blocks: blocks},
+			Live:   writesLive{Matches: "none", Bytes: row.size, Blocks: blocks},
+			Asks:   []writesAsk{{State: "answered", Selected: 1, Answer: true, AnsweredBy: true}}}
+		if len(captured.Documents) > 0 && row.name != "doc-older" {
+			found := false
+			for _, recorded := range captured.Documents {
+				if recorded.Owner == row.key && recorded.Artifact == row.name {
+					d, found = recorded, true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("the capture holds no %s/%s", row.key, row.name)
+			}
+		}
+		if row.name == "doc-older" {
+			d.Live.Matches, d.Live.Distance = "older", 1
+		}
+		project, number, _ := strings.Cut(row.key, "-")
+		next, err := strconv.Atoi(number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var exists bool
+		if err := pool.QueryRow(ctx, `select exists(select 1 from public.projects where key = $1)`, project).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			if res := stack.call(ctx, http.MethodPost, "/api/v1/projects", who{person: "alice"},
+				map[string]any{"key": project, "name": project}); !res.ok() {
+				t.Fatalf("create %s: %d %s", project, res.status, res.body)
+			}
+		}
+		if _, err := pool.Exec(ctx, `update public.projects set next_number = $2 where key = $1`, project, next); err != nil {
+			t.Fatal(err)
+		}
+		if res := stack.call(ctx, http.MethodPost, "/api/v1/issues", who{person: "alice"},
+			map[string]any{"project": project, "title": "The live-index fixture " + row.key}); !res.ok() {
+			t.Fatalf("create %s: %d %s", row.key, res.status, res.body)
+		}
+		if res := stack.call(ctx, http.MethodPost, "/api/v1/issues/"+row.key+"/artifacts", who{},
+			map[string]any{"name": row.name, "content": "", "actor": sessionActor(writesActor)}); !res.ok() {
+			t.Fatalf("create %s: %d %s", row.name, res.status, res.body)
+		}
+		// Finish the fixture's create before installing SQL-seeded history. Otherwise its
+		// still-armed settlement could version the old seed text over those historical rows.
+		testwait.Eventually(t, "the fixture's initial document settlement", func() bool {
+			var pending bool
+			if err := pool.QueryRow(ctx, `select exists(select 1 from public.doc_settlements_pending p
+				join public.artifacts a on a.id = p.artifact_id where a.ref_key = $1)`, row.key+"/"+row.name).Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			return !pending
+		})
+		if _, err := pool.Exec(ctx, `update public.artifacts set is_primary = false where issue_key = $1`, row.key); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `update public.artifacts set is_primary = true where ref_key = $1`, row.key+"/"+row.name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `insert into public.artifact_versions (artifact_id, number, markdown, authors)
+			select a.id, n, 'The historical version ' || n || '.', '[]'::jsonb
+			from public.artifacts a cross join generate_series(2, $2::integer - 1) n where a.ref_key = $1`, row.key+"/"+row.name, d.Newest.Number); err != nil {
+			t.Fatal(err)
+		}
+		writes.Documents = append(writes.Documents, d)
+		shapes = append(shapes, seedShape{Key: row.key, Artifacts: []seedArtifact{
+			{Name: row.name, Filename: row.name + ".md", Kind: "doc", Primary: true, Versions: d.Newest.Number, TextTarget: true},
+		}})
+		wantCounts[row.key] = row.requirements
+	}
+	w := &issueReadsWriter{api: stack, pool: pool, shapes: shapes, writes: writes,
+		artifacts: shapeArtifacts(shapes), ids: map[artifactRef]string{}, counts: map[string]int{}, askWait: 30 * time.Second}
+	for _, step := range []func(context.Context) error{w.resolveIDs, w.writeNewest, w.writeAskStates} {
+		if err := step(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heads := map[string]int64{}
+	newest := map[string]string{}
+	// Except for the older version's replaced markdown and the search vector its update trigger
+	// derives from it, every stored column must survive, including numbers and source classifications.
+	history := func(id string, older int) string {
+		t.Helper()
+		var sum string
+		if err := pool.QueryRow(ctx, `select md5(string_agg(
+			(case when number = $2 then (to_jsonb(v) - 'markdown' - 'search') ||
+				jsonb_build_object('markdown_present', markdown is not null) else to_jsonb(v) end)::text,
+			',' order by number)) from public.artifact_versions v where artifact_id = $1`, id, older).Scan(&sum); err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	histories := map[string]string{}
+	for _, d := range writes.Documents {
+		id := w.ids[artifactRef{d.OwnerKind, d.Owner, d.Artifact}]
+		var head int64
+		var markdown string
+		if err := pool.QueryRow(ctx, `select (select max(version) from public.doc_updates where artifact_id = $1),
+			(select markdown from public.artifact_versions where artifact_id = $1 and number = $2)`, id, d.Newest.Number).Scan(&head, &markdown); err != nil {
+			t.Fatal(err)
+		}
+		heads[id], newest[id] = head, markdown
+		older := 0
+		if d.Live.Matches == "older" {
+			older = d.Newest.Number - d.Live.Distance
+		}
+		histories[id] = history(id, older)
+		// Warm the read cache before replacing a history that may have the same update numbers.
+		if res := stack.call(ctx, http.MethodGet, "/api/v1/artifacts/"+id+"/text", who{}, nil); !res.ok() {
+			t.Fatalf("warm %s: %d %s", d.Owner, res.status, res.body)
+		}
+	}
+	if err := w.writeLive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Drive the same duty seed-finish waits for; unlike a stub this reads and indexes the CRDT.
+	cursors := docs.BlockIndexCursors{}
+	for {
+		tick, err := documents.ReconcileBlockIndex(ctx, cursors, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tick.LiveAhead > 0 {
+			t.Fatalf("the copied live state is fenced as live ahead: %+v", tick)
+		}
+		t.Logf("DOCUMENT_INDEX_DUTY documents=%d owed=%d live_ahead=%d full=%t", tick.Documents, tick.OwedDocuments, tick.LiveAhead, tick.Full)
+		cursors = tick.Cursor
+		if !tick.Full {
+			break
+		}
+	}
+	var stillOwed int
+	if err := pool.QueryRow(ctx, sqlBlockIndexOwed).Scan(&stillOwed); err != nil {
+		t.Fatal(err)
+	}
+	if stillOwed != 0 {
+		t.Fatalf("seed-finish's block-index gate still counts %d owed", stillOwed)
+	}
+	coverageBodies := map[string][]byte{}
+	for _, d := range writes.Documents {
+		id := w.ids[artifactRef{d.OwnerKind, d.Owner, d.Artifact}]
+		var count int
+		var low int64
+		var latest string
+		if err := pool.QueryRow(ctx, `select (select count(*) from public.artifact_versions where artifact_id = $1),
+			(select min(version) from public.doc_updates where artifact_id = $1),
+			(select markdown from public.artifact_versions where artifact_id = $1 and number = $2)`, id, d.Newest.Number).Scan(&count, &low, &latest); err != nil {
+			t.Fatal(err)
+		}
+		if count != d.Newest.Number || low <= heads[id] || latest != newest[id] {
+			t.Errorf("%s: versions=%d low=%d old-head=%d latest-unchanged=%t", d.Owner, count, low, heads[id], latest == newest[id])
+		}
+		older := 0
+		if d.Live.Matches == "older" {
+			older = d.Newest.Number - d.Live.Distance
+		}
+		if after := history(id, older); after != histories[id] {
+			t.Fatalf("%s stored version history or sources changed: before=%s after=%s", d.Owner, histories[id], after)
+		}
+		var indexed []string
+		var wrongAddresses int
+		if err := pool.QueryRow(ctx, `select array_agg(block_id order by block_id) filter (where type = 'requirement'),
+			count(*) filter (where node_id <> $2::text || '#' || block_id or node_address is distinct from node_id)
+			from public.document_blocks where artifact_id = $1`, id, d.Owner+"/"+d.Artifact).Scan(&indexed, &wrongAddresses); err != nil {
+			t.Fatal(err)
+		}
+		var expectedIDs []string
+		for i, block := range d.Live.Blocks {
+			if block.Type == "requirement" {
+				attrs, _ := typedIDs("l")(i, block)
+				expectedIDs = append(expectedIDs, strings.TrimPrefix(attrs, "#"))
+			}
+		}
+		slices.Sort(expectedIDs)
+		if !slices.Equal(expectedIDs, indexed) {
+			t.Fatalf("%s stored live state's requirement IDs=%q, indexed IDs=%q", d.Owner, expectedIDs, indexed)
+		}
+		res := stack.call(ctx, http.MethodGet, "/api/v1/artifacts/"+id+"/text", who{}, nil)
+		var live struct {
+			Markdown  string `json:"markdown"`
+			Unsettled bool   `json:"unsettled"`
+			Version   int    `json:"version"`
+		}
+		if !res.ok() || json.Unmarshal(res.body, &live) != nil {
+			t.Fatalf("read %s live text: %d %s", d.Owner, res.status, res.body)
+		}
+		wantVersion := d.Newest.Number
+		if d.Live.Matches == "older" {
+			wantVersion -= d.Live.Distance
+		}
+		if len(live.Markdown) != d.Live.Bytes || live.Unsettled != (d.Live.Matches == "none") || live.Version != wantVersion {
+			t.Fatalf("%s: live bytes=%d unsettled=%t version=%d; want %d %s at %d", d.Owner, len(live.Markdown), live.Unsettled, live.Version, d.Live.Bytes, d.Live.Matches, wantVersion)
+		}
+		for place, block := range askBlockIDs(live.Markdown) {
+			if place >= len(d.Asks) {
+				break
+			}
+			var state string
+			if err := pool.QueryRow(ctx, `select state from public.asks where block_artifact_id = $1 and block_id = $2`, id, block).Scan(&state); err != nil {
+				t.Fatal(err)
+			}
+			want := d.Asks[place].State
+			if want != "answered" && want != "resolved" {
+				want = "open"
+			}
+			if state != want {
+				t.Errorf("%s#%s ask state=%s, want %s", d.Owner, block, state, want)
+			}
+		}
+		res = stack.call(ctx, http.MethodGet, "/api/v1/issues/"+d.Owner+"/coverage", who{}, nil)
+		var coverage struct {
+			Requirements []struct {
+				BlockID string `json:"block_id"`
+			} `json:"requirements"`
+		}
+		if !res.ok() || json.Unmarshal(res.body, &coverage) != nil || len(coverage.Requirements) != wantCounts[d.Owner] {
+			t.Fatalf("%s coverage: %d %s", d.Owner, res.status, res.body)
+		}
+		coverageBodies[d.Owner] = res.body
+		ids := make([]string, len(coverage.Requirements))
+		for i, r := range coverage.Requirements {
+			ids[i] = r.BlockID
+		}
+		slices.Sort(ids)
+		if !slices.Equal(ids, indexed) || wrongAddresses != 0 {
+			t.Fatalf("%s live IDs=%q indexed IDs=%q wrong target addresses=%d", d.Owner, ids, indexed, wrongAddresses)
+		}
+		if dir := os.Getenv("LOADTEST_LIVE_EVIDENCE"); dir != "" {
+			if err := os.WriteFile(filepath.Join(dir, d.Owner+".coverage.json"), res.body, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeJSONOut(filepath.Join(dir, d.Owner+".index.json"), map[string]any{
+				"artifact": d.Owner + "/" + d.Artifact, "spec_id": id, "live_ids": ids, "indexed_ids": indexed,
+				"wrong_block_addresses": wrongAddresses, "version_count": count, "live_version": live.Version,
+				"live_matches": d.Live.Matches, "live_bytes": len(live.Markdown), "old_head": heads[id],
+				"replacement_low": low, "unchanged_history_checksum": histories[id],
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Logf("REAL_API %s/%s live=%s bytes=%d versions=%d old_head=%d new_low=%d requirements=%d live_ids=%q indexed_ids=%q",
+			d.Owner, d.Artifact, d.Live.Matches, len(live.Markdown), count, heads[id], low, len(ids), ids, indexed)
+	}
+	// A serving document must resolve the live ID and its count must reach that requirement alone.
+	var coverage struct {
+		Requirements []struct {
+			BlockID   string `json:"block_id"`
+			Checks    int    `json:"checks"`
+			PlanTasks int    `json:"plan_tasks"`
+		} `json:"requirements"`
+	}
+	if err := json.Unmarshal(coverageBodies["PRJA-50"], &coverage); err != nil {
+		t.Fatal(err)
+	}
+	served := coverage.Requirements[0].BlockID
+	pointer := "dispatch://PRJA-50/artifact/doc-66074#b-" + served
+	if err := w.upload(ctx, artifactRef{"issue", "PRJA-50", "serving"},
+		fmt.Sprintf(":::check{#check-live serves=%q surface=\"cli\" run=\"true\"}\nThe check.\n:::\n\n:::plan_task{#task-live serves=%q}\nThe task.\n:::\n", pointer, pointer), 0); err != nil {
+		t.Fatal(err)
+	}
+	res := stack.call(ctx, http.MethodGet, "/api/v1/issues/PRJA-50/coverage", who{}, nil)
+	if !res.ok() || json.Unmarshal(res.body, &coverage) != nil {
+		t.Fatalf("read serving counts: %d %s", res.status, res.body)
+	}
+	for _, requirement := range coverage.Requirements {
+		want := 0
+		if requirement.BlockID == served {
+			want = 1
+		}
+		if requirement.Checks != want || requirement.PlanTasks != want {
+			t.Fatalf("live requirement %s has checks=%d tasks=%d, want %d", requirement.BlockID, requirement.Checks, requirement.PlanTasks, want)
+		}
+	}
+	t.Logf("REAL_API PRJA-50#%s checks=1 plan_tasks=1; other live requirements checks=0 plan_tasks=0", served)
+	// None of the three captured issues is in writes.coverage. Cohort and weighted coverage targets
+	// must both be checked, and neither the skeleton nor the moved comparator may hide index drift.
+	workload := issueReadsWorkload{Cohort: []string{"PRJA-50", "PRJC-89"}, Variants: []workloadVariant{
+		{Name: "v1-issue-coverage", Route: coverageRoute, Weights: []targetWeight{
+			{Target: readTarget{Issue: "PRJC-2864"}, Weight: 1},
+		}},
+	}}
+	readbackWrites := writesFile{Coverage: []writesCoverage{{Issue: "PRJA-51"}}}
+	skeletonPath := filepath.Join(t.TempDir(), "skeletons.json")
+	if err := writeJSONOut(skeletonPath, skeletonsFile{Entries: []skeletonEntry{{
+		Variant: "v1-issue-coverage", Route: coverageRoute, Path: coverageRoute, TargetKind: targetIssue,
+		Credential: credentialAgent, Target: readTarget{Issue: "PRJC-89"}, ExpectedStatus: http.StatusOK,
+		From: "production", Skeleton: testSkeletonOf(t, string(coverageBodies["PRJC-89"]), 0),
+	}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	r := &readbackRun{api: stack, pool: pool, workload: workload, writes: readbackWrites}
+	if err := r.run(ctx, skeletonPath, nil, nil); err != nil {
+		t.Fatalf("consistent pre-clock read-back: %v; %q", err, r.differences)
+	}
+	if r.reads != 5 {
+		t.Fatalf("read-back made %d reads, want every coverage target plus one skeleton (5)", r.reads)
+	}
+	// When given the separately built loadgen, also exercise its process exit, flags and guard.
+	// The guard's listener is a stand-in; uploads, coverage, text, indexes and Postgres are real.
+	runBinary := func(stale bool) {
+		t.Helper()
+		binary := os.Getenv("LOADTEST_LIVE_LOADGEN")
+		if binary == "" {
+			return
+		}
+		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path != "/v1/sessions" {
+				http.NotFound(w, req)
+			} else if req.Header.Get("Authorization") != "Bearer listener-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+			} else {
+				_, _ = fmt.Fprint(w, "[]")
+			}
+		}))
+		defer listener.Close()
+		dir := t.TempDir()
+		for name, value := range map[string]any{
+			"shapes.json": []seedShape{}, "writes.json": readbackWrites,
+			"targets.json": issueReadsTargets{}, "workload.json": workload,
+		} {
+			if err := writeJSONOut(filepath.Join(dir, name), value, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, value := range map[string]string{
+			"pg": pool.Config().ConnConfig.ConnString(), "token": "agent-token", "listener-token": "listener-token",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.CommandContext(ctx, binary, "issue-reads-readback",
+			"-allow-foreign", "-url", stack.base, "-listener", listener.URL,
+			"-nats", "nats://127.0.0.1:1", "-nats-mon", listener.URL, "-pprof", listener.URL,
+			"-pg-file", filepath.Join(dir, "pg"), "-token-file", filepath.Join(dir, "token"),
+			"-listener-token-file", filepath.Join(dir, "listener-token"),
+			"-shapes", filepath.Join(dir, "shapes.json"), "-writes", filepath.Join(dir, "writes.json"),
+			"-targets", filepath.Join(dir, "targets.json"), "-workload", filepath.Join(dir, "workload.json"),
+			"-skeletons", skeletonPath)
+		output, err := cmd.CombinedOutput()
+		if stale {
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 1 || !strings.Contains(string(output), ".requirements index") {
+				t.Fatalf("stale-index command: %v\n%s", err, output)
+			}
+		} else if err != nil {
+			t.Fatalf("consistent command: %v\n%s", err, output)
+		}
+		t.Logf("LOADGEN_PROCESS stale=%t exit=%d\n%s", stale, cmd.ProcessState.ExitCode(), output)
+	}
+	runBinary(false)
+	id := w.ids[artifactRef{"issue", "PRJC-89", "doc-194"}]
+	var deleted string
+	if err := pool.QueryRow(ctx, `delete from public.document_blocks where artifact_id = $1 and block_id =
+		(select min(block_id) from public.document_blocks where artifact_id = $1 and type = 'requirement') returning block_id`, id).Scan(&deleted); err != nil {
+		t.Fatal(err)
+	}
+	r = &readbackRun{api: stack, pool: pool, workload: workload, writes: readbackWrites}
+	err := r.run(ctx, skeletonPath, nil, nil)
+	if err == nil || len(r.differences) != 1 || !strings.Contains(r.differences[0], "PRJC-89") || !strings.Contains(r.differences[0], ".requirements index") {
+		t.Fatalf("stale-index read-back exit decision=%v differences=%q, want the one cohort-only index failure", err, r.differences)
+	}
+	t.Logf("NEGATIVE_CONTROL deleted PRJC-89#%s; coverage skeleton still lists 44; pre-clock command returns %v", deleted, err)
+	runBinary(true)
 }

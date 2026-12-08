@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The issue-read load-test seed marks each replaced live document history owed its canonical
+  block index, including live text matching an older version. Replacement update numbers move
+  above the target's old head so rooms reload the history. The pre-clock read-back now requires
+  the timed workload file and compares live requirement IDs with indexed requirement blocks for
+  every coverage target and cohort issue, including issues absent from writes.json coverage.
+  Missing or stale indexed requirements fail before the clock even when coverage lists the
+  expected number of requirements; moved-target and skeleton exceptions do not hide them.
+time: 2026-12-08T23:00:00Z
+custom:
+    Issue: loadtest-live-index
