@@ -103,12 +103,13 @@ and `skills/legion-architect/references/plan.md` at the change's head, byte for 
 there are `e4b46dcc805f302ffa842bad10e2aa20d2f59824` and `99757a9cb97969c68da51b7f2af444bffe1f0d0c`,
 and their sha256 are `1fb2972732d9fef6c9a89c2867c35d21a9b81b8f91e0562495a1b661e68eff4a` and
 `e3c124fa893f5fea2f9af4afeb617145a909f7a5acfb9496b0397a482cf3f9ec`. They are the only files the
-three manifests (`owner-walk-head.txt`, `owner-walk-D.txt` and `owner-walk-E.txt`) change, and no
-manifest names a commit (no `file` or `reverse` line), so rig.test.ts's rows of the manifests ("the
-owner-walk manifests apply to the captured guidance files, committed as fixtures", and "D's tree
-differs from form A's tree in the patch's lines alone, using the captured guidance files") build a
-repository of one commit from them and hold each to its blob (`PR_4902_FILES`): the rows read no
-network and no ref that moves. The command, in a checkout that holds the commit:
+five manifests (`owner-walk-head.txt`, `owner-walk-D.txt`, `owner-walk-E.txt`, `owner-cases-D.txt`
+and `owner-cases-E.txt`) change, and no manifest names a commit (no `file` or `reverse` line), so
+rig.test.ts's rows of the manifests ("the owner-walk and owner-cases manifests apply to the
+captured guidance files, committed as fixtures", and "D's tree differs from form A's tree in the
+patch's lines alone, using the captured guidance files") build a repository of one commit from
+them and hold each to its blob (`PR_4902_FILES`): the rows read no network and no ref that moves.
+The command, in a checkout that holds the commit:
 
 ```bash
 git archive --format=tar <head> \
@@ -151,8 +152,8 @@ finds five lines, of `architect-common.md` and of three files in
 - `wake-routing-steps.md:7` and `wake-routing.md:22`, which name the fresh agent that runs a role
   after `session-lost` or `session-forgotten`. E keeps them too.
 
-At this checkout's two files, the row "(E) takes out only the owner's sentences on the choice of an agent" of rig.test.ts's "the owner-cases arms (D) and (E) of v-guidance-walk" holds E's two texts, since `owner-cases-E.txt` takes both, and the (D) row holds `owner-walk-E-choice-sentence.txt` too, in D's control with one drop line more.
-A change that deletes one of E's two texts fails the (E) row, as it stops the Job's build of E's tree: `label_tree` refuses a drop it finds other than once.
+`owner-cases-E.txt`, the manifest of the owner-cases arm (E) below, takes E's two texts too.
+A change that deletes one of them stops scored-job.sh's build of `ctl-e` and `rig.sh label-tree`'s build of the arm (E), since `label_tree` refuses a drop it finds other than once.
 
 | Drop text | Its file | What it takes out | Forms that take it | Count at the change's head | Count at the base `06e38f48` |
 | --- | --- | --- | --- | --- | --- |
@@ -186,7 +187,9 @@ E keeps the bullet's first sentence, "This release gives each role one agent for
 Unlike form E of owner-walk above, E takes the bullet's second line: the bullet stands at the head, and at a label that carries the skills trim (#5564) the drop would occur 0 times, so `label_tree` would build no tree of E there.
 At the head, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|fresh or an earlier|which agent|agent the work needs'` over the two files finds seven lines, `architect-common.md:8` and `:10` and `plan.md:20`, `:41`, `:92`, `:95` and `:96`, and each is in a text that D or E takes out.
 
-rig.test.ts's rows of "the owner-cases arms (D) and (E) of v-guidance-walk" build a repository of one commit from this checkout's two files, so a change of either that breaks a drop fails them.
+No row of rig.test.ts reads this checkout's two files.
+A change of either that breaks a drop makes `rig.sh label-tree` refuse that arm's tree when a run of `v-guidance-walk` builds it, since `label_tree` refuses a drop it finds other than once.
+rig.test.ts's label_tree rows hold the `drop` verb on planted text, among them several drop lines of one file applied in order, and build both arms' manifests on the copies in `controls/pr-4902-head/`; the scored runs of `v-guidance-walk` and `v-guidance-judge` show what each arm's tree tells the owner.
 
 ## Controller step 3 (`controls/controller-p0-base-step3.txt`)
 
