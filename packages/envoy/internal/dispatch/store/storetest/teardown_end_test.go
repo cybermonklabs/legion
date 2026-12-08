@@ -34,7 +34,7 @@ const teardownEndChildTimeout = 60 * time.Second
 
 // teardownEndTemplate is the line in which the child names the template it made, so this row can
 // drop it whatever the child's Run did with it.
-var teardownEndTemplate = regexp.MustCompile(`the child made the template (dispatch_template_[0-9a-f]+)`)
+var teardownEndTemplate = regexp.MustCompile(`the child made the template (dispatch_template_[0-9a-f]{16}_[0-9a-f]{16})`)
 
 // teardownEndBound is the line in which the child's Run names a database whose drop was still
 // waiting at the teardown's bound, with Run's own record of when that bound came: how long after
@@ -201,32 +201,31 @@ func plainServerAddress(server url.URL) (string, string) {
 // and it sends the server nothing more of that connection, which stays open both ways. So a drop's
 // login is answered, and its statement never reaches the server.
 type dropRelay struct {
-	listener net.Listener
-	mu       sync.Mutex
+	*statementRelay
+	mu sync.Mutex
 	// statements are the statements the relay held, and at when it held each.
 	statements []string
 	at         []time.Time
-	// conns are the connections the relay made or took, each closed at close; closed says close
-	// has run.
-	conns  []net.Conn
-	closed bool
 }
 
 // holdDrops starts a dropRelay to upstream on a loopback listener (testport.ListenLoopback), and
 // closes it and every connection it made when t ends.
 func holdDrops(t *testing.T, upstream string) *dropRelay {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the relay: %v", err)
-	}
-	relay := &dropRelay{listener: listener}
-	go relay.serve(upstream)
+	relay := &dropRelay{}
+	relay.statementRelay = startStatementRelay(t, upstream, "the relay", func(statement string) bool {
+		if !strings.HasPrefix(statement, "drop database ") {
+			return false
+		}
+		relay.mu.Lock()
+		relay.statements = append(relay.statements, statement)
+		relay.at = append(relay.at, time.Now())
+		relay.mu.Unlock()
+		return true
+	})
 	testcleanup.Add(t, relay.close)
 	return relay
 }
-
-func (r *dropRelay) address() string { return r.listener.Addr().String() }
 
 // holds says each statement the relay held and when, in the order it held them.
 func (r *dropRelay) holds() []string {
@@ -246,8 +245,32 @@ func (r *dropRelay) heldStatements() []string {
 	return slices.Clone(r.statements)
 }
 
+// statementRelay forwards PostgreSQL wire messages, asking statement about each simple-protocol
+// query. A true answer holds that message and stops reading the client without closing either
+// connection; a false answer forwards it. The callback may block before answering.
+type statementRelay struct {
+	listener  net.Listener
+	statement func(string) bool
+	mu        sync.Mutex
+	conns     []net.Conn
+	closed    bool
+}
+
+func startStatementRelay(t *testing.T, upstream, what string, statement func(string) bool) *statementRelay {
+	t.Helper()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for %s: %v", what, err)
+	}
+	r := &statementRelay{listener: listener, statement: statement}
+	go r.serve(upstream)
+	return r
+}
+
+func (r *statementRelay) address() string { return r.listener.Addr().String() }
+
 // track keeps conn for close, and answers false, closing conn, once the relay is closed.
-func (r *dropRelay) track(conn net.Conn) bool {
+func (r *statementRelay) track(conn net.Conn) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -258,7 +281,7 @@ func (r *dropRelay) track(conn net.Conn) bool {
 	return true
 }
 
-func (r *dropRelay) close() {
+func (r *statementRelay) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = true
@@ -268,7 +291,7 @@ func (r *dropRelay) close() {
 	}
 }
 
-func (r *dropRelay) serve(upstream string) {
+func (r *statementRelay) serve(upstream string) {
 	for {
 		client, err := r.listener.Accept()
 		if err != nil {
@@ -279,8 +302,8 @@ func (r *dropRelay) serve(upstream string) {
 }
 
 // relay carries one client connection to upstream: the server's bytes back as they come, and the
-// client's messages on (pass) until it sends a drop.
-func (r *dropRelay) relay(client net.Conn, upstream string) {
+// client's messages on (pass) until the callback holds one.
+func (r *statementRelay) relay(client net.Conn, upstream string) {
 	if !r.track(client) {
 		return
 	}
@@ -303,8 +326,8 @@ func (r *dropRelay) relay(client net.Conn, upstream string) {
 
 // pass sends the server each message the client sends: the startup message, which has no type
 // byte, then typed messages (a type byte and a length that counts itself). It answers true, leaving
-// both connections open, once it has held a drop, and false once the client's side has ended.
-func (r *dropRelay) pass(client *bufio.Reader, server net.Conn) bool {
+// both connections open, once the callback holds a statement, and false once the client's side ends.
+func (r *statementRelay) pass(client *bufio.Reader, server net.Conn) bool {
 	length, startup, err := readMessage(client)
 	if err != nil {
 		return false
@@ -321,11 +344,7 @@ func (r *dropRelay) pass(client *bufio.Reader, server net.Conn) bool {
 		if err != nil {
 			return false
 		}
-		if statement := string(bytes.TrimRight(body, "\x00")); kind == 'Q' && strings.HasPrefix(statement, "drop database ") {
-			r.mu.Lock()
-			r.statements = append(r.statements, statement)
-			r.at = append(r.at, time.Now())
-			r.mu.Unlock()
+		if kind == 'Q' && r.statement(string(bytes.TrimRight(body, "\x00"))) {
 			return true
 		}
 		if _, err := server.Write(append(append([]byte{kind}, length[:]...), body...)); err != nil {
