@@ -30,10 +30,15 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { setLiveSessions } from "./agents";
 import {
+  createComment,
+  createIssue,
   createPriority,
+  createProject,
   getIssue,
   getIssueLegion,
+  getMyState,
   patchIssue,
+  putIssueState,
   putProjectDefaultRepository,
 } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -2538,4 +2543,70 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     expect(subscriptions(), "Details shut subscribed the issue's Legion state again").toBe(1);
     expect(legionReads).toEqual([]);
   });
+});
+
+// WebKit and Firefox: "A focused control taken away, itself or with a parent" in e2e/README.md; see the module doc of `components/focus-place.ts`.
+// SLOW(>=2s): Seeds 21 pins and waits for another device's unpin to replace the focused row with the held-back pin; see the module doc of `components/focus-place.ts`.
+test("an Unpin in Details' Pinned that another device takes away, with no press of the reader's, gives the focus to no other pin's Unpin @firefox @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "PINS", name: "Pins" });
+      const issue = await createIssue({ project: "PINS", title: "Twenty-one pins" });
+      const markers: string[] = [];
+      for (let n = 1; n <= 21; n += 1) {
+        const made = await createComment(issue.key, { body: `Pinned comment ${n}.` });
+        markers.push(`pinned_items:comment:${made.id}`);
+      }
+      const state = (await getMyState("alice"))[issue.key];
+      await putIssueState(
+        issue.key,
+        { dismissed: [...(state?.dismissed ?? []), ...markers], seq: (state?.seq ?? 0) + 1 },
+        { login: "alice" }
+      );
+      return { key: issue.key, markers };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}`);
+      await openDetails(page);
+      const pins = pinsList(page);
+      const rows = pins.locator("li[data-pin]");
+      await expect(rows).toHaveCount(20);
+      const drawn = await rows.evaluateAll((items) =>
+        items.map((item) => item.getAttribute("data-pin") ?? "")
+      );
+      const held = seeded.markers
+        .map((marker) => marker.slice("pinned_items:".length))
+        .filter((pin) => !drawn.includes(pin));
+      expect(held, "the first page did not hold back exactly one pin").toHaveLength(1);
+      const reader = drawn[1] ?? "";
+      const next = held[0] ?? "";
+      const readerRow = pins.locator(`li[data-pin="${reader}"]`);
+      const unpin = readerRow.getByRole("button", { exact: true, name: CONTROL_LABELS.unpin });
+      await unpin.focus();
+      await expect(unpin).toBeFocused();
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      const now = (await getMyState("alice"))[seeded.key];
+      await putIssueState(
+        seeded.key,
+        {
+          dismissed: (now?.dismissed ?? []).filter((marker) => marker !== `pinned_items:${reader}`),
+          seq: (now?.seq ?? 0) + 1,
+        },
+        { login: "alice" }
+      );
+      await expect(readerRow).toHaveCount(0);
+      await expect(pins.locator(`li[data-pin="${next}"]`)).toHaveCount(1);
+      await expectStillOnBody(
+        page,
+        offsets,
+        before,
+        "another device unpinned the pin whose Unpin held the focus"
+      );
+    }
+  );
 });

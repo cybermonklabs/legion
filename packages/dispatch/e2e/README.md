@@ -788,6 +788,9 @@ take and chart landing), and `issue-page-j` (the Spec view's absent line), and `
 that a chip clicked with nothing taken off hands no focus on when another tab's sidebar
 narrowing removes it after a live focus loss; see the module doc of
 `web/src/components/focus-place.ts`.
+`issue-page-h`'s 21-pin row removes the focused Unpin and draws the held-back pin's Unpin in
+one commit, checking the item identity used by the keeper; see the module doc of
+`web/src/components/focus-place.ts`.
 Measured in WebKit as well as Firefox:
 neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
 focus, whose row the virtual list takes away out of sight: `table-controls`'s
@@ -961,6 +964,8 @@ for it, from its page-own focus row to its row that offline, Take out of epic ha
 to the marked row's checkbox, and its scrolling-table row, whose focused row a scroll takes
 away. Each of those rows carries `@firefox` as well as `@webkit`, and its own comment names
 this clause.
+`issue-page-h`'s 21-pin row exercises the same focused-control removal while the held-back
+pin is drawn in that commit; see the module doc of `web/src/components/focus-place.ts`.
 The order in which the engine fires a text box's blur and lets React commit the save the blur
 made, which takes the box away: `issue`'s row that Enter in the title's editor, and a click
 outside it, close it and leave the next key to the page, as in the paragraph of `webkit`.
