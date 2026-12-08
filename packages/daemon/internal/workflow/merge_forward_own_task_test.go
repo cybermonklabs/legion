@@ -35,7 +35,7 @@ var ownTaskAskedAt = time.Date(2026, 11, 17, 0, 30, 0, 0, time.UTC)
 // ownTaskIssue seeds LEGION-208 standing in at, implementing or testing, at generation 1, whose plan
 // holds task b, `implementer tester`, running at the step of at, and task a, `implementer tester`,
 // which needs b and waits, so a is the task that merges and b is not. Each step is its own agent's:
-// b's implementer-2 and test-c, a's implementer and tester. a took the issue's own branch, whose pull
+// b's implementer-2 and tester-2, a's implementer and tester. a took the issue's own branch, whose pull
 // request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose pull request is #45 at
 // ownTaskHeadB: each is open, its head confirmed conflicting with main, and its record holds ask, made
 // of its own head. The phases row of each step of b up to at names b's agent of it, and each such
@@ -47,7 +47,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 	root := stepRoot(t, pool, at)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, needs: []string{"b"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "test-c"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester-2"}, state: record.TaskWaiting})
 	step := 1
 	if at == phase.Testing {
 		step = 2
@@ -61,7 +61,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 		}
 		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stepPlace(step), record.TaskRunning)
 	})
-	for i, agent := range []claim.Agent{"implementer-2", "test-c"}[:step] {
+	for i, agent := range []claim.Agent{"implementer-2", "tester-2"}[:step] {
 		role := []claim.Role{claim.RoleImplementer, claim.RoleTester}[i]
 		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: i + 1}
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, agent), StepTask: "b", StepPlace: i + 1})
@@ -76,6 +76,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: row.number, Branch: row.branch,
 			Base: "main", HeadSHA: row.head, ConflictingHead: row.head, Failing: []string{}, MergeForward: &asked})
 	}
+	standAsRows(t, pool, root.Key)
 	return returnEngine()
 }
 
@@ -129,6 +130,9 @@ func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := ownTaskIssue(t, pool, phase.Testing, ownTaskAsk(phase.Testing))
+	if at := issuePhase(t, pool); at != phase.Testing {
+		t.Fatalf("the issue before its leave stands in %s, want testing", at)
+	}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, "LEGION-208")

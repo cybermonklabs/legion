@@ -47,7 +47,8 @@ func TestAPlannerStartedAfterAMergeableReadIsHeldWhileTheAskIsOwed(t *testing.T)
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Errorf("the merge-forward messages are %+v, want %+v: the planner starts while the implementer's ask is owed", got, want)
 	}
-	if worker, held := heldWorker(storedIssue(t, pool, "LEGION-208"), nil, recordedPR(t, pool, "LEGION-208")); !held || worker != claim.RolePlanner {
+	issue := storedIssue(t, pool, "LEGION-208")
+	if worker, held := heldWorker(issue, nil, recordedPR(t, pool, "LEGION-208"), record.StandsAt(issue)); !held || worker != claim.RolePlanner {
 		t.Errorf("the fence's held rule names %q (held %t), want the planner", worker, held)
 	}
 }
@@ -74,7 +75,7 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 	if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleImplementer, record.MergeForwardAsk, conflictHead); why == "" {
 		t.Errorf("the implementer's ask of %s is still delivered in planning, want it ended", conflictHead)
 	}
-	if worker, held := heldWorker(issue, nil, pr); held {
+	if worker, held := heldWorker(issue, nil, pr, record.StandsAt(issue)); held {
 		t.Errorf("the fence's held rule names %q, want nobody: no worker was held", worker)
 	}
 }
@@ -175,7 +176,7 @@ func TestAnAskOwedToAFailedClaimIsSentAgainAtItsNextLaunch(t *testing.T) {
 	if issue.Phase != phase.Testing || pr.MergeForward == nil {
 		t.Fatalf("after the implementer's claim failed the issue is in %s and the ask is %+v, want testing and the ask", issue.Phase, pr.MergeForward)
 	}
-	if worker, held := heldWorker(issue, nil, pr); !held || worker != claim.RoleTester {
+	if worker, held := heldWorker(issue, nil, pr, record.StandsAt(issue)); !held || worker != claim.RoleTester {
 		t.Errorf("after the failure the fence's held rule names %q (held %t), want the tester: the merge is still owed", worker, held)
 	}
 	// The notice is queued on the issue's row, which the outbox routes to the architect that owns
@@ -197,7 +198,7 @@ func TestAnAskOwedToAFailedClaimIsSentAgainAtItsNextLaunch(t *testing.T) {
 	if pr.MergeForward == nil || pr.MergeForward.SentLaunch != 1 {
 		t.Errorf("after the ready of launch 2 the record's ask is %+v, want it still told launch 1: launch 2 is recorded at its row's delivery", pr.MergeForward)
 	}
-	if worker, held := heldWorker(issue, nil, pr); !held || worker != claim.RoleTester {
+	if worker, held := heldWorker(issue, nil, pr, record.StandsAt(issue)); !held || worker != claim.RoleTester {
 		t.Errorf("after the ready the fence's held rule names %q (held %t), want the tester", worker, held)
 	}
 	landsMergeForward(t, pool)

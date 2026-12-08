@@ -40,8 +40,8 @@ func cwSeedParent(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, 
 }
 
 // cwSeedParentOn is cwSeedParent on the plan rows ownPlan writes once the issue is recorded, which
-// a test of a line of other steps seeds as its own (seedAt then writes the copy alone), and on
-// today's plan where ownPlan is nil.
+// a test of a line of other steps seeds as its own. seedAt then places that plan's task and runs
+// and writes the issue's standing copy. Where ownPlan is nil it uses today's plan.
 func cwSeedParentOn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, number int, ownPlan func(), change ...func(*record.Issue)) record.Issue {
 	t.Helper()
 	status := PhaseStatus(at)

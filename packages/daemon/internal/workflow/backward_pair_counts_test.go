@@ -30,9 +30,9 @@ func workBackEngine(reviewRoundCap int, hooks ...Hook) *Engine {
 	}, nil)
 }
 
-// seedWorkBackIssue puts the issue in implementing with an open pull request at head, and the
-// implementer's row the counts are kept on, naming the implementer's own claim, the claim of its
-// step's run (seedAt), which is what every move back below starts from.
+// seedWorkBackIssue puts the issue in implementing with an open pull request at head and the
+// implementer's phases row naming its own claim, the claim of its step's run (seedAt). Every move
+// back below starts there; this fixture's counts are kept on its one plan task.
 func seedWorkBackIssue(t *testing.T, pool *pgxpool.Pool, head string) {
 	t.Helper()
 	standsIn(t, pool, phase.Implementing, "in_progress")

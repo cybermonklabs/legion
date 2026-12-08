@@ -3,8 +3,8 @@ package workflow
 // The work of each task of a plan of several stands on its own when the steps that run are of
 // different roles, so every fact of a role reaches the step of one task: a stop or a failed claim
 // holds its own task alone, a task starts once its needs are done, a version adds, changes, removes
-// and starts tasks again by the state of each, a parent's wait holds the start of each task, each
-// task keeps its own counts, and a retry is told its own task's new text.
+// and starts tasks again by the state of each, a parent's wait holds the start of the one task its
+// children hold, each task keeps its own counts, and a retry is told its own task's new text.
 
 import (
 	"context"
@@ -576,11 +576,11 @@ func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 }
 
 // The return out of awaiting_children starts no task whose start the issue's wait does not hold
-// (ReturnFromChildren sends the issue's one held start). Of childrenTasks, b's tester passes, which moves b on to its
-// reviewer's step, whose start the child holds, while a's implementer works on at a's step 1. Once
-// the child is done, the return starts b's reviewer alone: a's implementer is given no start
-// beyond the ones it had, a stays running at its step 1, and LEGION-208 stands in implementing with
-// no wait.
+// (ReturnFromChildren sends the issue's one held start). Of childrenTasks, b's tester passes,
+// which moves b on to its reviewer's step, whose start the child holds, while a's implementer
+// works on at a's step 1. Once the child is done, the return starts b's reviewer alone: a's
+// implementer is given no start beyond the ones it had, a stays running at its step 1, and
+// LEGION-208 stands in implementing with no wait.
 //
 // The fault it catches is a return that guesses the held starts from where each running task
 // stands (its control: the return starts every running task at its place, under which a's

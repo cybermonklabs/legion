@@ -621,12 +621,9 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || issue.Phase == phase.AwaitingChildren {
 		return nil, err
 	}
-	at, hold := issue.Phase, issue.Hold
+	hold := issue.Hold
 	if selected {
-		at, hold = scope.standing()
-	}
-	if at == phase.AwaitingChildren {
-		return nil, nil
+		_, hold = scope.standing()
 	}
 	roles := settlementWakeRoles(*issue, hold, steps)
 	if len(roles) == 0 {
@@ -706,7 +703,7 @@ func settlementWakeRoles(issue record.Issue, hold *record.Hold, steps []record.R
 			accepting = true
 		}
 		// An owner's acceptance is its own turn, not a phase worker's (Issue.TakesWork).
-		if step.Role != claim.RoleArchitect && !slices.Contains(roles, step.Role) {
+		if record.StepTakesWork(hold, step) && !slices.Contains(roles, step.Role) {
 			roles = append(roles, step.Role)
 		}
 	}

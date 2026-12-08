@@ -91,6 +91,29 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 	}
 }
 
+// A return refuses a held start whose phase has no place on the task's line. The plan and its
+// reviewing task are valid; only the wait passed to ReturnFromChildren is inconsistent. Supplying
+// that input directly reaches the defensive guard without asking the seed to certify it.
+func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := cwSeedParentOn(t, pool, cwParent, phase.Reviewing, 42, func() {
+		seedStepsPlan(t, pool, cwParent, 1, "implementer", "reviewer")
+	})
+	root.SetChildrenWait(&record.ChildrenWait{Start: phase.Planning, Task: "Plan the parent.", Reason: "its child was open", Since: cwAt})
+
+	err := tryInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.ReturnFromChildren(ctx, tx, root)
+	})
+	const want = "move task a of LEGION-208 to planning: its line [implementing reviewing retro merging] holds no such phase"
+	if err == nil || err.Error() != want {
+		t.Fatalf("the return of %s holding planning on `implementer reviewer` = %v, want the error %q", root.Key, err, want)
+	}
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
+	assertOutboxKinds(t, pool, []string{})
+}
+
 // A held reviewing that comes back on an open pull request returns to the first step of the walk
 // after the implementer's (record.ReturnStep), and on the plan `implementer checker reviewer` that
 // step is the checker's, a role the deployment defines, which runs as step. The return moves the

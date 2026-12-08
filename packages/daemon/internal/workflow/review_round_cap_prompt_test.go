@@ -107,17 +107,16 @@ func assertCapPrompts(t *testing.T, pool *pgxpool.Pool, key string, want []recor
 	}
 }
 
-// writers is the transactions that wrote the rows query reads, each named once: a row's xmin, which
-// the insert of the row gives it, and each later update anew.
-func writers(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []string {
+// textRows is each row query answers on pool, with args, as text, in the query's order.
+func textRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), query, args...)
 	if err != nil {
-		t.Fatalf("read the writers of %q: %v", query, err)
+		t.Fatalf("%s: %v", query, err)
 	}
 	named, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("scan the writers of %q: %v", query, err)
+		t.Fatalf("%s: %v", query, err)
 	}
 	return named
 }
@@ -168,9 +167,9 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 			t.Fatalf("the outbox holds %d cap prompts and %d role messages, want the %d prompts and no other message to a role: the architect's word is the pr-blocked notice",
 				all, messages, len(prompts))
 		}
-		prompted := writers(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = $2", "LEGION-208", string(record.OutboxKindCapPrompt))
-		told := writers(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'pr-blocked'", "LEGION-208")
-		moved := writers(t, pool, "select xmin::text from issues where key = $1", "LEGION-208")
+		prompted := textRows(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = $2", "LEGION-208", string(record.OutboxKindCapPrompt))
+		told := textRows(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'pr-blocked'", "LEGION-208")
+		moved := textRows(t, pool, "select xmin::text from issues where key = $1", "LEGION-208")
 		if len(prompted) != 1 || len(told) != 1 || len(moved) != 1 || prompted[0] != moved[0] || told[0] != moved[0] {
 			t.Fatalf("the prompts were written by transactions %v, the pr-blocked notice by %v and the move into implementing by %v, want one transaction for all three: the prompt goes in the move's own transaction",
 				prompted, told, moved)

@@ -19,8 +19,8 @@ import (
 func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
 		for _, task := range tasks {
-			records := record.NewStore()
 			if err := records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, task), "task "+task+" of "+key+" was stopped by its owner"); err != nil {
 				return err
 			}

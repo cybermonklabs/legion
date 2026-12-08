@@ -98,16 +98,9 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 // the daemon's deliverNotice), as the daemon's send of a held task does. It is the one writer of
 // the notice.
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
-	run := stepRun(step.place, starts)
+	run := step.place.Notice(starts)
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: step.at,
 		Reason: task, OwnerStep: &run})
-}
-
-// stepRun is the run of place begun by its count of starts, as an owner-step notice names it
-// (record.Notice.OwnerStep): what the executor holds the notice to, and what an owner-step still
-// queued is read against (record.Store.OwnerStepPending).
-func stepRun(place record.StepPlace, starts int64) record.NoticeStep {
-	return record.NoticeStep{Task: place.Task, Kind: place.Kind, Place: place.Place, Starts: starts}
 }
 
 // owedStep is the owner's acceptance an issue stands in whose run started and has not ended
@@ -497,7 +490,8 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 // (TaskScope.heldFor, TaskScope.placedAt), which is how the architect above a child stops an owner
 // that fails at each start: a later failure of the owner's claim starts nothing.
 func stoppedAtAcceptance(s TaskScope) bool {
-	return s.heldFor(record.HoldTaskStopped) && s.placedAt() == phase.Accepting
+	at, hold := s.standing()
+	return record.HeldForOf(at, hold, record.HoldTaskStopped) && record.PlacedAtOf(at, hold) == phase.Accepting
 }
 
 // Each path of the repair at the boot names itself in its log line (ownersAcceptanceRepair).
@@ -557,7 +551,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		if latest.Mark == record.RunOpen && latest.Claim != owner {
-			if err := e.restartOwnersRun(ctx, tx, s, step, string(latest.Claim)); err != nil {
+			if err := e.restartOwnersRun(ctx, tx, s, step, latest.Claim); err != nil {
 				return err
 			}
 		}
@@ -589,7 +583,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 // restartOwnersRun ends the open run of issue's acceptance, step, which a release before started
 // under agent, an architect above the owner, and starts run 2 of it under the owner, telling the
 // owner run 2 with the task of the acceptance (ownersAcceptanceRepair).
-func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, agent string) error {
+func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, agent claim.Token) error {
 	issue := s.issue
 	if err := e.startStandingStep(ctx, tx, s); err != nil {
 		return err

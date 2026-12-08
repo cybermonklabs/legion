@@ -1211,11 +1211,11 @@ func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue, facts re
 func (a *Admission) phaseWorkersOf(project string, issue, root record.Issue, runs []record.Run) []phaseWorker {
 	var workers []phaseWorker
 	for _, step := range workflow.OpenStepsOf(issue) {
-		token, err := workflow.StepWorker(project, issue.Key, step, runs)
+		run, found := record.RunOfStep(runs, issue.Key, step)
+		token, err := record.RunWorker(project, issue.Key, step.Role, run, found)
 		if err != nil || slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
 			continue
 		}
-		run, _ := record.RunOfStep(runs, issue.Key, step)
 		workers = append(workers, phaseWorker{issue: issue, root: root, role: step.Role, token: token, run: run, step: step})
 	}
 	return workers

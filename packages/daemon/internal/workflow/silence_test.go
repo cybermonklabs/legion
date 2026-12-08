@@ -318,7 +318,7 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 	if notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing {
 		t.Errorf("the notice names role %q and phase %q, want the tester of testing", notices[0].Role, notices[0].Phase)
 	}
-	namesTheSilence(t, notices[0].Reason, fmt.Sprintf("wrote the start row that sends the phase's task again, on phase entry %d its phase row names", silenceEntry), "")
+	namesTheSilence(t, notices[0].Reason, fmt.Sprintf("wrote the start row that sends the phase's task again, on phase entry %d its run names", silenceEntry), "")
 	if rows := noticeRows(t, pool); len(rows) != 1 {
 		t.Fatalf("the notice rows = %d, want the architect's one: the project's controller is told this fact on its own periodic wake", len(rows))
 	}

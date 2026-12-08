@@ -145,18 +145,20 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 		return nil, err
 	}
 	var step record.RunningStep
+	var entry record.Run
 	var token claim.Token
 	found := false
 	for _, open := range OpenStepsOf(*issue) {
 		if open.Role != role {
 			continue
 		}
-		worker, err := StepWorker(project, issue.Key, open, runs)
+		selected, openRun := record.RunOfStep(runs, issue.Key, open)
+		worker, err := record.RunWorker(project, issue.Key, open.Role, selected, openRun)
 		if err != nil {
 			return nil, nil
 		}
 		if swept == "" || worker == swept {
-			step, token, found = open, worker, true
+			step, entry, token, found = open, selected, worker, true
 			break
 		}
 	}
@@ -164,12 +166,17 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 		return nil, nil
 	}
 	// The root is the issue as recorded where the issue is its own root; the worker's step is read
-	// on the scope of its step's task, at the phase it runs as (ScopeOfStep).
+	// on the scope of its step's task, using the run snapshot already read above.
 	root := issue
-	scope, err := e.ScopeOfStep(ctx, tx, *issue, step)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return nil, err
 	}
+	scope, err := scopeOfStepOn(*issue, stored, step)
+	if err != nil {
+		return nil, err
+	}
+	scope.attachRun(runs)
 	issue = &scope.issue
 	row, err := e.phaseRowOn(ctx, tx, scope.issue, scope.walk, role)
 	if err != nil {
@@ -192,7 +199,6 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	entry, _ := record.RunOfStep(runs, issue.Key, step)
 	return &phaseWorkerReading{scope: scope, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: gates}, run: run, entry: entry}, nil
 }
 
@@ -275,16 +281,16 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 }
 
 // workerSilentDid is what the notice says the daemon did: which work the start row sends, read
-// from the entry the phases row names (entry) and the one the claim was last given (given). It
+// from the entry the run names (entry) and the one the claim was last given (given). It
 // names the start row and not a prompt: a suspension held over the agent refuses the start when
 // the outbox runs it (supervise's RuleHolds), which no record this handler reads shows.
 func workerSilentDid(behind bool, entry, given int64) string {
 	var did string
 	switch {
 	case behind:
-		did = fmt.Sprintf("the daemon wrote the start row that sends the work of phase entry %d its phase row names, which its claim, last given entry %d, never had", entry, given)
+		did = fmt.Sprintf("the daemon wrote the start row that sends the work of phase entry %d its run names, which its claim, last given entry %d, never had", entry, given)
 	case entry > 0:
-		did = fmt.Sprintf("the daemon wrote the start row that sends the phase's task again, on phase entry %d its phase row names and its claim was already given", entry)
+		did = fmt.Sprintf("the daemon wrote the start row that sends the phase's task again, on phase entry %d its run names and its claim was already given", entry)
 	default:
 		did = "the daemon wrote the start row that sends the phase's task again"
 	}

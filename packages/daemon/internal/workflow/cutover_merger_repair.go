@@ -38,7 +38,7 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // 20261029120700 moved each such issue back to merging, where the merger now merges, and wrote
 // no task. Nothing else would start that merger again: the boot's resume by rule (booted) passes
 // over a released claim; admission's slot repair and the entry sweep (admit's owedEntryRoles)
-// pass over a released claim level with the entry its phases row names, which is where the
+// pass over a released claim level with the entry its run names, which is where the
 // upgrade to the phase entry puts a merger that took its merging task (migration
 // 20261111225552); the relaunch's ready (readyWorkerTask) and the silence repair read only a live
 // claim; no backstop is armed; and no CI result or message may ever come. Its pull request would
@@ -85,8 +85,8 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // For each issue it selects, in the fact's transaction, it clears the merger's handoff
 // (clearHandoff): the READY was a completion under the old rule, and kept it would read as a
 // merger that has completed merging, which the silence repair never prompts. Then it reads the
-// merger's phases row and builds the start with the builder of booted's resume by rule
-// (startSuspendedOwner), from the entry that row names: a merger behind that entry (OwedEntry) is
+// merger's entry run and builds the start with the builder of booted's resume by rule
+// (startSuspendedOwner), from the entry that run names: a merger behind that entry (OwedEntry) is
 // sent the work of that entry at that entry (sendOwedEntry), and a merger level with it is sent
 // the merging resume task (ResumeTask) at entry 0. It builds the start that way, and not as
 // one fixed request, for the reason booted gives: the resume task tells a claim to carry on work
@@ -175,7 +175,7 @@ func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspende
 	issue, w := owner.scope.issue, owner.scope.walk
 	// The clear moves no entry, and the merger's run is the one the selection read: nothing between
 	// the two writes a queued row or the claim.
-	if _, err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger); err != nil {
+	if err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger); err != nil {
 		return err
 	}
 	entry, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleMerger)

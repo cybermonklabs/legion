@@ -105,7 +105,8 @@ func (e *Engine) running(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.
 // role works.
 func workingRoles(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope, p phase.Phase) ([]claim.Role, error) {
 	roles := s.issue.RolesAt(p)
-	if s.standsAt() != p || !s.heldFor(record.HoldTaskStopped) {
+	at, hold := s.standing()
+	if record.StandsAtOf(at, hold) != p || !record.HeldForOf(at, hold, record.HoldTaskStopped) {
 		return roles, nil
 	}
 	stopped, ok, err := store.StoppedStep(ctx, tx, s.issue, s.walk.Task)
@@ -137,7 +138,7 @@ func (s TaskScope) Task() string { return s.walk.Task }
 // name, as the texts about a task's returns read it (taskLabel, taskSentence); arrive's journal
 // line names the task by the same rule. No reader of the plan's count of tasks decides anything but
 // the refusal of a plan of several tasks at its registration (plan.Supported): a plan of one task is
-// the general case of a plan of several, so whom a work-back hook prompts (hookReaches), which steps
+// the general case of a plan of several, so whom a work-back hook prompts (taskWorks), which steps
 // a CI settlement tells and wakes (settlementReach), where a completion is keyed and judged (api's
 // handoffPosition) and which task a retry of a held claim is of (api's heldTaskOfClaim) are each
 // read on the task, and a plan of one task reads them as a plan of several does.
@@ -184,8 +185,7 @@ func noPlanScope(issue record.Issue) TaskScope {
 // attachRun keeps the open run at the scope's task and place. A retro beside the merge is
 // another run of the same task, so the place matters as well as the task identity.
 func (s *TaskScope) attachRun(runs []record.Run) {
-	var none record.StepRef
-	s.run = none
+	s.run = record.StepRef{}
 	for _, run := range runs {
 		if run.Mark == record.RunOpen && run.Ref.Task() == s.taskID &&
 			run.Ref.Place() == s.walk.Place.StepPlace(s.walk.Task) {
@@ -198,8 +198,7 @@ func (s *TaskScope) attachRun(runs []record.Run) {
 // scopeWithRun attaches the stored open run to a scope built from plan rows.
 func scopeWithRun(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (TaskScope, error) {
 	if s.taskID.String() == "" {
-		var none record.StepRef
-		s.run = none
+		s.run = record.StepRef{}
 		return s, nil
 	}
 	runs, err := store.OpenRuns(ctx, tx, []string{s.issue.Key})
@@ -207,6 +206,14 @@ func scopeWithRun(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScop
 		s.attachRun(runs)
 	}
 	return s, err
+}
+
+// scopeWithRunResult preserves a scope builder's error and attaches its run only on success.
+func scopeWithRunResult(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope, err error) (TaskScope, error) {
+	if err != nil {
+		return s, err
+	}
+	return scopeWithRun(ctx, store, tx, s)
 }
 
 // scopesOn is the scope of each task of stored, the plan of issue's run, in task id order
@@ -281,10 +288,7 @@ func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return noPlanScope(issue), err
 	}
 	s, err := mergingScopeOn(issue, stored)
-	if err != nil {
-		return s, err
-	}
-	return scopeWithRun(ctx, e.store, tx, s)
+	return scopeWithRunResult(ctx, e.store, tx, s, err)
 }
 
 // mergingScopeOn is mergingScope on stored, the plan of issue's run, which the caller read and
@@ -300,8 +304,8 @@ func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, e
 	return TaskScope{}, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
 }
 
-// standingScope is the scope of the task of issue's run whose copy stands where issue stands (its
-// phase), the first in task id order, else the task that merges (mergingScopeOn), read in tx: the
+// standingScope is the scope of the task of issue's run whose standing is the issue's computed
+// phase, the first in task id order, else the task that merges (mergingScopeOn), read in tx: the
 // scope a reader of the step issue itself stands in reads where nothing names a task, as the
 // admission pass's stop of a parent for its children (StopForChildren) and the return out of
 // awaiting_children (ReturnFromChildren) do, and the line a reader outside the engine names
@@ -312,23 +316,24 @@ func (e *Engine) standingScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return TaskScope{}, err
 	}
 	s, err := standingScopeOn(issue, stored)
-	if err != nil {
-		return s, err
-	}
-	return scopeWithRun(ctx, e.store, tx, s)
+	return scopeWithRunResult(ctx, e.store, tx, s, err)
 }
 
 // standingScopeOn is standingScope on stored, the plan of issue's run, which the caller read: the
 // first task that stands where the one function puts the issue (derivedStanding over the walks of
-// stored, actScopeOn), else the task that merges; noPlanScope where stored is nil. It reads no
+// stored), else the task that merges; noPlanScope where stored is nil. It reads no
 // copy of the issue's phase.
 func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, error) {
 	if stored == nil {
 		return noPlanScope(issue), nil
 	}
-	at, _ := derivedStanding(issue, walksOf(issue.Key, stored))
-	if s, ok := actScopeOn(issue, stored, at); ok {
-		return s, nil
+	walks := walksOf(issue.Key, stored)
+	at, _ := derivedStanding(issue, walks)
+	for i, w := range walks {
+		s := TaskScope{issue: issue, walk: w, plan: stored, taskID: stored.Tasks[i].ID}
+		if s.at() == at {
+			return s, nil
+		}
 	}
 	return mergingScopeOn(issue, stored)
 }
@@ -336,8 +341,8 @@ func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, 
 // pullRequestScope is the scope a fact of pr, a pull request of issue, is read on, from the plan
 // of issue's run at its generation as store holds it in tx: the task whose branch pr is on
 // (pullRequestScopeOn), whatever task its row was recorded under, so a fact of one task's pull
-// request moves that task and no other, and one of a done or left task's moves none, its copy
-// standing in done; else the task that merges (mergingScopeOn), whose pull request is the issue's
+// request moves that task and no other, and one of a done or left task's moves none, its standing
+// being done; else the task that merges (mergingScopeOn), whose pull request is the issue's
 // own where no one task holds the branch. A run with no plan rows is its issue, whatever branch
 // the pull request is on. Every handler of a fact of a pull request reads its task here, never the
 // phase the issue's tasks derive: the opened (pullRequestOpened, on the plan it read,
@@ -349,10 +354,7 @@ func pullRequestScope(ctx context.Context, store record.Store, tx pgx.Tx, issue 
 		return noPlanScope(issue), err
 	}
 	s, err := pullRequestScopeIn(issue, stored, pr)
-	if err != nil {
-		return s, err
-	}
-	return scopeWithRun(ctx, store, tx, s)
+	return scopeWithRunResult(ctx, store, tx, s, err)
 }
 
 // pullRequestScopeIn is pullRequestScope on stored, the plan of issue's run, which the caller read:
@@ -386,21 +388,20 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 	return pullRequestIssueScope(ctx, e.store, tx, pr)
 }
 
-// StandingOfPullRequest is the issue pr is recorded for as it stands for pr's task, and the line of
-// phases that task walks (Walk.Line), as store holds them in tx: the copy of the issue and the walk
-// of the scope each handler of a fact of the pull request acts on (issueOfPullRequest), and the
-// issue itself on today's line for a run with no plan rows. ok is false where the record holds no
-// such issue. It is the one reader of them outside the engine, as LineOf is of the line of the
-// scope that stands where the issue stands: the daemon's read of a head GitHub answers
-// conflicting asks on them whether that read reads the head's checks too
-// (classify.ConflictReadsHeadChecks, the daemon's conflictReadsHeadChecks), which the decision on
-// a confirmed conflict waits on there (mergeability).
-func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (record.Issue, []phase.Phase, bool, error) {
+// StandingOfPullRequest is the phase and hold of pr's task (TaskScope.standing), and the line of
+// phases that task walks (Walk.Line), as store holds them in tx. They come from the scope each
+// handler of a fact of the pull request acts on (issueOfPullRequest), never from the issue's
+// aggregate phase copy. A run with no plan rows uses its own states and today's line. ok is false
+// where the record holds no such issue. The daemon uses this standing to decide whether a read
+// of a conflicting head needs its checks too (classify.ConflictReadsHeadChecks), on the same task
+// the workflow decides the confirmed conflict on (mergeability).
+func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (phase.Phase, *record.Hold, []phase.Phase, bool, error) {
 	s, ok, err := pullRequestIssueScope(ctx, store, tx, pr)
 	if err != nil || !ok {
-		return record.Issue{}, nil, false, err
+		return "", nil, nil, false, err
 	}
-	return s.issue, s.walk.Line, true, nil
+	at, hold := s.standing()
+	return at, hold, s.walk.Line, true, nil
 }
 
 // pullRequestIssueScope is the scope of the issue pr is recorded for, read through store in tx on
@@ -442,30 +443,27 @@ func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Is
 	return scope, steps, true, nil
 }
 
-// ScopeOfStep is the scope a reader that weighs or gives step its work reads, read in tx from its
-// run's plan rows (scopeOfStepOn): the silence repair's (phaseWorkerRecord) and admission's repairs
-// over phase workers, one candidate for each open step (admit's phaseWorkersOf). The boot's resume
-// (suspendedPhaseOwners) and the ready of a claim (readyWorkerTask) take their scope from
-// scopeOfStepOn, on the plan each read once: the resume for each running step of the issue it
-// resumes, and the ready for the ask and the hold too (claimReady).
+// ScopeOfStep reads the scope of step for admission's send of a phase worker's owed entry
+// (resumeSlottedWorkers, sendPhaseEntry), using its run's plan rows in tx. Its shared builder
+// (scopeOfStepOn) also serves the silence repair (phaseWorkerRecord), the boot's resume
+// (suspendedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
+// the resume for each running step of the issue it resumes, and the ready for the ask and
+// the hold too (claimReady).
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return TaskScope{}, err
 	}
 	s, err := scopeOfStepOn(issue, stored, step)
-	if err != nil {
-		return s, err
-	}
-	return scopeWithRun(ctx, e.store, tx, s)
+	return scopeWithRunResult(ctx, e.store, tx, s, err)
 }
 
-// scopeOfStepOn is ScopeOfStep on stored, the plan of issue's run, which the caller read: the scope
-// of step's task (scopeOrNoPlan), which stands where that task stands (TaskScope.standing), at the
-// phase step runs as, so a walk of it and the resume composed on it (ResumeTask) are that task's;
-// for a run with no plan rows that issue itself. What the reader queues for the step names the
-// step's phase, so two steps of one issue at two phases are two starts rather than one start of the
-// issue's phase.
+// scopeOfStepOn is Engine.ScopeOfStep on stored, the plan of issue's run, which the caller read:
+// the scope of step's task (scopeOrNoPlan). Its standing comes from TaskScope.standing, while its
+// issue remains the stored aggregate. The task's walk and the resume composed on it (ResumeTask)
+// are that task's; for a run with no plan rows the scope uses the issue's own states. What the
+// reader queues for the step names the step's phase, so two steps of one issue at two phases are
+// two starts rather than one start of the issue's phase.
 func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.RunningStep) (TaskScope, error) {
 	s, ok := scopeOrNoPlan(issue, stored, step.Task)
 	if !ok {
@@ -491,38 +489,36 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err
 	}
-	if token := factClaim(issue, role, named); token != "" {
-		runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	var runs []record.Run
+	runsRead := false
+	finish := func(s TaskScope, err error) (TaskScope, error) {
 		if err != nil {
-			return TaskScope{}, err
+			return s, err
 		}
-		for _, run := range runs {
-			if run.Ref.Issue() == issue.Key && run.Claim == token && run.Role == role {
-				s, err := scopeOrStanding(issue, stored, run.Ref.Task().String())
-				if err != nil {
-					return s, err
-				}
-				return scopeWithRun(ctx, e.store, tx, s)
-			}
+		if runsRead {
+			s.attachRun(runs)
+			return s, nil
 		}
-	}
-	for _, step := range issue.Running {
-		if step.Role == role {
-			s, err := scopeOrStanding(issue, stored, step.Task)
-			if err != nil {
-				return s, err
-			}
-			return scopeWithRun(ctx, e.store, tx, s)
-		}
-	}
-	if s, ok := heldOrStoppedOf(issue, stored, role); ok {
 		return scopeWithRun(ctx, e.store, tx, s)
 	}
-	s, err := standingScopeOn(issue, stored)
-	if err != nil {
-		return s, err
+	if token := factClaim(issue, role, named); token != "" {
+		if runs, err = e.store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
+			return TaskScope{}, err
+		}
+		runsRead = true
+		for _, run := range runs {
+			if run.Claim == token && run.Role == role {
+				return finish(scopeOrStanding(issue, stored, run.Ref.Task().String()))
+			}
+		}
 	}
-	return scopeWithRun(ctx, e.store, tx, s)
+	if step, ok := openStepIn(issue.Running, role); ok {
+		return finish(scopeOrStanding(issue, stored, step.Task))
+	}
+	if s, ok := heldOrStoppedOf(issue, stored, role); ok {
+		return finish(s, nil)
+	}
+	return finish(standingScopeOn(issue, stored))
 }
 
 // heldOrStoppedOf is the scope of the held or stopped task of stored, the plan of issue's run, whose
@@ -587,14 +583,24 @@ func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Tok
 // generation; and whether token runs one. A fact a claim reports names the claim and not its run,
 // and is of that run's task. No token runs none.
 func claimRunTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (string, bool, error) {
-	if token == "" {
-		return "", false, nil
-	}
-	run, ran, err := store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+	run, ran, err := claimRun(ctx, store, tx, issue, token)
 	if err != nil || !ran {
 		return "", false, err
 	}
 	return run.Ref.Task().String(), true, nil
+}
+
+// claimRun discovers the claim's stored run, preserving RunOfClaim's open/latest fallback.
+// An absent token or an absent run names no run.
+func claimRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
+	if token == "" {
+		return record.Run{}, false, nil
+	}
+	run, ran, err := store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+	if err != nil || !ran {
+		return record.Run{}, false, err
+	}
+	return run, true, nil
 }
 
 // completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
@@ -621,11 +627,8 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	if task == "" && token == "" {
-		for _, step := range issue.Running {
-			if step.Role == fact.Role {
-				task = step.Task
-				break
-			}
+		if step, ok := openStepIn(issue.Running, fact.Role); ok {
+			task = step.Task
 		}
 	}
 	if task == "" && token != "" {
@@ -701,17 +704,6 @@ func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at
 	return TaskScope{}, false, intake.TaskRequired(issue.Key, ids, at)
 }
 
-// actScopeOn is the first task of stored that stands at at (TaskScope.at), in task id order, for
-// readers that pick one task standing where the issue stands (standingScopeOn).
-func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (TaskScope, bool) {
-	for _, s := range scopesOn(issue, stored) {
-		if s.at() == at {
-			return s, true
-		}
-	}
-	return TaskScope{}, false
-}
-
 // backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
 // it names or the one task there (actScopeWith); a phase worker's on the task its route names
 // (intake.BackwardMove.Task), else the task of the run its claim runs (claimRunTask), else the
@@ -771,10 +763,12 @@ func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return TaskScope{}, nil, err
 	case stored == nil && task != "":
 		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, task), nil
-	case stored == nil && !standsHeld(noPlanScope(issue)):
-		return TaskScope{}, nil, nil
 	case stored == nil:
-		return noPlanScope(issue), nil, nil
+		s := noPlanScope(issue)
+		if !standsHeld(s) {
+			return TaskScope{}, nil, nil
+		}
+		return s, nil, nil
 	}
 	if task != "" {
 		s, ok := scopeOn(issue, stored, task)
@@ -838,18 +832,14 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 // scopePullRequest reads the open run's branch, else the stored task's branch before its start,
 // else the issue's merge pull request for a scope with no task row.
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	var noRun record.StepRef
-	var noTask record.TaskID
-	if s.run == noRun && s.taskID != noTask {
-		var err error
-		if s, err = scopeWithRun(ctx, e.store, tx, s); err != nil {
-			return nil, err
-		}
+	var err error
+	if s, err = e.scopeWithPullRequestRun(ctx, tx, s); err != nil {
+		return nil, err
 	}
-	if s.run != noRun {
+	if s.run != (record.StepRef{}) {
 		return e.store.PullRequestOfRun(ctx, tx, s.run)
 	}
-	if s.taskID != noTask {
+	if s.taskID != (record.TaskID{}) {
 		return e.store.PullRequestOfTask(ctx, tx, s.taskID)
 	}
 	return e.store.MergePullRequest(ctx, tx, s.issue.Key)
@@ -862,21 +852,26 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 // route's judgement, SignOffRefusal, and the merge-state read after a reviewer's completion,
 // askMergeState).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	var noRun record.StepRef
-	var noTask record.TaskID
-	if s.run == noRun && s.taskID != noTask {
-		var err error
-		if s, err = scopeWithRun(ctx, e.store, tx, s); err != nil {
-			return nil, err
-		}
+	var err error
+	if s, err = e.scopeWithPullRequestRun(ctx, tx, s); err != nil {
+		return nil, err
 	}
-	if s.run != noRun {
+	if s.run != (record.StepRef{}) {
 		return e.store.PullRequestRowOfRun(ctx, tx, s.run)
 	}
-	if s.taskID != noTask {
+	if s.taskID != (record.TaskID{}) {
 		return e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
 	}
 	return e.store.MergePullRequestRow(ctx, tx, s.issue.Key)
+}
+
+// scopeWithPullRequestRun attaches a missing run before either pull-request reader selects its
+// run, task or issue branch. scopeWithRun leaves a scope with no task row at its zero run.
+func (e *Engine) scopeWithPullRequestRun(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, error) {
+	if s.run == (record.StepRef{}) {
+		return scopeWithRun(ctx, e.store, tx, s)
+	}
+	return s, nil
 }
 
 // pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which
@@ -907,10 +902,7 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 	}
 	s, err := mergingScopeOn(issue, stored)
-	if err != nil {
-		return s, err
-	}
-	return scopeWithRun(ctx, e.store, tx, s)
+	return scopeWithRunResult(ctx, e.store, tx, s, err)
 }
 
 // putScope is the write of the issue a step handler acts on: it writes the issue s was read for

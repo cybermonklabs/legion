@@ -15,7 +15,7 @@ import (
 // open now (uncountedRunOpen: this release's end rule does not hold it over, its tree is not the
 // operator's, and its generation started a run) gets an open run there
 // (record.Store.OpenUncountedStep), with the claim and the moment its start would have named
-// (upgradedStart). Each task of an issue's run is read on its own scope (scopes), each
+// (upgradedStart). Each task of an issue's run is read on its own scope (scopesOn), each
 // task's step its own. So a member of a lingering or closed tree, and every issue of a tree whose
 // root waits for the promotion that opens it — a root a hand-over carried in, and the members of a
 // tree admitted again — get none. It queues no record: the run reaches Dispatch with its end,
@@ -37,12 +37,12 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 	for i, issue := range issues {
 		keys[i] = issue.Key
 	}
-	stored, err := e.store.Runs(ctx, tx, keys)
+	runs, err := e.store.Runs(ctx, tx, keys)
 	if err != nil {
 		return 0, err
 	}
-	counted := make(map[runAt]bool, len(stored))
-	for _, row := range stored {
+	counted := make(map[runAt]bool, len(runs))
+	for _, row := range runs {
 		if row.Mark != record.RunUncounted {
 			counted[runAt{issue: row.Ref.Issue(), place: row.Ref.Place()}] = true
 		}
@@ -52,16 +52,14 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 	booting := &factRuns{}
 	opened := 0
 	for _, issue := range issues {
-		plan, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return 0, err
 		}
 		// The issue's experiment variant is read once, at the first run of it opened here.
 		var drawn *record.StepExperiment
 		drawnRead := false
-		for _, s := range scopesOn(issue, plan) {
-			s.attachRun(stored)
-			view := s.issue
+		for _, s := range scopesOn(issue, stored) {
 			step, ok := standingStep(s)
 			if !ok || counted[runAt{issue: issue.Key, place: step.place}] {
 				continue
@@ -77,11 +75,9 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 			if err != nil {
 				return 0, err
 			}
-			// A merge GitHub made before any merger started runs no step, so no run starts there
-			// (startNamedStep) and the boot opens none; it writes the record of such a merge the
-			// release before left in merging (recordUpgradedMerge).
+			// A merge with no agent has no run; the boot writes its record whole.
 			if agent == "" {
-				if err := e.recordUpgradedMerge(ctx, tx, view, step); err != nil {
+				if err := e.recordUpgradedMerge(ctx, tx, issue, step); err != nil {
 					return 0, err
 				}
 				continue
@@ -95,7 +91,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 			place := step.place.TaskPlace()
 			first, err := e.store.OpenUncountedStep(ctx, tx, s.taskID, place, record.RunStart{Claim: agent,
 				StartedAt: startedAt, Record: func(ref record.StepRef) record.StepRecord {
-					write := stepWrite(view, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
+					write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 					if !startedAt.IsZero() {
 						write.StartedAt = new(startedAt)
 					}

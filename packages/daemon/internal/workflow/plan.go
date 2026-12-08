@@ -37,8 +37,8 @@ func PlanID(issue string, generation uint64) string {
 // Legion takes (planGiven): Dispatch replaces all four fields for a version above the one it
 // holds. Both read w with its plan rows: the start's first step writes them (planFirstStep), and a
 // version taken is one. A run with no plan rows walks today's line, so its node is the task
-// default of today's steps (record.TodaysSteps), which needs none: a hand-over's carry of an orphan that ran before plans
-// (WritePlan).
+// default of today's steps (record.TodaysSteps), which needs none: a hand-over's carry of an orphan
+// that ran before plans (WritePlan).
 func planNode(issue record.Issue, w Walk) record.PlanRecord {
 	node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: record.PlanSourceDefault}
 	needs := append([]string{}, w.Needs...)
@@ -215,8 +215,8 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // plan the group passed over, at this first step, among them). The default steps cannot be refused
 // as an owner's version is: an agent whose name a key holds is given a name of its own instead, the
 // role with the first free number (record.NameAgents). Each start runs its step on the claim the
-// step runs as (record.PlaceAgents' claim agent), which the design news follows
-// (record.PlaceAgents, record.RunningStep.RunsAsAgent). On an issue whose plans name no key, each
+// step runs as (record.StepRunClaim), which the design news follows
+// (record.RunningStep.RunsAsAgent). On an issue whose plans name no key, each
 // step is named for its role.
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
@@ -426,7 +426,11 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 // before its first step), and the parent's retro starts once nothing holds it (StartHeldRetro). A
 // run with no plan rows holds no task, so no plan holds it.
 func planHold(s TaskScope) bool {
-	return s.walk.Stored && (s.heldFor(record.HoldTaskStopped) || s.heldFor(record.HoldForChildren))
+	if !s.walk.Stored {
+		return false
+	}
+	at, hold := s.standing()
+	return record.HeldForOf(at, hold, record.HoldTaskStopped) || record.HeldForOf(at, hold, record.HoldForChildren)
 }
 
 // planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
@@ -477,8 +481,8 @@ const (
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
 // merely a claim that may have been created to look at a production check. row is the role's row
 // where s's task stands, as the caller read it.
-func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
-	left, err := e.leftItsPhase(ctx, tx, s, row, fact.Role, fact.Claim)
+func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
+	left, err := e.leftItsPhase(ctx, tx, s, row, entry, fact.Role, fact.Claim)
 	if err != nil {
 		return noRunReported, err
 	}

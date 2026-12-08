@@ -529,7 +529,7 @@ func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) st
 	for j := 1; j < place; j++ {
 		step := w.Steps[j-1]
 		role := record.PlaceRole(record.PlaceStep, step)
-		if role == "" || role == claim.RoleArchitect || plan.RunsAs(step.Role) == phase.Step {
+		if _, _, writes := phase.Handoff(plan.RunsAs(step.Role)); !writes || role == claim.RoleArchitect {
 			continue
 		}
 		if row, _ := record.StepRowOf(rows, role, w.Task, j); row.HandoffRecord != "" {

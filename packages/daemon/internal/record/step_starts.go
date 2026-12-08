@@ -82,7 +82,13 @@ func (r StepRef) Place() StepPlace { return StepPlace{Task: r.task.id, Kind: r.k
 
 // Notice is the run as an owner-step notice names it (Notice.OwnerStep).
 func (r StepRef) Notice() NoticeStep {
-	return NoticeStep{Task: r.task.id, Kind: r.kind, Place: r.place, Starts: r.starts}
+	return r.Place().Notice(r.starts)
+}
+
+// Notice is the place and start count as an owner-step notice names them, including a place whose
+// run has not started yet.
+func (p StepPlace) Notice(starts int64) NoticeStep {
+	return NoticeStep{Task: p.Task, Kind: p.Kind, Place: p.Place, Starts: starts}
 }
 
 // StepRun is where one run of a place of an issue stands in the store.
@@ -179,6 +185,17 @@ func (r Run) ClaimOf(project string) (claim.Token, bool) {
 		return r.Claim, true
 	}
 	return "", false
+}
+
+// RunWorker is a selected run's claim where found and that claim belongs to project (ClaimOf);
+// otherwise it is the role's own claim. It does not select a run or infer a task from a role.
+func RunWorker(project, issue string, role claim.Role, run Run, found bool) (claim.Token, error) {
+	if found {
+		if token, ours := run.ClaimOf(project); ours {
+			return token, nil
+		}
+	}
+	return claim.NewToken(project, issue, role)
 }
 
 // RunOfRole is the first of runs that is of issue and that role works (Run.Role), in the order runs

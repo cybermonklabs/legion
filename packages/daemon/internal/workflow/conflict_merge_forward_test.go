@@ -153,9 +153,9 @@ func todaysPlaces() map[claim.Role]int {
 	return places
 }
 
-// rerunsUnder ends the open run of task's step at position on key at generation, the run the seed
-// at its phase opened (seedAt), and starts the step's run again under token, open (seedRun), as a
-// start of a step settles the open run of its own place first (workflow's settleStart).
+// rerunsUnder ends the current open run of task's step at position on key at generation and starts
+// the step's run again under token, open (seedRun), as a start settles its place's open run first
+// (workflow's settleStart). Any entry of the old run stays on that ended run.
 func rerunsUnder(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string, position int, token claim.Token) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -658,7 +658,7 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 			issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
 			before := len(mergeForwardMessages(t, pool))
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				if err := engine.holdStartedWorker(ctx, tx, issue, &pr, nil); err != nil {
+				if err := engine.holdStartedWorker(ctx, tx, issue, record.StandsAt(issue), &pr, nil); err != nil {
 					return err
 				}
 				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, issue, claim.RolePlanner, phase.Planning, conflictHead, &pr)
@@ -671,7 +671,7 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				}
 				// The failure notice names the hold decision every start makes (holdOf), which it is
 				// built from: the planner's step reached, and held only where its claim is another.
-				hold, err := engine.holdOf(ctx, tx, issue, pr, nil)
+				hold, err := engine.holdOf(ctx, tx, issue, record.StandsAt(issue), pr, nil)
 				if err != nil {
 					return err
 				}
@@ -2277,8 +2277,8 @@ func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 // run's, which its phases row does not hold, so a check that its row stood compares its run too.
 func entryStands(t *testing.T, pool *pgxpool.Pool, role claim.Role, before record.Run, what string) {
 	t.Helper()
-	if after := entryRunOf(t, pool, role); after.Ref != before.Ref || after.Entry != before.Entry {
-		t.Fatalf("%s took the %s's entry from the run %+v at %+v to the run %+v at %+v, want it as it stood",
-			what, role, before.Ref, before.Entry, after.Ref, after.Entry)
+	if after := entryRunOf(t, pool, role); after.Ref != before.Ref || after.Entry != before.Entry || !after.StartedAt.Equal(before.StartedAt) {
+		t.Fatalf("%s took the %s's entry from the run %+v at %+v raised at %s to the run %+v at %+v raised at %s, want it as it stood",
+			what, role, before.Ref, before.Entry, before.StartedAt, after.Ref, after.Entry, after.StartedAt)
 	}
 }

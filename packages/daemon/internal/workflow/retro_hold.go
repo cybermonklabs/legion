@@ -63,7 +63,7 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from ph
 	if texts.childRules {
 		reason += " " + endChildWords
 	}
-	return record.Notice{Kind: "retro-held", Role: record.PlaceRole(record.PlaceRetro, record.PlanStep{}), Phase: phase.Retro, Reason: reason}
+	return record.Notice{Kind: "retro-held", Role: record.TodaysRole(phase.Retro), Phase: phase.Retro, Reason: reason}
 }
 
 // tellRetroHeld tells the owner of parent, held before its retro on w, the walk of its run, what
@@ -76,10 +76,10 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from ph
 // holds the parent then, and never again for a settle or a pass that finds the same hold. The run
 // is the count of starts of the latest run of the place the hold stands in place of on the
 // parent's task (record.Store.LatestRun, 0 where the place has none) in its generation, which the
-// release raises: its retro's, or its merge's on
-// the line of the retro beside the merge, whose retro starts once in a run and whose merger starts
-// at each release. So a parent held again after a later pass of its last step is told again. The
-// marks are written in the notice's own transaction.
+// release raises: its retro's, or its merge's on the line of the retro beside the merge, whose
+// retro starts once in a run and whose merger starts at each release. So a parent held again
+// after a later pass of its last step is told again. The marks are written in the notice's own
+// transaction.
 //
 // Each notice of a run names the move that entered its hold: the hold marks a run a move back out
 // of merging entered (TriggerBackward), and a later read words its notice by that mark. A run with
