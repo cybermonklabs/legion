@@ -344,8 +344,11 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 	return nil
 }
 
-// loopbackDatabase shares the pgx-parsed database policy with browser fixture preparation, which
-// must refuse a remote host before its migration-only program can write anything.
+// loopbackDatabase refuses a DATABASE_URL any of whose hosts, the primary or a fallback, as pgx
+// parses them for store.Open (pgdsn.LoopbackConfig), is not a socket directory, localhost or an
+// unzoned, unmapped loopback IP literal: the data a dev-sign-in server serves to any local process
+// must be a scratch database on this machine. A DSN pgx cannot parse, or whose host could hold a
+// credential, is refused without printing it, as is one pgdsn.Refusal refuses.
 func loopbackDatabase(databaseURL string) error {
 	if _, err := pgdsn.LoopbackConfig(store.DSNSetting, databaseURL); err != nil {
 		if pgdsn.IsLoopbackHostError(err) {

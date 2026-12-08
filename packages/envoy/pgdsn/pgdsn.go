@@ -21,10 +21,9 @@ import (
 )
 
 // LoopbackConfig parses dsn as pgx will connect to it and refuses any primary or fallback host
-// outside this machine. Socket directories, localhost and unzoned, unmapped loopback IP literals
-// are local, matching Dispatch's dev-sign-in host policy. IsLoopbackHostError identifies host
-// refusals. Refusal runs before host diagnostics, and ConnectError hides the DSN when pgx cannot
-// parse it. This opens no connection.
+// outside this machine: a socket directory (a host beginning with "/") and a host LoopbackName
+// accepts are local. IsLoopbackHostError identifies host refusals. Refusal runs before host
+// diagnostics, and ConnectError hides the DSN when pgx cannot parse it. This opens no connection.
 func LoopbackConfig(setting, dsn string) (*pgx.ConnConfig, error) {
 	if err := Refusal(setting, dsn); err != nil {
 		return nil, err
@@ -34,15 +33,13 @@ func LoopbackConfig(setting, dsn string) (*pgx.ConnConfig, error) {
 		return nil, ConnectError(setting, dsn, err)
 	}
 	check := func(host string) error {
-		addr, err := netip.ParseAddr(host)
-		if !strings.HasPrefix(host, "/") && !strings.EqualFold(host, "localhost") &&
-			!(err == nil && addr.Zone() == "" && !addr.Is4In6() && addr.IsLoopback()) {
-			if !hostList(host) {
-				return &loopbackHostError{text: fmt.Sprintf("%s has a host value that can contain a credential. Check its host, environment and service settings", setting)}
-			}
-			return &loopbackHostError{text: fmt.Sprintf("%s names host %q", setting, host)}
+		if strings.HasPrefix(host, "/") || LoopbackName(host) {
+			return nil
 		}
-		return nil
+		if !hostList(host) {
+			return &loopbackHostError{text: fmt.Sprintf("%s has a host value that can contain a credential. Check its host, environment and service settings", setting)}
+		}
+		return &loopbackHostError{text: fmt.Sprintf("%s names host %q", setting, host)}
 	}
 	if err := check(config.Host); err != nil {
 		return nil, err
@@ -64,6 +61,21 @@ func (e *loopbackHostError) Error() string { return e.text }
 func IsLoopbackHostError(err error) bool {
 	var hostError *loopbackHostError
 	return errors.As(err, &hostError)
+}
+
+// LoopbackName reports whether host is "localhost", in any case, or a loopback IP literal
+// (LoopbackIP). It is the one rule of a host on this machine that LoopbackConfig and Dispatch's
+// dev sign-in fence (routes.LoopbackName) hold a host to.
+func LoopbackName(host string) bool {
+	return strings.EqualFold(host, "localhost") || LoopbackIP(host)
+}
+
+// LoopbackIP reports whether host is an IP literal for a loopback address, with no zone and not an
+// IPv4-mapped IPv6 address. Nothing is resolved: a name that points at this machine does not count.
+// host carries no brackets; net.SplitHostPort and url.URL.Hostname remove them.
+func LoopbackIP(host string) bool {
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Zone() == "" && !addr.Is4In6() && addr.IsLoopback()
 }
 
 // Refusal is why dsn, the value of the setting named setting, is refused before Postgres is asked,
