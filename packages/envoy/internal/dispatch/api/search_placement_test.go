@@ -17,13 +17,12 @@ import (
 // and the keystroke tier (keywords_only=true), which runs the keyword statement alone.
 var placementTiers = []struct{ name, suffix string }{{"full search", ""}, {"keywords_only", "&keywords_only=true"}}
 
-// TestSearchPutsAnIssueDirectlyAboveItsBestOwnDocument holds RB5's placement
-// (dispatch://INFRA-5537/spec#b-rb5-issue-leads, cb-issue-leads; searchPlacement): before a
-// search of the present cuts its page, an issue that ranks below the best of its own documents on
+// TestSearchPutsAnIssueDirectlyAboveItsBestOwnDocument checks searchPlacement: before a search
+// of the present cuts its page, an issue that ranks below the best of its own documents on
 // the list, or that no list found, stands directly above that document with that document's rank
 // and matched passage; an issue that ranks above it stays where it ranks; an issue the query names
 // by key leads; an issue holding a word the query excludes is not added, since a -word appears in
-// no match (RB1); and comments, asks and messages keep their rows and move no issue. Each row runs
+// no match; and comments, asks and messages keep their rows and move no issue. Each row runs
 // in the full search and in the keystroke tier. The full search runs the meaning statement: the
 // server's embedder is configured, and no vector of the fixture is embedded, so its meaning list
 // is empty and its fused list is the keyword list; the last row has a server of its own, whose

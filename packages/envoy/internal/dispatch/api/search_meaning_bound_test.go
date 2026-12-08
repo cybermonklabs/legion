@@ -1042,6 +1042,7 @@ func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWith
 	written := w.comment(t, "A second marigold bed went in by the gate.")
 	w.edit(t, "/api/v1/comments/"+changed, "The basil and marigold beds need shade.")
 	w.fill(t, cut)
+	drainSearchItems(t, w.database)
 
 	now := searchAnswer{SearchResponse: w.searchNow(t, keywords("marigold"))}
 	for _, id := range []string{then, written, changed} {

@@ -79,14 +79,14 @@ images:
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 
-  # That image with pg_textsearch 1.3.1 preloaded, an index for linux/amd64 and linux/arm64, since
+  # That image with pg_textsearch 1.5.1 preloaded, an index for linux/amd64 and linux/arm64, since
   # CI's jobs run on runners of both: the `services:` Postgres of CI's jobs, the server
   # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing.md,
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-201dd93a
-    digest: sha256:201dd93a859d22cc583ea74c28586bddd9ed90e2dffcdbc131f89e3749fa1242
+    tag: pgvector-textsearch-32a3bcd5
+    digest: sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
 
   # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
   # docker in transaction mode in front of its test Postgres: its PoolImage constant
@@ -215,9 +215,11 @@ images:
   # actionlint, the workflow-file checker two steps run in a `run:` that names this copy by
   # digest: the `ci-filters` job of .github/workflows/ci.yaml, and
   # .github/workflows/workflow-files.yaml. A third step names it the same way and runs the
-  # shellcheck it carries: the lint job's step "Check every shell file the change adds or edits
-  # with ShellCheck at error severity", in .github/workflows/ci-job-lint.yaml, and the quality
-  # report's ShellCheck runs it too, through `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
+  # shellcheck it carries: the lint job's step "Check the daemon API contract: no numbered entry
+  # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
+  # every shell file the change adds or edits with ShellCheck at error severity", in
+  # .github/workflows/ci-job-lint.yaml, and the quality report's ShellCheck runs it too, through
+  # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
   # rhysd publishes it, and with sqruff it is one of the two images of this file a step runs as a
   # command rather than a service, a base or a builder. It carries the shellcheck actionlint hands
   # each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI runs moves only
@@ -273,5 +275,5 @@ images:
   # it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-41d4b5dd
-    digest: sha256:41d4b5dd283b36d36667656cb29b512b9879aa96fb7693f80c59cc10de76327a
+    tag: browser-874abdf9
+    digest: sha256:874abdf916b49e8cb057dbc8ab1e0bfcc950e2123193362628ade1ef2cbccafc

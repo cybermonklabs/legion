@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # packages/dispatch/scripts/search-speed-copy.sh
 #
-# Times one build's search on a restored corpus copy with search-speed.ts: the named script the
-# copy run of INFRA-6681 runs for each build it serves on 127.0.0.1 (run_script in
-# scripts/search-measure/copy_run_job.py), which sets DISPATCH_TOKEN_FILE to the bearer the build
-# takes. It takes the URL the build serves at, the 40-hex commit of that build and one value for
-# each of the four filters, so a build's `scripts` entry is
+# Times one build's search on a restored corpus copy with search-speed.ts. The corpus-copy
+# runner serves each build on 127.0.0.1 (run_script in scripts/search-measure/copy_run_job.py)
+# and sets DISPATCH_TOKEN_FILE to the bearer the build takes. This script takes that URL,
+# the build's 40-hex commit and one value for each of the four filters, so a build's `scripts`
+# entry is
 #
 #   {"path": "packages/dispatch/scripts/search-speed-copy.sh",
 #    "args": ["{url}", "<commit>", "<project>", "<status>", "<author>", "<updated_since>"]}

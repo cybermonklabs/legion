@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -58,7 +61,7 @@ type searchableWorld struct {
 	comment, mentioned, message, delivered, ask, approval, blockAsk string
 	// The items a row's preparation writes for the row to write.
 	suggestion, insertDocument, insertComment, removed, roleFile, resolved, declined, withdrawn string
-	decided, caughtUp, hidden                                                                   string
+	decided, caughtUp                                                                           string
 	// peer is the browser a row's preparation leaves editing, which its write closes.
 	peer *syncedPeer
 }
@@ -70,9 +73,10 @@ type searchableWorld struct {
 // write appends no event of the item's, so it leaves the item's `keyword` mark; unsearched that
 // search_items holds no row of the item, before the write or after it; named a word the row's name
 // holds once the write has renamed the item; uncounted that the term statistics no longer count
-// the item once the worker has taken the write; and deleted that the write deleted an item whose
-// row search_items held, which then holds none. An entry with no key (anyItem) is a write whose
-// items no search reads, whose word no row of the table may answer.
+// the item once the worker has taken the write; recounted that a historical author-only item
+// is counted again after its restoration; and deleted that the write deleted an item whose row
+// search_items held, which then holds none. An entry with no key (anyItem) is a write whose items
+// no search reads, whose word no row of the table may answer.
 type searchableItem struct {
 	key        searchItemKey
 	word, gone string
@@ -80,6 +84,7 @@ type searchableItem struct {
 	marked     bool
 	unsearched bool
 	uncounted  bool
+	recounted  bool
 	deleted    bool
 	anyItem    bool
 }
@@ -365,7 +370,8 @@ func (w *searchableWorld) answerAsk(t *testing.T, askID string, selected []strin
 // rewordAsAnEarlierRelease writes question into the decided ask's row, with the options No and
 // the word of the new wording, and appends to owner's log the ask.edited that records the
 // wording it replaced, as a task of the release before LEGION-651 did when its settlement found
-// the ask's block reworded (docs' decided_wording.go): the decided-wording restore's input.
+// the ask's block reworded (docs' decided_wording.go): the decided-wording restore's input. That
+// release wrote no scope_artifact_id, so the payload names none ("" is left out of its JSON).
 func (w *searchableWorld) rewordAsAnEarlierRelease(t *testing.T, issueKey, askID, question, option string) {
 	t.Helper()
 	decided := readBlockAsk(t, w.handler, askID)
@@ -379,12 +385,13 @@ func (w *searchableWorld) rewordAsAnEarlierRelease(t *testing.T, issueKey, askID
 	seedExec(t, w.database, "reword the decided ask's row", `
 		update asks set question = $2, options = $3, edited_at = now() where id = $1::uuid`, askID, question, options)
 	appendAskEventAsAnEarlierRelease(t, w.database, issueKey, "ask.edited", model.NewAskEditEventPayload(
-		reworded, model.NewAskEditPrevious(decided), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}))
+		reworded, model.NewAskEditPrevious(decided), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
 }
 
 // answerAsTheReleaseBefore answers the ask on issue as the answer route of the release before
 // does: its row and its ask.answered, under the issue's owner lock, and nothing on the ask's node,
-// which that release's writers do not know (docs' decision_step_test.go answerAsThePreviousBuild).
+// which that release's writers do not know (docs' decision_step_catch_up_test.go
+// answerAsThePreviousBuild). Its ask.answered names no scope_artifact_id, as that test's does.
 func (w *searchableWorld) answerAsTheReleaseBefore(t *testing.T, issueKey, askID, text string) {
 	t.Helper()
 	ctx := context.Background()
@@ -409,7 +416,7 @@ func (w *searchableWorld) answerAsTheReleaseBefore(t *testing.T, issueKey, askID
 	}
 	if _, err := w.deps.Events.Append(ctx, tx, model.Event{
 		IssueKey: &issueKey, Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(answered, model.ReferenceChanges{})},
+		Payload: model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(answered, model.ReferenceChanges{}, "")},
 	}); err != nil {
 		t.Fatalf("append the release before's ask.answered: %v", err)
 	}
@@ -444,10 +451,31 @@ func (w *searchableWorld) slugOf(t *testing.T, artifactID string) string {
 	return artifact.Slug
 }
 
-// searchableWrites is the table: every write of a searchable kind of the plan's write test
-// (dispatch://INFRA-7302, S2), in an order where each row's items stand as the rows before left
-// them.
+// searchableWrites lists every write of a searchable kind, in an order where each row's items
+// stand as the rows before left them.
 func searchableWrites() []searchableWrite {
+	var visibility fiveKindsFixture
+	visibilityItems := func() []searchableItem {
+		return []searchableItem{
+			{key: issueItem(visibility.issueKey), word: "numbat"},
+			{key: documentItem(visibility.documentID), word: "numbat"},
+			{key: commentItem(visibility.commentID), word: "numbat"},
+			{key: askItem(visibility.askID), word: "numbat"},
+			{key: messageItem(visibility.messageID), word: "numbat"},
+		}
+	}
+	visibilityNode := func(t *testing.T, w *searchableWorld, key searchItemKey) graphstore.Node {
+		t.Helper()
+		kind, id := key.kind, key.id
+		if kind == "document" {
+			kind, id = graphstore.KindArtifact, artifactRefKey(t, w.database, id)
+		}
+		node, found, err := graphstore.ReadNode(t.Context(), w.database.Pool, kind, id)
+		if err != nil || !found {
+			t.Fatalf("read the visibility fixture's %s %s: found %t, error %v", kind, id, found, err)
+		}
+		return node
+	}
 	return []searchableWrite{
 		// The issue's writes.
 		{name: "an issue's create on /api/v1", write: func(t *testing.T, w *searchableWorld) []searchableItem {
@@ -576,7 +604,7 @@ func searchableWrites() []searchableWrite {
 			inserts := createProjectDocument(t, w.handler, searchableProject, "Insert notes", "The okapi brown fox jumps\n")
 			w.insertDocument = inserts.ID
 			writeBrowserMark(t, w.database, w.documents, inserts.ID, docs.MarkSpec{
-				Kind: docs.MarkSuggestion, ID: "m-srw-insert", Attrs: pmdoc.Attrs{"id": "m-srw-insert", "by": "user:alice", "kind": "insert"},
+				Kind: docs.MarkSuggestion, ID: "m-srw-insert", Attrs: browserSuggestionAttrs("m-srw-insert", "user:alice", "insert"),
 			}, "okapi ")
 			w.insertComment = w.send(t, "suggest the insert", http.MethodPost, "/api/v1/artifacts/"+inserts.ID+"/comments", map[string]any{
 				"body": "Add the okapi.", "anchor": map[string]any{"artifact": inserts.Slug, "mark_id": "m-srw-insert"},
@@ -592,7 +620,7 @@ func searchableWrites() []searchableWrite {
 		// A Markdown upload under the name of an issue's role document that an earlier release
 		// stored as a file makes it that document (api/artifacts.go, the file turned document).
 		{name: "a file turned document", prepare: func(t *testing.T, w *searchableWorld) {
-			w.roleFile = seedRoleDocumentAsFile(t, w.database, w.issueB, "plan.md", "file", "text/plain; charset=utf-8",
+			w.roleFile = apitest.SeedRoleDocumentAsFile(t, w.database.Pool, w.issueB, "plan.md", "file", "text/plain; charset=utf-8",
 				[]byte("The plan, typed in an editor and saved as a text file.\n"))
 		}, write: func(t *testing.T, w *searchableWorld) []searchableItem {
 			// A file has no token to name, so the upload names none (role_document_kind_test.go).
@@ -841,38 +869,94 @@ func searchableWrites() []searchableWrite {
 			return []searchableItem{{key: issueItem("SRW-900"), gone: "mandrill", deleted: true}}
 		}},
 
-		// A change of who may read an item and of nothing else of it: the store's own writer
-		// moves an existing comment's node to the visibility a write that asked for author gets
-		// (graphstoretest.VisibilityFor), as seedHiddenComment moves one, and appends no event.
-		// The statistics count the comment until the worker takes the mark, and not after.
+		// Each searchable kind follows production admission. A refused move changes no row,
+		// statistics or keyword mark. If a searchable kind is admitted later, its real forward
+		// writer must leave a mark, and the worker must stop counting it.
 		{name: "a change of visibility alone of an item's node (no event)", prepare: func(t *testing.T, w *searchableWorld) {
-			w.hidden = createThreadComment(t, w.handler, w.issueB, map[string]any{"body": "The numbat comment."}, "alice").ID
+			visibility = seedFiveKinds(t, w.handler, w.database, searchableProject, w.issueB, "The numbat visibility fixture", false)
 		}, write: func(t *testing.T, w *searchableWorld) []searchableItem {
-			ctx := context.Background()
-			if !w.counted(t, commentItem(w.hidden)) {
-				t.Fatalf("the statistics count no comment %s before its node is reserved, so the row proves nothing", w.hidden)
-			}
-			if err := pgx.BeginFunc(ctx, w.database.Pool, func(tx pgx.Tx) error {
-				node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, w.hidden)
+			items := visibilityItems()
+			admitted := graphstore.AuthorOnlyKinds()
+			for index := range items {
+				item := &items[index]
+				if !w.counted(t, item.key) {
+					t.Fatalf("the statistics count no %s %s before the visibility write", item.key.kind, item.key.id)
+				}
+				before := visibilityNode(t, w, item.key)
+				if before.Visibility != graphstore.VisibilityProject {
+					t.Fatalf("%s %s starts at %s, want project", before.Kind, before.ID, before.Visibility)
+				}
+				stats := readSearchTerms(t, w.database)
+				mark := w.lastMark(t)
+				node := before
+				requested, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(node.MadeBy))
 				if err != nil {
-					return err
+					t.Fatalf("request author-only visibility for %s %s: %v", node.Kind, node.ID, err)
 				}
-				if !found {
-					return fmt.Errorf("the store holds no node of comment %s", w.hidden)
+				node.Visibility = requested
+				err = pgx.BeginFunc(t.Context(), w.database.Pool, func(tx pgx.Tx) error {
+					return graphstore.Write(t.Context(), tx, []graphstore.Node{node}, nil)
+				})
+				if slices.Contains(admitted, node.Kind) {
+					if err != nil {
+						t.Fatalf("the admitted %s %s was refused author-only visibility: %v", node.Kind, node.ID, err)
+					}
+					if got := visibilityNode(t, w, item.key); got.Visibility != graphstore.VisibilityAuthor {
+						t.Errorf("%s %s stayed at %s, want author", got.Kind, got.ID, got.Visibility)
+					}
+					item.marked, item.uncounted = true, true
+				} else {
+					var refused *graphstore.VisibilityNotAdmittedError
+					if !errors.Is(err, graphstore.ErrVisibilityNotAdmitted) || !errors.As(err, &refused) || refused.Kind != node.Kind {
+						t.Fatalf("%s %s answered %v, want typed VISIBILITY_NOT_ADMITTED naming %s", node.Kind, node.ID, err, node.Kind)
+					}
+					if got := visibilityNode(t, w, item.key); !reflect.DeepEqual(before, got) {
+						t.Errorf("the refused visibility write changed %s %s: before %+v, after %+v", node.Kind, node.ID, before, got)
+					}
+					if marks := w.keywordMarksOf(t, mark, item.key); marks != 0 {
+						t.Errorf("the refused visibility write left %d marks of %s %s, want none", marks, item.key.kind, item.key.id)
+					}
 				}
-				visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(node.MadeBy))
-				if err != nil {
-					return err
+				after := readSearchTerms(t, w.database)
+				if !maps.Equal(stats.terms, after.terms) || !maps.Equal(stats.totals, after.totals) || !maps.Equal(stats.counted, after.counted) {
+					t.Errorf("the visibility write changed term statistics before the worker ran for %s %s", node.Kind, node.ID)
 				}
-				if visibility == node.Visibility {
-					return fmt.Errorf("the comment's node is %s already", visibility)
-				}
-				node.Visibility = visibility
-				return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
-			}); err != nil {
-				t.Fatalf("reserve the comment's node for its author: %v", err)
 			}
-			return []searchableItem{{key: commentItem(w.hidden), word: "numbat", marked: true, uncounted: true}}
+			return items
+		}},
+		// Seed historical author-only nodes, with explicit fixture marks consumed during
+		// preparation. The write under test then uses only the real production writer to
+		// restore project visibility. Its automatic marks must put every item back in the
+		// statistics. Removing queueVisibilityMarks must fail this row.
+		{name: "historical author-only items made project-visible (automatic marks)", prepare: func(t *testing.T, w *searchableWorld) {
+			world := &hiddenStepsWorld{database: w.database}
+			for _, item := range visibilityItems() {
+				node := visibilityNode(t, w, item.key)
+				world.writeVisibility(t, node.Kind, node.ID, graphstore.VisibilityAuthor, item.key.kind, item.key.id)
+			}
+		}, write: func(t *testing.T, w *searchableWorld) []searchableItem {
+			items := visibilityItems()
+			for index := range items {
+				item := &items[index]
+				if w.counted(t, item.key) {
+					t.Fatalf("the statistics still count historical author-only %s %s before its restoration", item.key.kind, item.key.id)
+				}
+				node := visibilityNode(t, w, item.key)
+				if node.Visibility != graphstore.VisibilityAuthor {
+					t.Fatalf("%s %s starts at %s, want historical author-only", node.Kind, node.ID, node.Visibility)
+				}
+				node.Visibility = graphstore.VisibilityProject
+				if err := pgx.BeginFunc(t.Context(), w.database.Pool, func(tx pgx.Tx) error {
+					return graphstore.Write(t.Context(), tx, []graphstore.Node{node}, nil)
+				}); err != nil {
+					t.Fatalf("restore %s %s to project visibility: %v", node.Kind, node.ID, err)
+				}
+				if w.counted(t, item.key) {
+					t.Errorf("the production visibility write counted %s %s before the worker ran", item.key.kind, item.key.id)
+				}
+				item.marked, item.recounted = true, true
+			}
+			return items
 		}},
 	}
 }
@@ -935,15 +1019,15 @@ func runSearchableWrites(t *testing.T, check func(t *testing.T, w *searchableWor
 //     the row, a word the write took out no longer does, an item search does not read (a direct
 //     message, a broadcast's copy) has no row, and no `keyword` mark is left.
 //
-// Present search still reads the per-table columns at this head, so "a present search" here is a
-// match of the item's row of search_items by websearch_to_tsquery, as the keyword arm the readers
-// move onto matches it. The row of a change of visibility alone also holds that the term
-// statistics count the item until the worker takes its mark, and no longer once it has.
+// The match reads the item's search_items vector with websearch_to_tsquery, as present search
+// does. Each searchable kind must obey current author-only admission. A refused move changes
+// no node, mark or statistics. An admitted move must mark the item automatically.
+// A separate row restores seeded historical author-only nodes through the production writer:
+// their automatic marks must make the worker count them again.
 //
-// Negative controls: the mark of the decided-wording restore taken out (store.QueueSearchItemMarks
-// in docs' restoreWordings) fails its boot row, with the row that never comes; the mark of the
-// graphstore's visibility move taken out (queueVisibilityMarks) fails the visibility row, with
-// no mark and the comment still counted. Each seen failing so.
+// Negative controls: removing the decided-wording restore's mark (store.QueueSearchItemMarks
+// in docs' restoreWordings) must fail its boot row. Removing queueVisibilityMarks must fail the
+// historical restoration row for missing marks and items not recounted.
 func TestEveryWriteOfASearchableKindReachesTheSearchTable(t *testing.T) {
 	t.Parallel()
 	runSearchableWrites(t, func(t *testing.T, w *searchableWorld, row searchableWrite, items []searchableItem, taken, held map[searchItemKey]searchItemState, marks map[searchItemKey]int) {
@@ -961,7 +1045,9 @@ func TestEveryWriteOfASearchableKindReachesTheSearchTable(t *testing.T) {
 			}
 			t.Errorf("the write changed search_items with no worker running: %s", strings.Join(moved, ", "))
 		}
-		for _, item := range items {
+		var countedAfter []bool
+		markOrRecount := false
+		for index, item := range items {
 			if item.anyItem {
 				if rows := w.answeredByAny(t, item.word); rows != 0 {
 					t.Errorf("%d rows of search_items answer %q, which only a message no search reads holds", rows, item.word)
@@ -982,11 +1068,6 @@ func TestEveryWriteOfASearchableKindReachesTheSearchTable(t *testing.T) {
 			case stored != live:
 				t.Errorf("%s %s's row of search_items is %+v, the live tables give %+v", item.key.kind, item.key.id, stored, live)
 			}
-			if item.marked {
-				if marks[item.key] == 0 {
-					t.Errorf("the write of %s %s appends no event of it and left no keyword mark of it", item.key.kind, item.key.id)
-				}
-			}
 			switch {
 			case item.unsearched:
 				if rows := w.answeredByAny(t, item.word); rows != 0 {
@@ -1004,10 +1085,36 @@ func TestEveryWriteOfASearchableKindReachesTheSearchTable(t *testing.T) {
 			if item.uncounted && w.counted(t, item.key) {
 				t.Errorf("the statistics still count %s %s once the worker took the write that reserved it for its author", item.key.kind, item.key.id)
 			}
+			markOrRecount = markOrRecount || item.marked || item.recounted
+			if item.recounted {
+				if countedAfter == nil {
+					countedAfter = make([]bool, len(items))
+				}
+				countedAfter[index] = w.counted(t, item.key)
+			}
 		}
 		if keyword, _ := keywordMarks(t, w.database); keyword != 0 {
 			t.Errorf("%d keyword marks are left once the worker's batches ran to the horizon, want none", keyword)
 		}
+		if !markOrRecount {
+			return
+		}
+		// All database observations are complete before this assertion-only leaf starts.
+		t.Run("keyword_marks_and_recount", func(t *testing.T) {
+			for index, item := range items {
+				if item.anyItem {
+					continue
+				}
+				if item.marked {
+					if marks[item.key] == 0 {
+						t.Errorf("the write of %s %s appends no event of it and left no keyword mark of it", item.key.kind, item.key.id)
+					}
+				}
+				if item.recounted && !countedAfter[index] {
+					t.Errorf("the statistics count no %s %s once the worker took its restoration to project visibility", item.key.kind, item.key.id)
+				}
+			}
+		})
 	})
 }
 

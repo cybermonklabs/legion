@@ -341,8 +341,8 @@ func (r searchReading) operators() []string {
 
 var (
 	// searchIssueKeyPattern is a query that is wholly one issue key as a person writes it in the
-	// bar (searchKeyForms): the key itself (INFRA-1042), the same in any case (infra-1042), or the
-	// key with a space where the hyphen is (INFRA 1042), which is what a person typing fast writes.
+	// bar (searchKeyForms): the key itself (CORE-1042), the same in any case (core-1042), or the
+	// key with a space where the hyphen is (CORE 1042), which is what a person typing fast writes.
 	// searchCompactIssueKeyPattern is a query that is wholly one word that may be a key written
 	// without its hyphen (acme1), whose candidate keys searchKeyForms reads.
 	searchIssueKeyPattern        = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})[-\s]+([0-9]{1,9})$`)
@@ -352,8 +352,8 @@ var (
 	// project at once.
 	searchIssueNumberPattern = regexp.MustCompile(`^([0-9]{1,9})$`)
 	// searchIssueKeyInWordPattern is an issue key wherever it stands in a plain word of a longer
-	// query (searchKeysIn): alone (INFRA-1042), in any case (infra-1042), inside punctuation
-	// (INFRA-1042's, "(INFRA-1042)") or inside a link (dispatch://INFRA-1042/spec). Only the
+	// query (searchKeysIn): alone (CORE-1042), in any case (core-1042), inside punctuation
+	// (CORE-1042's, "(CORE-1042)") or inside a link (dispatch://CORE-1042/spec). Only the
 	// hyphen form is a key there. Beside other words, a word and a number with a space between
 	// them, or a number alone, is far more often a version, a count or a date than an issue -
 	// `linux 5 kernel`, `deploy 3 now` - and reading it as one would put an issue of that number
@@ -394,7 +394,7 @@ func searchKeyForms(q string) (keys []string, number int) {
 
 // searchKeysIn is the keys words hold, read inside each word wherever a key stands in it
 // (searchIssueKeyInWordPattern) and spelled as searchKeyForms spells a key - the project upper
-// case, the number without its leading zeros, so infra-012 is INFRA-12 - in the order the words
+// case, the number without its leading zeros, so core-012 is CORE-12 - in the order the words
 // name them, each once: that order is the order the page lists them in (searchPlacement),
 // and a key written twice is still one issue. It reads no table, for the reason searchKeyForms
 // reads none: the issue arm matches the keys against issues' primary key, so a word that only
@@ -572,7 +572,7 @@ select w.word
          from search_items si
         where si.search @@ ('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || '''')::tsquery
           and ` + projects.of("si.project_key") + `
-          and ` + refs.VisibleEnd("si.node_kind", "si.node_id", true, "$4") + `
+          and ` + refs.VisibleEnd(searchRowKinds, "si.node_kind", "si.node_id", true, "$4") + `
           and ` + searchItemAccess("si.kind", "si.id", "null::text", "si.project_key", "$5") + `
         limit ` + strconv.Itoa(searchBroadenCountCap) + `
      ) hits

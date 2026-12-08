@@ -11,10 +11,9 @@
 //
 // The two search routes (GET /api/v1/search and GET /api/v1/search/results) keep main's past-time
 // statements (searchAsOfQuery), while a search of the present ranks by reciprocal rank fusion and
-// places issues above their own documents (searchRankFusedSQL, searchPlacement). By owner decision
-// (dispatch://INFRA-5537/comment/c93ffc6d-fb13-4247-8455-7314551bffc8), those two rows stop
-// comparing with the present read before the cut and instead compare their as_of answers at the
-// cut, read once before writeAfterTheCut and once after it, with fixed answers recorded here from
+// places issues above their own documents (searchRankFusedSQL, searchPlacement). Those two rows
+// therefore compare their as_of answers at the cut, read once before writeAfterTheCut and once
+// after it, with fixed answers recorded here from
 // the merge base's build (822822ab72a30bb428c28b28f91d015550f136ef): each non-broadened fixed
 // answer holds its known matches, and the broadened query stays empty at the cut.
 //
@@ -50,7 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -191,6 +190,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	}
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+asOfProject+"/default-assignee", map[string]any{"assignee": "alice"}, "alice")
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+asOfOtherProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
+	publishGatedSteps(t, handler, asOfProject, []string{model.GatedStepCriteria, model.GatedStepSpec})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": asOfKeptPriority, "title": "Keep the record"}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": asOfAddedPriority, "title": "Answer the past"}, "alice")
 
@@ -306,14 +306,15 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 
 // seedHiddenComment writes the comment brokerTestPerson keeps to herself (asOfWorld.hidden): a
 // comment of hers on the parent that holds the world's search word, written through the route,
-// whose node is then reserved for her, as a later release's author-private write marks one. No
-// route writes such a node yet, so the store's own writer (graphstore.Write) moves the comment's
-// node to the visibility graphstoretest.VisibilityFor answers for author on the credential that
-// wrote it (graphstore.ProvesAuthor) and states that attribute beside it, as
-// TestAPersonPageDecidesAndListsInOneSnapshot reserves one. Written through the route, the comment
-// has the event the keyword table's fill reads, so a search at the cut matches it as a search at
-// the present does. Reserved, it is seen by its author alone: the read-only token that holds
-// person names her and sees it, and the one that names asOfOtherPerson does not.
+// whose node is then reserved for her, as a later release's author-private write marks one. The
+// store's writers take no comment reserved for its author (graphstore.ErrVisibilityNotAdmitted),
+// so the move of the comment's node to visibility author, with that attribute stated beside it,
+// is seeded straight into the store as such a write would store it
+// (graphseedtest.SeedAuthorOnly), as TestAPersonPageDecidesAndListsInOneSnapshot reserves one.
+// Written through the route, the comment has the event the keyword table's fill reads, so a
+// search at the cut matches it as a search at the present does. Reserved, it is seen by its
+// author alone: the read-only token that holds person names her and sees it, and the one that
+// names asOfOtherPerson does not.
 //
 // It is a comment, and no block of a document, because a keyword search answers a comment as a
 // hit of its own, and binds the visibility predicate over it: the search's kinds
@@ -325,23 +326,26 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 	t.Helper()
 	w.hidden = decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
 		map[string]any{"body": "The " + asOfSearchWord + " notes its author keeps to herself."}, brokerTestPerson)).ID
+	reserveForItsAuthor(t, database, graphstore.KindComment, w.hidden)
+}
+
+// reserveForItsAuthor seeds a node's author-only visibility through graphseedtest.SeedAuthorOnly.
+// It creates a historical read-test state that current production admission can refuse.
+// It writes no keyword mark and does not exercise the production visibility writer.
+func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
+	t.Helper()
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, w.hidden)
+		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
 		if err != nil {
 			return err
 		}
 		if !found {
-			return errors.New("the store holds no node of the comment")
+			return errors.New("the store holds no node of it")
 		}
-		visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(node.MadeBy))
-		if err != nil {
-			return err
-		}
-		node.Visibility = visibility
-		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
+		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
 	}); err != nil {
-		t.Fatalf("reserve the comment %s for its author, %s: %v", w.hidden, brokerTestPerson, err)
+		t.Fatalf("reserve the %s %s for its author: %v", kind, id, err)
 	}
 }
 
@@ -430,6 +434,7 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child,
 		map[string]any{"external_links": []map[string]string{{"url": asOfExternalURL}}}, "alice")
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+asOfProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
+	publishGatedSteps(t, handler, asOfProject, []string{model.GatedStepSpec})
 
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph the spec gained after the cut.\n"}},
@@ -526,8 +531,7 @@ func asOfOne(target func(w *asOfWorld) string) func(w *asOfWorld) []asOfRead {
 // Both search routes (GET /api/v1/search and GET /api/v1/search/results) serve one handler
 // ((*server).search, searchDescription in routes_table.go), so one set of fixed answers serves
 // both rows. Each fixed answer was captured from the merge base's build
-// (822822ab72a30bb428c28b28f91d015550f136ef) at the cut of seedAsOfWorld
-// (dispatch://INFRA-5537/comment/c93ffc6d-fb13-4247-8455-7314551bffc8). Every matched hit carries
+// (822822ab72a30bb428c28b28f91d015550f136ef) at the cut of seedAsOfWorld. Every matched hit carries
 // the same keyword rank, 0.0014903130101375892 (ts_rank_cd(..., 32) / (searchFusionK + 1) for a
 // single default-weight match). For asOfSearchWord as brokerTestPerson (alice, including the cut
 // token), world.threadRoot and world.hidden are both comments on world.parent, so
@@ -908,9 +912,8 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // event past the cut, every route is read with as_of at the cut. For every route but the two
 // search routes, the as_of read is held to the live read before the cut by asOfComparison. For
 // the two search routes, which keep main's past-time statements while present search uses
-// reciprocal rank fusion and placement
-// (dispatch://INFRA-5537/comment/c93ffc6d-fb13-4247-8455-7314551bffc8), both as_of reads—before
-// and after writeAfterTheCut—are held to the fixed answers captured from the merge base's build
+// reciprocal rank fusion and placement, both as_of reads—before and after writeAfterTheCut—are
+// held to the fixed answers captured from the merge base's build
 // (fixedSearchProblems). Every statement an as_of read sends is held to the writes a read may
 // make: the DPoP proof's replay row, a personal token's last_used_at, the caches Dispatch
 // rebuilds, and a search's own record.

@@ -13,9 +13,8 @@ import (
 // of a reader that packages access and refs build - the projects a reader may read
 // (access.ProjectClause and the rules of an item's own row) and the nodes a reader may see
 // (refs.VisibleEnd) - and both of those packages import this one, so each such statement is
-// written out here whole, as those builders make it. api's
-// TestTheStoreHoldsEachSearchStatementAsItsRulesBuildIt holds each one to the text the builders
-// make now, so a change of a rule fails that test until the statement here is written again.
+// written out here whole, as those builders make it, and a change of one of those rules is
+// written into it here by hand.
 
 // Querier is what a read here runs on: a *Pool and a pgx.Tx alike.
 type Querier interface {
@@ -158,25 +157,27 @@ func QueryTextTermStats(ctx context.Context, q Querier, project, text string, se
 // (refs.VisibilityArg) and $4 the caller's projects (access.VisibilityArgument). It answers the
 // place in those lists, from 1, of each offer that passes the two tests the check's own
 // statements bind over the rows they rank (api's searchKindsCTE): the registry's predicate over
-// the item's node (refs.VisibleEnd), a search row's kind being the reader's word for it, and
-// `document` the node kind `artifact`; and the rule of project access over the item's own row
-// (api's searchItemAccess, which an offer that carries its kind and its id alone reads by its
-// primary key). Each offer reads graph_nodes and its own row by their primary keys.
+// the item's node (refs.VisibleEnd over the kinds an offer names, api's searchRowKinds), which
+// compares an author-only node's author with the author $3 proved (graphstore.AuthorIsSQL), a
+// search row's kind being the reader's word for it, and `document` the node kind `artifact`; and
+// the rule of project access over the item's own row (api's searchItemAccess, which an offer that
+// carries its kind and its id alone reads by its primary key). Each offer reads graph_nodes and
+// its own row by their primary keys.
 const ReadableOffersQuery = `
 	select offered.place
 	  from unnest($1::text[], $2::text[]) with ordinality as offered (kind, id, place)
-	 where /* visibility predicate: every kind */coalesce((select visible_node.visibility <> 'author' or coalesce(case
+	 where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($3::jsonb - 'author'::text), false) else coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
 		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($3::jsonb)->>'kind', 'id', case when ($3::jsonb)->>'kind' = 'person' then user_threads_login(($3::jsonb)->>'id') else ($3::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = case offered.kind when 'document' then 'artifact' else offered.kind end and visible_node.id = case case offered.kind when 'document' then 'artifact' else offered.kind end when 'artifact' then (select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = offered.id) else offered.id end), true)
+	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false) end)
+		from graph_nodes visible_node where visible_node.kind = (case case offered.kind when 'document' then 'artifact' else offered.kind end when 'lens_block' then 'block' else case offered.kind when 'document' then 'artifact' else offered.kind end end) and visible_node.id = case case offered.kind when 'document' then 'artifact' else offered.kind end when 'artifact' then (select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = offered.id) else offered.id end), true))
 	   and (case when null::text is not null then /* project access: IssueProjectClause */ coalesce(/* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? ((select clause_issue.project_key from issues clause_issue where clause_issue.key = null::text))), false), false)
       when null::text is not null then /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (null::text)), false)
       else case offered.kind

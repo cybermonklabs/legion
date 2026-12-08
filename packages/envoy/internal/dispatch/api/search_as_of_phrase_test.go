@@ -81,6 +81,7 @@ func TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase(t *testing
 	w.edit(t, "/api/v1/comments/"+later, "The copper lantern whistle is in the loft.")
 	added := w.comment(t, "Another copper lantern whistle arrives.")
 	w.settle(t)
+	drainSearchItems(t, w.database)
 
 	const phrase = `"copper lantern whistle"`
 	cases := []phraseCase{
@@ -115,6 +116,7 @@ func TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt(t *testing.T) {
 	w.edit(t, "/api/v1/comments/"+gained, "The lantern in the barn by the harbor.")
 	w.edit(t, "/api/v1/comments/"+dropped, "The lantern near the barn.")
 	w.settle(t)
+	drainSearchItems(t, w.database)
 
 	const query = "lantern -harbor"
 	cases := []phraseCase{
@@ -148,6 +150,7 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 	w.edit(t, "/api/v1/comments/"+lost, "The quay at noon.")
 	w.edit(t, "/api/v1/comments/"+gained, "The harbor dunes at noon.")
 	w.settle(t)
+	drainSearchItems(t, w.database)
 
 	const query = "-harbor"
 	cases := []phraseCase{
@@ -230,6 +233,11 @@ func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) strin
 	return text.String()
 }
 
+// cutReadsBound is how many times the shared buffers the keyword legs of a phrase search read at
+// the present the same legs may read at the cut, which
+// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds them to.
+const cutReadsBound = 1.5
+
 // TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds a phrase search's
 // keyword legs at a cut, less the leg of the documents whose present version is after the cut, to
 // reading at most cutReadsBound times the shared buffers the same search's keyword legs read at
@@ -280,6 +288,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		}
 	}
 	w.fill(t, cut)
+	drainSearchItems(t, w.database)
 	if _, err := w.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
@@ -388,7 +397,7 @@ const (
 var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
 
 // phraseLegBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) under the
-// keyword scan's settings (explainSearchTwice), and answers the shared buffers each keyword leg
+// keyword scan's settings, twice (explainSearch), and answers the shared buffers each keyword leg
 // of the second run's plan hit and read, by the leg's name (phraseLegNames), and the plan. A leg
 // is a child of the first Append under the plan named `CTE legs`, with its whole subtree, as
 // kindsArms takes a meaning statement's arms: the select of one arm, the visibility test Postgres
@@ -396,7 +405,7 @@ var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLe
 // runs as the scan pulls its rows (explaintest's Node).
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
 	t.Helper()
-	plan := explainSearchTwice(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement")
+	plan := explainSearch(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", 2)
 	tree := newSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {

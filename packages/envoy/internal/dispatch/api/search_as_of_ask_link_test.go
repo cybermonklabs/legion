@@ -59,6 +59,7 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	})
 	blockHref := "/issues/" + w.issue + "/spec#b-" + text.EncodeBlockID("kept")
 	cut := w.cut(t)
+	drainSearchItems(t, w.database)
 	thenHit := (searchAnswer{SearchResponse: w.searchNow(t, keywords("astrolabe"))}).hit("ask", kept)
 	if thenHit == nil || thenHit.Href != blockHref {
 		t.Fatalf("the search read at the cut gives the ask %+v, want it linked to its block %s", thenHit, blockHref)

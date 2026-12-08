@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -142,30 +143,6 @@ func requireSameBothTiers(t *testing.T, phase string, want, got hiddenBothTiers)
 	requireSameSnapshot(t, phase+" (keystroke search)", want.keystroke, got.keystroke)
 }
 
-// reserveNodeForAuthor marks the graph node (kind, id) reserved for its author
-// (graphstore.VisibilityAuthor), using the store's own writer and visibility check.
-func reserveNodeForAuthor(t *testing.T, database *store.Store, nodeKind, nodeID string) {
-	t.Helper()
-	ctx := t.Context()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, nodeKind, nodeID)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return fmt.Errorf("graph_nodes holds no node for %s %s", nodeKind, nodeID)
-		}
-		visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(node.MadeBy))
-		if err != nil {
-			return err
-		}
-		node.Visibility = visibility
-		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
-	}); err != nil {
-		t.Fatalf("reserve %s %s for its author: %v", nodeKind, nodeID, err)
-	}
-}
-
 // artifactRefKey reads an artifact's ref_key, the node id graph_nodes and search_items use for a
 // document.
 func artifactRefKey(t *testing.T, database *store.Store, artifactID string) string {
@@ -224,14 +201,14 @@ func seedFiveKinds(t *testing.T, handler http.Handler, database *store.Store, pr
 	hiddenAsk := createSearchAsk(t, handler, hostIssue, text+"?", "Yes")
 	hiddenMessage := searchIssueMessage(t, handler, hostIssue, "alice", text)
 	if reserveForAlice {
-		reserveNodeForAuthor(t, database, graphstore.KindIssue, hiddenIssue.Key)
+		reserveForItsAuthor(t, database, graphstore.KindIssue, hiddenIssue.Key)
 		if hiddenIssue.PrimaryArtifactID != "" {
-			reserveNodeForAuthor(t, database, graphstore.KindArtifact, artifactRefKey(t, database, hiddenIssue.PrimaryArtifactID))
+			reserveForItsAuthor(t, database, graphstore.KindArtifact, artifactRefKey(t, database, hiddenIssue.PrimaryArtifactID))
 		}
-		reserveNodeForAuthor(t, database, graphstore.KindArtifact, artifactRefKey(t, database, hiddenDoc.ID))
-		reserveNodeForAuthor(t, database, graphstore.KindComment, hiddenComment)
-		reserveNodeForAuthor(t, database, graphstore.KindAsk, hiddenAsk)
-		reserveNodeForAuthor(t, database, graphstore.KindMessage, hiddenMessage)
+		reserveForItsAuthor(t, database, graphstore.KindArtifact, artifactRefKey(t, database, hiddenDoc.ID))
+		reserveForItsAuthor(t, database, graphstore.KindComment, hiddenComment)
+		reserveForItsAuthor(t, database, graphstore.KindAsk, hiddenAsk)
+		reserveForItsAuthor(t, database, graphstore.KindMessage, hiddenMessage)
 	}
 	return fiveKindsFixture{
 		issueKey:   hiddenIssue.Key,
@@ -282,12 +259,10 @@ select w.word from words w left join df on df.lexeme = w.lexeme
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// The steps of cb-hidden-rows as dispatch://INFRA-7302's Verification document (v10) states the
-// check: a fixture of two readable items that match a two-term query, built as the recorded
-// reversal of dispatch://INFRA-6722/comment/8d935025-e433-4b50-b6d9-e357e053c4b0 (its fixture is
-// dispatch://INFRA-6526/artifact/opensearch-synthetic-results-json@v1: two readable rows that
-// default BM25 swaps when ten hidden rows change), hidden rows of one class with the person who
-// may read them, a broadened query, the related-item check and the near-copy gate; then ten
+// runHiddenRowSteps compares two readable items matching a two-term query while rows hidden
+// from that reader change. The fixture can reverse the readable rows' default BM25 order when
+// ten hidden rows change. Each case includes the reader allowed to see its hidden class,
+// a broadened query, the related-item check and the near-copy gate; then ten
 // hidden rows added, changed and deleted, each step read before the keyword index takes it and
 // again after; and last one readable item's access taken away by a change of visibility alone,
 // read against a twin fixture that never held that item (runHiddenRowSteps).
@@ -493,11 +468,10 @@ func (w *hiddenStepsWorld) answeredCrossAsk(t *testing.T, issueKey string) strin
 	return id
 }
 
-// writeVisibility gives the node (nodeKind, nodeID) visibility through the store's own writer, as
-// seedPrivateNode reserves a node (graphstoretest.VisibilityFor over its author), and, where
-// markKind is set, writes the item's `keyword` mark in the same transaction (store.MarkSearchItem).
-// The node write itself marks an item whose visibility it moved (graphstore's
-// queueVisibilityMarks), which is the only mark of a write that names no markKind.
+// writeVisibility seeds controlled author-only read states through graphseedtest.SeedAuthorOnly.
+// It uses the production writer when restoring project visibility. Where markKind is set,
+// it writes the fixture's explicit keyword mark in the same transaction (store.MarkSearchItem).
+// Seeding author-only visibility writes no automatic mark.
 func (w *hiddenStepsWorld) writeVisibility(t *testing.T, nodeKind, nodeID, visibility, markKind, markID string) {
 	t.Helper()
 	ctx := t.Context()
@@ -514,7 +488,11 @@ func (w *hiddenStepsWorld) writeVisibility(t *testing.T, nodeKind, nodeID, visib
 			return err
 		}
 		node.Visibility = written
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
+		if written == graphstore.VisibilityAuthor {
+			if err := graphseedtest.SeedAuthorOnly(ctx, tx, node); err != nil {
+				return err
+			}
+		} else if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
 			return err
 		}
 		if markKind == "" {
@@ -1155,12 +1133,11 @@ func (w *hiddenStepsWorld) keywordMarks(t *testing.T, key string) int {
 // The prefix case above 500 matches and the 64-rarest-terms case of cb-hidden-rows wait for the
 // ranking scorer (t-statement) and are left out here until that scorer lands.
 //
-// The steps of cb-hidden-rows as dispatch://INFRA-7302's Verification document (v10) states them
-// run below for each class of hidden rows (runHiddenRowSteps): present search on its three routes,
+// For each class of hidden rows, runHiddenRowSteps checks present search on its three routes,
 // the broadened query, a search at a past time, the related-item check in its three forms and the
 // near-copy gate, each read before the keyword index takes a step and after, then one readable
 // item's access taken away by a change of visibility alone and read against a twin fixture that
-// never held it, and the keyed create's replay (D6).
+// never held it, and the keyed create's replay.
 func TestRowsAReaderMayNotReadChangeNoneOfItsResults(t *testing.T) {
 	t.Parallel()
 
@@ -1291,7 +1268,7 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsResults(t *testing.T) {
 		// exactly where a keyword list leaks private rows, which is where it must fail.
 		rule, ruled := hiddenRowsProjectAccessRule(t, database)
 		if !ruled {
-			t.Logf("the private-project row did not run: project access rule: %s (cybermonklabs/legion#6138, dispatch://INFRA-6168)", rule)
+			t.Logf("the private-project row did not run: project access rule: %s", rule)
 			return
 		}
 		t.Logf("project access rule: %s", rule)

@@ -90,6 +90,7 @@ func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.
 	asOfWrite(t, w.handler, http.MethodPost, "/api/v1/asks/"+asks[2].id+"/resolve",
 		map[string]any{"kind": "resolved", "reason": "Settled by the hygrometer survey."}, "alice")
 	w.settle(t)
+	drainSearchItems(t, w.database)
 
 	// The present holds each word, so its absence at the cut is the cut's.
 	for _, ask := range asks {
@@ -119,7 +120,8 @@ func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.
 			}
 		}
 	}
-	// The present reads read no keyword table, so they run before the fill's wait for its reach.
+	// The present reads read no table of a search at a past time, so they run before the fill's wait
+	// for its reach.
 	w.fill(t, cut)
 
 	// atTheCut is the search of query at the cut, failing t when a search by meaning ran no meaning

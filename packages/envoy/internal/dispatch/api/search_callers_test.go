@@ -54,9 +54,10 @@ type searchCallersCorpus struct {
 	strong, near, other string
 }
 
-// newSearchCallersCorpus writes the corpus on a server whose model service is embedder, and embeds
-// every text it stored (processAllPending), as the write-time queue has by the time a person
-// searches.
+// newSearchCallersCorpus writes the corpus on a server whose model service is embedder, embeds
+// every text it stored (processAllPending) and takes every item into the search table the keyword
+// leg reads (drainSearchItems), as the write-time queue and the search table's worker have by the
+// time a person searches.
 func newSearchCallersCorpus(t *testing.T, embedder embed.Embedder) searchCallersCorpus {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
@@ -69,6 +70,7 @@ func newSearchCallersCorpus(t *testing.T, embedder embed.Embedder) searchCallers
 	}
 	other := createInteractionIssue(t, handler, callersOtherProject, callersOtherTitle, callersSpec).Key
 	processAllPending(t, database, embedder)
+	drainSearchItems(t, database)
 	return searchCallersCorpus{handler: handler, served: served, strong: strong, near: near, other: other}
 }
 
@@ -173,8 +175,8 @@ func searchCallers() []searchCaller {
 	})
 }
 
-// TestEverySearchCallerRanksAlike holds every caller of the search to one pipeline (INFRA-5537
-// RB8): each route of the search and the answerer's own search answer the same query over the
+// TestEverySearchCallerRanksAlike holds every caller of the search to one pipeline:
+// each route of the search and the answerer's own search answer the same query over the
 // same project, page and identity with the same results in the same order, the full search's,
 // meaning leg included.
 //
@@ -399,7 +401,7 @@ func (c *queryCallCounter) queryCalls(text string) int {
 }
 
 // TestAKeystrokeSearchCallsNoEmbedder holds every route of the search to the keystroke request's
-// promise (INFRA-5537 RB8): with an embedder configured, as production's is, keywords_only=true
+// promise: with an embedder configured, as production's is, keywords_only=true
 // answers the keyword hits and asks the model service for no query embedding. The full search of
 // the same query on the same route asks for exactly one, which is the control: the route does
 // embed a query when it is asked to, so the keystroke request's saving is its own.
@@ -426,7 +428,7 @@ func TestAKeystrokeSearchCallsNoEmbedder(t *testing.T) {
 }
 
 // TestAKeystrokeSearchPlacesTheNamedIssueAndTheOwnIssue holds the keystroke tier of every route of
-// the search to RB5's placement (INFRA-5537 RB8 and RB5; cb-callers' keystroke row): the answer
+// the search to issue placement: the answer
 // orders the keyword list and then places it (searchPlacement), with no embedding and no list
 // fused beside it. Over the callers' corpus, CALL gains an issue the query names by key, which
 // holds no other word of the query and so ranks last on the keyword list, below at least three
@@ -449,6 +451,8 @@ func TestAKeystrokeSearchPlacesTheNamedIssueAndTheOwnIssue(t *testing.T) {
 		map[string]any{"body": "The " + callersQuery + " for " + named + " is level."}, "alice"); comment.Code != http.StatusCreated {
 		t.Fatalf("create the comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
+	// No test server runs the search table's worker, so the writes above are taken into it here.
+	drainSearchItems(t, corpus.served.deps.Store)
 	query := url.Values{"q": {named + " " + callersQuery}, "project": {callersProject}, "keywords_only": {"true"}}
 	for _, route := range searchCallerRoutes {
 		t.Run("GET "+route.path, func(t *testing.T) {

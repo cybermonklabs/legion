@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheOldestBestMatchLeadsEveryKindUnderEachFilter holds RB2 of INFRA-5537 (the check
-// cb-every-match): no step of a search drops a match for its age, and each step that keeps a
+// TestTheOldestBestMatchLeadsEveryKindUnderEachFilter checks that no step of a search drops a
+// match for its age, and each step that keeps a
 // fixed number of candidates keeps those it ranks most relevant. For each of the five kinds, of
 // 1,500 items that each hold the kind's one word, the oldest is the best match, and the page must
 // lead with it: in each tier, under each filter of the route.
@@ -115,9 +115,8 @@ func TestTheOldestBestMatchLeadsEveryKindUnderEachFilter(t *testing.T) {
 	// and answered meaning_timeout, for each kind. R3 meets the same of the joined shape for one
 	// project and runs it under the generic plan (TestSearchAnswersMainsRowsOrderTotalAndReachable's
 	// generic, searchGenericPlanSetting). Under the generic plan the same statement answered in
-	// 223 to 334 ms (dispatch://INFRA-5537/comment/c5f96299-c19a-4663-90fb-df6c02ee892d, where the
-	// slowness is reported to INFRA-6549, which rewrites that statement). An answer does not depend
-	// on the plan, and this row reads what the statement answers, not how fast, so that one tier and
+	// 223 to 334 ms. An answer does not depend on the plan, and this row reads what the statement
+	// answers, not how fast, so that one tier and
 	// filter run on a server of its own, whose pool, apart from every other, sets
 	// searchGenericPlanSetting's plan_cache_mode on each of its sessions.
 	generic := storetest.Reopened(t, fixture.database, func(config *pgxpool.Config) {

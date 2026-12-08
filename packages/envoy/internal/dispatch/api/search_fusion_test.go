@@ -19,9 +19,9 @@ type fusionItem struct {
 	cosine float64
 }
 
-// TestSearchFusesTheTwoListsByRank holds RB4 of dispatch://INFRA-5537/spec (the check
-// cb-fusion): a search of the present fuses its keyword list and its meaning list by reciprocal
-// rank, each list one list across every kind and ranked by its own score, so an item scores
+// TestSearchFusesTheTwoListsByRank checks that a search of the present fuses its keyword list
+// and its meaning list by reciprocal rank, each list one list across every kind and ranked by
+// its own score, so an item scores
 // searchRankFusionKeywordWeight / (searchRankFusionK + its keyword place) plus
 // searchRankFusionMeaningWeight / (searchRankFusionK + its meaning place), a list that does not
 // hold it adding nothing (searchRankFusedSQL).

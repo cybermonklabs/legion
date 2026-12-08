@@ -63,12 +63,12 @@ type documentSearchStatement struct {
 	// sides answer over the same subject. Empty for a statement whose oracle takes its own.
 	oracleArguments []any
 	sorted          bool
-	// unscored says the statement is search's own, which fuses its lists by rank (RB4 of
-	// dispatch://INFRA-5537/spec, searchRankFusedSQL) where its oracle, main's, takes a weighted
-	// sum: the two answer the same rows with other scores, so each row is compared with its score
+	// unscored says the statement is search's own, which fuses its lists by rank
+	// (searchRankFusedSQL) where its oracle, main's, takes a weighted sum:
+	// the two answer the same rows with other scores, so each row is compared with its score
 	// left out (unscoredRowText). The keyword statement fuses one list, whose places keep main's
 	// order, so its rows are still compared in order. The meaning statement fuses two, whose order
-	// RB4 changes, so its rows are compared as a set, which decides as much as main's whole answer
+	// rank fusion changes, so its rows are compared as a set, which decides as much as main's whole answer
 	// only while the one page read holds every row the statement reaches.
 	unscored bool
 	holds    []string
@@ -322,7 +322,7 @@ func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
 // the same text with relatedExcludedOwners in its kinds CTE, over one further parameter holding
 // the owners the check leaves out. relatedSearch runs that shape whenever a check excludes
 // anything, and every recording source names an owner - a new issue's key, an ask's id, the
-// document a block sits on - so a create, an ask and a decision block all run these two, and
+// document a block sits on - so a create, an ask and an ask block all run these two, and
 // the plain pair above is the no-write route's alone (INFRA-1160).
 //
 // The owners are the fixture's own issue, as an issue create leaves its own issue out, and the
@@ -407,7 +407,7 @@ func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
 // main's text at 497581c7, written out whole in the test as well (search_oracle_test.go): the
 // older main's meaning arms read whole-text vectors this release no longer writes, so its
 // meaning text answers nothing over these rows and would decide nothing. Search's own two
-// statements fuse their lists by rank (RB4 of dispatch://INFRA-5537/spec), so their rows are
+// statements fuse their lists by rank (searchRankFusedSQL), so their rows are
 // held to main's with the score left out, the keyword statement's in main's order and the
 // meaning statement's as a set over the one page that holds every row it reaches
 // (documentSearchStatement.unscored).
@@ -546,8 +546,8 @@ func documentSearchRowsAs(t *testing.T, ctx context.Context, database *store.Sto
 const searchScoreColumn = 17
 
 // unscoredRowText is a row of search's column shape as fmt.Sprint writes it, with its score left
-// out. Search's own statements fuse their lists by rank (RB4 of dispatch://INFRA-5537/spec,
-// searchRankFusedSQL) where main's take a weighted sum, so a row this build answers and the same
+// out. Search's own statements fuse their lists by rank (searchRankFusedSQL) where main's take
+// a weighted sum, so a row this build answers and the same
 // row main answers agree on every column but that one.
 func unscoredRowText(values ...any) string {
 	return fmt.Sprint(slices.Delete(slices.Clone(values), searchScoreColumn, searchScoreColumn+1)...)

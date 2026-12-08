@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Search-table offer visibility now uses the author proved by a credential, rather than
+  the credential's own kind and identifier. An author's cookie and owned sessions therefore
+  read the same reserved offers.
+  Present-search keyword matching, ranking, placement and document meaning candidates now
+  read search_items instead of the rollback build's trigger-maintained keyword structures.
+  Search retains live ownership, access, deletion and date filters and leaves historical
+  readers unchanged.
+  Controlled author-only reader fixtures preserve production admission. Searchable-writer
+  tests require typed refusals for non-admitted kinds and automatic visibility marks through
+  supported historical restorations.
+time: 2026-12-08T22:43:27Z
+custom:
+    Issue: pr6832

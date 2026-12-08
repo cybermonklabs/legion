@@ -1,15 +1,15 @@
 import type {
   Actor,
   CheckBlock,
-  Decision,
-  DecisionLink,
+  DecisionEntry,
   DisplayTree,
   IssueDecisions,
 } from "../../../api/types";
-import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
+import { decisionContent } from "../../decision-card/change-anchor";
 import { storedReading } from "../../decision-card/stored-reading";
+import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
 import type { TextSource } from "../../refs/text-references";
-import { askIdOf, isReading } from "../decisions-filter/decisions-parts";
+import { askIdOf } from "../decisions-filter/decisions-parts";
 import { drawnLine, firstLineOf, firstSentenceLength } from "../first-line";
 import { firstBlockWordsRaw, isStatement, lineWordsRaw, type TreeNode } from "../issue-tree";
 import { chipWords } from "../node-row-chip";
@@ -49,10 +49,8 @@ import { statementStandings } from "../verification-filter/statement-state";
  * the words the question opens with and named after the cut, with no limit of characters: the
  * cell draws it, and the line under each statement, also where the group's heading is that
  * question, whose line is cut by R1's one-line rule (R5).
- * A section of `decisions.md` the server marks a person's whose answered question this tree
- * does not hold is the agent's record of that decision, so it is drawn as an agent's words and
- * never quoted as the person's (R9).
- *
+ * An entry the server marks a person's whose answered question this tree does not hold is drawn
+ * as an agent's words and never quoted as the person's (R9).
  * An agent's decision carries its own text whole, which the cell draws as a row draws a node's
  * words (`RowText`), and is quoted by its first line, by R1's one-line rule (`lineWordsRaw`,
  * `firstLineOf`), with each reference named once the line is cut: the line under a statement
@@ -66,9 +64,9 @@ import { statementStandings } from "../verification-filter/statement-state";
  * and its title, and a reference the page has no name for as its author wrote it.
  *
  * Whether a statement's words changed after the tie that names the decision heading its run is
- * read from today's decisions read, as R5 says until the model holds a tie's own word for it:
- * the tie's far end's `changed_at` is later than the tie's `created_at`, each read as a time
- * (`changedSinceTie`), and a time that cannot be read is no change. A decision that names the
+ * the tie's own word for it in the decisions read (R5, `changed_since_tie`), which the server
+ * reads off the tie's far end, ordering the two writes by their events before their times
+ * (`decisionread`'s textChangedAfterTie). A decision that names the
  * statement in more than one of its blocks holds as many ties to it, and the statement changed
  * since that decision only where it changed after each of them. Only the decision the run is
  * headed by decides it, since it is the one the line under the statement names. The answered
@@ -107,7 +105,7 @@ export interface SpecDecision {
   readonly id: string;
   /** The decision node the tie came from, where the tree holds it: the node the cell is drawn
    *  as, which Details draws while the cell holds the focus. A person's decision is drawn by
-   *  their answer (`id`), and this is the section of `decisions.md` that names it. */
+   *  their answer (`id`), and this is the node that holds it. */
   readonly node?: string;
   /** The question the words answer, its first sentence whole, read from the words the question
    *  opens with and ending at its first sentence end as the answer's quote does
@@ -148,7 +146,7 @@ export interface SpecStatement {
   /** Every other decision that shaped it, beyond the one its run is headed by (R5). */
   readonly alsoShapedBy: readonly SpecDecision[];
   /** Whether its words changed after the tie that names the decision its run is headed by,
-   *  which its line under the words says (R5, `changedSinceTie`): false where that decision is
+   *  which its line under the words says (R5, `changed_since_tie`): false where that decision is
    *  the answered question it hangs under, which has no tie, and where no decision is drawn. */
   readonly changedSince: boolean;
   readonly mark: SpecMark;
@@ -170,7 +168,7 @@ export interface SpecRun {
 
 /** One of a statement's ties as the runs are built: the decision as the column draws it, the
  *  key the runs are split by, and whether the statement changed after the decision named it
- *  (`changedSinceTie`). A person's decision whose answer the asks read has not brought yet keeps
+ *  (`changed_since_tie`). A person's decision whose answer the asks read has not brought yet keeps
  *  its place by its reference, with no decision drawn for it until the read is in. The answered
  *  question a statement hangs under is a tie here with no `changed`, since it has no tie in the
  *  decisions read to read it from. */
@@ -364,7 +362,7 @@ function asksById(nodes: ReadonlyMap<string, TreeNode>): ReadonlyMap<string, Tre
 /** The decisions that shaped each statement, by the statement's node id, in the order the
  *  decisions read answers them: each drawn, but a person's while the asks read holds no answer
  *  (`specDecidedBy`'s `asksHeld`), which keeps its place as a tie with no decision drawn. Each
- *  carries whether the statement changed after the decision named it (`changedSinceTie`). */
+ *  carries whether the statement changed after the decision named it (`changed_since_tie`). */
 function shapedBy({
   answered,
   asks,
@@ -385,11 +383,11 @@ function shapedBy({
   reader: string | undefined;
 }): ReadonlyMap<string, readonly Tie[]> {
   const shaped = new Map<string, Tie[]>();
-  for (const decision of decisions?.decisions ?? []) {
+  for (const decision of (decisions?.entries ?? []).filter(isDecisionEntry)) {
     // A replaced decision draws no line (R5): it is drawn where it sits in the outline, and a
     // statement it shaped is no longer standing on it.
     if (decision.replaced) continue;
-    const links = decision.links ?? [];
+    const links = decision.shaped ?? [];
     if (links.length === 0) continue;
     const made: Tie =
       decision.kind === "person" && !asksHeld
@@ -399,7 +397,7 @@ function shapedBy({
       const id = link.to.ref === undefined ? undefined : nodeIdOf(link.to.ref);
       if (id === undefined) continue;
       const held = shaped.get(id) ?? [];
-      const changed = changedSinceTie(link);
+      const changed = link.changed_since_tie;
       const at = held.findIndex((one) => one.key === made.key);
       const same = held[at];
       // A decision that names one statement in two of its blocks is one decision of it, which
@@ -412,20 +410,6 @@ function shapedBy({
   return shaped;
 }
 
-/** Whether the statement `link` names changed after the link was made (R5): its far end's
- *  `changed_at` is later than the link's own `created_at`, both from today's decisions read and
- *  compared as the instants they name (`compareTimestamps`), never as text. A time that cannot
- *  be read, or none, is no change, since an order built on it would be a guess. */
-function changedSinceTie(link: DecisionLink): boolean {
-  const changed = link.to.changed_at;
-  return (
-    changed !== null &&
-    isTimestamp(changed) &&
-    isTimestamp(link.created_at) &&
-    compareTimestamps(changed, link.created_at) > 0
-  );
-}
-
 /** `decision` as a tie, keyed by the node that holds the whole of it. */
 function tieOf(decision: SpecDecision): Tie {
   return { decision, key: decision.id };
@@ -434,7 +418,7 @@ function tieOf(decision: SpecDecision): Tie {
 /** One decision as the column draws it: a person's by the answer they gave, an agent's by its
  *  own words. */
 function decisionOf(
-  decision: Decision,
+  decision: DecisionEntry,
   {
     answered,
     asks,
@@ -454,13 +438,11 @@ function decisionOf(
 ): SpecDecision {
   const node = nodes.get(nodeIdOf(decision.ref) ?? "");
   // A person's decision is their answer to a question, so the words the column quotes are the
-  // answer's own and never the decision's restatement of them (R4): a person's section that
-  // names an answered ask of this issue, as the Decisions filter reads one (`isReading`), is
-  // drawn by the first of its asks the tree holds an answer for.
-  if (isReading(decision, answered)) {
-    const ask = (decision.asks ?? [])
-      .map((id) => asks.get(id))
-      .find((one) => one?.answer !== undefined);
+  // answer's own and never a restatement of them (R4): an entry naming an answered ask of this
+  // issue (`personDecisionAsk`) is drawn by that ask's answer in the tree.
+  const askId = personDecisionAsk(decision);
+  if (askId !== undefined && answered.has(askId)) {
+    const ask = asks.get(askId);
     if (ask?.answer !== undefined) {
       return {
         ...answerDecision(ask, ask.answer, reader, lineNames),
@@ -468,16 +450,17 @@ function decisionOf(
       };
     }
   }
-  // Every other section is drawn by its own words, which are an agent's: its decision, or its
-  // record of a person's decision whose answered question this tree does not hold - one the
-  // tree places elsewhere, or one whose read failed. That record is never put in the person's
-  // mouth (R9: "no agent's words are drawn under a person's name").
+  // Every other entry is drawn by its own words, which are an agent's: its decision, or an entry
+  // whose answered question this tree does not hold - one the tree places elsewhere, or one whose
+  // read failed. That record is never put in the person's mouth (R9: "no agent's words are drawn
+  // under a person's name").
+  const own = decisionContent(decision);
   const at = node?.at ?? decision.changed_at ?? undefined;
-  const tree = decision.text_tree ?? node?.tree;
+  const tree = own.tree ?? node?.tree;
   // The one line is cut from the words `lineWordsRaw` reads, as every one-line place cuts a
   // node's, with none of the symbols the cell draws as formatting. A decision the tree holds no
   // node for is read from its own text and its reading in the same way.
-  const words = lineWordsRaw(node ?? { text: decision.text, tree: decision.text_tree });
+  const words = lineWordsRaw(node ?? { text: own.text, tree: own.tree });
   // The quote and the name a line gives it among others are cut from the one stood-in line, each
   // before its references are named, so no cut falls inside a word of a name.
   const references = referenceStandIns(lineNames);
@@ -494,9 +477,9 @@ function decisionOf(
     said: "agent",
     ...(node?.state === undefined ? {} : { state: node.state }),
     type: "decision",
-    unsure: decision.unsure,
+    unsure: decision.uncertainty === "high",
     words: {
-      markdown: decision.text,
+      markdown: own.text,
       ...(node?.source === undefined ? {} : { source: node.source }),
       ...(tree === undefined ? {} : { tree }),
     },

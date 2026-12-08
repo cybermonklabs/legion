@@ -26,7 +26,7 @@ import (
 // row qualifies when the ask is a question, somebody answered it, the answer carries text, the
 // ask belongs to another project than the one that asks, and the ask's node is one a reader who
 // proves no author may see. Whether somebody answered it and what the answer says are the ask's
-// node's (askNodeStateOf, askNodeAnswerTextOf), as every read of an answer reads them (R3).
+// node's (asks.NodeStateOf, asks.NodeAnswerTextOf), as every read of an answer reads them.
 // The result does not include answer content.
 // The project test has two parts, and the `is not null` part is necessary: `null <> $2` is unknown,
 // so an ask that belongs to no project would drop out of the answer and nothing would say so.
@@ -77,8 +77,8 @@ var relatedOtherProjectsSQL = `with candidates as (
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
-     and k.kind = 'question' and ` + askNodeStateOf("k") + ` = '` + asks.StateAnswered + `'
-     and btrim(coalesce(` + askNodeAnswerTextOf("k") + `, '')) <> ''
+     and k.kind = 'question' and ` + asks.NodeStateOf("k") + ` = '` + asks.StateAnswered + `'
+     and btrim(coalesce(` + asks.NodeAnswerTextOf("k") + `, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
      and ` + refs.VisibleKind("ask", "k.id::text", "$6") + `

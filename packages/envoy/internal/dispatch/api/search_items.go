@@ -431,9 +431,8 @@ const searchItemsFillRetry = 5 * time.Minute
 
 // RunSearchItemsFill makes store.FillSearchItems' pass under searchItemsFillLease, and keeps
 // trying for that lease until the fill's record reads done, whichever process finishes it. The boot
-// starts it in the background (cmd/dispatch/main.go); this is the lease around it. Each batch of
-// the pass moves the term statistics by the items it writes, as the worker's batches do
-// (store's fillSearchItemsBatch).
+// starts it in the background (cmd/dispatch/startup_store_loops.go); this is the lease around it.
+// Each batch moves the term statistics by the items it writes, as the worker's batches do.
 //
 // Its loop is runLeasedFill's (api/leased_fill.go), for the reasons given there:
 // duty.Exclusive makes one attempt, so the process that skipped tries again every
@@ -449,8 +448,7 @@ func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.
 // runSearchItemsFillOn is RunSearchItemsFill with its wait between tries on c, so a test moves a
 // fake to the next try.
 func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
-	runLeasedFill(ctx, c, leases, leasedFill{
-		lease:          searchItemsFillLease,
+	runLeasedFill(ctx, c, leases, searchItemsFillLease, fillLoop{
 		fill:           database.FillSearchItems,
 		done:           database.SearchItemsFillDone,
 		retry:          searchItemsFillRetry,

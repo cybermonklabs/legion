@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fold",
+    srcs = ["fold.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fold",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "fold_test",
+    srcs = ["fold_test.go"],
+    embed = [":fold"],
+    # The database skip counter's harness compiles this package's tests (go_srcs of
+    # //packages/envoy/scripts:database_skips_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+)

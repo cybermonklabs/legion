@@ -87,10 +87,11 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     ("packages/envoy-client/test/fake-dispatch.ts", f"`packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts#startFakeDispatch` and `packages/dispatch/e2e/__tests__/local-instance-support.test.ts#startFakeDispatch` import @legion/envoy-client/test/fake-dispatch, and {DISPATCH_UI_HARNESS} runs both"),
     (TEST_FIXTURES_SRC, f"packages/dispatch's web and e2e/__tests__ suites import @legion/test-fixtures, and {at('dispatch-ui', 'Test dispatch dashboard')} and {DISPATCH_UI_HARNESS} run them; packages/proof-editor/tests/build-upstream-tarball.test.ts imports its temporary-directories fixture, and {at('dispatch-ui', 'Test proof editor')} runs it"),
     # The census groups read files outside the two packages: the scripts group each workflow's
-    # steps, each shell script of .github/scripts that a step runs and docs/testing.md, and the
-    # guidance group each tracked file that names the package README's path. Each file below
-    # holds a place or a citation now; the daily run of every job finds a new one.
-    ("docs/testing.md", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#SHARED_GUIDE` reads it as a guide of both packages, and the commands it names are places that {CENSUS} prints"),
+    # steps, each shell script of .github/scripts that a step runs and each rule of the testing
+    # guide (docs/testing/*.md), and the guidance group each tracked file that names the package
+    # README's path. Each file below holds a place or a citation now; the daily run of every job
+    # finds a new one.
+    ("docs/testing/*.md", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#SHARED_GUIDE_RULES` reads each as a guide of both packages, and the commands each names are places that {CENSUS} prints"),
     (".github/workflows/ci-job-dispatch-two-builds.yaml", f"{SCRIPTS_GROUP}, which run build:web and e2e:multiprocess:run in packages/dispatch, places that {CENSUS} prints"),
     (BROWSER_NIGHTLY, f"{SCRIPTS_GROUP}, which run build:web and e2e/tools/compare-recordings.ts in packages/dispatch, places that {CENSUS} prints"),
     (DOCS_SITE, f"{SCRIPTS_GROUP}, one of which runs build:web in packages/dispatch, a place that {CENSUS} prints"),

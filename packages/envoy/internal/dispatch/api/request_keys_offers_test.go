@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // keptResultOf is the bytes of the related-item check's result in body, a keyed write's answer,
@@ -61,8 +63,7 @@ func keptRelatedOf(t *testing.T, result json.RawMessage) (items []string, raw []
 
 // TestAKeyedCreateReplayedAfterTheCallerLosesAccessToOneOfferAnswersTheOthers: a repeat of a
 // keyed write whose kept answer holds a related-item check's result is answered from the kept
-// bytes less each item the check offered that a reader may not read now (D6 of
-// dispatch://INFRA-7302, answerLessUnreadableOffers).
+// bytes less each item the check offered that a reader may not read now (answerLessUnreadableOffers).
 //
 // Each row is one write that answers a check, in each place an answer holds the result: a
 // create's advice (an issue create on /api/v1 and on /api/v2, and an ask create), a document
@@ -72,8 +73,8 @@ func keptRelatedOf(t *testing.T, result json.RawMessage) (items []string, raw []
 //
 //   - at once, and is answered the first answer byte for byte, so the layer changes nothing of an
 //     answer whose every offer is still readable;
-//   - after one offered issue's node is reserved for its author through the store's writer, as
-//     seedPrivateNode reserves one: the replay offers the other issue and not that one, under
+//   - after one offered issue's node is seeded as reserved for its author
+//     (reserveForItsAuthor): the replay offers the other issue and not that one, under
 //     the first answer's status, and its bytes are the first answer's with that one offer and
 //     the comma beside it cut out, so nothing else of the answer moved and it keeps its shape;
 //   - after the other is reserved too: the list is empty and still a list.
@@ -187,7 +188,7 @@ func TestAKeyedCreateReplayedAfterTheCallerLosesAccessToOneOfferAnswersTheOthers
 			}
 			less := bytes.Replace(kept, cut, nil, 1)
 
-			reserveNodeForAuthor(t, database, graphstore.KindIssue, goes)
+			reserveForItsAuthor(t, database, graphstore.KindIssue, goes)
 			replay := send("the repeat once " + goes + " is reserved for its author")
 			if !replayed(replay) {
 				t.Fatalf("the repeat once %s is reserved ran the write again: %s", goes, replay.Body.String())
@@ -205,7 +206,7 @@ func TestAKeyedCreateReplayedAfterTheCallerLosesAccessToOneOfferAnswersTheOthers
 					replay.Header().Get("Content-Type"), first.Header().Get("Content-Type"))
 			}
 
-			reserveNodeForAuthor(t, database, graphstore.KindIssue, stays)
+			reserveForItsAuthor(t, database, graphstore.KindIssue, stays)
 			empty := send("the repeat once both are reserved")
 			var none struct {
 				Related json.RawMessage `json:"related"`
@@ -294,4 +295,61 @@ func TestAKeyedCreateReplayedAfterTheCallerLosesAccessToOneOfferAnswersTheOthers
 				replay.Body.String(), goes, less)
 		}
 	})
+}
+
+// TestTheOffersAReaderMayReadHoldAnAuthorOnlyItemToTheAuthorTheCredentialProved holds the read of
+// a kept answer's offers (store.ReadableOfferPlaces) to the one rule of a node reserved for its
+// author, over the acting credential as refs.VisibilityArg binds it: the author that credential
+// proved (graphstore.ActingCredential), compared as graphstore.AuthorIsSQL compares it. Alice
+// files two issues and the second is reserved for its author (reserveForItsAuthor). Every reader
+// below may read every project, so project access leaves out nothing, and each reader is answered
+// the places, from 1, of the offers [public issue, reserved issue] that it may read:
+//
+//   - alice's cookie, and a session that names alice its owner, both prove alice: both offers;
+//   - bob's cookie proves another author: the public issue alone;
+//   - a reader who proves no author, as the replay itself reads (answerLessUnreadableOffers): the
+//     public issue alone.
+//
+// A predicate that compared the credential's own kind and id, rather than the author it proved,
+// would answer neither of alice's credentials her own reserved issue.
+func TestTheOffersAReaderMayReadHoldAnAuthorOnlyItemToTheAuthorTheCredentialProved(t *testing.T) {
+	t.Parallel()
+	const project = "OFRA"
+	handler, database := newTestHandlerWithStore(t)
+	createSuggestionProject(t, handler, project)
+	public := createSearchIssue(t, handler, project, "Weir sluice notes for every reader", "")
+	reserved := createSearchIssue(t, handler, project, "Weir sluice notes for alice alone", "")
+	reserveForItsAuthor(t, database, graphstore.KindIssue, reserved)
+
+	alice := "alice"
+	kinds, ids := []string{"issue", "issue"}, []string{public, reserved}
+	readers := []struct {
+		name  string
+		actor model.Actor
+		want  []int
+	}{
+		{"author_cookie", model.Actor{Kind: "user", ID: "alice"}, []int{1, 2}},
+		{"author_owned_session", model.Actor{Kind: "session", ID: "session-0123456789abcdef", Owner: &alice}, []int{1, 2}},
+		{"other_author", model.Actor{Kind: "user", ID: "bob"}, []int{1}},
+		{"nobody", model.Actor{}, []int{1}},
+	}
+	// Finish setup and every database read before the assertion leaves. A connection or
+	// fixture failure must not count as an ownership-assertion failure in the old-query control.
+	places := make([][]int, len(readers))
+	for index, reader := range readers {
+		var err error
+		places[index], err = database.ReadableOfferPlaces(t.Context(), kinds, ids, refs.VisibilityArg(reader.actor), everyProjectArgument)
+		if err != nil {
+			t.Fatalf("%s: read the offers it may read: %v", reader.name, err)
+		}
+		slices.Sort(places[index])
+	}
+	for index, reader := range readers {
+		t.Run(reader.name, func(t *testing.T) {
+			if !slices.Equal(places[index], reader.want) {
+				t.Errorf("%s may read the offers at places %v of [%s, public; %s, reserved for alice], want %v",
+					reader.name, places[index], public, reserved, reader.want)
+			}
+		})
+	}
 }

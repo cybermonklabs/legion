@@ -2,12 +2,11 @@
 -- 20261202203343_search_items_search.up.sql
 --
 -- The GIN index of search_items' vector (20261201082431), which every statement of the search
--- table's keyword search reads, whatever ranking scorer later wins (INFRA-7302): the keystroke
+-- table's keyword search reads, independently of its ranking scorer: the keystroke
 -- tier's match of every word of the query, the count of the matches up to 10,000, and the
 -- broadening's count of how many items hold each word all find the rows whose vector matches a
 -- tsquery, and @@ finds them through this index rather than through a scan of the whole table.
--- INFRA-7302's statements (cybermonklabs/legion#6832) read it too. It is not an index of a scorer
--- and needs no extension: gin over a tsvector is Postgres's own.
+-- It is not an index of a scorer and needs no extension: gin over a tsvector is Postgres's own.
 --
 -- It is built on the filled table: 20261202203342, the migration before it, stops the boot while
 -- search_items_fill reads not done, and the runner stops at the first migration that fails, so this

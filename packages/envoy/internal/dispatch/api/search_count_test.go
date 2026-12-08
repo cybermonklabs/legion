@@ -38,8 +38,9 @@ type searchCountWorld struct {
 // that route appends beside it (writeSearchResultsEvents says how such an event is written): of
 // the issue, at its next seq, at the message's own created_at, notified and recorded published, so
 // no server of the test sends twelve thousand events anywhere. The issue is advanced to its newest
-// event, the cut is taken once the server's detached work is done, and the keyword table a search
-// at a past time reads is filled past it.
+// event, the corpus is taken into the search table a search of the present reads through the
+// queue rows its inserts left (drainSearchItems), the cut is taken once the server's detached
+// work is done, and the keyword table a search at a past time reads is filled past it.
 func newSearchCountWorld(t *testing.T) searchCountWorld {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -73,6 +74,7 @@ func newSearchCountWorld(t *testing.T) searchCountWorld {
 	`, issue.Key); err != nil {
 		t.Fatalf("advance the issue to its newest event: %v", err)
 	}
+	drainSearchItems(t, database)
 	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the count's corpus: %v", err)
 	}
@@ -109,7 +111,7 @@ func countMembersOf(t *testing.T, members map[string]json.RawMessage, key string
 	return searchCountMembers{string(members["total"]), string(members["reachable"]), string(members["total_capped"])}, len(hits)
 }
 
-// TestSearchCountsItsMatchesUpToTenThousand holds RB6 of INFRA-5537 (cb-contract): a search's
+// TestSearchCountsItsMatchesUpToTenThousand checks that a search's
 // answer counts its matches up to contracts.SearchCountCap and says in total_capped that more
 // match, and a request that asks for no count (count=none) is answered total and reachable null.
 // On GET /api/v1/search/results and GET /api/v2/search-results alike:
@@ -229,7 +231,7 @@ type mainSearchResultsV2 struct {
 }
 
 // TestSearchAnswersAnOldClientReads holds the rule of AGENTS.md that a contract changes so the
-// clients already deployed can still read it (RB6 of INFRA-5537, cb-contract): a full search
+// clients already deployed can still read it: a full search
 // that sends no count, from GET /api/v1/search, GET /api/v1/search/results and GET
 // /api/v2/search-results, decodes into main's own declaration of the answer (mainSearchResponse,
 // mainSearchResultsV2) with no error, and the client reads total and reachable as the numbers the
@@ -238,8 +240,9 @@ type mainSearchResultsV2 struct {
 // before the cap knows no total_capped, which every one of them leaves aside.
 func TestSearchAnswersAnOldClientReads(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	seedSearchCorpus(t, handler)
+	drainSearchItems(t, database)
 	query := url.Values{"q": {"astrolabe"}}.Encode()
 	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		t.Run(path, func(t *testing.T) {
@@ -284,7 +287,7 @@ func TestSearchAnswersAnOldClientReads(t *testing.T) {
 	}
 }
 
-// TestAKeystrokeSearchThatAsksForNoCountStillBroadens holds D1 of INFRA-5537: the bar's
+// TestAKeystrokeSearchThatAsksForNoCountStillBroadens checks that the bar's
 // keystroke request (keywords_only=true) asks for no count (count=none), and a query of two words
 // that no item holds together but each of which an item holds is still searched a second time
 // over its rarest words, and answered broadened with both items. runSearch decides it on the

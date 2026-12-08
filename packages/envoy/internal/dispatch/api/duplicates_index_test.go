@@ -105,8 +105,8 @@ func (w nearCopyIndexWorld) create(t *testing.T, body map[string]any) *httptest.
 	return createIssueRequest(t, w.handler, body)
 }
 
-// requireRefusedNaming fails unless response is the gate's 409 and names key among its candidates.
-func requireRefusedNaming(t *testing.T, response *httptest.ResponseRecorder, key string) {
+// requireNearCopyRefusalNaming fails unless response is the gate's 409 and names key among its candidates.
+func requireNearCopyRefusalNaming(t *testing.T, response *httptest.ResponseRecorder, key string) {
 	t.Helper()
 	refusal := requireDuplicateRefusal(t, response)
 	if !slices.ContainsFunc(refusal.Candidates, func(candidate model.DuplicateCandidate) bool { return candidate.Key == key }) {
@@ -182,7 +182,7 @@ func TestANearCopyIsRefusedWhileTheWorkAfterTheCommitIsStopped(t *testing.T) {
 			w := newNearCopyIndexWorld(t, "STOP")
 			original, title, spec := row.write(t, w)
 			w.requireTaken(t, original, row.taken)
-			requireRefusedNaming(t, w.create(t, map[string]any{"title": title, "spec": spec}), original)
+			requireNearCopyRefusalNaming(t, w.create(t, map[string]any{"title": title, "spec": spec}), original)
 		})
 	}
 }
@@ -290,7 +290,7 @@ func requireNearCopyLetIn(more func(original model.Issue) map[string]any) func(t
 func requireShortNearCopy(t *testing.T, w nearCopyIndexWorld, original model.Issue) {
 	t.Helper()
 	requireAnsweredCreate(t, w.create(t, map[string]any{"title": "Held by a stopped agent"}))
-	requireRefusedNaming(t, w.create(t, map[string]any{"title": "Held by a running agent"}), original.Key)
+	requireNearCopyRefusalNaming(t, w.create(t, map[string]any{"title": "Held by a running agent"}), original.Key)
 }
 
 // nearCopyLiveReadMost is the most issues the worker has not taken that

@@ -149,13 +149,15 @@ func stepDownRequest(raw string) Request {
 
 // The platform accounts this package's tests list in BROKER_NATS_SERVICES.
 const (
-	listenerAccount        = "system:serviceaccount:example-ns:example-listener"
-	webhookListenerAccount = "system:serviceaccount:example-ns:example-webhook-listener"
-	daemonAccount          = "system:serviceaccount:example-ns:example-daemon"
-	measureAccount         = "envoy-measure@example-project.iam.gserviceaccount.com"
-	edgeAccount            = "system:serviceaccount:example-ns:example-edge-listener"
-	jsreadAccount          = "system:serviceaccount:example-ns:example-jsread"
-	stepdownAccount        = "system:serviceaccount:example-ns:example-stepdown"
+	listenerAccount          = "system:serviceaccount:example-ns:example-listener"
+	webhookListenerAccount   = "system:serviceaccount:example-ns:example-webhook-listener"
+	daemonAccount            = "system:serviceaccount:example-ns:example-daemon"
+	measureAccount           = "envoy-measure@example-project.iam.gserviceaccount.com"
+	edgeAccount              = "system:serviceaccount:example-ns:example-edge-listener"
+	jsreadAccount            = "system:serviceaccount:example-ns:example-jsread"
+	stepdownAccount          = "system:serviceaccount:example-ns:example-stepdown"
+	ossvFindAccount          = "system:serviceaccount:ossv-find:ossv-find-builder"
+	ossvFindConsumersAccount = "system:serviceaccount:ossv-find:ossv-find-consumers"
 )
 
 var exampleServices = []config.NATSService{
@@ -166,6 +168,8 @@ var exampleServices = []config.NATSService{
 	{Kind: config.NATSMeasure, Account: identity.Account{Kind: google.Kind, Address: measureAccount}, AllProjects: true},
 	{Kind: config.NATSJSRead, Account: inCluster(jsreadAccount), AllProjects: true},
 	{Kind: config.NATSStepDown, Account: inCluster(stepdownAccount), AllProjects: true},
+	{Kind: config.NATSOSSVFind, Account: inCluster(ossvFindAccount), AllProjects: true},
+	{Kind: config.NATSOSSVFindConsumers, Account: inCluster(ossvFindConsumersAccount), AllProjects: true},
 	{Kind: config.NATSDaemon, Account: inCluster("system:serviceaccount:example-ns:held-daemon")},
 }
 
@@ -320,6 +324,30 @@ func TestAStepDownTokenGetsTheStepDownGrant(t *testing.T) {
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, services, stepDownRequest(raw))
+			require.NoError(t, err)
+			require.Equal(t, want, decision)
+		})
+	}
+}
+
+// The OSS Verify find-index runner's platform token, from the account its ossv-find entry lists,
+// is answered with natsgrant.OSSVFind, named ossv-find/<account>, and the token of the Job that
+// makes the runner's durable, from the account its ossv-find-consumers entry lists, with
+// natsgrant.OSSVFindConsumers, named ossv-find-consumers/<account>, each sent with the CONNECT
+// user service (natscred.ServiceUser) and each expiring with its token.
+func TestAnOSSVFindTokenGetsItsKindsGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"ossv-find-token":           {account: ossvFindAccount, issued: now, expiry: now.Add(time.Hour)},
+		"ossv-find-consumers-token": {account: ossvFindConsumersAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+	})}
+	for raw, want := range map[string]Decision{
+		"ossv-find-token":           {Name: "ossv-find/" + ossvFindAccount, Grant: natsgrant.OSSVFind(), Expires: now.Add(time.Hour)},
+		"ossv-find-consumers-token": {Name: "ossv-find-consumers/" + ossvFindConsumersAccount, Grant: natsgrant.OSSVFindConsumers(), Expires: now.Add(30 * time.Minute)},
+	} {
+		t.Run(raw, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
 			require.NoError(t, err)
 			require.Equal(t, want, decision)
 		})

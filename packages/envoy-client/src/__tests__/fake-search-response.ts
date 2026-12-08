@@ -84,8 +84,8 @@ const placedIssueOwner = {
 } as const;
 
 /** An issue hit that Dispatch's placement stood directly above one of the issue's own documents
- * (Go's `searchPlacement`, RB5 of dispatch://INFRA-5537/spec), then that document's own hit, as a
- * search of the present answers them. The issue's row keeps the shape of every issue hit - kind
+ * (Go's `searchPlacement`), then that document's own hit, as a search of the present answers
+ * them. The issue's row keeps the shape of every issue hit - kind
  * `issue`, the issue's own `href`, no `block_id` and no `artifact` - and carries the document's
  * rank; its snippet is the passage the document matched. */
 export const placedIssueHits: readonly SearchResult[] = [

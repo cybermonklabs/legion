@@ -5,7 +5,7 @@
 # absent, started when stopped, and reused where it preloads both pg_stat_statements and
 # pg_textsearch. Prints the DATABASE_URL it serves.
 #
-# The pinned image is pgvector on PostgreSQL 18 with pg_textsearch 1.3.1 preloaded
+# The pinned image is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded
 # (.github/ci-images.yaml's pgvector-textsearch row). Dispatch's migrations create `vector` from
 # pgvector and `btree_gin` from PostgreSQL's contrib extensions. A
 # `dispatch-pg` running any other image (an older version of this script created it from
@@ -19,7 +19,7 @@
 set -euo pipefail
 
 container="dispatch-pg"
-image="ghcr.io/cybermonklabs/legion/ci@sha256:201dd93a859d22cc583ea74c28586bddd9ed90e2dffcdbc131f89e3749fa1242"
+image="ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037"
 # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; a dev database's
 # working set fits, and its data stays on the volume, outside that memory.
 run_flags=(-d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)
@@ -84,7 +84,7 @@ if [ "$container_image_id" = "$pinned_image_id" ]; then
   reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). The priorities read's bound test needs pg_stat_statements, and Dispatch needs pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
 else
   container_image="$(docker container inspect -f '{{.Config.Image}}' "$container")"
-  reason="$container runs $container_image (image $container_image_id), not the pinned $image, which is pgvector on PostgreSQL 18 with pg_textsearch 1.3.1 preloaded."
+  reason="$container runs $container_image (image $container_image_id), not the pinned $image, which is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded."
 fi
 
 backup="$container-$(printf '%s' "${container_image_id#sha256:}" | cut -c1-12)"
@@ -100,17 +100,23 @@ if [ "$running" != "true" ]; then
   )
 fi
 # The same listing runs against the old container before the dump and the new one after the
-# restore, so the two outputs compare line for line. The same count runs on both too, of the tables
-# in the dispatch database (the one POSTGRES_DB in run_flags names) and of the rows they hold,
-# printed as <tables>|<rows>: after an empty dump restores nothing, the new container still lists
-# postgres and dispatch, which it creates itself, but its dispatch database holds no table, and
-# after a dump that stopped once its schema was written, it holds every table and none of their rows.
+# restore, so the two outputs compare line for line. It lists the databases the dump carries:
+# pg_dumpall dumps only a database that allows connections and is valid (pg_dumpall.c: datallowconn
+# and datconnlimit != -2, the mark a drop that was cut off leaves), so the listing leaves out a
+# database that refuses connections, as each template Dispatch's Go tests keep on the server does
+# (internal/dispatch/store/storetest), and an invalid one, either of which would otherwise be
+# listed before the dump and missing after the restore. The next test run makes such a template
+# again. The same count runs on both too, of the tables in the dispatch database (the one
+# POSTGRES_DB in run_flags names) and of the rows they hold, printed as <tables>|<rows>: after an
+# empty dump restores nothing, the new container still lists postgres and dispatch, which it
+# creates itself, but its dispatch database holds no table, and after a dump that stopped once its
+# schema was written, it holds every table and none of their rows.
 # The count covers the dispatch database alone; the whole dump is checked by its last comment,
 # which pg_dumpall writes only once it has dumped every database, before the old container stops.
-list_databases=(docker exec "$container" psql -U postgres -Atc 'select datname from pg_database where not datistemplate order by 1')
+list_databases=(docker exec "$container" psql -U postgres -Atc 'select datname from pg_database where not datistemplate and datallowconn and datconnlimit <> -2 order by 1')
 count_dispatch=(docker exec "$container" psql -U postgres -d dispatch -Atc "select count(*), coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables where schemaname = 'public'")
 steps+=(
-  "Keep the output of this: the databases the old container holds, every one of which the new container must list after the restore."
+  "Keep the output of this: the databases the old container holds that the dump carries, every one of which the new container must list after the restore. It leaves out each database that refuses connections or that a cut-off drop left invalid, which pg_dumpall does not dump: the templates the Go tests keep are such databases, and the next test run makes them again."
   "  $(quote "${list_databases[@]}")"
   "Keep the output of this too: the number of tables in the old container's dispatch database and the rows they hold. It counts the dispatch database alone; the check after the dump covers every database. Stop anything that writes to this container (a Dispatch server, a test run) before these counts and the dump, or the counts after the restore cannot match them."
   "  $(quote "${count_dispatch[@]}")"

@@ -141,8 +141,8 @@ func requireKeywordTriggers(t *testing.T, found map[string]string, want []string
 // must leave the release before it able to read and write the schema"): it moves the keyword
 // readers onto search_items and keeps every trigger and every structure a trigger keeps, written
 // as today, for the release before to read during a roll and after a rollback, so it drops and
-// adds no keyword trigger. The contract step, INFRA-7283's pull request a release later, drops
-// them, and this test with them.
+// adds no keyword trigger. A later contract release can remove them and this test once the
+// release before no longer needs them.
 //
 // A trigger belongs to the set by what its function does, read from its source in pg_proc
 // (keywordTriggers), not by its name: one whose function, or a function it calls, computes a

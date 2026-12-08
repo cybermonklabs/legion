@@ -1,26 +1,44 @@
 /** What `e2e/acceptance/priorities-production.sh` decides, the look at production's priorities
  *  read that the check c-both-forms-production runs: each look that waits (exit 3) and the line it
- *  ends on, each look that cannot measure (exit 2), and the verdict a look reads from the access
- *  log lines of GET /api/v1/priorities (exit 0 or 1), the full read and the summary told apart by
- *  each line's `bytes`.
+ *  ends on, each look that cannot measure (exit 2), and the verdict a look reads (exit 0 or 1): the
+ *  full read's from people's access log lines of GET /api/v1/priorities, told from a summary by
+ *  each line's `bytes` and from a probe's by its `user_agent`, and the summary's from the lines of
+ *  the probe of 200 reads of GET /api/v1/priorities?summary=true that the look sends itself.
  *
  *  Every row runs the script with stand-ins for each program that reaches past this host or reads
- *  its clock: `curl`, which answers Dispatch's /healthz from the row's own table and records each
- *  URL; `gh`, which answers GitHub's compare with the row's status and records its arguments;
- *  `gcloud`, which answers the `logging read` of the fleet's announcement with the row's entries
- *  and the read of the access log with the row's lines, and records its arguments; and
- *  `date`, which answers `date -u +%s` with the row's own now and records its arguments. Each is a
- *  bash function the script's bash imports from its environment (`standInFunctions`), so the
- *  script runs unchanged and calls each by the name it calls the program by. So every time a row
- *  reads is the row's own, and a row holds the exact line the script prints. DISPATCH_URL names a
- *  host no row reaches. What this file shares with `priority-list-production.test.ts`, the
- *  stand-in `gh` among it, is `production-look-fixture.ts`'s.
+ *  its clock: `curl`, which answers Dispatch's /healthz and the summary from the row's own table
+ *  and records each request's User-Agent and URL; `gh`, which answers GitHub's compare with the
+ *  row's status and records its arguments; `gcloud`, which answers the `logging read` of the
+ *  fleet's announcement with the row's entries, the read of the probe's lines with the row's probe
+ *  lines, the probe id its filter names put in each, and the read of the three hours with the row's
+ *  people's lines, and records its arguments; `sleep`, which records its argument and returns at
+ *  once; and `date`, which answers `date -u +%s` with the row's own now and records its arguments.
+ *  Each is a bash function the script's bash imports from its environment (`standInFunctions`), so
+ *  the script runs unchanged and calls each by the name it calls the program by. So every time a
+ *  row reads is the row's own, PROBE_AT among them, and a row holds the exact line the script
+ *  prints; the script's 30 s pauses between reads of the probe's lines cost nothing, and the rows
+ *  count them. DISPATCH_URL names a host no row reaches. What this file shares with
+ *  `priority-list-production.test.ts`, the stand-in `gh` and the answer to a read of a probe's
+ *  lines among it, is `production-look-fixture.ts`'s.
  *
- *  A row of the negative control (WINDOW_START) has a `curl` and a `gh` that fail and are
- *  recorded where they run, so the row holds that the look tested no commit of the fleet.
+ *  The probe's steps are `e2e/acceptance/lib.sh`'s, which both looks run, and
+ *  `priority-list-production.test.ts` holds the rows that test them: an input of an earlier probe
+ *  that no look prints, a first answer that is not 200, the reads that stop a probe, a probe's
+ *  lines that come late, that the log lacks or has lost, or that never reach it, and a line whose
+ *  status is not 200. This file holds what the summary's look adds: its full read, the first
+ *  answer's two counts, the probe id of another build, how the full read's wait and verdict
+ *  combine with the probe's, the negative control under WINDOW_START, and the three rows of the
+ *  summary's own negative control that the check's negative control names.
+ *
+ *  A row of the negative control (WINDOW_START) has a `curl` and a `gh` that fail and are recorded
+ *  where they run, so the row holds that the look tested no commit of the fleet and sent no probe.
+ *  A row that replays an earlier probe (PROBE_ID, PROBE_AT and PROBE_STOPPED given) has a `curl`
+ *  that fails at the summary and is recorded where it runs, so the row holds that the look sent no
+ *  read of it.
  */
 
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -33,6 +51,8 @@ import {
   announcementRead,
   anotherSha,
   curlArguments,
+  curlRecord,
+  curlRequests,
   dispatchPackage,
   dispatchUrl,
   distinct,
@@ -46,8 +66,12 @@ import {
   logReadRefusedReason,
   lookEnv,
   mergeSha,
+  nonce,
   type Printed,
   printed,
+  probeLogAnswer,
+  probeLogRead,
+  probeOf,
   recorded,
   requestLine,
   requiredInputs,
@@ -59,6 +83,15 @@ import {
 
 /** The host's clock in every row that names none of its own. */
 const now = "2026-11-25T12:00:00Z";
+/** PROBE_AT of the probe a look sends at `now`: one minute before it. */
+const probeAt = "2026-11-25T11:59:00Z";
+
+/** The URLs a look reads of Dispatch: /healthz, and the summary its probe reads. */
+const healthzUrl = `${dispatchUrl}/healthz`;
+const summaryUrl = `${dispatchUrl}/api/v1/priorities?summary=true`;
+
+/** The arguments of `gh` for GitHub's compare of MERGE_SHA with `anotherSha`. */
+const anotherCompare = `api repos/cybermonklabs/legion/compare/${mergeSha}...${anotherSha} --jq .status`;
 
 /** What the stand-ins answer in one look. */
 interface Production {
@@ -69,28 +102,45 @@ interface Production {
   /** The status GitHub's compare answers, `ahead` unless given, or `unanswered` where `gh`
    *  fails. */
   readonly compare?: string;
+  /** The status GitHub's compare of MERGE_SHA with `anotherSha` answers, where it differs from
+   *  `compare`. */
+  readonly anotherCompare?: string;
   /** Whether this look must test no commit: `curl` and `gh` then record the call and fail. */
   readonly testsNoCommit?: boolean;
-  /** The text `gcloud logging read` answers the read of the access log, a line each. */
+  /** Whether this look must send no read of the summary: `curl` then records it and fails. */
+  readonly sendsNoProbe?: boolean;
+  /** Whether curl times every read of the summary at 1.5 s; each takes 40 ms otherwise. */
+  readonly slowProbe?: boolean;
+  /** Whether every read of the summary answers its two counts as text, not numbers. */
+  readonly countsAsText?: boolean;
+  /** People's lines: the text `gcloud logging read` answers the read of the three hours, a line
+   *  each. */
   readonly log?: readonly string[];
   /** Whether that read fails, as a refused read does. */
   readonly logRefused?: boolean;
+  /** The probe's lines: the text it answers a read of the probe's lines, a line each, `@PROBE@`
+   *  standing for the probe id. */
+  readonly probeLog?: readonly string[];
   /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
   readonly announcement?: Announcement;
   /** The time `date -u +%s` answers, `now` unless given. */
   readonly clock?: string;
 }
 
-/** The four stand-ins of a look, as its environment carries them (`standInFunctions`), and the
- *  log in `dir`/log. What they record goes beside them in `dir`. */
+/** The five stand-ins of a look, as its environment carries them (`standInFunctions`), and the
+ *  people's lines in `dir`/log and the probe's in `dir`/probe-log. What they record goes beside
+ *  them in `dir`. */
 function standIns(dir: string, production: Production): Record<string, string> {
   // `$FUNCNAME` names the stand-in, curl or gh, whose function runs the line.
   const refuse = production.testsNoCommit
     ? ['echo "$FUNCNAME: this look was to test no commit of the fleet" >&2', "return 7"]
     : [];
+  const count = production.countsAsText ? '"3"' : "3";
+  const summary = `{"priorities":[],"work_under_no_priority":{"count":${count}},"priority_work_parked":{"count":1}}`;
+  const time = production.slowProbe ? "1.500000" : "0.040000";
   const curl = [
     ...curlArguments,
-    `printf '%s\\n' "$url" >>'${join(dir, "curl-calls")}'`,
+    curlRecord(dir),
     ...refuse,
     ...(production.healthzDown
       ? [
@@ -100,36 +150,54 @@ function standIns(dir: string, production: Production): Record<string, string> {
         ]
       : []),
     "case $url in",
-    `  */healthz) printf '%s' '${healthz(production.fleetCommit)}' >"$out"; printf '200' ;;`,
+    `  */healthz) printf '%s' '${healthz(production.fleetCommit)}' >"$out"; echo '200 0.012000' ;;`,
+    ...(production.sendsNoProbe
+      ? [`  *'?summary=true') echo 'curl: this look was to send no probe' >&2; return 7 ;;`]
+      : []),
+    `  *'/api/v1/priorities?summary=true') printf '%s' '${summary}' >"$out"; echo '200 ${time}' ;;`,
     `  *) echo "curl: no answer for $url" >&2; return 6 ;;`,
     "esac",
   ];
+  const another =
+    production.anotherCompare === undefined
+      ? []
+      : [
+          `[[ "$*" != *"...${anotherSha} "* ]] || { echo '${production.anotherCompare}'; return 0; }`,
+        ];
   const gcloud = [
     gcloudRecord(dir),
     ...announcementAnswer(production.announcement),
     ...(production.logRefused ? logReadRefused : []),
+    ...probeLogAnswer(dir, "priorities-production", 0, "probe-log"),
     `cat '${join(dir, "log")}'`,
   ];
+  const sleep = [`printf '%s\\n' "$*" >>'${join(dir, "sleeps")}'`];
   const epoch = Date.parse(production.clock ?? now) / 1000;
   const date = [
     `printf '%s\\n' "$*" >>'${join(dir, "date-calls")}'`,
     `[ "$*" = '-u +%s' ] || { echo "date: the stand-in answers -u +%s alone, not $*" >&2; return 64; }`,
     `echo ${epoch}`,
   ];
+  writeFileSync(
+    join(dir, "probe-log"),
+    (production.probeLog ?? []).map((line) => `${line}\n`).join("")
+  );
   return standInFunctions(
     dir,
-    { curl, gh: gh(dir, production.compare, refuse), gcloud, date },
+    { curl, gh: gh(dir, production.compare, [...refuse, ...another]), gcloud, sleep, date },
     production.log
   );
 }
 
-/** What one look did: what it printed, and what the stand-ins recorded: each URL `curl` was asked
- *  for, and the arguments of each `gh`, `gcloud` and `date` call. */
+/** What one look did: what it printed, and what the stand-ins recorded: each request `curl` was
+ *  asked for, the arguments of each `gh`, `gcloud` and `date` call, and each pause `sleep` was
+ *  asked for. */
 interface Look extends Printed {
-  readonly urls: readonly string[];
+  readonly requests: readonly { readonly agent: string; readonly url: string }[];
   readonly gh: readonly string[];
   readonly gcloud: readonly (readonly string[])[];
   readonly date: readonly string[];
+  readonly sleeps: readonly string[];
 }
 
 /** One look: the script run from the package root with the stand-ins of `production` in its
@@ -151,16 +219,22 @@ async function look(
   });
   return {
     ...printed(run),
-    urls: recorded(dir, "curl-calls"),
+    requests: curlRequests(dir),
     gh: recorded(dir, "gh-calls"),
     gcloud: gcloudCalls(dir),
     date: recorded(dir, "date-calls"),
+    sleeps: recorded(dir, "sleeps"),
   };
 }
 
 /** How many programs past the host a look ran: curl, gh and gcloud. */
 function reads(run: Look): number {
-  return run.urls.length + run.gh.length + run.gcloud.length;
+  return run.requests.length + run.gh.length + run.gcloud.length;
+}
+
+/** How many reads of the summary a look sent. */
+function summaryReads(run: Look): number {
+  return run.requests.filter(({ url }) => url === summaryUrl).length;
 }
 
 /** One access log line (`requestLine`) for a read of the priorities that took `elapsed` ms and
@@ -192,7 +266,7 @@ function accessLine(
 const fullBytes = 25550;
 const summaryBytes = 151;
 
-/** A line of the full read, and of the summary, for each time of `elapsed`. */
+/** A line of the full read, and of a summary a person sent, for each time of `elapsed`. */
 function fullLines(elapsed: readonly number[], bytes = fullBytes): string[] {
   return elapsed.map((ms) => accessLine(ms, bytes));
 }
@@ -200,9 +274,33 @@ function summaryLines(elapsed: readonly number[], bytes = summaryBytes): string[
   return elapsed.map((ms) => accessLine(ms, bytes));
 }
 
-/** Lines the gcloud filter may hand back that are no GET of the route answered 200. Each took
- *  9 s, so counting any of them in either form changes a verdict. The first four are lines of the
- *  route, which the count of the route's lines holds; the rest are not. */
+/** One line of the probe's read of the summary that took `elapsed` ms, by the probe `probe`:
+ *  `@PROBE@`, the probe id the read of the probe's lines names, unless given. */
+function probeLogLine(
+  elapsed: number,
+  {
+    status = 200,
+    method = "GET",
+    route = "/api/v1/priorities",
+    probe = "@PROBE@",
+  }: { status?: number; method?: string; route?: string; probe?: string } = {}
+): string {
+  return accessLine(elapsed, summaryBytes, {
+    status,
+    method,
+    route,
+    agent: `priorities-production/${probe}/summary`,
+  });
+}
+
+/** The probe's lines, one for each time of `elapsed`. */
+function probeLogLines(elapsed: readonly number[]): string[] {
+  return elapsed.map((ms) => probeLogLine(ms));
+}
+
+/** Lines the gcloud filter may hand back of the three hours that are no GET of the route answered
+ *  200. Each took 9 s, so counting any of them in the full read changes its verdict. The first four
+ *  are lines of the route, which the count of the route's lines holds; the rest are not. */
 const otherLines = [
   accessLine(9000, 400, { method: "POST", status: 201 }),
   accessLine(9000, 120, { status: 500 }),
@@ -217,10 +315,20 @@ const otherLines = [
   "",
 ];
 
+/** Lines the gcloud filter may hand back of the probe that are no line of its read of the summary.
+ *  Each took 9 s and answered 500, so counting any of them changes the summary's verdict. */
+const otherProbeLines = [
+  probeLogLine(9000, { status: 500, route: "/api/v1/priorities/{id}" }),
+  probeLogLine(9000, { status: 500, method: "POST" }),
+  probeLogLine(9000, { status: 500, probe: `${fleetSha}/fedcba9876543210` }),
+  'time=2026-11-25T12:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" user_agent=priorities-production/@PROBE@/summary',
+  "",
+];
+
 /** The regular expressions of the check's `run`, each line it greps the log for. */
 const passingLines = [
   /^the full read: p90 [0-9]+ ms over [0-9]+ reads, at most 200 ms$/,
-  /^the summary: p90 [0-9]+ ms over [0-9]+ reads, at most 200 ms$/,
+  /^the summary: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
 ];
 
 /** The lines of the verdict a look reads from the log. */
@@ -241,20 +349,31 @@ function logRead(start: string, end: string): string[] {
 const settled = { FLEET_SINCE: "2026-11-25T08:00:00Z", FLEET_COMMIT: fleetSha };
 /** The line a look at a fleet that carries the merge prints before it reads the log. */
 const carriesLine = `production's fleet serves ${fleetSha}, which carries ${mergeSha} (GitHub's compare: ahead): this look reads the three hours from 2026-11-25T08:00:00Z`;
+/** The full read's two lines over the 200 lines of `fullLines(distinct)`. */
+const fullFast = [
+  "the full read: p90 180 ms over 200 reads, at most 200 ms",
+  "the full read: smallest 25550 bytes, largest 25550 bytes",
+];
+
+/** The inputs of a look that replays a probe of `commit` sent at `at`, after the settled hours. */
+function replaying(at: string, commit = fleetSha): Record<string, string> {
+  return { ...settled, PROBE_ID: `${commit}/${nonce}`, PROBE_AT: at, PROBE_STOPPED: "none" };
+}
 
 const directories = temporaryDirectories("priorities-production");
 
-for (const unset of ["DISPATCH_URL", "MERGE_SHA", "LOGGING_PROJECT"] as const) {
+for (const [unset, reason] of [
+  ["DISPATCH_URL", "required environment variable DISPATCH_URL is unset"],
+  ["DISPATCH_TOKEN", "set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE to an agent bearer"],
+  ["MERGE_SHA", "required environment variable MERGE_SHA is unset"],
+  ["LOGGING_PROJECT", "required environment variable LOGGING_PROJECT is unset"],
+] as const) {
   test(
-    `a look with ${unset} unset cannot measure, and reads nothing`,
+    `a look with ${unset === "DISPATCH_TOKEN" ? "no bearer" : `${unset} unset`} cannot measure, and reads nothing`,
     async () => {
       const run = await look(`unset-${unset}`, {}, { [unset]: undefined });
       expect(
-        {
-          code: run.code,
-          reason: run.stderr.includes(`required environment variable ${unset} is unset`),
-          reads: reads(run),
-        },
+        { code: run.code, reason: run.stderr.includes(reason), reads: reads(run) },
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
@@ -278,6 +397,16 @@ for (const [label, inputs, reason] of [
     "both FLEET_SINCE and WINDOW_START",
     { FLEET_SINCE: settled.FLEET_SINCE, WINDOW_START: "2026-11-23T20:00:00Z" },
     "FLEET_SINCE and WINDOW_START both name the start of the three hours",
+  ],
+  [
+    "a probe beside WINDOW_START",
+    {
+      WINDOW_START: "2026-11-23T20:00:00Z",
+      PROBE_ID: `${fleetSha}/${nonce}`,
+      PROBE_AT: "2026-11-25T11:30:00Z",
+      PROBE_STOPPED: "none",
+    },
+    "WINDOW_START sends no probe and reads none back",
   ],
 ] as const) {
   test(
@@ -342,7 +471,7 @@ for (const [label, production, wanted] of [
         {
           code: run.code,
           lines: run.lines,
-          urls: run.urls,
+          requests: run.requests,
           compares: run.gh,
           logReads: run.gcloud.length,
         },
@@ -350,7 +479,7 @@ for (const [label, production, wanted] of [
       ).toEqual({
         code: 3,
         lines: [wanted],
-        urls: [`${dispatchUrl}/healthz`],
+        requests: [{ agent: "", url: healthzUrl }],
         compares: "fleetCommit" in production ? [] : [fleetCompare],
         logReads: 0,
       });
@@ -405,23 +534,22 @@ for (const [label, inputs, nanoseconds, since, ends] of [
 }
 
 test(
-  "a fleet whose newest announcement names its commit four hours ago has served its three hours: the look reads those hours, not the three before now",
+  "a fleet whose newest announcement names its commit four hours ago has served its three hours: the look reads those hours, not the three before now, and then sends its probe",
   async () => {
     const run = await look("announced-settled", {
       announcement: [announcementEntry(nowSeconds - 4 * 3600, fleetSha)],
-      log: [...fullLines(distinct), ...summaryLines(distinct)],
+      log: fullLines(distinct),
+      probeLog: probeLogLines(distinct),
     });
-    expect({ code: run.code, lines: run.lines, logReads: run.gcloud }, said(run)).toEqual({
+    const probe = probeOf(run);
+    expect({ code: run.code, verdict: verdict(run), logReads: run.gcloud }, said(run)).toEqual({
       code: 0,
-      lines: [
-        carriesLine,
-        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 400 lines of route /api/v1/priorities, 400 of them GET answered 200",
-        "the full read: p90 180 ms over 200 reads, at most 200 ms",
-        "the full read: smallest 25550 bytes, largest 25550 bytes",
-        "the summary: p90 180 ms over 200 reads, at most 200 ms",
-        "the summary: smallest 151 bytes, largest 151 bytes",
+      verdict: [...fullFast, "the summary: p90 180 ms over 200 reads, at most 200 ms"],
+      logReads: [
+        announcementRead,
+        logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z"),
+        probeLogRead("priorities-production", probe.id, probeAt),
       ],
-      logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
   },
   rowLimit("short")
@@ -434,18 +562,19 @@ test(
       "window-advanced",
       {
         announcement: [announcementEntry(secondsOf("2026-11-25T05:00:00Z"), fleetSha)],
-        log: [...fullLines(distinct), ...summaryLines(distinct)],
+        log: fullLines(distinct),
+        probeLog: probeLogLines(distinct),
       },
       settled
     );
     expect(
-      { code: run.code, lines: run.lines.slice(0, 2), logReads: run.gcloud },
+      { code: run.code, lines: run.lines.slice(0, 2), logReads: run.gcloud.slice(0, 2) },
       said(run)
     ).toEqual({
       code: 0,
       lines: [
         carriesLine,
-        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 400 lines of route /api/v1/priorities, 400 of them GET answered 200",
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 200 lines of route /api/v1/priorities, 200 of them GET answered 200, 0 of those sent by a probe",
       ],
       logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
@@ -535,17 +664,35 @@ test(
 );
 
 test(
-  "three hours whose two forms are fast print the two lines the check greps for and exit 0; 2,047 bytes is the summary and 2,048 the full read",
+  "a look whose full read and probe are fast prints the two lines the check greps for and exits 0: the full read over people's lines at or above 2,048 bytes, the summary over the probe's 200 lines; its resume sends no read of the summary and reads the same",
   async () => {
     const log = [
       ...otherLines,
       ...fullLines(distinct.slice(0, 1), 2048),
       ...fullLines(distinct.slice(1, 199)),
       ...fullLines(distinct.slice(199), 90614),
-      ...summaryLines(distinct.slice(0, 199)),
-      ...summaryLines(distinct.slice(199), 2047),
+      ...summaryLines(times(27, 90)),
+      ...summaryLines([90], 2047),
     ];
-    const run = await look("fast", { log }, settled);
+    const probeLog = [...otherProbeLines, ...probeLogLines(distinct)];
+    const run = await look("fast", { log, probeLog }, settled);
+    const probe = probeOf(run);
+    const threeHours = [
+      carriesLine,
+      "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 232 lines of route /api/v1/priorities, 228 of them GET answered 200, 0 of those sent by a probe",
+      "the three hours hold 28 summaries that people sent, below 2048 bytes: no verdict reads them",
+      "the full read: p90 180 ms over 200 reads, at most 200 ms",
+      "the full read: smallest 2048 bytes, largest 90614 bytes",
+    ];
+    const probeLines = [
+      `the log holds lines of probe ${probe.id}: 200 of the summary`,
+      "the summary: p90 180 ms over 200 reads, at most 200 ms",
+    ];
+    const logReads = [
+      announcementRead,
+      logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z"),
+      probeLogRead("priorities-production", probe.id, probeAt),
+    ];
     expect(
       {
         code: run.code,
@@ -553,25 +700,209 @@ test(
           (line) => run.lines.filter((printed) => line.test(printed)).length
         ),
         lines: run.lines,
-        urls: run.urls,
+        probeCommit: probe.id.slice(0, 40),
+        requests: run.requests,
         compares: run.gh,
         logReads: run.gcloud,
+        sleeps: run.sleeps,
       },
       said(run)
     ).toEqual({
       code: 0,
       grepped: [1, 1],
       lines: [
-        carriesLine,
-        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 404 lines of route /api/v1/priorities, 400 of them GET answered 200",
-        "the full read: p90 180 ms over 200 reads, at most 200 ms",
-        "the full read: smallest 2048 bytes, largest 90614 bytes",
-        "the summary: p90 180 ms over 200 reads, at most 200 ms",
-        "the summary: smallest 151 bytes, largest 2047 bytes",
+        ...threeHours,
+        "the summary by curl's clock: p90 40 ms over 200 reads",
+        `PROBE_ID=${probe.id} PROBE_AT=${probeAt} PROBE_STOPPED=none`,
+        ...probeLines,
       ],
-      urls: [`${dispatchUrl}/healthz`],
+      probeCommit: fleetSha,
+      requests: [
+        { agent: "", url: healthzUrl },
+        ...times(200, { agent: `priorities-production/${probe.id}/summary`, url: summaryUrl }),
+      ],
       compares: [fleetCompare],
-      logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
+      logReads,
+      sleeps: [],
+    });
+
+    const resume = await look(
+      "fast-resume",
+      { sendsNoProbe: true, log, probeLog },
+      { ...settled, PROBE_ID: probe.id, PROBE_AT: probe.at, PROBE_STOPPED: probe.stopped }
+    );
+    expect(
+      {
+        code: resume.code,
+        lines: resume.lines,
+        requests: resume.requests,
+        compares: resume.gh,
+        logReads: resume.gcloud,
+      },
+      said(resume)
+    ).toEqual({
+      code: 0,
+      lines: [
+        ...threeHours,
+        `PROBE_ID given: this look sends nothing and reads back the lines of probe ${probe.id}`,
+        ...probeLines,
+      ],
+      requests: [{ agent: "", url: healthzUrl }],
+      compares: [fleetCompare],
+      logReads,
+    });
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "people's summaries, below 2,048 bytes, count in no verdict however slow they are",
+  async () => {
+    const run = await look(
+      "people-summaries",
+      {
+        log: [
+          ...fullLines(times(200, 90)),
+          ...summaryLines(times(300, 9000)),
+          ...summaryLines(times(5, 9000), 2047),
+        ],
+        probeLog: probeLogLines(times(200, 60)),
+      },
+      settled
+    );
+    expect(
+      {
+        code: run.code,
+        people: run.lines.filter((line) => line.startsWith("the three hours hold")),
+        verdict: verdict(run),
+      },
+      said(run)
+    ).toEqual({
+      code: 0,
+      people: [
+        "the three hours hold 305 summaries that people sent, below 2048 bytes: no verdict reads them",
+      ],
+      verdict: [
+        "the full read: p90 90 ms over 200 reads, at most 200 ms",
+        "the full read: smallest 25550 bytes, largest 25550 bytes",
+        "the summary: p90 60 ms over 200 reads, at most 200 ms",
+      ],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "a probe's own lines in the three hours count in neither form, whatever their bytes; a person's user agent that holds the probe's name inside its text counts",
+  async () => {
+    const earlier = `priorities-production/${fleetSha}/fedcba9876543210/summary`;
+    const log = [
+      ...fullLines(times(200, 90)),
+      // An earlier probe's lines, whose user agent the log writes bare, of either form's bytes.
+      ...times(30, accessLine(9000, fullBytes, { agent: earlier })),
+      ...times(30, accessLine(9000, summaryBytes, { agent: earlier })),
+      // A user agent that starts with the probe's name, which the log quotes for its space.
+      accessLine(9000, fullBytes, { agent: `"${earlier} x"` }),
+      // People's user agents, each quoted, that hold the probe's name or its field only inside.
+      accessLine(90, fullBytes, { agent: `"x ${earlier}"` }),
+      accessLine(90, fullBytes, { agent: `"x user_agent=${earlier}"` }),
+      accessLine(90, fullBytes, { agent: '"a\\" user_agent=\\"priorities-production/b"' }),
+    ];
+    const run = await look(
+      "probe-lines-in-full",
+      { log, probeLog: probeLogLines(times(200, 60)) },
+      settled
+    );
+    expect(
+      { code: run.code, lines: run.lines.slice(1, 5), verdict: verdict(run).at(-1) },
+      said(run)
+    ).toEqual({
+      code: 0,
+      lines: [
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 264 lines of route /api/v1/priorities, 264 of them GET answered 200, 61 of those sent by a probe",
+        "the three hours hold 0 summaries that people sent, below 2048 bytes: no verdict reads them",
+        "the full read: p90 90 ms over 203 reads, at most 200 ms",
+        "the full read: smallest 25550 bytes, largest 25550 bytes",
+      ],
+      verdict: "the summary: p90 60 ms over 200 reads, at most 200 ms",
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "the summary's negative control: probe lines of 250 ms put the summary over 200 ms, and the look fails",
+  async () => {
+    const run = await look(
+      "summary-slow",
+      { log: fullLines(distinct), probeLog: probeLogLines(times(200, 250)) },
+      settled
+    );
+    expect(
+      {
+        code: run.code,
+        verdict: verdict(run),
+        stopped: probeOf(run).stopped,
+        reads: summaryReads(run),
+      },
+      said(run)
+    ).toEqual({
+      code: 1,
+      verdict: [...fullFast, "the summary: p90 250 ms over 200 reads, over 200 ms"],
+      stopped: "none",
+      reads: 200,
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "the summary's negative control: 21 reads over 1,000 ms by curl's clock stop the probe, and its 21 lines over 200 ms fail the summary",
+  async () => {
+    const run = await look(
+      "summary-stopped",
+      { slowProbe: true, log: fullLines(distinct), probeLog: probeLogLines(times(21, 1300)) },
+      settled
+    );
+    const probe = probeOf(run);
+    expect(
+      {
+        code: run.code,
+        client: run.lines.filter((line) => line.includes("by curl's clock")),
+        probe: run.lines.filter((line) => line.startsWith("PROBE_ID=")),
+        verdict: verdict(run),
+        reads: summaryReads(run),
+      },
+      said(run)
+    ).toEqual({
+      code: 1,
+      client: ["the summary by curl's clock: p90 1500 ms over 21 reads"],
+      probe: [`PROBE_ID=${probe.id} PROBE_AT=${probeAt} PROBE_STOPPED=summary:21`],
+      verdict: [...fullFast, "the summary: p90 1300 ms over 21 reads, over 200 ms"],
+      reads: 21,
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "the summary's negative control: one line of the probe whose status is 500 fails the look",
+  async () => {
+    const run = await look(
+      "summary-500",
+      {
+        log: fullLines(distinct),
+        probeLog: [...probeLogLines(distinct.slice(1)), probeLogLine(200, { status: 500 })],
+      },
+      settled
+    );
+    expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
+      code: 1,
+      verdict: [
+        ...fullFast,
+        "the summary: p90 180 ms over 200 reads, at most 200 ms",
+        "the summary: 1 of its lines answered a status other than 200 (500)",
+      ],
     });
   },
   rowLimit("short")
@@ -580,18 +911,20 @@ test(
 test(
   "the p90 of 200 reads is the 180th in order: 20 reads over 200 ms leave a form at most 200 ms, and 21 put it over",
   async () => {
-    const log = [
-      ...fullLines([...times(10, 120), ...times(20, 450), ...times(170, 120)]),
-      ...summaryLines([...times(21, 450), ...times(179, 120)]),
-    ];
-    const run = await look("p90-rank", { log }, settled);
+    const run = await look(
+      "p90-rank",
+      {
+        log: fullLines([...times(10, 120), ...times(20, 450), ...times(170, 120)]),
+        probeLog: probeLogLines([...times(21, 450), ...times(179, 120)]),
+      },
+      settled
+    );
     expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
       code: 1,
       verdict: [
         "the full read: p90 120 ms over 200 reads, at most 200 ms",
         "the full read: smallest 25550 bytes, largest 25550 bytes",
         "the summary: p90 450 ms over 200 reads, over 200 ms",
-        "the summary: smallest 151 bytes, largest 151 bytes",
       ],
     });
   },
@@ -599,45 +932,110 @@ test(
 );
 
 test(
-  "a form with fewer than 200 reads is a look that waits for the next three hours, which start where these end",
+  "a full read with fewer than 200 reads still sends the probe, and waits for the next three hours with the probe's values, which the next look reads back without a read of the summary",
   async () => {
-    const run = await look("fewer", { log: fullLines(times(199, 90)) }, settled);
+    const run = await look(
+      "fewer",
+      { log: fullLines(times(199, 90)), probeLog: probeLogLines(distinct) },
+      settled
+    );
+    const probe = probeOf(run);
     expect({ code: run.code, verdict: verdict(run), last: run.lines.at(-1) }, said(run)).toEqual({
       code: 3,
       verdict: [
         "the full read: p90 90 ms over 199 reads, at most 200 ms",
         "the full read: smallest 25550 bytes, largest 25550 bytes",
         "the full read: 199 reads, fewer than 200",
-        "the summary: 0 reads, fewer than 200",
+        "the summary: p90 180 ms over 200 reads, at most 200 ms",
       ],
-      last: `read again at or after 2026-11-25T14:00:00Z with FLEET_SINCE=2026-11-25T11:00:00Z FLEET_COMMIT=${fleetSha}`,
+      last: `read again at or after 2026-11-25T14:00:00Z with FLEET_SINCE=2026-11-25T11:00:00Z FLEET_COMMIT=${fleetSha} PROBE_ID=${probe.id} PROBE_AT=${probeAt} PROBE_STOPPED=none`,
+    });
+
+    const next = await look(
+      "fewer-next",
+      {
+        clock: "2026-11-25T14:00:00Z",
+        sendsNoProbe: true,
+        log: fullLines(distinct),
+        probeLog: probeLogLines(distinct),
+      },
+      {
+        FLEET_SINCE: "2026-11-25T11:00:00Z",
+        FLEET_COMMIT: fleetSha,
+        PROBE_ID: probe.id,
+        PROBE_AT: probe.at,
+        PROBE_STOPPED: probe.stopped,
+      }
+    );
+    expect(
+      {
+        code: next.code,
+        verdict: verdict(next),
+        reads: summaryReads(next),
+        logReads: next.gcloud.slice(1),
+      },
+      said(next)
+    ).toEqual({
+      code: 0,
+      verdict: [...fullFast, "the summary: p90 180 ms over 200 reads, at most 200 ms"],
+      reads: 0,
+      logReads: [
+        logRead("2026-11-25T11:00:00Z", "2026-11-25T14:00:00Z"),
+        probeLogRead("priorities-production", probe.id, probeAt),
+      ],
+    });
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "a full read with fewer than 200 reads beside a probe that owes a new one waits for the next three hours with no PROBE_ID",
+  async () => {
+    const run = await look(
+      "fewer-restart",
+      {
+        slowProbe: true,
+        log: fullLines(times(199, 90)),
+        probeLog: probeLogLines(times(21, 150)),
+      },
+      settled
+    );
+    expect({ code: run.code, last: run.lines.at(-1) }, said(run)).toEqual({
+      code: 3,
+      last: `read again at or after 2026-11-25T14:00:00Z with FLEET_SINCE=2026-11-25T11:00:00Z FLEET_COMMIT=${fleetSha} and no PROBE_ID`,
     });
   },
   rowLimit("short")
 );
 
 test(
-  "exit 1 comes before exit 3: a form over 200 ms fails the look while the other holds fewer than 200 reads",
+  "exit 1 comes before exit 3: a full read over 200 ms fails the look while it holds fewer than 200 reads and the probe owes a new one",
   async () => {
-    const log = [...fullLines(times(150, 700)), ...summaryLines(times(300, 40))];
-    const run = await look("fail-before-wait", { log }, settled);
+    const run = await look(
+      "fail-before-wait",
+      {
+        slowProbe: true,
+        log: fullLines(times(150, 700)),
+        probeLog: probeLogLines(times(21, 150)),
+      },
+      settled
+    );
     expect({ code: run.code, verdict: verdict(run), last: run.lines.at(-1) }, said(run)).toEqual({
       code: 1,
       verdict: [
         "the full read: p90 700 ms over 150 reads, over 200 ms",
         "the full read: smallest 25550 bytes, largest 25550 bytes",
         "the full read: 150 reads, fewer than 200",
-        "the summary: p90 40 ms over 300 reads, at most 200 ms",
-        "the summary: smallest 151 bytes, largest 151 bytes",
+        "the summary: stopped after 21 reads, 0 of them over 200 ms on the server",
       ],
-      last: "the summary: smallest 151 bytes, largest 151 bytes",
+      last: "the summary: stopped after 21 reads, 0 of them over 200 ms on the server",
     });
   },
   rowLimit("short")
 );
 
 test(
-  "the negative control: WINDOW_START reads the three hours from that time, tests no commit of the fleet, and fails the slow full read",
+  "the negative control: WINDOW_START reads the three hours from that time, tests no commit of the fleet, sends no probe, and fails the slow full read",
   async () => {
     const log = [
       ...otherLines,
@@ -656,21 +1054,23 @@ test(
       {
         code: run.code,
         overBound: Number(failed?.[1]) > 200,
+        grepped: passingLines.map((line) => run.lines.some((printed) => line.test(printed))),
         lines: run.lines,
-        tested: run.urls.length + run.gh.length,
+        tested: run.requests.length + run.gh.length,
         logReads: run.gcloud,
       },
       said(run)
     ).toEqual({
       code: 1,
       overBound: true,
+      grepped: [false, false],
       lines: [
         "WINDOW_START=2026-11-23T20:00:00Z: this look reads the three hours from that time and skips the test of the fleet's commit",
-        "the log from 2026-11-23T20:00:00Z to 2026-11-23T23:00:00Z holds 5747 lines of route /api/v1/priorities, 5743 of them GET answered 200",
+        "the log from 2026-11-23T20:00:00Z to 2026-11-23T23:00:00Z holds 5747 lines of route /api/v1/priorities, 5743 of them GET answered 200, 0 of those sent by a probe",
+        "the three hours hold 3451 summaries that people sent, below 2048 bytes: no verdict reads them",
         "the full read: p90 2868 ms over 2292 reads, over 200 ms",
         "the full read: smallest 25550 bytes, largest 25550 bytes",
-        "the summary: p90 522 ms over 3451 reads, over 200 ms",
-        "the summary: smallest 151 bytes, largest 151 bytes",
+        "the summary: not read under WINDOW_START",
       ],
       tested: 0,
       logReads: [logRead("2026-11-23T20:00:00Z", "2026-11-23T23:00:00Z")],
@@ -697,7 +1097,7 @@ test(
 );
 
 test(
-  "the negative control with fewer than 200 reads of a form waits for the next three hours, and names WINDOW_START",
+  "the negative control with fewer than 200 reads of the full read waits for the next three hours, and names WINDOW_START",
   async () => {
     const run = await look(
       "control-fewer",
@@ -710,13 +1110,100 @@ test(
         "the full read: p90 90 ms over 199 reads, at most 200 ms",
         "the full read: smallest 25550 bytes, largest 25550 bytes",
         "the full read: 199 reads, fewer than 200",
-        "the summary: 0 reads, fewer than 200",
+        "the summary: not read under WINDOW_START",
       ],
       last: "read again at or after 2026-11-24T02:00:00Z with WINDOW_START=2026-11-23T23:00:00Z",
     });
   },
   rowLimit("short")
 );
+
+test(
+  "the negative control whose full read passes cannot be measured: WINDOW_START sends no probe, so the summary is not read",
+  async () => {
+    const run = await look(
+      "control-fast",
+      { testsNoCommit: true, log: fullLines(distinct) },
+      { WINDOW_START: "2026-11-23T20:00:00Z" }
+    );
+    expect(
+      {
+        code: run.code,
+        reason: run.stderr.includes(
+          "WINDOW_START sends no probe: this look measured the full read alone, and not the summary"
+        ),
+        verdict: verdict(run),
+        tested: run.requests.length + run.gh.length,
+      },
+      said(run)
+    ).toEqual({
+      code: 2,
+      reason: true,
+      verdict: [...fullFast, "the summary: not read under WINDOW_START"],
+      tested: 0,
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "a first answer of the summary that does not hold its two counts as numbers cannot be measured, and the probe stops there",
+  async () => {
+    const run = await look(
+      "first-text-counts",
+      { countsAsText: true, log: fullLines(distinct), probeLog: probeLogLines(distinct) },
+      settled
+    );
+    expect(
+      {
+        code: run.code,
+        reason: run.stderr.includes(
+          "the summary: the first answer of GET /api/v1/priorities?summary=true holds no work_under_no_priority.count and priority_work_parked.count as numbers"
+        ),
+        reads: summaryReads(run),
+        logReads: run.gcloud.length,
+      },
+      said(run)
+    ).toEqual({ code: 2, reason: true, reads: 1, logReads: 2 });
+  },
+  rowLimit("short")
+);
+
+for (const [label, status, wanted] of [
+  ["that does not carry the merge read another build: the look cannot measure", "behind", 2],
+  ["that carries the merge is read back as the fleet's own", "ahead", 0],
+] as const) {
+  test(
+    `a probe id of another commit ${label}, and sends no read of the summary`,
+    async () => {
+      const run = await look(
+        `another-build-${status}`,
+        {
+          anotherCompare: status,
+          sendsNoProbe: true,
+          log: fullLines(distinct),
+          probeLog: probeLogLines(distinct),
+        },
+        replaying("2026-11-25T11:30:00Z", anotherSha)
+      );
+      expect(
+        {
+          code: run.code,
+          refused: run.stderr.includes("it read another build"),
+          compares: run.gh,
+          reads: summaryReads(run),
+        },
+        said(run)
+      ).toEqual({
+        code: wanted,
+        refused: wanted === 2,
+        compares: [fleetCompare, anotherCompare],
+        reads: 0,
+      });
+    },
+    rowLimit("short")
+  );
+}
 
 test(
   "a log read that fails cannot be measured",
@@ -727,15 +1214,16 @@ test(
         code: run.code,
         reason: run.stderr.includes(logReadRefusedReason),
         verdict: verdict(run),
+        reads: summaryReads(run),
       },
       said(run)
-    ).toEqual({ code: 2, reason: true, verdict: [] });
+    ).toEqual({ code: 2, reason: true, verdict: [], reads: 0 });
   },
   rowLimit("short")
 );
 
 test(
-  "a line of the route without its status, elapsed_ms and bytes cannot be measured, and is named by its time",
+  "a line of the route without its user_agent, status, elapsed_ms and bytes cannot be measured, and is named by its time",
   async () => {
     const torn =
       'time=2026-11-25T09:15:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/priorities path=/api/v1/priorities caller_kind=user';
@@ -748,12 +1236,13 @@ test(
       {
         code: run.code,
         reason: run.stderr.includes(
-          "the line of /api/v1/priorities at 2026-11-25T09:15:00.000Z holds no status, elapsed_ms and bytes"
+          "the line of /api/v1/priorities at 2026-11-25T09:15:00.000Z holds no user_agent, status, elapsed_ms and bytes"
         ),
         verdict: verdict(run),
+        reads: summaryReads(run),
       },
       said(run)
-    ).toEqual({ code: 2, reason: true, verdict: [] });
+    ).toEqual({ code: 2, reason: true, verdict: [], reads: 0 });
   },
   rowLimit("short")
 );

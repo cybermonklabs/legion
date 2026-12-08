@@ -19,7 +19,7 @@ import (
 // copied here, so this test applies the text that ships. The fill itself is no migration:
 // 20261101182501 creates the one row that records how far it has got, and
 // store.FillDocumentSearch runs it in committed batches at boot, after every migration and
-// before the server serves (cmd/dispatch/main.go).
+// before the server serves (cmd/dispatch/startup_database.go).
 const (
 	documentSearchTableMigration   = "20261101182447_document_search.up.sql"
 	documentSearchTriggerMigration = "20261101182454_artifact_versions_document_search_trigger.up.sql"
@@ -138,9 +138,9 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 			// main's text takes the eight parameters it knew; search's own binds the bar's
 			// filters and the issues a query names by key beside them (searchQueryArguments),
 			// which this subject leaves empty. Search's own statement fuses its keyword list by
-			// rank (RB4 of dispatch://INFRA-5537/spec), which keeps main's order and changes the
-			// score alone, and then stands the issue directly above the best of its own documents
-			// on the list (RB5, searchPlacement), which main's statement does not. So the rows are
+			// rank (searchRankFusedSQL), which keeps main's order and changes the score alone,
+			// and then stands the issue directly above the best of its own documents on the list
+			// (searchPlacement), which main's statement does not. So the rows are
 			// compared in order with the score left out and the issue's placed row accounted for
 			// (placedAgainstMain): moved from main's row of it, or added, and then counted once
 			// more in the total and in the reachable. The search narrows by nothing, so the

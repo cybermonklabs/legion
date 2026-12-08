@@ -7,6 +7,7 @@
 # .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.
 # Times: throwaway run 45782644966 on ubuntu-24.04-arm at main 3ebc542c (after #5634), the lane's go test -json -race: jobs 139781577470 and 139781577002, each test's longer of the two.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 8: group 1 357 s, group 2 357 s, group 3 357 s.
+# Added after that run: TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce in group 2, at its time in an issue pod without -race (its line), which models group 2 at 364 s. It is in group 2 because leg 2 alone installs the PostgreSQL client it runs (`.github/scripts/ci_job_reads.py#RACE_API_RESTORE_LEG`).
 1:
   - TestABearerMayReadTheSocket  # 0.3 s
   - TestABearersRequestIsNamedByItsSessionAndCarriesNoToken  # 0.2 s
@@ -120,6 +121,12 @@
   - TestAMachineLoginsOwnTokenIsRefusedAndNeverFilledInFromTheBody  # 0.8 s
   - TestAMalformedKeyIsRefusedBeforeAnythingRuns  # 0.2 s
   - TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder  # 2.1 s
+  - TestAMarkedStatusWriteAtAStaleSequenceAnswersAsPatchAndWritesNoEvent  # 2.3 s, from an issue pod's run without -race, not from the run the Times line names
+  - TestAMarkedStatusWriteRefusesWhomPatchRefuses  # 2.8 s, from an issue pod's run without -race, not from the run the Times line names
+  - TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRefuses  # 3.2 s, from an issue pod's run without -race, not from the run the Times line names
+  - TestAMarkedStatusWriteStoresItsUUIDOnItsEventAndPublishesIt  # 2.9 s, from an issue pod's run without -race, not from the run the Times line names
+  - TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent  # 4.5 s, from an issue pod's run without -race, not from the run the Times line names
+  - TestAMarkedStatusWriteWithNoUUIDIsRefusedAndWritesNothing  # 2.3 s, from an issue pod's run without -race, not from the run the Times line names
   - TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused  # 1.0 s
   - TestAMentionQueuedForAStoppedSessionReachesItsPerson  # 1.5 s
   - TestAMentionQueuedPastALeaseHoldsItsCopyAndSettlesItWhenTheSendLands  # 2.9 s
@@ -130,6 +137,7 @@
   - TestANamedBrokerTokenLimitsWritesToItsProject  # 1.7 s
   - TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns  # 0.8 s
   - TestANarrowedPopulationComputesWhatAFreshReadReturns  # 1.1 s
+  - TestANearCopyIsRefusedWhileTheWorkAfterTheCommitIsStopped  # not timed
   - TestANewApprovalRequestsQuestionReferenceResolvesAgainstItsIssuesSpec  # 2.0 s
   - TestANewAskBlocksEventNamesTheAskOfTheSameEdit  # 0.9 s
   - TestANewAskBlocksQuestionReferenceResolvesAgainstItsOwnDocument  # 1.4 s
@@ -758,7 +766,7 @@
   - TestRelatedRouteKeywordsOnlySkipsMeaning  # 0.8 s
   - TestRelatedTermsCapAt25  # 4.2 s
   - TestRelatedTermsDropAWordInMoreThanATenthOfTheProject  # 13.7 s
-  - TestRelatedTermsProbeLexemesWrittenSinceTheRefresh  # 1.1 s
+  - TestRelatedTermsProbeLexemesTheStatisticsDoNotCount  # not timed
   - TestRelatedTermsSkipAWordPastTheMatchBudgetAndKeepTheRarerOnes  # 0.2 s
   - TestRelatedTermsSurfacesComeFromTheTitleAlone  # 0.9 s
   - TestReopenOrphanedSuggestionSucceeds  # 1.5 s
@@ -921,6 +929,7 @@
   - TestTheResultsReadCarriesEachResultsObservedTree  # 0.8 s
   - TestTheRoleHoldersOfAnIssueReadInWorkflowOrder  # 0.7 s
   - TestTheRoleHoldersTableChecksTheLegionRoles  # 0.2 s
+  - TestTheRouteIndexListsTheMarkedStatusWrite  # 1.2 s, from an issue pod's run without -race, not from the run the Times line names
   - TestTheRuleJudgesOnlyThePairsAWriteChanges  # 0.3 s
   - TestTheScopedMeaningStatementReadsTheProjectIndex  # 2.2 s
   - TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath  # 2.3 s
@@ -1051,6 +1060,7 @@
   - TestAKeyReusedForAnotherRequestIsRefused  # 0.9 s
   - TestAKeyThatLeftIsNull  # 0.0 s
   - TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound  # 1.9 s
+  - TestAKeyedCreateReplayedAfterTheCallerLosesAccessToOneOfferAnswersTheOthers  # not timed
   - TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost  # 1.1 s
   - TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim  # 0.7 s
   - TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted  # 1.1 s
@@ -1086,6 +1096,7 @@
   - TestANewArtifactNamePastTheBoundIsRefused  # 5.9 s
   - TestANewAsksQuestionReferenceResolvesAgainstItsIssuesSpec  # 1.1 s
   - TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesLists  # 1.1 s
+  - TestAOneWordCommentMadeAuthorOnlyChangesNoneOfTheReadersResults  # not timed
   - TestAPRChecksRunMarksOnlyPipelineViews  # 1.1 s
   - TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows  # 1.7 s
   - TestAPagedListingResolvesItsPageAlone  # 2.8 s
@@ -1095,6 +1106,7 @@
   - TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck  # 1.3 s
   - TestAParkedLanesTimerStartsOnceNoGoroutineServesIt  # 0.4 s
   - TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling  # 0.5 s
+  - TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce  # 56.1 s, from an issue pod's run without -race, not from the run the Times line names
   - TestAPatchThatWaitedNeverMovesUpdatedAtBackward  # 1.1 s
   - TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn  # 2.1 s
   - TestAPersonPageDecidesAndListsInOneSnapshot  # 0.7 s
@@ -1174,6 +1186,8 @@
   - TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases  # 0.8 s
   - TestASavedBlockPointerIsALinkNamedByItsAttribute  # 0.4 s
   - TestAScopedStatusChangeIsRefusedADescendantOfAnotherProject  # 0.3 s
+  - TestASearchAcrossProjectsNamesNoRowOfAPrivateProjectTheReaderDoesNotSee  # not timed
+  - TestASearchFindsAReadableIssuePastMorePrivateIssuesThanTheMeaningArmTakes  # not timed
   - TestASearchReturnsEveryIndexedKindWithinSixtySeconds  # 1.1 s
   - TestASecondReadOfEachListIsAnsweredFromTheKeptBytes  # 1.0 s
   - TestASendAnsweredStoppedIsQueuedThoughTheRegistryReadFoundItLive  # 0.3 s
@@ -1673,7 +1687,6 @@
   - TestReferencesToABlockListOnlyLinksNamingIt  # 0.8 s
   - TestRefreshCountsAProjectCreatedSinceTheLastPass  # 0.4 s
   - TestRefreshCountsAWriterThatCommitsAfterAPass  # 0.4 s
-  - TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges  # 0.6 s
   - TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit  # 0.6 s
   - TestRejectedConditionalEditWritesNothingDurable  # 1.0 s
   - TestRejectionLogOmitsTheTokensUnverifiedClaims  # 0.1 s
@@ -1693,7 +1706,7 @@
   - TestRelatedTermsDropNumbersAndHexRuns  # 0.6 s
   - TestRelatedTermsHoldToTheMatchBudget  # 0.2 s
   - TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds  # 0.9 s
-  - TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh  # 0.6 s
+  - TestRelatedTermsProbeAProjectWithNoStatisticsAndLeaveTheirBuildToTheWorker  # not timed
   - TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords  # 0.8 s
   - TestRelatedTermsSayATextHoldsNoLexeme  # 0.3 s
   - TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing  # 2.3 s
@@ -1715,6 +1728,7 @@
   - TestRouteStatusIsUnknownWhenTheListenerDoesNotAnswer  # 0.7 s
   - TestRouteStatusIsUnknownWithoutAConfiguredListener  # 0.7 s
   - TestRoutesTableAuthCellsMatchHandlers  # 2.1 s
+  - TestRowsAReaderMayNotReadChangeNoneOfItsResults  # not timed
   - TestSavingAPathologicalBodyIsBounded  # 19.3 s
   - TestSearchAndWritesRideOutAnAzureOutage  # 0.9 s
   - TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped  # 0.7 s
@@ -1850,6 +1864,7 @@
   - TestTheReadOfAProjectNamesEachIssuesVariant  # 1.4 s
   - TestTheReferenceTargetsETagAnswers304UntilAMemberChanges  # 1.0 s
   - TestTheReferenceTargetsETagCoversABlocksWholeText  # 1.0 s
+  - TestTheRelatedCheckOffersNoAuthorOnlyAnsweredQuestionOfAnotherProject  # not timed
   - TestTheRelaysFirstStartDoesNotReadTheWholeEventLog  # 6.9 s
   - TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen  # 5.2 s
   - TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered  # 1.6 s
@@ -1860,6 +1875,7 @@
   - TestTheSweepLeavesAQueuedAttemptAlone  # 0.5 s
   - TestTheSweepSendsTheAttemptAFailedRetryOvertookOnceItsClaimLapses  # 0.8 s
   - TestTheSwitchRuleCaseByCase  # 11.4 s
+  - TestTheTermStatisticsCountNoAuthorOnlyItem  # not timed
   - TestTheThreadReadsAreUnchangedByTheAnswersColumn  # 0.8 s
   - TestTheTreesCostOfACommentList  # 1.3 s
   - TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession  # 0.9 s
@@ -2047,6 +2063,9 @@
   - TestAParentIsDoneOnlyWhenEachChildIsDone  # 0.8 s
   - TestAParentWriteTakesTheParentsProjectLock  # 0.4 s
   - TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds  # 0.0 s
+  - TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel  # not timed
+  - TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut  # not timed
+  - TestAPastTimeSearchFindsNoPostDeletedAfterTheCut  # not timed
   - TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee  # 0.6 s
   - TestAPersonPageMarksAnEditedCommentAndADeletedOne  # 0.7 s
   - TestAPersonTokenWithProjectsLimitsNoWriteYet  # 1.6 s
@@ -2750,6 +2769,7 @@
   - TestSearchAskStateRidesAMeaningMatch  # 0.9 s
   - TestSearchAuthentication  # 0.3 s
   - TestSearchCarriesTheEditTimeOfAnEditedPost  # 0.8 s
+  - TestSearchCountsItsMatchesUpToTenThousand  # not timed
   - TestSearchFiltersNarrowEachLegRatherThanThePage  # 3.3 s
   - TestSearchFindsAMeaningOnlyMatch  # 0.6 s
   - TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury  # 1.8 s
@@ -2856,7 +2876,7 @@
   - TestTheInboxRouteDescriptionStatesTheRule  # 0.0 s
   - TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem  # 2.0 s
   - TestTheIssueChildrenReadEveryIssueThroughTheParentIndex  # 3.1 s
-  - TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch  # 0.6 s
+  - TestTheIssueKeywordArmMatchesItsIndexedVectorApartFromNamedKeys  # 0.6 s
   - TestTheIssueListAnswersWhatMainsStatementDid  # 3.5 s
   - TestTheKeywordFillWritesWhileTheServerAnswers  # 12.8 s
   - TestTheLabelsRemovalNeedsTheScopeUnderALabelledParentToo  # 1.1 s

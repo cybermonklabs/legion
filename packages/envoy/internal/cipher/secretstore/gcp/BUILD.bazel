@@ -1,0 +1,149 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestGcloudLoginListAtItsDeadlineKillsGcloudsChild",
+    "TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline",
+    "TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild",
+    "TestGcloudSettingsReadIsBestEffort",
+    "TestGcloudThatExitsLeavingAChildTakesTheChildWithIt",
+    "TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild",
+    "TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline",
+    "TestTheMetadataServerIsPresentWhenItYieldsAToken",
+    "TestWithNoSourceTheRefusalNamesEverySource",
+]
+
+go_library(
+    name = "gcp",
+    srcs = [
+        "backend.go",
+        "config.go",
+        "create.go",
+        "failure.go",
+        "gcloud.go",
+        "options.go",
+        "source.go",
+        "store.go",
+        "writer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/gcp",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/settingsfields",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/shellword",
+        "@com_github_googleapis_gax_go_v2//:gax-go",
+        "@com_google_cloud_go_auth//credentials",
+        "@com_google_cloud_go_auth_oauth2adapt//:oauth2adapt",
+        "@com_google_cloud_go_iam//apiv1/iampb",
+        "@com_google_cloud_go_secretmanager//apiv1",
+        "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
+        "@org_golang_google_api//option",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//peer",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//types/known/fieldmaskpb",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google",
+    ],
+)
+
+go_test(
+    name = "gcp_test",
+    srcs = [
+        "backend_test.go",
+        "client_errors_test.go",
+        "export_test.go",
+        "gcloud_linux_test.go",
+        "live_test.go",
+        "open_writer_test.go",
+        "options_internal_test.go",
+        "permission_calls_test.go",
+        "person_email_test.go",
+        "printed_test.go",
+        "signin_gcloud_test.go",
+        "signin_order_test.go",
+        "signin_sources_test.go",
+        "signin_test.go",
+        "signin_words_test.go",
+        "source_recorded_test.go",
+        "store_test.go",
+        "testmain_test.go",
+        "userinfo_tls_timeout_test.go",
+        "writes_test.go",
+        "x509_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/cipherclient:all_files",  # keep
+    ],
+    embed = [":gcp"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
+        "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/cipherclient/repeatprobe",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
+        "//packages/envoy/tlstimeout",
+        "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_googleapis_gax_go_v2//:gax-go",
+        "@com_google_cloud_go_auth//credentials",
+        "@com_google_cloud_go_secretmanager//apiv1",
+        "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
+        "@org_golang_google_api//iterator",
+        "@org_golang_google_api//option",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//types/known/fieldmaskpb",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google",
+    ] + select({
+        "@rules_go//go/platform:android_amd64": [
+            "//packages/envoy/internal/shellword",
+        ],
+        "@rules_go//go/platform:android_arm64": [
+            "//packages/envoy/internal/shellword",
+        ],
+        "@rules_go//go/platform:linux_amd64": [
+            "//packages/envoy/internal/shellword",
+        ],
+        "@rules_go//go/platform:linux_arm64": [
+            "//packages/envoy/internal/shellword",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# keep
+go_test_part(
+    name = "gcp_alone_test",
+    of = "gcp_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
+)

@@ -9,6 +9,7 @@ package api
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,13 +22,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// searchAtCutQuery is a query no text of these tests holds a word of; the stand-in embedder maps
-// it to queryVector(), so only the meaning arms can find anything for it.
+// searchAtCutQuery is a query whose word no text of these tests holds but one: the message
+// cutReadsCrossingFixture writes, whose keyword hit cutControlDegradedPage's fallback answers. The
+// stand-in embedder maps it to queryVector(), so elsewhere only the meaning arms find anything for
+// it.
 const searchAtCutQuery = "wibbleflorp"
 
 // fillTextVersions runs the keyword table's fill once, up to the event horizon
@@ -176,8 +181,14 @@ func (a searchAnswer) hit(kind, id string) *model.SearchResult {
 // it answers 200 and names the cut in Dispatch-As-Of.
 func (w *searchAtCutWorld) searchAt(t *testing.T, query url.Values, cut asof.Cut) searchAnswer {
 	t.Helper()
+	return w.searchAtAs(t, query, cut, "alice")
+}
+
+// searchAtAs is searchAt as login.
+func (w *searchAtCutWorld) searchAtAs(t *testing.T, query url.Values, cut asof.Cut, login string) searchAnswer {
+	t.Helper()
 	target := withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
-	response := dispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
+	response := dispatchRequest(t, w.handler, http.MethodGet, target, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
@@ -273,9 +284,11 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides and the gazetteer.\n")
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"status": "backlog"}, "alice")
 	w.edit(t, "/api/v1/comments/"+tugboat, "The tugboat idles by the pier at noon.")
-	// The present reads run once the server's detached work after these writes has ended; they
-	// read no keyword table, so they run before the fill's wait for its reach.
+	// The present reads run once the server's detached work after these writes has ended and the
+	// search table has taken them (drainSearchItems); they read no table of a search at a past
+	// time, so they run before the fill's wait for its reach.
 	w.settle(t)
+	drainSearchItems(t, w.database)
 
 	// The present finds the text written after the cut, so its absence at the cut is the cut's.
 	present := map[string][2]string{
@@ -391,6 +404,7 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	w.edit(t, "/api/v1/comments/"+changed, "The mast needs new rope and tar.")
 	processAllPending(t, w.database, w.embedder)
 	w.settle(t)
+	drainSearchItems(t, w.database)
 
 	now := searchAnswer{SearchResponse: w.searchNow(t, meaning(searchAtCutQuery))}
 	for _, id := range []string{unchanged, changed, late} {
@@ -489,6 +503,275 @@ func TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T) {
 	}
 }
 
+// TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee holds the comment, message,
+// ask, document and issue arms of a meaning search at a past time to the test each makes of its
+// windows' items against the set of the hidden nodes of their kind (searchAsOfVisibleItem), which
+// the ask and message arms make twice, in their walk before its sort and in their item map. The
+// document arm tests two sets: one in its walk's middle level, over the document's id against the
+// ids of the hidden documents (searchAsOfVisibleDocument), and one in its test, over the
+// document's ref_key. In each arm one item is reserved for its author, alice
+// (reserveForItsAuthor): a private item, which a search of hers finds, and a hidden item to bob,
+// who may not see it, which no search of his finds. The kinds the arms meet in bind the reader's
+// visibility predicate over every hit as well (searchKindsCTE), so what the arm's own test adds is
+// that a hidden item takes no place of the arm's window limit, however many of its windows come
+// before the next item the reader may see.
+//
+// So in the comment, message, ask and document arms a filler item's windows take every place of the
+// limit but reservedNearest ahead of the reserved item's reservedNearest+reservedPast windows, and a
+// target item lies past those: alice fills her limit with the reserved item's windows and does not
+// find the target, and bob, past every hidden window, does. The issue arm keeps one window of each
+// issue and contracts.SearchKindDepth issues ($7), which no fixture of this size crowds through the
+// route, where both readers find its target, an issue farther from the query than the reserved one.
+// So the test reads the issue arm's limit on the meaning statement the search at the cut sent,
+// run through the production scanner (cutReadResponse) with $7 at one: the reserved issue fills
+// alice's limit, and bob's holds the target.
+//
+// Each case has its control on that statement, run as bob with each set of each arm made empty by
+// a test no node passes, both sets of an arm that tests two: the reserved item's windows then take
+// their places, and bob finds no target, so an arm whose sets refused nothing would fail its case.
+// A second control, run as bob too, makes the document arm's test of a window's document by its
+// ref_key (searchAsOfVisibleItem) true, by its text, as an empty set would, and leaves the walk's
+// set of hidden documents (searchAsOfVisibleDocument) as it is: bob still finds the target, so
+// that set alone refuses the reserved document's windows, and a set that refused nothing would
+// leave them their places ahead of the target.
+// Last, the test holds every arm's graph_nodes reads, including both sets where an arm tests
+// two, to B-tree partial indexes that exclude project-visible nodes (cutHiddenSetReads).
+// Main's statement probes graph_nodes by its unrestricted primary key (refs.VisibleKind)
+// and is the control.
+func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
+	const project = "ASVI"
+	const reservedNearest, reservedPast = 2, 3
+	statements := &statementCounter{}
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, project, "Rig the schooner", "The rigging plan.")
+	refKeys := map[string]string{}
+	document := func(name, body string) string {
+		made := asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, name, "# Notes\n\n"+body+"\n")
+		refKeys[made.ID] = made.RefKey
+		return made.ID
+	}
+	issue := func(title, spec string) string {
+		return asOfIssue(t, w.handler, map[string]any{"project": project, "title": title, "spec": spec}).Key
+	}
+	// node is the kind and the id graph_nodes keys the item id of the arm of kind by.
+	node := func(kind, id string) (string, string) {
+		if kind == "document" {
+			return "artifact", refKeys[id]
+		}
+		return kind, id
+	}
+	// An arm with no filler is not crowded: the issue arm.
+	type arm struct{ kind, filler, reserved, target string }
+	arms := []arm{
+		{"comment", w.comment(t, "The deck needs scrubbing."), w.comment(t, "The mast needs new rope."), w.comment(t, "The keel needs fresh varnish.")},
+		{"message", w.message(t, "The hold is dry."), w.message(t, "The anchor chain is rusted."), w.message(t, "The sails are mended.")},
+		{"ask", createSearchAsk(t, w.handler, w.issue, "Is the bilge pumped?"), createSearchAsk(t, w.handler, w.issue, "Is the rudder sound?"),
+			createSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")},
+		{"document", document("deck.md", "The deck plan."), document("mast.md", "The mast plan."), document("keel.md", "The keel plan.")},
+		{"issue", "", issue("Caulk the hull", "The caulking plan."), issue("Tar the shrouds", "The tarring plan.")},
+	}
+	w.settle(t)
+	windowOwedOwners(t, w.served.deps)
+	for index, items := range arms {
+		embedAt := func(id string, similarity float64, axis int) {
+			embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds[items.kind], cutItem{kind: items.kind, id: id}.owner(),
+				angledVector(similarity, axis))
+		}
+		reserved := 0.5
+		if items.filler != "" {
+			embedAt(items.filler, 0.5, 2+3*index)
+		} else {
+			// The reserved issue's one window stands where the crowd of a crowded arm's reserved
+			// item does, nearer than its target.
+			reserved = 0.9
+		}
+		embedAt(items.reserved, reserved, 3+3*index)
+		embedAt(items.target, 0.7, 4+3*index)
+	}
+	processAllPending(t, w.database, w.embedder)
+	w.settle(t)
+	for index, items := range arms {
+		kind, id := node(items.kind, items.reserved)
+		reserveForItsAuthor(t, w.database, kind, id)
+		crowd := func(item string, rows int, similarity float64) {
+			crowdOneItemsWindows(t, w.database, w.embedder, items.kind, cutItem{kind: items.kind, id: item}.owner(), project, rows,
+				angledVector(similarity, 1+20*index))
+		}
+		if items.filler != "" {
+			crowd(items.filler, searchWindowCandidates-reservedNearest, 0.95)
+			crowd(items.reserved, reservedNearest+reservedPast, 0.9)
+		}
+	}
+	recordEmbeddingProjectKeyFill(t, w.database, true)
+	cut := w.cut(t)
+	w.fill(t, cut)
+	for _, reader := range []string{"alice", "bob"} {
+		at := w.searchAtAs(t, meaning(searchAtCutQuery), cut, reader)
+		if at.Degraded != "" {
+			t.Fatalf("the search at the cut as %s is degraded (%s): its meaning arms did not run", reader, at.Degraded)
+		}
+		for _, items := range arms {
+			if found := at.hit(items.kind, items.reserved) != nil; found != (reader == "alice") {
+				t.Errorf("the search at the cut as %s finds the reserved %s: %t", reader, items.kind, found)
+			}
+			want := reader == "bob" || items.filler == ""
+			if found := at.hit(items.kind, items.target) != nil; found != want {
+				t.Errorf("the search at the cut as %s finds the %s past the hidden windows: %t, want %t", reader, items.kind, found, want)
+			}
+		}
+	}
+
+	// The meaning statements the searches of every project and of one project at the cut send.
+	sent := map[meaningProjectScope]explaintest.Statement{}
+	for scope, query := range map[meaningProjectScope]url.Values{
+		meaningEveryProject: meaning(searchAtCutQuery),
+		meaningOneProject:   {"q": {searchAtCutQuery}, "project": {project}},
+	} {
+		sent[scope] = cutReadsMeaningStatement(t, statements, w.handler, "/api/v1/search/results?"+query.Encode(), cut)
+	}
+	every := sent[meaningEveryProject]
+	if depth, _ := every.Args[cutArgDepth].(int); depth != contracts.SearchKindDepth {
+		t.Fatalf("the meaning statement takes $%d as %#v, want the depth %d", cutArgDepth+1, every.Args[cutArgDepth], contracts.SearchKindDepth)
+	}
+	// Each set of hidden nodes of a kind opens its where clause with the same test of the kind
+	// (searchAsOfHiddenNode), which the control plants on. A set the control did not empty would
+	// still refuse the reserved item's windows.
+	sets := map[string]int{"issue": 1, "comment": 1, "document": 2, "ask": 2, "message": 2}
+	emptied := every.SQL
+	for _, items := range arms {
+		kind, _ := node(items.kind, items.reserved)
+		set := "where item_node.kind = '" + kind + "'"
+		if held := strings.Count(emptied, set); held != sets[items.kind] {
+			t.Fatalf("the meaning statement holds %d sets of the %s nodes (%q), want %d, the sets its %s arm tests: the control plants on each", held, kind, set, sets[items.kind], items.kind)
+		}
+		emptied = strings.ReplaceAll(emptied, set, "where false and item_node.kind = '"+kind+"'")
+	}
+	perWindow := searchAsOfVisibleItem("artifact", "a.ref_key", searchMeaningSeenParam)
+	if held := strings.Count(every.SQL, perWindow); held != 1 {
+		t.Fatalf("the meaning statement holds %d of the document arm's test of a window's document by its ref_key (%q), want 1: the control plants on it", held, perWindow)
+	}
+	walkSetAlone := strings.Replace(every.SQL, perWindow, "true", 1)
+	for _, depth := range []int{contracts.SearchKindDepth, 1} {
+		for _, side := range []struct {
+			reader, name, sql string
+			reserved, target  bool
+		}{
+			{"alice", "the meaning statement the search at the cut sent", every.SQL, true, false},
+			{"bob", "the meaning statement the search at the cut sent", every.SQL, false, true},
+			{"bob", "the same statement with the set of each arm's kind made empty", emptied, false, false},
+			{"bob", "the same statement with the document arm's test by the ref_key made true", walkSetAlone, false, true},
+		} {
+			args := slices.Clone(every.Args)
+			args[cutArgDepth] = depth
+			args[searchMeaningSeenParam-1] = refs.VisibilityArg(model.Actor{Kind: "user", ID: side.reader})
+			run := searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: side.sql, Args: args}, 0)}
+			for _, items := range arms {
+				if crowded := items.filler != ""; crowded != (depth == contracts.SearchKindDepth) {
+					continue
+				}
+				if found := run.hit(items.kind, items.reserved) != nil; found != side.reserved {
+					t.Errorf("%s, run as %s at a depth of %d, finds the reserved %s: %t, want %t", side.name, side.reader, depth, items.kind, found, side.reserved)
+				}
+				if found := run.hit(items.kind, items.target) != nil; found != side.target {
+					t.Errorf("%s, run as %s at a depth of %d, finds the %s past the hidden windows: %t, want %t", side.name, side.reader, depth, items.kind, found, side.target)
+				}
+			}
+		}
+	}
+
+	// A deployment's graph_nodes holds a node for every item of each kind, nearly all of them
+	// 'project', where the fixture holds a few of each kind, which any index of the table reads
+	// alike. So the test writes searchWindowCandidates visible nodes of each kind, and the plans
+	// below say which read the set's query lets the planner take, not which read a few rows cost
+	// least by.
+	if _, err := w.database.Pool.Exec(t.Context(), `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select k.kind, 'visible-' || n, k.kind, 'project', 'live', now(), '{"kind":"user","id":"carol"}'::jsonb, 0
+		  from unnest(array['issue', 'artifact', 'comment', 'ask', 'message']) k(kind), generate_series(1, $1) n`,
+		searchWindowCandidates); err != nil {
+		t.Fatalf("write the visible nodes of each kind: %v", err)
+	}
+	if _, err := w.database.Pool.Exec(t.Context(), "analyze graph_nodes"); err != nil {
+		t.Fatalf("analyze graph_nodes: %v", err)
+	}
+	for _, scope := range []struct {
+		name  string
+		scope meaningProjectScope
+	}{{"every project", meaningEveryProject}, {"one project", meaningOneProject}} {
+		_, head := cutHiddenSetReads(t, w.database, sent[scope.scope], "the statement of a search of "+scope.name+" at the cut")
+		for _, kind := range searchIndexedKinds {
+			for _, problem := range head[kind] {
+				t.Error(problem)
+			}
+		}
+		mainSQL, err := asof.Bind(cutMainMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, scope.scope), cut)
+		if err != nil {
+			t.Fatalf("bind main's statement of a search of %s to the cut: %v", scope.name, err)
+		}
+		what := "main's statement of a search of " + scope.name + " at the cut"
+		plan, main := cutHiddenSetReads(t, w.database, explaintest.Statement{SQL: mainSQL, Args: sent[scope.scope].Args}, what)
+		for _, kind := range searchIndexedKinds {
+			explaintest.RequireControlFails(t, what, "its "+kind+" arm, which probes graph_nodes by its primary key (refs.VisibleKind)",
+				"a hidden-set read through a bounded partial B-tree index from that probe", plan, func(tb testing.TB) {
+					for _, problem := range main[kind] {
+						tb.Errorf("%s", problem)
+					}
+				})
+		}
+	}
+}
+
+// cutHiddenSetReads plans statement, a meaning statement of a search at a cut, under the meaning
+// scan's settings with sequential scans off, as every plan test of this package reads its plan
+// (explainSearch), and answers the plan and, for each meaning arm by its kind (meaningArms), each
+// graph_nodes read that is not through a B-tree partial index restricted to non-project or
+// author-only nodes. Both predicates cover every node searchAsOfHiddenNode can refuse.
+// Each failure names the arm, read and statement. An arm with no graph_nodes read also fails.
+// Every hidden-set read is judged, including the document arm's hidden-document set.
+// A Bitmap Heap Scan is judged by the Bitmap Index Scans under it.
+func cutHiddenSetReads(t *testing.T, database *store.Store, statement explaintest.Statement, what string) (json.RawMessage, map[string][]string) {
+	t.Helper()
+	plan := explainSearch(t, database, statement, append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off"), "costs off", what, 1)
+	tree := newSearchPlanTree(t, plan)
+	catalog := newPlanIndexCatalog(database)
+	arms, found := tree.meaningArms(t, catalog)
+	if !found {
+		t.Fatalf("the plan of %s holds no kinds union:\n%s", what, explaintest.Outline(t, plan))
+	}
+	problems := map[string][]string{}
+	for _, kind := range searchIndexedKinds {
+		nodes, planned := arms[searchMeaningArmKinds[kind]]
+		if !planned {
+			t.Fatalf("the plan of %s holds no %s arm:\n%s", what, kind, explaintest.Outline(t, plan))
+		}
+		read := false
+		for _, at := range nodes {
+			if tree.relationOf(t, at, catalog) != "graph_nodes" {
+				continue
+			}
+			read = true
+			node := tree.nodes[at]
+			if node.Type == "Bitmap Heap Scan" {
+				continue
+			}
+			bounded := false
+			if node.Index != "" {
+				table, method := catalog.of(t, node.Index)
+				predicate := strings.ReplaceAll(strings.Trim(catalog.predicate(t, node.Index), "()"), "::text", "")
+				bounded = table == "graph_nodes" && method == "btree" &&
+					(predicate == "visibility <> 'project'" || predicate == "visibility = 'author'")
+			}
+			if !bounded {
+				problems[kind] = append(problems[kind], fmt.Sprintf("the %s arm of %s reads graph_nodes by %s, not through a B-tree partial index restricted to non-project or author-only nodes", kind, what, node))
+			}
+		}
+		if !read {
+			problems[kind] = append(problems[kind], fmt.Sprintf("the %s arm of %s reads no graph_nodes, so it tests its items against no set of hidden nodes", kind, what))
+		}
+	}
+	return plan, problems
+}
+
 // TestASearchAtACutTheFillHasNotReachedIsRefused (decision 7): a search at a cut the keyword
 // table's fill has not reached answers 409 AS_OF_SEARCH_NOT_FILLED, which names the time the fill
 // reached in its message and in Dispatch-As-Of-Filled-Through, and no result: on a database whose
@@ -564,6 +847,7 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	w.embedPost(t, "message", message, angledVector(0.85, 3))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
+	drainSearchItems(t, w.database)
 	then := map[string]searchAnswer{}
 	for _, q := range []url.Values{keywords("zebrafinch"), keywords("kingfisher"), meaning(searchAtCutQuery)} {
 		then[q.Encode()] = searchAnswer{SearchResponse: w.searchNow(t, q)}
@@ -614,6 +898,7 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/messages/"+message, "The curlew count is due.")
 	w.settle(t)
+	drainSearchItems(t, w.database)
 	if now := (searchAnswer{SearchResponse: w.searchNow(t, keywords("curlew"))}); now.hit("message", message) == nil {
 		t.Fatalf("the present search for \"curlew\" misses the message edited after the cut")
 	}
@@ -686,6 +971,7 @@ func TestAPastTimeSearchDoesNotBroaden(t *testing.T) {
 	w := newSearchAtCutWorld(t, "ASBR", "Keep the light", "The keeper's notes.")
 	held := w.comment(t, "The lighthouse keeps its log.")
 	cut := w.cut(t)
+	drainSearchItems(t, w.database)
 	thenAnswer := w.searchNow(t, keywords("lighthouse marmalade"))
 	if !thenAnswer.Query.Broadened || (searchAnswer{SearchResponse: thenAnswer}).hit("comment", held) == nil {
 		t.Fatalf("the search read at the cut answers %+v (broadened %t), want the broadened hit of the comment", thenAnswer.Results, thenAnswer.Query.Broadened)
@@ -709,10 +995,10 @@ func TestAPastTimeSearchDoesNotBroaden(t *testing.T) {
 	}
 }
 
-// TestASearchAtACutKeepsMainsMatchAndOrder holds spec v23's non-goal (dispatch://INFRA-5537/spec):
-// a search at a cut keeps main's statements (searchAsOfQuery, searchAsOfMeaningQuery), which share
-// the opener, the fusion's place and the page with the statements this change rewrites, where a
-// search of the present fuses by rank and places issues (searchPlacement). Each row reads a cut
+// TestASearchAtACutKeepsMainsMatchAndOrder checks that a search at a cut keeps main's statements
+// (searchAsOfQuery, searchAsOfMeaningQuery), which share the opener, fusion's place and page with
+// present search, while present search fuses by rank and places issues (searchPlacement).
+// Each row reads a cut
 // taken after its fixture was written, in the full search and with keywords_only=true, beside the
 // same search of the present, which answers otherwise:
 //
@@ -749,6 +1035,9 @@ func TestASearchAtACutKeepsMainsMatchAndOrder(t *testing.T) {
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
 	w.fill(t, cut)
+	// The searches of the present beside each cut read the search table, which no test server's
+	// worker keeps: the writes above are taken into it here.
+	drainSearchItems(t, w.database)
 
 	for _, tier := range []struct {
 		name  string

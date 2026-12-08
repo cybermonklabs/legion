@@ -35,13 +35,13 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:201dd93a859d22cc583ea74c28586bddd9ed90e2dffcdbc131f89e3749fa1242
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -339,6 +339,13 @@ jobs:
       # open approval request back from the person is the field the CLI reads and prints.
       - name: Moved-approval advice of the real CLI against a real Dispatch
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/moved-approval-advice.live.test.ts ../../.github/scripts/bun_test_run.py moved-approval-advice bun test src/__tests__/moved-approval-advice.live.test.ts
+        working-directory: packages/envoy-client
+      # The typed-block insert over the same real CLI and real Dispatch: it proves the anchor
+      # `dispatch doc-edit` sends for a paragraph inside a requirement lands the markdown inside
+      # that requirement, where the coverage reading finds its check serving it, which the server's
+      # own Go rows of that route cannot show for the CLI.
+      - name: Typed-block insert of the real CLI against a real Dispatch
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/typed-block-insert.live.test.ts ../../.github/scripts/bun_test_run.py typed-block-insert bun test src/__tests__/typed-block-insert.live.test.ts
         working-directory: packages/envoy-client
       # The role a recorded result stores, over the same real CLI and real Dispatch
       # (dispatch://INFRA-3994): Dispatch stores the role the recording session holds on the issue,

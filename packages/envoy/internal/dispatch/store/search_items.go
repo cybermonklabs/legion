@@ -780,16 +780,16 @@ type searchItemsFillBatchResult struct {
 	// finished is the pass recorded done, and newKind the cursor moved to the start of the next
 	// kind, whose items no batch of the pass has read.
 	finished, newKind bool
-	// held is how long the batch held the shared lock, from the moment it had it to its commit:
-	// the time a worker batch that came meanwhile waited behind it.
+	// held is how long the batch held the shared lock on the store's clock (clk), from the moment
+	// it had it to its commit: the time a worker batch that came meanwhile waited behind it.
 	held time.Duration
 }
 
 // fillSearchItemsBatch runs one batch of the fill in a transaction of its own and commits it,
 // answering the rows it inserted or changed, whether the pass is finished, whether it moved the
-// cursor to the next kind, and how long it held the shared lock, from the moment it had it to its
-// commit: the time a worker batch that came meanwhile waited behind it. The last two size the
-// next batch (nextSearchItemsFillBatch).
+// cursor to the next kind, and how long it held the shared lock on the store's clock (clk), from
+// the moment it had it to its commit: the time a worker batch that came meanwhile waited behind
+// it. The last two size the next batch (nextSearchItemsFillBatch).
 //
 // It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor, then
 // which of the search table's later additions the schema holds (fillSearchItemsSchemaQuery), then
@@ -810,14 +810,14 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items lock: %w", err)
 	}
-	locked := time.Now()
+	locked := s.clk().Now()
 	var kind, id string
 	var done bool
 	if err := tx.QueryRow(ctx, fillSearchItemsCursorQuery).Scan(&kind, &id, &done); err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items fill's cursor: %w", progressRowGone(ErrSearchItemsFillGone, err))
 	}
 	if done {
-		return searchItemsFillBatchResult{finished: true, held: time.Since(locked)}, nil
+		return searchItemsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil
 	}
 	var schema searchItemsSchema
 	if err := tx.QueryRow(ctx, fillSearchItemsSchemaQuery).Scan(&schema.titleLexemes, &schema.statistics); err != nil {
@@ -867,5 +867,5 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	if err := tx.Commit(ctx); err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("commit a search items fill batch: %w", err)
 	}
-	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: time.Since(locked)}, nil
+	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }

@@ -102,7 +102,7 @@ func TestATextIsNamedByTheIDOfTheStoredBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	id := tree.Children[0].ID()
 	got, err := ExtractDocument("spec.md", 1, stored)
 	if err != nil {
 		t.Fatal(err)

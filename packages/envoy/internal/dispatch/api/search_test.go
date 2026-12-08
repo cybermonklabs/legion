@@ -111,8 +111,9 @@ func searchResponse(t *testing.T, handler http.Handler, query string) model.Sear
 
 func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	corpus := seedSearchCorpus(t, handler)
+	drainSearchItems(t, database)
 
 	cases := []struct {
 		query string
@@ -162,7 +163,7 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 // issue's hit and a document's carry no author.
 func TestSearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "# Instruments\n\nThe astrolabe measures altitude.\n")
 	written := func(path string, body map[string]any) string {
 		t.Helper()
@@ -177,6 +178,7 @@ func TestSearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	comment := written("/comments", map[string]any{"body": "Replace the sextant diagram."})
 	message := written("/messages", map[string]any{"body": "Compass calibration done."})
 	ask := written("/asks", map[string]any{"question": "Keep the quadrant?", "options": []map[string]string{{"label": "Yes"}}})
+	drainSearchItems(t, database)
 	for _, row := range []struct{ query, kind, id, author string }{
 		{"sextant", "comment", comment, "bob"},
 		{"compass", "message", message, "bob"},
@@ -214,7 +216,7 @@ func TestSearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 
 func TestSearchLinksAnchoredIssueItemsToTheirDocument(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "# Instruments\n\nThe astrolabe measures altitude.\n")
 
 	upload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
@@ -254,6 +256,7 @@ func TestSearchLinksAnchoredIssueItemsToTheirDocument(t *testing.T) {
 		t.Fatalf("create secondary ask: status=%d body=%s", secondaryAsk.Code, secondaryAsk.Body.String())
 	}
 	askOnSecondary := decodeBody[model.Ask](t, secondaryAsk).ID
+	drainSearchItems(t, database)
 
 	issueHref := "/issues/" + issue.Key
 	cases := []struct {
@@ -282,8 +285,9 @@ func TestSearchLinksAnchoredIssueItemsToTheirDocument(t *testing.T) {
 
 func TestSearchDocumentSnippetWindowsAroundADeepMatch(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation", strings.Repeat("Filler ", 2_000)+"The astrolabe measures altitude.")
+	drainSearchItems(t, database)
 
 	body := searchResponse(t, handler, "q=astrolabe")
 	result := searchResultOf(body, "document", issue.PrimaryArtifactID)
@@ -315,6 +319,7 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 		}
 		return versions, versions >= 2
 	})
+	drainSearchItems(t, database)
 
 	// The issue carries its primary document's words too (20261105145242), so neither it nor the
 	// document may answer the word the edit replaced, and both answer the word that replaced it.
@@ -332,7 +337,7 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 
 func TestSearchRanksTitleHitsAboveBodyHits(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	first := createInteractionIssue(t, handler, "SRCH", "Astrolabe", "Nothing here.")
 	second := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": "SRCH", "title": "Other", "spec": "An astrolabe appears twice: astrolabe.",
@@ -340,6 +345,7 @@ func TestSearchRanksTitleHitsAboveBodyHits(t *testing.T) {
 	if second.Code != http.StatusCreated {
 		t.Fatalf("create body-hit issue: status=%d body=%s", second.Code, second.Body.String())
 	}
+	drainSearchItems(t, database)
 
 	body := searchResponse(t, handler, "q=astrolabe")
 	if len(body.Results) == 0 || body.Results[0].Kind != "issue" || body.Results[0].ID != first.Key {
@@ -353,10 +359,11 @@ func TestSearchRanksTitleHitsAboveBodyHits(t *testing.T) {
 // the title at A (store/migrations/20261105145242_issues_search_spec.up.sql).
 func TestSearchFindsAnIssueByItsSpecBelowATitleHit(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	bySpec := createInteractionIssue(t, handler, "SRCH", "Tide tables for the equinox",
 		"The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.\n")
 	byTitle := createSearchIssue(t, handler, "SRCH", "Tyrrhenian survey", "Nothing of note.\n")
+	drainSearchItems(t, database)
 
 	phrase := searchResponse(t, handler, url.Values{"q": {"rhumb lines"}}.Encode())
 	if !slices.Contains(searchIssueKeys(phrase), bySpec.Key) {
@@ -410,12 +417,12 @@ func createSearchIssue(t *testing.T, handler http.Handler, project, title, spec 
 // three issues list before it. Merging five per-kind lists by position put the comment second,
 // ahead of two of them, because it led a list of its own and a tie went to the kind named first.
 // The scores say the order is the score's: each hit scores its place on the one keyword list
-// (RB4 of dispatch://INFRA-5537/spec, searchRankFusedSQL), which ts_rank_cd orders across the
+// (searchRankFusedSQL), which ts_rank_cd orders across the
 // kinds - a title hit ranks 1 before normalisation and 0.5 after it, a one-word body hit a fifth
 // of that - so the three title hits take the first three places and the body hit the fourth.
 func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	// No spec holds the term, so no document and no ask answers and the two kinds in play are the
 	// crowded one and the lonely one.
 	const quiet = "Nothing of note.\n"
@@ -431,6 +438,7 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 		t.Fatalf("create the comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 	commentID := decodeBody[model.Comment](t, comment).ID
+	drainSearchItems(t, database)
 
 	body := searchResponse(t, handler, "q=astrolabe")
 	kinds := make([]string, 0, len(body.Results))
@@ -472,9 +480,10 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 // higher than the title of an issue created after it that cites it.
 func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	cited := createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "")
 	citing := createSearchIssue(t, handler, "SRCH", cited.Key+" follow-up", "")
+	drainSearchItems(t, database)
 
 	for _, query := range []string{cited.Key, strings.ToLower(cited.Key)} {
 		t.Run(query, func(t *testing.T) {
@@ -535,6 +544,7 @@ func TestSearchLeadsWithEveryIssueTheQueryNamesByKey(t *testing.T) {
 	if boot := createSearchIssue(t, handler, "LINUX", "Boot loader", ""); boot != "LINUX-5" || citing != "SRCH-5" {
 		t.Fatalf("the issues numbered 5 are %q and %q, want LINUX-5 and SRCH-5", boot, citing)
 	}
+	drainSearchItems(t, database)
 
 	// both reads query by the full search and by the keystroke request, and checks each answer.
 	both := func(t *testing.T, handler http.Handler, query url.Values, check func(*testing.T, model.SearchResponse)) {
@@ -685,14 +695,16 @@ func TestSearchKeyWithoutHyphen(t *testing.T) {
 // with its graph node, as the route writes it (seedSearchMessages), so search reads it through
 // that node's visibility (refs.VisibleEnd) as it reads a posted message, and not as a row no node
 // names, which it shows every reader. The messages_search trigger (migrations 0061 and 0087)
-// fills its vector from its body on insert, and the message arm reads that vector and the issue
-// the row is on. Every message ranks the same and carries its issue's updated_at as its recency,
-// so the order the offsets walk is the messages' ids, whatever created_at they share.
+// fills its vector from its body on insert, the test takes each message into search_items through
+// the queue row its insert left (drainSearchItems), and the message arm reads that vector there
+// and the issue the row is on. Every message ranks the same and carries its issue's updated_at as
+// its recency, so the order the offsets walk is the messages' ids, whatever created_at they share.
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation", "")
 	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
+	drainSearchItems(t, database)
 	var noded int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from graph_nodes where kind = $1 and id = any($2)
@@ -798,9 +810,10 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 
 func TestSearchFiltersByProjectAndHonoursLimit(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	first := createInteractionIssue(t, handler, "SRCH", "Astrolabe", "An astrolabe measures altitude.")
 	second := createInteractionIssue(t, handler, "OTHER", "Astrolabe", "An astrolabe measures altitude.")
+	drainSearchItems(t, database)
 
 	filtered := searchResponse(t, handler, "q=astrolabe&project=SRCH")
 	if len(filtered.Results) == 0 {
@@ -828,7 +841,7 @@ func TestSearchFiltersByProjectAndHonoursLimit(t *testing.T) {
 
 func TestSearchFindsStandaloneProjectDocumentsAndTheirDiscussions(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	for _, project := range []map[string]string{
 		{"key": "CORE", "name": "Core"},
 		{"key": "OTHER", "name": "Other"},
@@ -859,6 +872,7 @@ func TestSearchFindsStandaloneProjectDocumentsAndTheirDiscussions(t *testing.T) 
 		t.Fatalf("create document comment: status=%d body=%s", commentResponse.Code, commentResponse.Body.String())
 	}
 	comment := decodeBody[model.Comment](t, commentResponse)
+	drainSearchItems(t, database)
 
 	owner := model.SearchOwner{
 		Kind:       "document",
@@ -911,9 +925,10 @@ func TestSearchFindsStandaloneProjectDocumentsAndTheirDiscussions(t *testing.T) 
 // installed client predates the change; a project-document hit never had one and must not gain one.
 func TestSearchIssueOwnedHitsCarryTheLegacyIssueField(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	corpus := seedSearchCorpus(t, handler)
 	document := createProjectDocument(t, handler, "SRCH", "Standalone chart", "# Chart\nThe astrolabe on its own page.\n")
+	drainSearchItems(t, database)
 
 	hits := func(query string) []map[string]any {
 		response := searchRequest(t, handler, "q="+query)
@@ -970,7 +985,7 @@ func TestSearchIssueOwnedHitsCarryTheLegacyIssueField(t *testing.T) {
 
 func TestSearchOnlyReturnsServerInsertedMarks(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation", "No search term here.")
 	comment := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]string{
 		"body": "<script>alert(1)</script> astrolabe <mark>x</mark>",
@@ -979,6 +994,7 @@ func TestSearchOnlyReturnsServerInsertedMarks(t *testing.T) {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 	commentID := decodeBody[model.Comment](t, comment).ID
+	drainSearchItems(t, database)
 
 	body := searchResponse(t, handler, "q=astrolabe")
 	if len(body.Results) == 0 || body.Results[0].Kind != "comment" || body.Results[0].ID != commentID {
@@ -995,7 +1011,7 @@ func TestSearchOnlyReturnsServerInsertedMarks(t *testing.T) {
 
 func TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks(t *testing.T) {
 	t.Parallel()
-	snippet := markSnippet("<script>alert(1)</script> " + markStart + "astrolabe" + markEnd + " <mark>x</mark>")
+	snippet := markSnippet("<script>alert(1)</script> "+markStart+"astrolabe"+markEnd+" <mark>x</mark>", markStart, markEnd)
 	if !strings.Contains(snippet, "&lt;script&gt;") || !strings.Contains(snippet, "&lt;mark&gt;x&lt;/mark&gt;") {
 		t.Fatalf("snippet %q did not escape user markup", snippet)
 	}
@@ -1078,8 +1094,9 @@ func TestSearchRefusesAQueryOverTheLimit(t *testing.T) {
 // project, and a key is read after trimming, as q is.
 func TestSearchRefusesAProjectThatIsNotAKey(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	seedSearchCorpus(t, handler)
+	drainSearchItems(t, database)
 	search := func(project string) *httptest.ResponseRecorder {
 		return searchRequest(t, handler, url.Values{"q": {"astrolabe"}, "project": {project}}.Encode())
 	}

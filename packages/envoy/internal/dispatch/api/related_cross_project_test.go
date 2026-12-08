@@ -433,7 +433,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	// 0.92 of the question through the answer's own words; its state is what leaves it out. No
 	// route writes this state, so it is written here as the decisions step's catch-up states a
 	// retraction a release before wrote (asks.Recorded): on the ask's node, which the statement
-	// reads the state off (askNodeStateOf), and on its row.
+	// reads the state off (asks.NodeStateOf), and on its row.
 	retraction := model.AskResolution{
 		Kind: "resolved", Reason: "the document moved on", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC(),
 	}
@@ -1058,13 +1058,13 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 // related route nor /api/v2's related search with include=other_projects answers it, to a second
 // person or to the author herself.
 //
-// The other project holds two answered questions. The nearer one is reserved through the store's
-// own writer, as seedPrivateNode reserves a node, since no route asks for `author` yet. The
-// further one nobody reserves, and every answer offers it, so an answer without the reserved one
+// The other project holds two answered questions. The nearer one's author-only visibility is
+// seeded through reserveForItsAuthor, because current production admission refuses that write.
+// The further one nobody reserves, and every answer offers it, so an answer without the reserved one
 // is the rule's doing and never a leg that found nothing. Both are offered before the node is
 // reserved, the nearer first.
 //
-// The control (D5 of dispatch://INFRA-7302) is the same ask made readable to every reader again:
+// The control is the same ask made readable to every reader again:
 // both forms offer it first once more.
 func TestTheRelatedCheckOffersNoAuthorOnlyAnsweredQuestionOfAnotherProject(t *testing.T) {
 	t.Parallel()
@@ -1109,7 +1109,7 @@ func TestTheRelatedCheckOffersNoAuthorOnlyAnsweredQuestionOfAnotherProject(t *te
 	}
 	requireOffered("before either is reserved", reserved, readable)
 
-	reserveNodeForAuthor(t, database, graphstore.KindAsk, reserved)
+	reserveForItsAuthor(t, database, graphstore.KindAsk, reserved)
 	requireOffered("with the nearer ask reserved for its author", readable)
 
 	world := &hiddenStepsWorld{database: database}

@@ -256,12 +256,12 @@ func (w *oneWordWorld) requireThirdReadBy(t *testing.T, readerReads bool) {
 // Both answer the reader's two-term search alike before the third comment is posted, and the twin
 // answers the two readable comments tied, in their hosts' order of recency. Then the world posts
 // the third comment on its own host, readable to the reader, and the keyword worker indexes it;
-// posting it moves none of the readable comments' metadata. Then the third comment is made
-// author-only through graphstore's writer, by a change of visibility alone that names no mark of
-// its own, which writes the comment's `keyword` mark itself. The reader's two-term search on each
-// route then equals the twin's, in labels, order, total and reachable, before the keyword worker
-// takes that mark and again after; and at each of the two moments the author's search for the one
-// word answers the third comment and the reader's does not.
+// posting it moves none of the readable comments' metadata. The fixture then seeds author-only
+// visibility through graphseedtest.SeedAuthorOnly and writes an explicit keyword mark in the
+// same transaction. This setup does not claim automatic production marking. The reader's
+// two-term search on each route then equals the twin's, in labels, order, total and reachable,
+// before the keyword worker takes that mark and again after. At both moments the author's
+// search for the one word answers the third comment and the reader's does not.
 func runOneWordRevocation(t *testing.T, word string) {
 	world := newOneWordWorld(t, word)
 	twin := newOneWordWorld(t, word)
@@ -301,11 +301,11 @@ func runOneWordRevocation(t *testing.T, word string) {
 	})
 
 	marksBefore := world.thirdMarks(t)
-	world.writeVisibility(t, graphstore.KindComment, world.third, graphstore.VisibilityAuthor, "", "")
+	world.writeVisibility(t, graphstore.KindComment, world.third, graphstore.VisibilityAuthor, "comment", world.third)
 	marksAfter := world.thirdMarks(t)
-	t.Run("access taken away, the third comment made author-only: the change of visibility alone wrote its keyword mark", func(t *testing.T) {
+	t.Run("access taken away, the seeded author-only comment has an explicit fixture keyword mark", func(t *testing.T) {
 		if marksAfter <= marksBefore {
-			t.Errorf("making %s author-only wrote no `keyword` mark of it: %d marks before, %d after",
+			t.Errorf("the fixture reserved %s but wrote no explicit keyword mark: %d marks before, %d after",
 				world.label("comment", world.third), marksBefore, marksAfter)
 		}
 	})

@@ -99,6 +99,8 @@ type sessionAnswersV2Query struct {
 	From     *time.Time `query:"from"`
 	To       *time.Time `query:"to"`
 	MaxChars *int       `query:"max_chars" min:"1" max:"100000"`
+	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
+	CommandOutcomes bool `query:"command_outcomes"`
 }
 
 // sessionAnswersV2 is GET /api/v2/agents/{session_id}/answers's answer: the envelope, beside the
@@ -135,7 +137,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from)
+	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from, query.CommandOutcomes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -238,14 +240,14 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"%d). %scount is capped, the default, or none, which answers total and reachable null and total_capped false, "+
 	"and which the command bar sends on every keystroke. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. A q that is one issue key - "+
-	"INFRA-1042, infra-1042, INFRA 1042, INFRA1042, or the number alone, which names that issue of the project the number is "+
+	"CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A key written "+
-	"INFRA-1042, in any case, also puts its issue first wherever it stands among the q's words, a link such as "+
-	"dispatch://INFRA-1042/spec included, and the issues a q names this way head the list in the order the q names "+
-	"them; INFRA 1042, INFRA1042 and a number alone name an issue only as the whole q, and a key inside a -word or a negated "+
+	"CORE-1042, in any case, also puts its issue first wherever it stands among the q's words, a link such as "+
+	"dispatch://CORE-1042/spec included, and the issues a q names this way head the list in the order the q names "+
+	"them; CORE 1042, CORE1042 and a number alone name an issue only as the whole q, and a key inside a -word or a negated "+
 	"\"phrase\" names nothing. A key lifts no filter: an issue that project=, kind=, status=, author=, from or to "+
 	"leaves out is not listed. A q is searched as "+
 	"typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time "+

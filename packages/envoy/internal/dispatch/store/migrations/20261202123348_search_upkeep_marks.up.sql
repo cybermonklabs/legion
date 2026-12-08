@@ -2,10 +2,6 @@
 -- 20261202123348_search_upkeep_marks.up.sql — the one table of marks of the writes the work after
 -- the commit must take, and the index each reader of a source reads it by.
 --
--- INFRA-7301 (cybermonklabs/legion, branch legion/INFRA-7301) creates the same table, with the
--- same statements, in its migration 20261202065012_search_upkeep_tables. The pull request that
--- merges second removes its own create, so the tree keeps one table and one index.
---
 -- A mark names its source in source, and each source has one reader, which reads and deletes
 -- only its own marks, through search_upkeep_marks_source (source, id), in id order. This change's
 -- source is `keyword`: a write of a searchable item that appends no event marks the item, in the
@@ -30,8 +26,7 @@ create table public.search_upkeep_marks (
   key text,
   items bigint,
   title text,
-  -- spec_version holds an artifact_versions.number, an integer, and INFRA-7301's migration
-  -- creates the column as int in the same statement.
+  -- spec_version holds an artifact_versions.number, an integer.
   -- squawk-ignore prefer-bigint-over-int
   spec_version int,
   version_id uuid

@@ -540,8 +540,8 @@ func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 // cosine-matches at a weaker 0.4 (above searchMeaningFloor, so it still reaches legs) is on the
 // meaning list alone and scores that place alone. Summing the lists, rather than taking the
 // better one, is what puts an item both lists found above the same item one list found -
-// asserted here against each of its own two terms. The terms are rank fusion's (RB4 of
-// dispatch://INFRA-5537/spec, searchRankFusedSQL): the issue on both lists is the query's one
+// asserted here against each of its own two terms. The terms are rank fusion's
+// (searchRankFusedSQL): the issue on both lists is the query's one
 // keyword match and its nearest vector, first on each, and the other issue second on the
 // meaning list.
 func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.T) {
@@ -757,7 +757,7 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 	}
 }
 
-// TestSearchEmbedsItsQueryWithoutOperators (INFRA-5537 RB3): the text a search embeds is the
+// TestSearchEmbedsItsQueryWithoutOperators checks that the text a search embeds is the
 // query's plain words joined by single spaces, every operator left out and every word an operator
 // negates with it, at the present and at a cut. A full search of the present whose query holds no
 // plain word embeds nothing and answers nothing, where the keystroke request still finds the
@@ -830,7 +830,10 @@ func TestSearchEmbedsItsQueryWithoutOperators(t *testing.T) {
 
 	// (4) -beta holds no plain word, so the full search embeds nothing and answers nothing. The
 	// keystroke request still reads it as the full search read it before, and finds the issue
-	// that lacks beta: a full search that still matched every item lacking beta fails here.
+	// that lacks beta: a full search that still matched every item lacking beta fails here. It
+	// reads the search table, which no test server's worker keeps, so the issues are taken into it
+	// first (drainSearchItems), which embeds nothing.
+	drainSearchItems(t, database)
 	if keystroke := (searchAnswer{SearchResponse: w.searchNow(t, keywords("-beta"))}); keystroke.hit("issue", lacking.Key) == nil ||
 		keystroke.hit("issue", holding) != nil {
 		t.Fatalf("the keystroke search for -beta answers %v, want the issue %s that lacks beta and not %s",
@@ -1150,6 +1153,12 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 // closely than anything else, fills the document arm on its own; the arm's `distinct on (id)`
 // then yields that one document, and every other document the query matches by meaning is
 // lost. A comment, whose arm is its own, stands beside them as the rest of the page.
+//
+// This test drops embeddings_cosine in its own database so the document and comment arms read an
+// exact order: only their candidate depth decides which items survive. With HNSW, an approximate
+// walk can miss the short document or comment among the long document's nearer windows even at
+// the correct candidate depth. The index walk's reach is searchMeaningScan's concern, not this
+// test's subject.
 func TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -1175,17 +1184,19 @@ func TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows(t *testing.T) {
 	}
 	// The long document's windows are the nearest rows of the document arm, so at a candidate
 	// depth of SearchKindDepth they are all of it. Each window has a vector of its own, a hair
-	// apart from the next and every one nearer the query than the short document's: the arm's
-	// index walk (HNSW) does not promise its LIMIT among many identical vectors, so one vector for
-	// every window could leave the short document unreached for a reason of the index rather than
-	// of the arm's candidate depth, as it did among the package's parallel tests in envoy-go-race-api
-	// job 137391716843 (INFRA-1588's architect's reading of that run).
-	// The lowest of them, 0.9 - 0.0001 x the window count, stays far above the short document's 0.5.
+	// apart from the next and every one nearer the query than the short document's, so the exact
+	// order below has one total order. The lowest of them, 0.9 - 0.0001 x the window count, stays
+	// far above the short document's 0.5.
 	for index, id := range slices.Sorted(maps.Keys(windows)) {
 		embedder.vectors[windows[id]] = angledVector(0.9-float64(index)*0.0001, 10+index)
 	}
 	embedWindowsAs(t, database, embedder, "document_block", short.ID, angledVector(0.5, 3))
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.5, 4))
+	// newTestServer gives this test its own database clone; no other test loses the index. It goes
+	// before the vectors are written, so none of them is inserted into the graph this test never reads.
+	if _, err := database.Pool.Exec(context.Background(), `drop index embeddings_cosine`); err != nil {
+		t.Fatalf("drop embeddings_cosine, so the document and comment arms read an exact order: %v", err)
+	}
 	processAllPending(t, database, embedder)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
@@ -1433,7 +1444,8 @@ func TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep(t *testing.T) {
 	kept := createThreadComment(t, handler, mine,
 		map[string]any{"body": "A remark this search wants back."}, "alice")
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+kept.ID, angledVector(0.5, 2))
-	crowdOneCommentsWindows(t, database, embedder, crowd.ID, project, searchWindowCandidates+1, angledVector(0.9, 1))
+	crowdOneItemsWindows(t, database, embedder, "comment", refs.ItemComment.WindowOwnerKey(crowd.ID), project,
+		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
 	recordEmbeddingProjectKeyFill(t, database, true)
 
@@ -1462,23 +1474,22 @@ func TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep(t *testing.T) {
 	}
 }
 
-// crowdOneCommentsWindows writes that many windows of one real comment, every one of them
-// embedded at vector, where crowdCommentWindows writes windows of no comment at all. The
-// difference is the whole of what the test above needs: a filter on the status, the author or
-// the date reads the comment's own row and its issue, so a crowd meant to be cut by one of them
-// has to be a crowd the arm's joins reach. The suffix is "#c<n>" rather than "#b<n>" so that
-// these rows never collide with the window the block index writes for that comment's first block.
-func crowdOneCommentsWindows(
-	t *testing.T, database *store.Store, embedder embed.Embedder, commentID, project string, rows int, vector []float32,
+// crowdOneItemsWindows writes rows windows of the item of kind whose windows' owner key is owner
+// (cutItem.owner: a post's `<kind>/<id>`, a document's id), all embedded at vector, of the window
+// kind its arm reads (searchMeaningArmKinds). Unlike crowdCommentWindows, its windows join a real
+// item, so status, author, date and visibility tests can reject them. The "#c<n>" suffix avoids the
+// "#b<n>" windows the block index writes for that item.
+func crowdOneItemsWindows(
+	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
 ) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
-		select 'comment_block', 'comment/' || $5 || '#c' || n, 'another window of one comment',
+		select $6, $5 || '#c' || n, 'another window of one item',
 		       md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], $3
 		from generate_series(1, $4) n
-	`, embedder.Identity(), embed.Literal(vector), project, rows, commentID); err != nil {
-		t.Fatalf("write %d windows of comment %s: %v", rows, commentID, err)
+	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind]); err != nil {
+		t.Fatalf("write %d windows of %s %s: %v", rows, kind, owner, err)
 	}
 }
 
