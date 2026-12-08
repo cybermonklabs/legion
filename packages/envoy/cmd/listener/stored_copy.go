@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // errStoredCopyUnread is wrapped by the error of a send, a topic publish or a role forward whose

@@ -8,7 +8,7 @@ go_library(
         "model.go",
         "spec.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",

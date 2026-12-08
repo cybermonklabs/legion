@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // headRefsRow is one cut HeadRefs is held to: text cut at limit runes with ellipsis, read against

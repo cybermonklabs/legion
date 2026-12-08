@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
 )
 
 // UnansweredRelay is a TCP relay between a client and a real NATS server that counts the requests

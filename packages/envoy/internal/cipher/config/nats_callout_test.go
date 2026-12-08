@@ -4,7 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/kubernetes"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/boot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/google"
 	"github.com/nats-io/nkeys"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 )
 
 // natsSeeds writes a user, an account and a curve seed to files of the test's own and returns

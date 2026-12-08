@@ -398,7 +398,7 @@ for f in "${double_files[@]}"; do
     /^import \(/ { block = 1; next }
     block && /^\)/ { block = 0 }
     block || /^import "/ { if (match($0, /"[^"]+"/)) print substr($0, RSTART + 1, RLENGTH - 2) }' "$f" |
-    grep -E '^[^/]*\.' | grep -v '^github.com/sjawhar/legion/daemon/internal/repocache/fakegcs$' || true)
+    grep -E '^[^/]*\.' | grep -v '^github.com/cybermonklabs/legion/packages/daemon/internal/repocache/fakegcs$' || true)
   [ -z "$outside" ] || refuse "${f#"$repo_root"/} imports $outside, which the Job's scratch module cannot fetch: the double is standard-library only"
 done
 go_directive=$(grep -m 1 -E '^go [0-9]' "$repo_root/packages/daemon/go.mod" || true)
@@ -488,7 +488,7 @@ stage_double_script() {
   local index rel
   printf 'set -eu\n'
   printf 'mkdir -p /scratch/burst/module/internal/repocache/fakegcs/cmd/fakegcs\n'
-  printf "cat > /scratch/burst/module/go.mod << 'BURST_GOMOD'\nmodule github.com/sjawhar/legion/daemon\n\n%s\nBURST_GOMOD\n" "$go_directive"
+  printf "cat > /scratch/burst/module/go.mod << 'BURST_GOMOD'\nmodule github.com/cybermonklabs/legion/packages/daemon\n\n%s\nBURST_GOMOD\n" "$go_directive"
   for index in "${!double_files[@]}"; do
     rel=${double_files[$index]#"$repo_root"/packages/daemon/}
     write_file "/scratch/burst/module/$rel" "BURST_SRC_$index" "${double_files[$index]}"

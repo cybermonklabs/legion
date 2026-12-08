@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord"
 )
 
 // readerRows are TestTheHoldJournal's rows of the journal's reader (Done.Latest, Entry.Left): what

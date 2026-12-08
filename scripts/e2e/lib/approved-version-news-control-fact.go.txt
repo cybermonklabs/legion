@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 )
 
 func versionNewsOpenFact(_ *workflow.Engine, ctx context.Context) context.Context { return ctx }

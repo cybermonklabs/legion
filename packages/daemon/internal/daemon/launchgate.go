@@ -3,7 +3,7 @@ package daemon
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // gateLaunch wraps store so its CheckLaunch refuses first when check does, then asks the real

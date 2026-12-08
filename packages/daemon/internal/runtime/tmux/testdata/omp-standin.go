@@ -30,8 +30,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // Report is what the stand-in writes once registered. SystemPromptArgs are the

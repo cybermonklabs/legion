@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "nuljson",
     srcs = ["nuljson.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/text/nuljson",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/nuljson",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
