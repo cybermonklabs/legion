@@ -1,0 +1,44 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# Job test-fixtures: the package's test script
+# (`bun run test`).
+# Its modules import only one another, node: and bun:.
+bun_test(
+    name = "bun_test",
+    srcs = glob(["src/**/*.test.ts"]),
+    data = glob(
+        ["**"],
+        exclude = ["src/**/*.test.ts"],
+    ),
+)
+
+# Job test-fixtures: the package's typecheck
+# (`bun run typecheck`).
+bun_script_test(
+    name = "typecheck",
+    data = glob(["**"]),
+)
+
+# The sources a package that imports @legion/test-fixtures reads: its modules and its manifest,
+# whose exports map names them.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + ["package.json"],
+    visibility = ["//visibility:public"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
