@@ -12,6 +12,6 @@ It also refuses, in every action file under `.github/actions`, a `${{` outside `
 The number is 64,000 because GitHub starts no run at all for a workflow file above its cap of 500 KB and signals that only as a run with no jobs in it, so the limit a reader is held to is a readable file rather than a parser's limit.
 The `.github/workflows/ci.yaml#ci-filters` job runs the check, `.github/workflows/workflow-files.yaml` runs it a second time in a file small enough to start when `ci.yaml` is too large to, and `ci.yaml`'s test job runs `.github/scripts/check-workflow-files.test.sh`.
 The lint job runs actionlint 1.7.12 as check:actionlint, one of ci:lint's seven tasks in the root mise.toml.
-It runs this group on every lint run as `mise run --continue-on-error ci:lint`.
+It runs this group on every lint run as `mise run --continue-on-error ci:lint`, and the eighth task, check:golangci-boundaries, as `mise run --continue-on-error ci:lint-go` when the `go_notices` filter matches or the `changes` job did not succeed.
 The task checks every workflow file with `.github/actionlint.yaml`, and the ShellCheck 0.11.0 that mise.toml pins reads each inline `run:` body at warning severity (`SHELLCHECK_OPTS=--severity=warning`), so a finding of either fails the pull request.
 Run it before you push a workflow change, from inside a checkout that the preparation in the root README.md's Development part has prepared: `mise run check:actionlint` runs the pinned actionlint and ShellCheck at that severity, and `mise run check:fast` runs every check task of mise.toml.
