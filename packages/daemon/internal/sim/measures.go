@@ -506,10 +506,10 @@ func (s *sweep) apply(old, stand Stand) {
 			o.count++
 		}
 	}
-	// Reading (a) of R4 is the started work whose wait has ended and that waits only for a
-	// slot, and reading (b) every started issue before its review that holds no slot, its
-	// waits on other issues included.
-	onlySlot := func(st Stand) bool { return waitsForSlot(st) && !st.Blocked }
+	// Reading (a) of R4 is the started work not past its review whose wait has ended and that
+	// waits only for a slot, and reading (b) every started issue before its review that holds
+	// no slot, its waits on other issues included. Work past its review is counted apart.
+	onlySlot := func(st Stand) bool { return waitsForSlot(st) && !st.PastReview && !st.Blocked }
 	withoutSlot := func(st Stand) bool { return st.InFlight && !st.PastReview && !st.Holds }
 	count(&s.inFlight, old.InFlight, stand.InFlight)
 	count(&s.waitOnlyForSlot, onlySlot(old), onlySlot(stand))

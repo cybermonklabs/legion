@@ -162,9 +162,9 @@ type Scorecard struct {
 	DoneWithoutWork int `json:"doneWithoutWork"`
 	WorkLeft        int `json:"workLeft"`
 	NeverStarted    int `json:"neverStarted"`
-	// WaitOnlyForSlot is the started work whose wait has ended and that waits only for a slot,
-	// and StartedWithoutSlot every started issue before its review that holds no slot, its
-	// waits on other issues included: R4's two readings, given side by side.
+	// WaitOnlyForSlot is the started work not past its review whose wait has ended and that
+	// waits only for a slot, and StartedWithoutSlot every started issue before its review that
+	// holds no slot, its waits on other issues included: R4's two readings, given side by side.
 	WaitOnlyForSlot    Occupancy `json:"waitOnlyForSlot"`
 	StartedWithoutSlot Occupancy `json:"startedWithoutSlot"`
 	// PastReviewHolding and PastReviewNotHolding are the issues past their review that hold a

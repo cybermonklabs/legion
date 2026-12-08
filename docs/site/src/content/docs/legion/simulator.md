@@ -705,7 +705,7 @@ These are the measures of the spec's R4, each over the window, in a run's output
   `doneWithoutWork` is how many of them stood in flight at no moment of the window: issues that did no work in it, which no rule moves, counted apart so that a reader sees their share.
   `workLeft` is the work still under way at its end, and `neverStarted` the issues the record never started in it, each counted apart (assumptions 8 and 12).
 
-- **`waitOnlyForSlot`**: the started issues whose wait has ended and that wait only for a slot, as an average over time, a maximum and total hours.
+- **`waitOnlyForSlot`**: the started issues not past their review whose wait has ended and that wait only for a slot, as an average over time, a maximum and total hours.
 
 - **`startedWithoutSlot`**: every started issue before its review that holds no slot, its waits on other issues included, in the same three numbers.
   The output gives it beside `waitOnlyForSlot`: the two are the two readings of started work that waits for a slot.

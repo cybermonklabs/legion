@@ -354,6 +354,57 @@ func TestTheRecordsScorecardNeedsNoSimulation(t *testing.T) {
 	}
 }
 
+// Reading (a) counts work past its review apart. ACME-1 stands in each past-review phase
+// without a slot or a turn throughout 08:00 to 10:00, above the holder ACME-2 in every order.
+// The record gives it a pod throughout; the run keeps its pod until 08:05, ten minutes after
+// its last turn. Both timelines count its two hours in PastReviewNotHolding, not WaitOnlyForSlot.
+func TestReadingACountsPastReviewWorkApart(t *testing.T) {
+	t.Parallel()
+	for _, in := range []phase.Phase{phase.Accepting, phase.Retro, phase.Merging} {
+		t.Run(string(in), func(t *testing.T) {
+			t.Parallel()
+			reviewed := scoredIssue(t, "ACME-1", "P2", "a", "06:00")
+			reviewed.Timeline = window.IssueTimeline{
+				Segments: segments(t, in, "07:00", "11:00"),
+				Turns:    turns(t, "worker", "07:50", "07:55"),
+				Pods:     []window.PodSpan{{Start: at(t, "07:50"), End: at(t, "11:00"), Released: true}},
+				Leaves:   []window.Leave{{At: at(t, "11:00"), Status: "done"}},
+			}
+			holder := scoredIssue(t, "ACME-2", "P2", "b", "06:00")
+			holder.Timeline = window.IssueTimeline{
+				Segments: segments(t, phase.Implementing, "07:00", "11:00"),
+				Slots:    []window.SlotSpan{{Start: at(t, "07:00"), End: at(t, "11:00")}},
+				Leaves:   []window.Leave{{At: at(t, "11:00"), Status: "done"}},
+			}
+			w := fixtureWindow(t, 1, reviewed, holder)
+			w.To = at(t, "10:00")
+			run := runTimeline(t, w, Options{
+				Admission: "legion-v22.14.1", Merge: "recorded", Priority: "rank", Seed: 1,
+			})
+			for _, tl := range []Timeline{recordTimeline(w), run} {
+				var stand Stand
+				for _, stint := range tl.Issues[reviewed.Key].States {
+					if stint.At.After(tl.From) {
+						break
+					}
+					stand = stint.Stand
+				}
+				if !stand.InFlight || !stand.Waiting || !stand.PastReview || stand.Holds || !stand.Pod {
+					t.Fatalf("the %s has no pod-bearing slotless past-review stand at its start: %+v", tl.Source, stand)
+				}
+				card := Measure(tl)
+				if card.WaitOnlyForSlot != (Occupancy{}) || card.StartedWithoutSlot != (Occupancy{}) {
+					t.Errorf("the %s counts past-review work in the slot-wait readings: %+v, %+v",
+						tl.Source, card.WaitOnlyForSlot, card.StartedWithoutSlot)
+				}
+				if got := card.PastReviewNotHolding; got.Max != 1 || math.Abs(got.Average-1) > 1e-9 || math.Abs(got.Hours-2) > 1e-9 {
+					t.Errorf("the %s gives past review without a slot %+v; want average 1, max 1 and hours 2", tl.Source, got)
+				}
+			}
+		})
+	}
+}
+
 // An issue that reopens is out of the workflow between its leave and its reopen, and in flight
 // again from the reopen: the record's scorecard holds both of its stretches, and it is done
 // when it finishes the second, as a run of the same work is (run.leaveIfOver). The issue here
