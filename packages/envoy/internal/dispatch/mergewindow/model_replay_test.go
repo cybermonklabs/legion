@@ -56,17 +56,36 @@ type modelReach struct {
 // modelScenario is one scripted module of testdata/model_scenarios.qnt: the steps it takes, and the
 // states it exists to reach. Sampled traces need not reach these states.
 //
-// No replayed run is known to reach three cases. The shared-head stack-mate rule (window.go
-// joinsStack, the model's excluded in judgeIn): no scripted run has two open pull requests at one head
-// with one of them a stack mate of a holder; merge_window_checks' shared-layer fixture has, and this
-// test samples conflictOnlyWindow alone, without counting whether a sample reaches it. A head held when
-// every top is held, apart from one held when any is: tiedTopsAtSharedHead holds both its tops. A
-// FactsHead other than the Head: no model action writes one.
+// sharedHeadStackJoin reaches the shared-head stack-mate exclusion (window.go joinsStack, the model's
+// excluded in judgeIn), then removes the join so the former stack mate holds the head.
+// Two cases remain unbound: a head held when every top is held, apart from one held when any is
+// (tiedTopsAtSharedHead holds both its tops); and a FactsHead other than the Head, which no model
+// action writes.
 type modelScenario struct {
 	module string
 	steps  int
 	reach  []modelReach
 }
+
+var modelStackJoinScenario = modelScenario{"sharedHeadStackJoin", 3, []modelReach{
+	{"head 4 passes for #3 and #4, excluding #2, whose read stack lands #3 at their shared head despite its conflict with #4", func(p modelPost) bool {
+		holder, layer, alias := p.facts.prs[2], p.facts.prs[3], p.facts.prs[4]
+		return p.head == 4 && len(p.members) == 2 && holder.status == "open" && layer.status == "open" && alias.status == "open" &&
+			holder.baseRef == layer.headRef && holder.stack == 1 && holder.stackKnown && layer.stackKnown &&
+			layer.head == p.head && alias.head == p.head && holder.head != p.head && p.facts.conflicts[[2]int{p.head, holder.head}] &&
+			holder.rank.known && alias.rank.known && holder.rank.boardRank == "U" && alias.rank.boardRank == "V" &&
+			holder.rank.priority < alias.rank.priority && slices.Contains(holder.approvals, holder.head) && slices.Contains(alias.approvals, alias.head) &&
+			p.passes && p.members[3].kind == "free" && len(p.members[3].holders) == 0 &&
+			p.members[4].kind == "free" && len(p.members[4].holders) == 0
+	}},
+	{"head 4 fails for #3 and #4, held by #2 after its stack no longer lands #3", func(p modelPost) bool {
+		holder, layer, alias := p.facts.prs[2], p.facts.prs[3], p.facts.prs[4]
+		return p.head == 4 && len(p.members) == 2 && holder.baseRef == modelTrunk && holder.stack == 0 &&
+			layer.head == p.head && alias.head == p.head && p.facts.conflicts[[2]int{p.head, holder.head}] &&
+			!p.passes && p.members[3].kind == "held" && slices.Equal(p.members[3].holders, []int{2}) &&
+			p.members[4].kind == "held" && slices.Equal(p.members[4].holders, []int{2})
+	}},
+}}
 
 var modelScenarios = []modelScenario{
 	{"staleStackRead", 3, []modelReach{{"head 2 Not judged while #2's stack read is refused", func(p modelPost) bool {
@@ -89,6 +108,7 @@ var modelScenarios = []modelScenario{
 		return p.head == 3 && ok && upper.baseRef == "p3" && p.facts.conflicts[[2]int{3, 1}] && p.facts.conflicts[[2]int{3, 2}] &&
 			p.members[3].kind == "free"
 	}}}},
+	modelStackJoinScenario,
 	{"failedHolderCheck", 2, []modelReach{{"#4 free while #2, approved at its head, has a failed required check there", func(p modelPost) bool {
 		holder, ok := p.facts.prs[2]
 		return p.head == 4 && ok && holder.checksHead == holder.head && holder.checkResults[modelRequired] == "failed" &&
@@ -333,21 +353,7 @@ func TestVerdictAgreesWithTheModel(t *testing.T) {
 	for _, s := range modelScenarios {
 		count := newCount()
 		group.run(s.module, func(t *testing.T) {
-			traces := quint.Run(t, modelreplay.RunOptions{Main: modelScenarioFile, Module: s.module, Seed: "6540", Traces: 1, Samples: 1, Steps: s.steps})
-			if len(traces) != 1 || len(traces[0].States) != s.steps+1 {
-				t.Fatalf("the scripted run %s gave %d traces; want one of %d states", s.module, len(traces), s.steps+1)
-			}
-			reached := make([]bool, len(s.reach))
-			replayModelVerdicts(t, traces[0], count, func(p modelPost) {
-				for k, r := range s.reach {
-					reached[k] = reached[k] || r.reached(p)
-				}
-			}, nil)
-			for k, r := range s.reach {
-				if !reached[k] {
-					t.Errorf("the scripted run %s compared no state where %s", s.module, r.reaches)
-				}
-			}
+			replayModelScenario(t, quint, s, count)
 		})
 	}
 	race := newCount()
@@ -372,6 +378,36 @@ func TestVerdictAgreesWithTheModel(t *testing.T) {
 		}
 		total.require(t)
 	})
+}
+
+// TestStackJoinAgreesWithTheModel runs the shared-head stack scenario alone, without the full replay's
+// sample or its coverage requirements. The planted code-stack-join-skipped fault uses this narrow check;
+// TestVerdictAgreesWithTheModel also replays the same scenario and includes it in its totals.
+func TestStackJoinAgreesWithTheModel(t *testing.T) {
+	t.Parallel()
+	count := newModelReplayCount()
+	replayModelScenario(t, modelreplay.Quint(t), modelStackJoinScenario, count)
+	count.summary(t, "stack join replay")
+}
+
+// replayModelScenario compares every state of s and requires each state the script exists to reach.
+func replayModelScenario(t *testing.T, quint modelreplay.QuintRunner, s modelScenario, count *modelReplayCount) {
+	t.Helper()
+	traces := quint.Run(t, modelreplay.RunOptions{Main: modelScenarioFile, Module: s.module, Seed: "6540", Traces: 1, Samples: 1, Steps: s.steps})
+	if len(traces) != 1 || len(traces[0].States) != s.steps+1 {
+		t.Fatalf("the scripted run %s gave %d traces; want one of %d states", s.module, len(traces), s.steps+1)
+	}
+	reached := make([]bool, len(s.reach))
+	replayModelVerdicts(t, traces[0], count, func(p modelPost) {
+		for k, r := range s.reach {
+			reached[k] = reached[k] || r.reached(p)
+		}
+	}, nil)
+	for k, r := range s.reach {
+		if !reached[k] {
+			t.Errorf("the scripted run %s compared no state where %s", s.module, r.reaches)
+		}
+	}
 }
 
 // replaySlots bounds the replays this package's model replay tests run at once (replayGroup), each a Quint run or a

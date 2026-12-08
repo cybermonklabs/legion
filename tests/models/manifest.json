@@ -628,6 +628,11 @@
           "go_test": "sampler-coverage"
         },
         {
+          "name": "stackJoinAgreesWithTheModel",
+          "kind": "hold",
+          "go_test": "stack-join-replay"
+        },
+        {
           "name": "entryRespectsCurrentDeep",
           "kind": "hold",
           "stage": "exhaustive",
@@ -2314,6 +2319,12 @@
           "module": "packages/envoy",
           "package": "./internal/dispatch/mergewindow",
           "run": "^TestConflictOnlySampleTakesEveryNonOrderEvent$"
+        },
+        {
+          "name": "stack-join-replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/mergewindow",
+          "run": "^TestStackJoinAgreesWithTheModel$"
         }
       ],
       "faults": [
@@ -2447,6 +2458,11 @@
           "name": "code-window-dequeues",
           "patch": "tests/models/merge-window/faults/code-window-dequeues.patch",
           "violates": "windowSequenceAgreesWithTheModel"
+        },
+        {
+          "name": "code-stack-join-skipped",
+          "patch": "tests/models/merge-window/faults/code-stack-join-skipped.patch",
+          "violates": "stackJoinAgreesWithTheModel"
         },
         {
           "name": "no-cap",
