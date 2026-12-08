@@ -2112,6 +2112,8 @@ ENV_ALLOWED = frozenset({
     # The boundary mode selects check or check --exact, not which packages go builds.
     "MISE_TASK_CACHE", "MISE_TASK_RUN_AUTO_INSTALL", "GIT_NO_LAZY_FETCH",
     "MISE_AFFECTED_BASE", "DISPATCH_MODULES_MODE",
+    # Changes only the image-trigger check's scheduler priority, never a Go build's inputs.
+    "RAISE_PRIORITY",
     "DATABASE_URL",
     "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",

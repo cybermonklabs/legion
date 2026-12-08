@@ -184,7 +184,9 @@ jobs:
       - name: Check image triggers cover every image input
         env:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
+          RAISE_PRIORITY: ${{ inputs.changes-result == 'success' && inputs.go_notices != 'true' }}
         run: |
+          if [[ $RAISE_PRIORITY == true ]]; then sudo renice -n -5 -p $$; fi
           ps -o pid,ppid,ni,comm -p "$$"
           .github/scripts/harness-pool.sh start check-image-trigger-paths .github/scripts/check-image-trigger-paths.sh
 
