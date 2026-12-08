@@ -1,0 +1,499 @@
+// Package repositoryinputs checks the local inputs of MODULE.bazel's repository rules.
+package repositoryinputs
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/bazelbuild/buildtools/build"
+)
+
+type labels map[string]bool
+
+type tuple []any
+
+type attribute struct {
+	kind     string
+	fallback any
+}
+
+type schema struct {
+	attrs map[string]attribute
+	pkg   string
+}
+
+func parse(root, name string) (*build.File, error) {
+	data, err := os.ReadFile(filepath.Join(root, name))
+	if err != nil {
+		return nil, err
+	}
+	return build.Parse(name, data)
+}
+
+func ident(expr build.Expr) string {
+	if id, ok := expr.(*build.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+func assignments(file *build.File) map[string]build.Expr {
+	values := map[string]build.Expr{}
+	for _, stmt := range file.Stmt {
+		if assignment, ok := stmt.(*build.AssignExpr); ok && assignment.Op == "=" && ident(assignment.LHS) != "" {
+			values[ident(assignment.LHS)] = assignment.RHS
+		}
+	}
+	return values
+}
+
+func literal(expr build.Expr, values map[string]build.Expr, active map[string]bool) (any, error) {
+	if expr == nil {
+		return nil, nil
+	}
+	switch e := expr.(type) {
+	case *build.StringExpr:
+		return e.Value, nil
+	case *build.Ident:
+		if e.Name == "None" {
+			return nil, nil
+		}
+		if e.Name == "True" || e.Name == "False" {
+			return e.Name == "True", nil
+		}
+		if value, ok := values[e.Name]; ok && !active[e.Name] {
+			if active == nil {
+				active = map[string]bool{}
+			}
+			active[e.Name] = true
+			defer delete(active, e.Name)
+			return literal(value, values, active)
+		}
+	case *build.ParenExpr:
+		return literal(e.X, values, active)
+	case *build.CallExpr:
+		if ident(e.X) == "Label" && len(e.List) == 1 {
+			return literal(e.List[0], values, active)
+		}
+	case *build.ListExpr:
+		return sequence(e.List, values, active)
+	case *build.TupleExpr:
+		items, err := sequence(e.List, values, active)
+		return tuple(items), err
+	case *build.DictExpr:
+		out := map[string]any{}
+		for _, entry := range e.List {
+			key, err := literal(entry.Key, values, active)
+			if err != nil {
+				return nil, err
+			}
+			text, ok := key.(string)
+			if !ok {
+				return nil, fmt.Errorf("dictionary key is not a string: %v", key)
+			}
+			value, err := literal(entry.Value, values, active)
+			if err != nil {
+				return nil, err
+			}
+			out[text] = value
+		}
+		return out, nil
+	case *build.LiteralExpr:
+		return e, nil
+	}
+	pos, _ := expr.Span()
+	return nil, fmt.Errorf("cannot resolve label value at line %d", pos.Line)
+}
+
+func sequence(exprs []build.Expr, values map[string]build.Expr, active map[string]bool) ([]any, error) {
+	out := make([]any, 0, len(exprs))
+	for _, expr := range exprs {
+		value, err := literal(expr, values, active)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, value)
+	}
+	return out, nil
+}
+
+func label(value any, pkg string) (string, error) {
+	if value == nil || value == "" || value == false {
+		return "", nil
+	}
+	text, ok := value.(string)
+	if !ok {
+		return "", fmt.Errorf("label is not a string: %v", value)
+	}
+	if strings.HasPrefix(text, "@@//") {
+		text = text[2:]
+	} else if strings.HasPrefix(text, "@//") {
+		text = text[1:]
+	}
+	if strings.HasPrefix(text, "@") {
+		return "", nil
+	}
+	if !strings.HasPrefix(text, "//") {
+		if !strings.HasPrefix(text, ":") {
+			text = ":" + text
+		}
+		text = "//" + pkg + text
+	}
+	if !strings.Contains(text, ":") {
+		text += ":" + path.Base(text)
+	}
+	return text, nil
+}
+
+func pathOf(label string) (string, error) {
+	pkg, name, ok := strings.Cut(strings.TrimPrefix(label, "//"), ":")
+	if !strings.HasPrefix(label, "//") || !ok {
+		return "", fmt.Errorf("repository rule source is not a local file label: %s", label)
+	}
+	return path.Join(pkg, name), nil
+}
+
+func labelValues(kind string, value any) ([]any, error) {
+	if value == nil {
+		return nil, nil
+	}
+	switch kind {
+	case "label":
+		return []any{value}, nil
+	case "label_list":
+		if list, ok := value.([]any); ok {
+			return list, nil
+		}
+		if items, ok := value.(tuple); ok {
+			return []any(items), nil
+		}
+	case "label_keyed_string_dict":
+		if dict, ok := value.(map[string]any); ok {
+			out := make([]any, 0, len(dict))
+			for _, key := range slices.Sorted(maps.Keys(dict)) {
+				out = append(out, key)
+			}
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("unsupported %s value: %v", kind, value)
+}
+
+func keywords(call *build.CallExpr) (map[string]build.Expr, error) {
+	out := map[string]build.Expr{}
+	for _, expr := range call.List {
+		arg, ok := expr.(*build.AssignExpr)
+		if !ok || arg.Op != "=" || ident(arg.LHS) == "" {
+			return nil, fmt.Errorf("repository arguments must include a literal name")
+		}
+		out[ident(arg.LHS)] = arg.RHS
+	}
+	return out, nil
+}
+
+func readSchema(root, source, symbol string) (schema, error) {
+	name, err := pathOf(source)
+	if err != nil {
+		return schema{}, err
+	}
+	file, err := parse(root, name)
+	if err != nil {
+		return schema{}, err
+	}
+	values := assignments(file)
+	rule, ok := values[symbol].(*build.CallExpr)
+	if !ok || ident(rule.X) != "repository_rule" {
+		return schema{}, fmt.Errorf("%s: %s is not a repository_rule declaration", source, symbol)
+	}
+	args, err := keywords(rule)
+	if err != nil {
+		return schema{}, err
+	}
+	attrs, ok := args["attrs"].(*build.DictExpr)
+	if !ok {
+		return schema{}, fmt.Errorf("%s: %s has no literal attrs dictionary", source, symbol)
+	}
+	pkg := path.Dir(name)
+	if pkg == "." {
+		pkg = ""
+	}
+	result := schema{attrs: map[string]attribute{}, pkg: pkg}
+	for _, entry := range attrs.List {
+		call, ok := entry.Value.(*build.CallExpr)
+		if !ok {
+			return schema{}, fmt.Errorf("%s: cannot read a repository attribute", source)
+		}
+		dot, ok := call.X.(*build.DotExpr)
+		if !ok || ident(dot.X) != "attr" {
+			return schema{}, fmt.Errorf("%s: cannot read a repository attribute", source)
+		}
+		if !strings.Contains(dot.Name, "label") {
+			continue
+		}
+		if dot.Name != "label" && dot.Name != "label_list" && dot.Name != "label_keyed_string_dict" {
+			return schema{}, fmt.Errorf("%s: unsupported label attribute %s", source, dot.Name)
+		}
+		key, err := literal(entry.Key, values, nil)
+		if err != nil {
+			return schema{}, err
+		}
+		text, ok := key.(string)
+		if !ok {
+			return schema{}, fmt.Errorf("%s: attribute name is not a string", source)
+		}
+		args, err := keywords(call)
+		if err != nil {
+			return schema{}, err
+		}
+		fallback, err := literal(args["default"], values, nil)
+		if err != nil {
+			return schema{}, err
+		}
+		result.attrs[text] = attribute{kind: dot.Name, fallback: fallback}
+	}
+	return result, nil
+}
+
+func requiredInputs(root string) (map[string]labels, error) {
+	file, err := parse(root, "MODULE.bazel")
+	if err != nil {
+		return nil, err
+	}
+	values := assignments(file)
+	type binding struct{ source, symbol string }
+	bindings := map[string]binding{}
+	for name, value := range values {
+		call, ok := value.(*build.CallExpr)
+		if !ok || ident(call.X) != "use_repo_rule" {
+			continue
+		}
+		if len(call.List) != 2 {
+			return nil, fmt.Errorf("%s: use_repo_rule must name its source and symbol", name)
+		}
+		args, err := sequence(call.List, values, nil)
+		if err != nil {
+			return nil, err
+		}
+		source, okSource := args[0].(string)
+		symbol, okSymbol := args[1].(string)
+		if !okSource || !okSymbol {
+			return nil, fmt.Errorf("%s: use_repo_rule must name its source and symbol", name)
+		}
+		bindings[name] = binding{source, symbol}
+	}
+	if len(bindings) == 0 {
+		return nil, fmt.Errorf("MODULE.bazel names no use_repo_rule call; no repository inputs were checked")
+	}
+	direct, dependencies := map[string]labels{}, map[string]labels{}
+	schemas := map[binding]schema{}
+	for _, stmt := range file.Stmt {
+		call, ok := stmt.(*build.CallExpr)
+		if !ok {
+			continue
+		}
+		b, ok := bindings[ident(call.X)]
+		if !ok {
+			continue
+		}
+		b.source, err = label(b.source, "")
+		if err != nil {
+			return nil, err
+		}
+		if b.source == "" {
+			return nil, fmt.Errorf("a repository rule's declaration must be a local file")
+		}
+		s, ok := schemas[b]
+		if !ok {
+			s, err = readSchema(root, b.source, b.symbol)
+			if err != nil {
+				return nil, err
+			}
+			schemas[b] = s
+		}
+		supplied, err := keywords(call)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", ident(call.X), err)
+		}
+		if supplied["name"] == nil {
+			return nil, fmt.Errorf("%s: repository arguments must include a literal name", ident(call.X))
+		}
+		value, err := literal(supplied["name"], values, nil)
+		if err != nil {
+			return nil, err
+		}
+		name, ok := value.(string)
+		if !ok || direct[name] != nil {
+			return nil, fmt.Errorf("invalid or repeated repository name: %v", value)
+		}
+		direct[name], dependencies[name] = labels{}, labels{}
+		// bun_install also reads workspace manifests, patches and file: archives by filesystem path.
+		if b.source == "//bazel/bun:repositories.bzl" && b.symbol == "bun_install" {
+			direct[name]["//:bun_frozen_install_inputs"] = true
+		}
+		for _, attr := range slices.Sorted(maps.Keys(s.attrs)) {
+			a := s.attrs[attr]
+			value, pkg := a.fallback, s.pkg
+			if expr, provided := supplied[attr]; provided {
+				value, err = literal(expr, values, nil)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", name, err)
+				}
+				pkg = ""
+			}
+			items, err := labelValues(a.kind, value)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			for _, item := range items {
+				local, err := label(item, pkg)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", name, err)
+				}
+				if local != "" {
+					direct[name][local] = true
+				} else if external, ok := item.(string); ok && strings.HasPrefix(external, "@") {
+					repository, _, _ := strings.Cut(strings.TrimLeft(external, "@"), "//")
+					dependencies[name][repository] = true
+				}
+			}
+		}
+	}
+	if len(direct) == 0 {
+		return nil, fmt.Errorf("no repository rule invocation was checked")
+	}
+	resolved, active := map[string]labels{}, map[string]bool{}
+	var resolve func(string) (labels, error)
+	resolve = func(name string) (labels, error) {
+		if active[name] {
+			return nil, fmt.Errorf("repository input dependency cycle at %s", name)
+		}
+		if inputs, ok := resolved[name]; ok {
+			return inputs, nil
+		}
+		active[name] = true
+		defer delete(active, name)
+		inputs := maps.Clone(direct[name])
+		for _, dependency := range slices.Sorted(maps.Keys(dependencies[name])) {
+			if direct[dependency] == nil {
+				continue
+			}
+			inherited, err := resolve(dependency)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(inputs, inherited)
+		}
+		resolved[name] = inputs
+		return inputs, nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(direct)) {
+		if _, err := resolve(name); err != nil {
+			return nil, err
+		}
+	}
+	return resolved, nil
+}
+
+func difference(a, b labels) []string {
+	out := []string{}
+	for label := range a {
+		if !b[label] {
+			out = append(out, label)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Check holds REPOSITORY_INPUTS to every use_repo_rule invocation, returning the repository and
+// distinct local-label counts. External labels inherit inputs only from repositories declared
+// in this MODULE.bazel. The checker reads Starlark syntax, never executes repository rules.
+func Check(root string) (int, int, error) {
+	required, err := requiredInputs(root)
+	if err != nil {
+		return 0, 0, err
+	}
+	file, err := parse(root, "bazel/BUILD.bazel")
+	if err != nil {
+		return 0, 0, err
+	}
+	groups := 0
+	for _, stmt := range file.Stmt {
+		call, ok := stmt.(*build.CallExpr)
+		if !ok || ident(call.X) != "repository_inputs" {
+			continue
+		}
+		args, err := keywords(call)
+		if err != nil {
+			return 0, 0, err
+		}
+		name, err := literal(args["name"], nil, nil)
+		if err != nil {
+			return 0, 0, err
+		}
+		if name == "repository_inputs" {
+			groups++
+		}
+	}
+	if groups != 1 {
+		return 0, 0, fmt.Errorf("bazel/BUILD.bazel must call repository_inputs once")
+	}
+	file, err = parse(root, "bazel/repository_inputs.bzl")
+	if err != nil {
+		return 0, 0, err
+	}
+	expr := assignments(file)["REPOSITORY_INPUTS"]
+	if expr == nil {
+		return 0, 0, fmt.Errorf("repository_inputs.bzl declares no REPOSITORY_INPUTS")
+	}
+	value, err := literal(expr, nil, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	declared, ok := value.(map[string]any)
+	if !ok {
+		return 0, 0, fmt.Errorf("repository_inputs.bzl must name exactly the MODULE.bazel repositories")
+	}
+	heldNames, requiredNames := labels{}, labels{}
+	for name := range declared {
+		heldNames[name] = true
+	}
+	for name := range required {
+		requiredNames[name] = true
+	}
+	missing, unexpected := difference(requiredNames, heldNames), difference(heldNames, requiredNames)
+	if len(missing) != 0 || len(unexpected) != 0 {
+		details := []string{}
+		for _, name := range missing {
+			details = append(details, fmt.Sprintf("%s: missing repository with inputs %v", name, slices.Sorted(maps.Keys(required[name]))))
+		}
+		return 0, 0, fmt.Errorf("repository_inputs.bzl must name exactly the MODULE.bazel repositories; missing repositories %v, unexpected repositories %v; %s", missing, unexpected, strings.Join(details, "; "))
+	}
+	all := labels{}
+	for _, name := range slices.Sorted(maps.Keys(required)) {
+		expected := required[name]
+		list, ok := declared[name].([]any)
+		if !ok {
+			return 0, 0, fmt.Errorf("%s: repository inputs must be a label list", name)
+		}
+		held := labels{}
+		for _, value := range list {
+			local, err := label(value, "bazel")
+			if err != nil {
+				return 0, 0, fmt.Errorf("%s: %w", name, err)
+			}
+			held[local] = true
+		}
+		missing, unexpected := difference(expected, held), difference(held, expected)
+		if len(missing) != 0 || len(unexpected) != 0 {
+			return 0, 0, fmt.Errorf("%s: repository inputs differ; missing %v, unexpected %v", name, missing, unexpected)
+		}
+		maps.Copy(all, expected)
+	}
+	return len(required), len(all), nil
+}

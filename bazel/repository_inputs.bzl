@@ -1,4 +1,4 @@
-"""Per-repository inputs checked against MODULE.bazel by repository_inputs.py."""
+"""Per-repository inputs checked against MODULE.bazel by tools/bazelci/repositoryinputs."""
 
 REPOSITORY_INPUTS = {
     "airlock_fuzz_corpus": [],

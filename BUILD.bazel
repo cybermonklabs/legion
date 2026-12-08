@@ -1180,6 +1180,7 @@ filegroup(
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/pins:all_files",
+        "//tools/bazelci/repositoryinputs:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/cmd/ci-composite:all_files",
         "//tools/internal/testcheckout:all_files",

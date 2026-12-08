@@ -1,0 +1,132 @@
+package repositoryinputs
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/internal/testcheckout"
+)
+
+func TestMain(m *testing.M) { testcheckout.Main(m, "inputs_test.go") }
+
+func put(t *testing.T, root, name, text string) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fixture(t *testing.T, attrs, call, held string) string {
+	t.Helper()
+	root := t.TempDir()
+	put(t, root, "MODULE.bazel", "r = use_repo_rule(\"//bazel:rule.bzl\", \"r\")\nr(name=\"r\", "+call+")\n")
+	put(t, root, "bazel/rule.bzl", "r = repository_rule(implementation=_impl, attrs={"+attrs+"})\n")
+	put(t, root, "bazel/BUILD.bazel", "repository_inputs(name=\"repository_inputs\")\n")
+	put(t, root, "bazel/repository_inputs.bzl", "REPOSITORY_INPUTS={\"r\":"+held+"}\n")
+	return root
+}
+
+func wantCounts(t *testing.T, root string, repos, labels int) {
+	t.Helper()
+	r, l, err := Check(root)
+	if err != nil || r != repos || l != labels {
+		t.Fatalf("Check = (%d, %d, %v), want (%d, %d, nil)", r, l, err, repos, labels)
+	}
+}
+
+func wantError(t *testing.T, root string, parts ...string) {
+	t.Helper()
+	_, _, err := Check(root)
+	if err == nil {
+		t.Fatal("Check accepted the planted fault")
+	}
+	for _, part := range parts {
+		if !strings.Contains(err.Error(), part) {
+			t.Fatalf("Check error %q does not name %q", err, part)
+		}
+	}
+	t.Log(err)
+}
+
+func TestMissingDefaultLockIsRefused(t *testing.T) {
+	root := fixture(t, `"lock": attr.label(default=Label("//bazel:lock.json"))`, "", `[]`)
+	wantError(t, root, "r:", "missing", "//bazel:lock.json")
+}
+
+func TestExplicitLabelAndLabelListAreHeld(t *testing.T) {
+	root := fixture(t, `"lock": attr.label(), "patches": attr.label_list(default=["//bazel:default.patch"])`,
+		`lock="//bazel:lock.json", patches=["//bazel:change.patch", "@external//:patch"]`, `["//bazel:lock.json", "//bazel:change.patch"]`)
+	wantCounts(t, root, 1, 2)
+	put(t, root, "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS={"r":["//bazel:default.patch"]}`)
+	wantError(t, root, "r:", "missing [//bazel:change.patch //bazel:lock.json]", "unexpected [//bazel:default.patch]")
+}
+
+func TestLabelDictionaryKeysAndRelativeDefaults(t *testing.T) {
+	attrs := `"files": attr.label_keyed_string_dict(default={":lock.json": "value"})`
+	root := fixture(t, attrs, "", `["//bazel:lock.json"]`)
+	wantCounts(t, root, 1, 1)
+	root = fixture(t, attrs, `files={"@//:root.json": "value", "@@//bazel:other.json": "value"}`, `["//:root.json", "//bazel:other.json"]`)
+	wantCounts(t, root, 1, 2)
+}
+
+func TestNewLabelDefaultCannotBeIgnored(t *testing.T) {
+	root := fixture(t, `"lock": attr.label(default="//bazel:old.json")`, "", `["//bazel:old.json"]`)
+	wantCounts(t, root, 1, 1)
+	put(t, root, "bazel/rule.bzl", `r=repository_rule(implementation=_impl, attrs={"lock":attr.label(default="//bazel:old.json"), "new":attr.label(default="//bazel:new.json")})`)
+	wantError(t, root, "r:", "missing", "//bazel:new.json")
+}
+
+func TestUnknownRuleDeclarationIsNotACleanScan(t *testing.T) {
+	root := fixture(t, "", "", `[]`)
+	put(t, root, "bazel/rule.bzl", "r=make_rule()\n")
+	wantError(t, root, "//bazel:rule.bzl", "r is not a repository_rule")
+}
+
+func TestEmptyModuleIsNotACleanScan(t *testing.T) {
+	root := fixture(t, "", "", `[]`)
+	put(t, root, "MODULE.bazel", `module(name="empty")`)
+	wantError(t, root, "no use_repo_rule")
+}
+
+func TestARepositoryCannotTakeAnotherRepositoriesLock(t *testing.T) {
+	root := fixture(t, `"lock":attr.label()`, "", `[]`)
+	put(t, root, "MODULE.bazel", "r=use_repo_rule(\"//bazel:rule.bzl\",\"r\")\nr(name=\"first\",lock=\"//:first.json\")\nr(name=\"second\",lock=\"//:second.json\")\n")
+	put(t, root, "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS={"first":["//:first.json","//:second.json"],"second":["//:second.json"]}`)
+	wantError(t, root, "first:", "unexpected [//:second.json]")
+}
+
+func TestRepositoryLabelDependenciesIncludeTheirOwnInputs(t *testing.T) {
+	root := fixture(t, `"lock":attr.label()`, "", `[]`)
+	put(t, root, "MODULE.bazel", "r=use_repo_rule(\"//bazel:rule.bzl\",\"r\")\nr(name=\"provider\",lock=\"//:provider.json\")\nr(name=\"consumer\",lock=\"@provider//:output\")\n")
+	put(t, root, "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS={"provider":["//:provider.json"],"consumer":["//:provider.json"]}`)
+	wantCounts(t, root, 2, 1)
+}
+
+func TestRepositoryNamesMustMatch(t *testing.T) {
+	root := fixture(t, `"lock":attr.label(default="//:lock.json")`, "", `["//:lock.json"]`)
+	put(t, root, "MODULE.bazel", "r=use_repo_rule(\"//bazel:rule.bzl\",\"r\")\nr(name=\"r\")\nr(name=\"new_repo\")\n")
+	wantError(t, root, "missing repositories [new_repo]", "//:lock.json")
+}
+
+func TestRepositoryInputs(t *testing.T) {
+	root := os.Getenv("REPOSITORY_INPUTS_ROOT")
+	if root == "" {
+		root = "../../.."
+	}
+	repos, labels, err := Check(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("repository-inputs: %d per-repository input sets; all %d local input labels are held", repos, labels)
+}
+
+func TestDeclaredInputsMustBeAList(t *testing.T) {
+	root := fixture(t, `"lock":attr.label(default="//:lock.json")`, "", `("//:lock.json",)`)
+	wantError(t, root, "r:", "repository inputs must be a label list")
+}

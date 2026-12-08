@@ -66,12 +66,9 @@ harness_test(
 # Repository rules' local inputs have no edge from the external targets they produce.
 repository_inputs(name = "repository_inputs")
 
-harness_test(
+test_suite(
     name = "repository_inputs_test",
-    src = "repository-inputs.test.sh",
-    checkout = True,
-    data = ["//:tree"],
-    tags = ["no-sandbox"],
+    tests = ["//tools/bazelci/repositoryinputs:repositoryinputs_test"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
