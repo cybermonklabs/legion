@@ -824,26 +824,33 @@ func (c *HTTPClient) EventsAfter(ctx context.Context, key string, after int64) (
 // another issue, or more than one event. An id below 1 names no event Dispatch stores, and is
 // refused with no request.
 func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	label := fmt.Sprintf("read Dispatch event %d of %s", id, key)
 	if id < 1 {
-		return nil, false, fmt.Errorf("%s: an event id is 1 or more", label)
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: an event id is 1 or more", id, key)
 	}
-	events, err := c.readOneEvent(ctx, label, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10))
-	if err != nil || len(events) == 0 {
+	var events []json.RawMessage
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10), "", nil, &events); err != nil {
 		return nil, false, err
+	}
+	switch {
+	case events == nil:
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered null, not a list of events", id, key)
+	case len(events) == 0:
+		return nil, false, nil
+	case len(events) > 1:
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered %d events, not one", id, key, len(events))
 	}
 	var event struct {
 		ID       *int64  `json:"id"`
 		IssueKey *string `json:"issue_key"`
 	}
 	if err := json.Unmarshal(events[0], &event); err != nil {
-		return nil, false, fmt.Errorf("%s: %w", label, err)
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: %w", id, key, err)
 	}
 	switch {
 	case event.ID == nil || event.IssueKey == nil:
-		return nil, false, fmt.Errorf("%s: Dispatch answered an event that names no id or no issue", label)
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered an event that names no id or no issue", id, key)
 	case *event.ID != id || *event.IssueKey != key:
-		return nil, false, fmt.Errorf("%s: Dispatch answered event %d of %s", label, *event.ID, *event.IssueKey)
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered event %d of %s", id, key, *event.ID, *event.IssueKey)
 	}
 	return events[0], true, nil
 }
@@ -859,54 +866,41 @@ func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json
 // or an event of the requested id that names no project or another project.
 // An id below 1 is refused with no request.
 func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error) {
-	label := fmt.Sprintf("read Dispatch project event %d of %s", id, project)
 	if id < 1 {
-		return nil, false, fmt.Errorf("%s: an event id is 1 or more", label)
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: an event id is 1 or more", id, project)
 	}
-	events, err := c.readOneEvent(ctx, label, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1")
-	if err != nil {
+	var events []json.RawMessage
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1", "", nil, &events); err != nil {
 		return nil, false, err
 	}
-	if len(events) == 0 {
-		return nil, false, fmt.Errorf("%s: %w", label, ErrEventBeyondHorizon)
+	switch {
+	case events == nil:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered null, not a list of events", id, project)
+	case len(events) == 0:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: %w", id, project, ErrEventBeyondHorizon)
+	case len(events) > 1:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered %d events, not one", id, project, len(events))
 	}
 	var event struct {
 		ID      *int64  `json:"id"`
 		Project *string `json:"project"`
 	}
 	if err := json.Unmarshal(events[0], &event); err != nil {
-		return nil, false, fmt.Errorf("%s: %w", label, err)
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: %w", id, project, err)
 	}
 	switch {
 	case event.ID == nil:
-		return nil, false, fmt.Errorf("%s: Dispatch answered an event that names no id", label)
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event that names no id", id, project)
 	case *event.ID < id:
-		return nil, false, fmt.Errorf("%s: Dispatch answered event %d", label, *event.ID)
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered event %d", id, project, *event.ID)
 	case *event.ID > id:
 		return nil, false, nil
 	case event.Project == nil:
-		return nil, false, fmt.Errorf("%s: Dispatch answered an event that names no project", label)
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event that names no project", id, project)
 	case *event.Project != project:
-		return nil, false, fmt.Errorf("%s: Dispatch answered an event of %s", label, *event.Project)
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event of %s", id, project, *event.Project)
 	}
 	return events[0], true, nil
-}
-
-// readOneEvent reads path through the read-back client: a bare array of at most one event. A
-// request that fails returns its error as it is; `null` and more than one event are errors that
-// label names, and `[]` is an empty slice with no error.
-func (c *HTTPClient) readOneEvent(ctx context.Context, label, path string) ([]json.RawMessage, error) {
-	var events []json.RawMessage
-	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, path, "", nil, &events); err != nil {
-		return nil, err
-	}
-	switch {
-	case events == nil:
-		return nil, fmt.Errorf("%s: Dispatch answered null, not a list of events", label)
-	case len(events) > 1:
-		return nil, fmt.Errorf("%s: Dispatch answered %d events, not one", label, len(events))
-	}
-	return events, nil
 }
 
 type EventLogError struct {
