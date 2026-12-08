@@ -36,6 +36,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -413,7 +414,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	add("a document an older renderer wrote (renderer_version 3)", renderer, issueArtifacts, 1)
 
 	// The plan, stored as a file before Markdown made it a document: version 1 is the file.
-	plan := seedRoleDocumentAsFile(t, database, w.issue, "plan.md", "file", "text/plain; charset=utf-8",
+	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, w.issue, "plan.md", "file", "text/plain; charset=utf-8",
 		[]byte("The plan, typed in an editor and saved as plan.txt.\n"))
 	if converted := dispatchRequest(t, handler, http.MethodPost, issueArtifacts, map[string]string{
 		"name": "plan.md", "content": "# Plan\n\nThe plan as Markdown.\n",

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // A document can hold a version that stores no Markdown: a Markdown upload under the name of an
@@ -158,7 +159,7 @@ func requireVersionMarkdown(t *testing.T, handler http.Handler, artifactID strin
 		answered := decodeBody[artifactVersionText](t, response)
 		want := markdown
 		if strings.HasSuffix(read.path, "?blocks=true") {
-			rendered, _, err := docs.VersionBlocks(markdown)
+			rendered, _, err := docs.VersionBlocks(versions.Stored{Text: markdown})
 			if err != nil {
 				t.Fatalf("render the expected version blocks: %v", err)
 			}

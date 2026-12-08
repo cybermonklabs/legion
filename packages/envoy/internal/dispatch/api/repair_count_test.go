@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -135,7 +136,7 @@ func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
 		}
 	}
 
-	seedRoleDocumentAsFile(t, database, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
+	apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
 	upload("the conversion of plan.md, stored as a file, into the plan", "plan.md",
 		"# Plan\n\n"+planTaskServing("t1", "dispatch://"+issue.Key+"/spec#b-r1"), nil, http.StatusCreated, "")
 	counted("a role file's conversion", 1, 1)
