@@ -11,7 +11,9 @@ import { focusOnDocument } from "../shell/roving";
 import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import { abortOnReaderAct } from "./reader-acts";
 import {
+  currentEntryKey,
   groupOf,
+  keepLandedRow,
   type ReaderPlace,
   type ReaderRow,
   type RowDrawing,
@@ -20,7 +22,7 @@ import {
 import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { holdWhereItStands } from "./spec-filter/hold-where-it-stands";
-import { focusAsOpening, STAGE_VIEW_ATTRIBUTE } from "./tree-focus";
+import { focusAsOpening, QUIET_FOCUS_ATTRIBUTE, STAGE_VIEW_ATTRIBUTE } from "./tree-focus";
 
 /**
  * Lands on the row the reader's history entry records (`readers-row-record.ts`'s `ReaderRow`), in
@@ -60,6 +62,7 @@ export function landOnReadersRow(
   record: ReaderRow,
   held: RefObject<AbortController | undefined>
 ): AbortController {
+  const key = currentEntryKey();
   return landInNextFrame(held, (from) => {
     if (!tree.isConnected) return;
     const drawn = [
@@ -78,10 +81,13 @@ export function landOnReadersRow(
       drawn[0];
     if (row === undefined) return;
     const now = document.activeElement;
-    if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
+    const opening = now?.hasAttribute(QUIET_FOCUS_ATTRIBUTE) === true && tree.contains(now);
+    if (now !== from && !focusOnDocument() && now?.contains(row) !== true && !opening) return;
     if (record.readerTop === true) {
-      focusAsOpening(row);
+      flushSync(() => focusAsOpening(row));
       putTheBoxAt(null, 0);
+      if (!standsOnScreen(row, screenBand())) placeInView(row, { block: "nearest" });
+      keepLandedRow(row, key);
       return;
     }
     const readPlacement = holdWhereItStands(row, held);
@@ -93,6 +99,7 @@ export function landOnReadersRow(
       if (!standsOnScreen(row, screenBand())) placeInView(row, { block: "nearest" });
     }
     readPlacement?.();
+    keepLandedRow(row, key);
   });
 }
 
@@ -144,9 +151,9 @@ interface Standing {
  *
  * Where the view draws no row of those the place holds - no row the reader left is left - the
  * page goes to the column's top and the view's opening focus, once per following, unless the
- * reader acted first (`acts`): the focus stays on no row of the other entry, off the screen. The
- * record of the entry a press goes to holds no place, nor does one a build before the place
- * wrote, and either keeps the rule before it: its row where the view draws it, else nothing.
+ * reader acted first (`acts`): the focus stays on no row of the other entry, off the screen.
+ * Before a destination's first landing, or in a genuinely old stored entry, a record without a
+ * place keeps the earlier rule: its row where the view draws it, else nothing.
  */
 export function useStandingRow({
   acts,

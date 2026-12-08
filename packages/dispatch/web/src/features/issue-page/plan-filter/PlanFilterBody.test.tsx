@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -28,6 +28,7 @@ import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import { type HeadingWords, useOfferedHeadings } from "../heading-groups";
+import { IssueLink } from "../IssueLink";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
 import * as nodeRows from "../NodeRow";
 import { FirstLine } from "../node-line";
@@ -51,6 +52,13 @@ import {
   publishedNames,
   publishingNames,
 } from "../projection-fixture";
+import {
+  EntryProbe,
+  type ReaderEntry,
+  readerColumn,
+  returnToReader,
+} from "../reader-entry-fixture";
+import { type ReaderRow, readersRowNow, recordedRowOf } from "../readers-row-record";
 import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "../row-chunks";
 import { ProvidersSlot } from "../slots/providers";
 import { ViewStage } from "../slots/stage";
@@ -314,6 +322,19 @@ type DrawnBody = RenderResult & {
   readonly redraw: (root: TreeNode, reads: PlanReads, published?: PublishedReferences) => void;
 };
 
+/** The history reading for a Plan body kept mounted while the address changes, so repeated
+ *  visits exercise its following-aware landing and retain the reader's Chart/Steps choice. */
+function PlanAtEntry(props: ComponentProps<typeof PlanFilterBody>): ReactNode {
+  const { pathname, state } = useLocation();
+  return (
+    <PlanFilterBody
+      {...props}
+      readersRow={recordedRowOf(state)}
+      readsSettled={pathname === `/issues/${KEY}/plan`}
+    />
+  );
+}
+
 /** Draws the body over `root`, the view's tasks, in the stage the page draws a view in
  *  (`slots/stage.tsx`), which keeps the focus in the view. `plan` is the whole plan's tasks, which the
  *  order and the chart's places are worked out from (`slots/view-plan.tsx`): the view's own
@@ -334,7 +355,9 @@ function renderBody(
   root: TreeNode,
   {
     client: given,
+    entryState,
     container,
+    history,
     plan,
     published,
     reads = ANSWERED,
@@ -343,6 +366,8 @@ function renderBody(
   }: {
     client?: QueryClient;
     container?: HTMLElement;
+    entryState?: ReaderRow;
+    history?: ReaderEntry;
     plan?: readonly TreeNode[];
     published?: PublishedReferences;
     reads?: PlanReads;
@@ -369,9 +394,16 @@ function renderBody(
     publications.set(shown, held);
     return held;
   };
+  const Body = history === undefined ? PlanFilterBody : PlanAtEntry;
   const draw = (shown: TreeNode, held: PlanReads, names: PublishedReferences): ReactNode => (
     <ReferenceNamesProvider>
-      <MemoryRouter>
+      <MemoryRouter
+        initialEntries={
+          history === undefined
+            ? undefined
+            : [{ pathname: `/issues/${KEY}/plan`, state: entryState }]
+        }
+      >
         <QueryClientProvider client={client}>
           <KeymapProvider>
             <MarginProvider>
@@ -379,9 +411,15 @@ function renderBody(
                 <IssueScope />
                 <Place />
                 <HeadingsProbe />
+                {history === undefined ? null : (
+                  <>
+                    <EntryProbe into={history} />
+                    <IssueLink to={`/issues/${KEY}/conversation`}>Conversation</IssueLink>
+                  </>
+                )}
                 <Publisher published={names} />
                 <ViewStage>
-                  <PlanFilterBody
+                  <Body
                     artifacts={artifacts}
                     context={new Set()}
                     emptyLine={EMPTY_STATE_LINES.plan}
@@ -2483,3 +2521,109 @@ test("places that arrive after the view was drawn before its reads answered are 
     view.unmount();
   }
 });
+
+test.each(["chart", "steps"] as const)(
+  "Plan %s offers its whole order and Back from Conversation restores the reader's row and top on every visit",
+  async (drawing) => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const history: ReaderEntry = {};
+    const grown = { by: 0 };
+    const restore = readerColumn("[data-plan-body] [data-node-row]", grown);
+    const root = manySteps(150);
+    const view = renderBody(root, { history, reveal: [root, root.children[0]] });
+    try {
+      if (drawing === "steps") await showSteps(view);
+      await waitFor(() => expect(view.container.querySelector(ROWS_PENDING)).toBeNull());
+      const row = rowOf(view, "t90");
+      act(() => row.focus());
+      window.scrollTo(0, 1000 + 89 * 100 - 332);
+      const offered = readersRowNow(row);
+      expect(offered?.readerPlace).toEqual({
+        at: 89,
+        drawings: Array.from({ length: 150 }, (_, at) => ({ id: D(`t${at + 1}`) })),
+        top: 332,
+      });
+      await user.click(view.getByRole("link", { name: /^Conversation$/ }));
+      expect(history.address).toBe(`/issues/${KEY}/conversation`);
+      const away = window.scrollY;
+      for (const visit of [1, 2]) {
+        grown.by += 2400;
+        await returnToReader(history, () => rowOf(view, "t90"), 1000 + 89 * 100 - 332);
+        expect(rowOf(view, "t90").getBoundingClientRect().top, `Back ${visit}`).toBe(332);
+        expect(recordedRowOf(history.state)?.readerPlace?.at).toBe(89);
+        const retained = rowOf(view, "t90");
+        const top = window.scrollY;
+        view.redraw({ ...root }, ANSWERED);
+        await aFrame();
+        expect(rowOf(view, "t90")).toBe(retained);
+        expect(retained).toHaveFocus();
+        expect(window.scrollY).toBe(top);
+        if (visit === 2) {
+          view.redraw(issue(root.children.filter(({ id }) => id !== D("t90"))), ANSWERED);
+          await aFrame();
+          expect(document.activeElement).toBe(document.body);
+          expect(window.scrollY).toBe(top);
+        }
+        await act(async () => {
+          await history.navigate?.(1);
+          window.scrollTo(0, away);
+        });
+      }
+    } finally {
+      view.unmount();
+      restore();
+      window.scrollTo(0, 0);
+    }
+  }
+);
+
+test("a chart cycle offers one drawing and its addressed task takes that drawing's recorded place", async () => {
+  const second = task("t2", { needs: ["t1"] });
+  const root = issue([task("t1", { needs: ["t2"] }), second, task("t3")]);
+  const view = renderBody(root, { reveal: [root, second] });
+  try {
+    await waitFor(() => expect(rowOf(view, "t2")).toHaveFocus());
+    expect(readersRowNow(rowOf(view, "t2"))?.readerPlace?.drawings).toEqual([
+      { id: D("t2") },
+      { id: D("t3") },
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each(["t90", "t91"])(
+  "a returned Plan with no component stop draws and focuses %s at the recorded top in its first chunk",
+  async (lands) => {
+    setViewport(1440);
+    const root = manySteps(150);
+    const shown = lands === "t90" ? root : issue(root.children.filter(({ id }) => id !== D("t90")));
+    const history: ReaderEntry = {};
+    const entryState: ReaderRow = {
+      readerPlace: {
+        at: 89,
+        drawings: root.children.map(({ id }) => ({ id })),
+        top: 332,
+      },
+      readerRow: D("t90"),
+    };
+    const restore = readerColumn("[data-plan-body] [data-node-row]", { by: 2400 });
+    window.scrollTo(0, 1000 + 89 * 100 - 332);
+    const view = renderBody(shown, { entryState, history });
+    try {
+      expect(drawnSteps(view)).toContain(D(lands));
+      expect(rowOf(view, lands).tabIndex).toBe(0);
+      expect(readersRowNow(rowOf(view, lands))?.readerPlace?.drawings).toHaveLength(
+        shown.children.length
+      );
+      await waitFor(() => expect(rowOf(view, lands)).toHaveFocus());
+      await aFrame();
+      expect(rowOf(view, lands).getBoundingClientRect().top).toBe(332);
+    } finally {
+      view.unmount();
+      restore();
+      window.scrollTo(0, 0);
+    }
+  }
+);

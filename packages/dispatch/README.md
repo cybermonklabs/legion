@@ -33,11 +33,16 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
-On an issue's page, a press of a Contents entry or of a line of a view's index leaves one entry in the browser's history.
-Back returns focus to the reader's row at its recorded height on the screen, even after content above it changes.
-If the page's scroll range cannot reach that height, Back uses the nearest reachable height and keeps the focused row visible.
-After a Back, a scroll or a move of focus updates the place the next Back restores; Forward still goes to the entry or group the press named.
-If the reader's row was deleted or left the filter, Back selects the next remaining row in the view's recorded order, or the nearest remaining row before it if none follows.
+On an issue's page, every navigation that pushes a browser history entry first records the outgoing reader row and its top on the screen.
+This includes Contents entries, index lines, header counts, view controls, keyboard chords and links between views.
+Issue links keep the router's relative-route and basename rules, including same-origin absolute and protocol-relative URLs.
+An absolute URL outside the basename, a link to another origin, a download, a document reload or another browsing target stays a browser navigation.
+A completed destination landing writes the landed row's complete `ReaderPlace` into that entry without navigating or changing its router key or index.
+Back and Forward return focus to the recorded row at its recorded height on the screen, even after content above it changes.
+If the page's scroll range cannot reach that height, the landing uses the nearest reachable height and keeps the focused row visible.
+After a reader act, each completed scroll or focus move keeps the current entry's place up to date, including an entry that started without a place.
+A keyless cold entry stays unwritten until an in-app push first replaces it through the router with a keyed outgoing record.
+If the reader's row was deleted or left the filter, Back and Forward select the next remaining row in the view's recorded order, or the nearest remaining row before it if none follows.
 This search includes rows beyond those already drawn on the page and has no neighbour limit.
 With no row left, the view opens at its top.
 Back closes an open Outline sheet before the row takes focus.

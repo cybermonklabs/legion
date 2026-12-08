@@ -9,7 +9,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
@@ -30,6 +29,7 @@ import { joinSplitLinks } from "./joined-links";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { useWriteEntry } from "./readers-row-record";
 import {
   drawnRowReferences,
   knownIssueKeys,
@@ -311,10 +311,8 @@ function dropDirectiveLines(root: HTMLElement): void {
  * tie's chip to that address.
  */
 function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
-  const navigate = useNavigate();
-  const here = useLocation();
+  const navigate = useWriteEntry();
   const workspace = useContext(AgentWorkspaceNavigation);
-  const current = `${here.pathname}${here.search}${here.hash}`;
   return useCallback(
     (event: MouseEvent<HTMLElement>) => {
       if (event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
@@ -326,9 +324,9 @@ function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
       event.preventDefault();
       if (openStandaloneAgentPath(workspace, anchor, url.pathname, url.search, url.hash)) return;
       const path = `${url.pathname}${url.search}${url.hash}`;
-      navigate(path, { replace: path === current });
+      navigate(path);
     },
-    [current, navigate, workspace]
+    [navigate, workspace]
   );
 }
 

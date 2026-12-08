@@ -1,5 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
-import { type ComponentProps, type ReactNode, useId, useMemo, useState } from "react";
+import { type ComponentProps, type ReactNode, useId, useMemo, useRef, useState } from "react";
 
 import { artifactBlocksQuery } from "../../../api/queries";
 import { Chip, ChipSegments } from "../../../components/Chip";
@@ -23,8 +23,12 @@ import {
   PRESET_NAMES,
   STATE_LINES,
 } from "../page-words";
+import { useStandingRow } from "../readers-row-landing";
+import { useOfferDrawings } from "../readers-row-record";
 import { NamedFailedReadLines } from "../slots/failed-read-line";
-import { CycleLine, cycleIds, PlanChart } from "./PlanChart";
+import { useFollowing } from "../slots/following";
+import { useAddressLanding, useAddressStop } from "../spec-filter/address-landing";
+import { CycleLine, cycleIds, PlanChart, rowHolding } from "./PlanChart";
 import { chartPlaces, planChart, planOrder, taskDocumentIds, writtenOrder } from "./plan-order";
 
 /** The two reads the Plan view is drawn from (`slots/view-plan.tsx`): the plan document's
@@ -81,11 +85,11 @@ const STEP_HEADS = '[data-plan-steps] [data-node-row][aria-level="1"]';
  * rows in that order. So under a words filter a drawn step keeps its place on the whole plan and
  * names every step it waits on that the plan holds, drawn or not.
  *
- * The node the address names takes the focus once per address for the whole view, which is
- * held here rather than in the chart or the tree, since each is drawn anew at every press of
- * the switch: a press on "Chart" or "Steps" is the reader taking over, and leaves the focus on
- * the button pressed. Held by the chart, the address would take the focus back from "Chart"
- * each time the chart is drawn again.
+ * The return record's row, else the task the address names, takes the focus once per following
+ * for the whole view. That landing is held here rather than in either drawing, since each is
+ * drawn anew at every press of the switch: "Chart" or "Steps" is the reader taking over and leaves
+ * the focus on the button pressed. Held by the chart, the address would take the focus back
+ * from "Chart" each time the chart is drawn again.
  *
  * What it draws while its reads are out or refused is the slot's rule (`slots/view-plan.tsx`).
  *
@@ -112,6 +116,8 @@ export function PlanFilterBody({
   namesLine,
   plan,
   published,
+  readersRow,
+  readsSettled = true,
   reads,
   root,
   ...tree
@@ -139,6 +145,8 @@ export function PlanFilterBody({
   // Which of the two the reader is looking at: the chart, which the filter opens on, or the
   // ordered steps.
   const [steps, setSteps] = useState(false);
+  const body = useRef<HTMLDivElement | null>(null);
+  const following = useFollowing();
   const { artifacts } = tree;
   // The documents the plan's tasks are blocks of, and each one's block ids in the order it is
   // written (`writtenOrder`): every task of the plan, so a words filter changes no task's place.
@@ -191,13 +199,54 @@ export function PlanFilterBody({
       });
     return { ...root, children: rows, held: heldBy(rows) };
   }, [entries, inView, root]);
-  // The node the address names, and the one the view has put the focus on or the reader went
-  // past with a press of the switch: the address's node takes the focus while the two differ.
-  const revealed = tree.reveal?.at(-1)?.id;
-  const [taken, setTaken] = useState<string | undefined>(undefined);
-  const landing = revealed !== undefined && revealed !== taken;
+  // A chart cycle is one drawing, but it can stand for any of its tasks (`rowHolding`). Steps
+  // draw each task separately. The standing row is chosen once per following, not on live loss.
+  const drawingIds = useMemo(() => {
+    if (steps) return new Set(ordered.children.map(({ id }) => id));
+    return new Set(
+      chart.rows.flatMap((row) => {
+        const tasks = row.kind === "bar" ? [row.task] : row.tasks;
+        return tasks.some(({ id }) => inView.has(id)) ? tasks.map(({ id }) => id) : [];
+      })
+    );
+  }, [chart, inView, ordered, steps]);
+  const had = useStandingRow({
+    acts: tree.addressActs,
+    draws: ({ id }) => drawingIds.has(id),
+    record: readersRow,
+    settled: readsSettled,
+    tree: body,
+  });
+  // A complete return record owns this visit. Losing its row to a live update must not start
+  // a second landing on the address's original task (decision 645).
+  const revealed =
+    readersRow?.readerPlace === undefined
+      ? (had?.readerRow ?? tree.reveal?.at(-1)?.id)
+      : had?.readerRow;
+  // A press of the drawing switch consumes only this following's landing. A later Back or
+  // Forward is another visit, even when it returns to the same task and history key.
+  const [taken, setTaken] = useState<{ readonly following: string }>();
+  if (taken !== undefined && taken.following !== following) setTaken(undefined);
+  const landing =
+    tree.focusReveal && readsSettled && taken?.following !== following ? revealed : undefined;
+  const addressStop = useAddressStop(tree.addressActs, landing);
+  const drawings = useMemo(
+    () => (steps ? ordered.children.map(({ id }) => ({ id })) : undefined),
+    [ordered, steps]
+  );
+  useOfferDrawings(drawings);
+  const drawn = useMemo(() => [...drawingIds].join(" "), [drawingIds]);
+  const landingHold = useAddressLanding({
+    acts: tree.addressActs,
+    drawn,
+    findRow: steps ? undefined : rowHolding,
+    id: landing,
+    readerRow: had,
+    tree: body,
+  });
   const show = (next: boolean): void => {
-    setTaken(revealed);
+    landingHold.current?.abort();
+    setTaken({ following });
     setSteps(next);
   };
   // A view with no task to draw - none in the view, or the reads not yet answered - draws no
@@ -254,6 +303,7 @@ export function PlanFilterBody({
     <div
       className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
       data-plan-body=""
+      ref={body}
     >
       {/* Each line, one in the page's words with a Retry that asks its read alone again, over
           the tree (`FailedReadLine`), each in an element that names its read. A line the
@@ -297,12 +347,18 @@ export function PlanFilterBody({
           {cycles.map((cycle) => (
             <CycleLine cycle={cycle} key={cycleIds(cycle.tasks)} />
           ))}
-          {/* The tree takes the address's node only while the view has not: drawn after a
-              press of the switch, it leaves the focus on the button pressed. */}
+          {/* The containing view owns both drawings' landing, so switching draws no new one. */}
           <IssueTree
             {...tree}
-            focusReveal={tree.focusReveal && landing}
+            focusReveal={false}
+            {...(addressStop === undefined ? {} : { initialStop: addressStop })}
             published={published}
+            {...(had === undefined ? {} : { readersRow: had })}
+            reveal={
+              revealed === undefined
+                ? undefined
+                : [ordered, ...ordered.children.filter(({ id }) => id === revealed)]
+            }
             root={ordered}
             trailUnderWords
           />
@@ -312,10 +368,10 @@ export function PlanFilterBody({
           chart={chart}
           holdsEscape={tree.holdsEscape}
           inView={inView}
-          land={landing ? revealed : undefined}
-          onLanded={setTaken}
+          initialStop={addressStop}
           places={places}
           readings={published.readings}
+          readerRow={had}
           reveal={revealed}
         />
       )}

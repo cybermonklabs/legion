@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
 import { placeInView } from "../doc/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
@@ -11,6 +11,7 @@ import { bringOnScreen, FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { issueAddress, presetPath, wordsQuery } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
 import { READER_ACTS } from "./reader-acts";
+import { useWriteEntry } from "./readers-row-record";
 import { focusAsOpening, leaveTheView } from "./tree-focus";
 
 /**
@@ -285,7 +286,7 @@ export const CHORDS: readonly {
  * in its own scope (`useDialog`).
  */
 export function useIssueKeymap(issueKey: string): void {
-  const navigate = useNavigate();
+  const navigate = useWriteEntry();
   const { hash, pathname, search } = useLocation();
   // The view the address has on, which a view's chord toggles from: the issue's own address is
   // Dashboard's unless it names a node or words, so the whole address is read.
@@ -311,8 +312,7 @@ export function useIssueKeymap(issueKey: string): void {
         // The view the stage draws now goes, so the focus leaves it first, as a press of the
         // view's control takes it (`IssuePresets.tsx`): a chord pressed on a row of that view
         // leaves Details on the issue's own facts, as the press does.
-        leaveTheView(view);
-        navigate(presetPath(issueKey, view));
+        navigate(presetPath(issueKey, view), { before: () => leaveTheView(view) });
         // The part is looked for once the address has drawn: the outline is the same element
         // under every view, and a row of the view being left would take the focus and then be
         // unmounted with it - a view draws its rows at another depth than the outline does. A
@@ -347,8 +347,9 @@ export function useIssueKeymap(issueKey: string): void {
         // with the focus off it first, as each view's chord takes it (`leaveTheView`).
         if (!drawsContents(active)) {
           const words = new URLSearchParams(search).get("q") ?? "";
-          leaveTheView("conversation");
-          navigate(`${presetPath(issueKey, "conversation")}${wordsQuery(words)}`);
+          navigate(`${presetPath(issueKey, "conversation")}${wordsQuery(words)}`, {
+            before: () => leaveTheView("conversation"),
+          });
         }
         openFilterMenuWhenDrawn();
       },

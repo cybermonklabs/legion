@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate } from "react-router-dom";
+import { flushSync } from "react-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
@@ -59,8 +59,13 @@ import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
 import { landInNextFrame, landOnReadersRow } from "./readers-row-landing";
-import type { ReaderRow } from "./readers-row-record";
-import { ROWS_PENDING_ATTRIBUTE, rowsThrough } from "./row-chunks";
+import {
+  currentEntryKey,
+  keepLandedRow,
+  type ReaderRow,
+  useWriteEntry,
+} from "./readers-row-record";
+import { ROWS_PENDING_ATTRIBUTE, rowsForLanding, rowsThrough } from "./row-chunks";
 import { FAILED_READ_RETRY, FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
@@ -128,6 +133,7 @@ export function IssueTree({
   failedReads = NO_FAILED_READS,
   focusReveal,
   holdsEscape,
+  initialStop,
   isClosed,
   landingReport,
   onEditing,
@@ -180,6 +186,8 @@ export function IssueTree({
   /** Whether the page takes Escape from a row before the outline is left: a filter by words to
    *  clear or a filter to turn off comes first in the key table's order (`slots/body.tsx`). */
   holdsEscape: boolean;
+  /** A containing view's opening tab stop, chosen before the stage gives its quiet focus. */
+  initialStop?: string;
   /** Whether the issue is closed, which the writes a node's body offers are refused on. */
   isClosed: boolean;
   /** What the row the address lands on says once it has the focus, as a key's report is said at
@@ -287,7 +295,7 @@ export function IssueTree({
   const [report, setReport] = useState<{ readonly line: string; readonly row?: string }>();
   const setFocusedNode = useSetFocusedNode();
   const writer = useOutlineWriter();
-  const navigate = useNavigate();
+  const navigate = useWriteEntry();
   const takeRequest = useTakeOutlineRequest();
   // The reader, whose own new words a write from the line takes them to.
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
@@ -448,9 +456,16 @@ export function IssueTree({
         : undefined,
     [opensOnQuestion, root]
   );
+  const returnAt =
+    readersRow?.readerPlace === undefined
+      ? -1
+      : rows.findIndex(({ node }) => node.id === readersRow.readerRow);
   const chunks = useRowChunks(
     rows.length,
-    rowsThrough(rows, [target?.id, waitingQuestion, request?.id, wanted]),
+    Math.max(
+      rowsThrough(rows, [target?.id, initialStop, waitingQuestion, request?.id, wanted]),
+      returnAt === -1 ? 0 : rowsForLanding(returnAt, window.innerHeight)
+    ),
     body
   );
   const drawnRows = chunks.count < rows.length ? rows.slice(0, chunks.count) : rows;
@@ -751,8 +766,9 @@ export function IssueTree({
       ? {}
       : {
           onChildren: () => {
-            reach(firstChild);
-            navigate(buildIssuePath({ key: root.id, kind: "children" }));
+            navigate(buildIssuePath({ key: root.id, kind: "children" }), {
+              before: () => reach(firstChild),
+            });
           },
         }),
     // The folds made in the last state are the reader's own folds already (`unfold`), which the
@@ -785,7 +801,9 @@ export function IssueTree({
   // touched it that is its first row, so Tab reaches the tree rather than passing it by, and
   // after they have left it that is the row they left, so Shift+Tab brings them back to it.
   const keys = rows.map(rowKeyOf);
-  const first = rows[0];
+  const first =
+    (initialStop === undefined ? undefined : rows.find(({ node }) => node.id === initialStop)) ??
+    rows[0];
   const tabStop =
     stop !== undefined && keys.includes(stop)
       ? stop
@@ -1597,18 +1615,23 @@ export function landOnRow(
   landed?: () => void,
   atTop = false
 ): AbortController {
+  const key = currentEntryKey();
   return landInNextFrame(held, (from) => {
     if (!row.isConnected) return;
     const now = document.activeElement;
     if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
-    row.focus({ preventScroll: true });
-    if (row.contains(document.activeElement)) landed?.();
+    flushSync(() => {
+      row.focus({ preventScroll: true });
+      if (row.contains(document.activeElement)) landed?.();
+    });
     if (atTop) {
       putTheBoxAt(null, 0);
+      keepLandedRow(row, key);
       return;
     }
     bringOnScreen(row);
     holdInPlaceOf(row, held);
+    keepLandedRow(row, key);
   });
 }
 

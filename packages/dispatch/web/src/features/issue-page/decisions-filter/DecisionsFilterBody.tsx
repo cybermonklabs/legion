@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPath, useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
 import {
@@ -61,10 +61,20 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { useStandingRow } from "../readers-row-landing";
-import { type ReaderRow, type RowDrawing, useOfferDrawings } from "../readers-row-record";
+import {
+  type ReaderRow,
+  type RowDrawing,
+  useOfferDrawings,
+  useWriteEntry,
+} from "../readers-row-record";
 import { ROWS_PENDING_ATTRIBUTE, rowsForLanding, rowsThrough } from "../row-chunks";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
-import { landOnGroup, useAddressLanding, useGroupLanding } from "../spec-filter/address-landing";
+import {
+  landOnGroup,
+  useAddressLanding,
+  useAddressStop,
+  useGroupLanding,
+} from "../spec-filter/address-landing";
 import { focusIsLoose } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
@@ -298,7 +308,7 @@ function DecisionsBody({
   root,
   view,
 }: DecisionsBodyProps): ReactNode {
-  const navigate = useNavigate();
+  const navigate = useWriteEntry();
   // The part the reader narrowed the list to, in the view row's Filter menu (design part 5.6),
   // which the address holds (`?state=`): the list draws that part alone, and every rule below -
   // the rows, the keys, where the focus goes - reads the parts it draws.
@@ -561,7 +571,13 @@ function DecisionsBody({
   // where that entry records no row the reader had. Where it records one the list draws, the
   // list lands on that row before the part, and gives the reader their place back
   // (`useAddressLanding`).
-  const drawnEntries = useMemo(() => [...partOf.keys()].join(" "), [partOf]);
+  const drawnEntries = useMemo(
+    () =>
+      [...shown.named, ...HEADED.flatMap((part) => shown[part]), ...(footShown ? shown.agents : [])]
+        .map(({ node }) => node.id)
+        .join(" "),
+    [footShown, shown]
+  );
   useAddressLanding({
     acts: addressActs,
     drawn: drawnEntries,
@@ -934,9 +950,12 @@ function DecisionsBody({
     zoom: undefined,
   });
 
+  const addressStop = useAddressStop(addressActs, hadRow ?? revealed);
   const first = drawn[0]?.node.id;
   const tabStop =
-    stop !== undefined && drawn.some((entry) => entry.node.id === stop) ? stop : first;
+    stop !== undefined && drawn.some((entry) => entry.node.id === stop)
+      ? stop
+      : (addressStop ?? first);
   const rowFor = (entry: DecisionsEntry | NamedEntry, part: DecisionsPart): ReactNode => {
     const node = entry.node;
     const id = node.id;
@@ -979,11 +998,13 @@ function DecisionsBody({
   // landing left it; the foot's control, where the foot is folded, scrolls nothing.
   const here = useLocation();
   const jumpToPart = (part: IndexedPart): void => {
-    chunks.drawThrough(rowsForLanding(groupPlace(parts, part), window.innerHeight) - 1);
+    const to = keepingTheView(partPath(issue.key, part), here.search);
+    navigate(to, {
+      before: () =>
+        chunks.drawThrough(rowsForLanding(groupPlace(parts, part), window.innerHeight) - 1),
+    });
     const group = body.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(part)}"]`);
     if (group === null || group === undefined) return;
-    const to = keepingTheView(partPath(issue.key, part), here.search);
-    navigate(to, { replace: to === createPath(here) });
     if (!landOnGroup(group) && part === "agents")
       footControl.current?.focus({ preventScroll: true });
   };

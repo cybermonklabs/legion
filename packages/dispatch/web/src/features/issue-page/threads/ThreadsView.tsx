@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
@@ -26,6 +26,7 @@ import {
   PRESET_NAMES,
   THREADS_WORDS,
 } from "../page-words";
+import { useWriteEntry } from "../readers-row-record";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { NewThread } from "./NewThread";
@@ -76,7 +77,7 @@ interface DrawnRecord {
  */
 export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const { hash, search, state } = useLocation();
-  const navigate = useNavigate();
+  const navigate = useWriteEntry();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);

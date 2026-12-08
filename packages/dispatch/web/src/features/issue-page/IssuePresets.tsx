@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { DisplayMenu, type DisplayMenuSection } from "../../components/DisplayMenu";
 import { SearchBox } from "../../components/SearchBox";
 import {
@@ -44,6 +44,7 @@ import {
   VERIFICATION_WORDS,
 } from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
+import { useWriteEntry } from "./readers-row-record";
 import { useShortcutHelpOpener } from "./shortcut-help-opener";
 import { leaveTheView } from "./tree-focus";
 import { type FilterState, filterStateOf, type ViewFilter } from "./view-row-tools";
@@ -152,7 +153,7 @@ export function IssuePresets({
    *  (`slots/view-row.tsx`): then the control draws its name alone. */
   threads?: PresetSignal;
 }): ReactNode {
-  const navigate = useNavigate();
+  const navigate = useWriteEntry();
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
   // The row of seven is drawn exactly where the one control is not.
@@ -215,8 +216,9 @@ export function IssuePresets({
     const to = preset === active && preset !== "conversation" ? "conversation" : preset;
     // The view the stage draws now goes, so the focus leaves it first (`tree-focus.ts`'s
     // `leaveTheView`).
-    leaveTheView(to);
-    navigate(`${presetPath(issueKey, to)}${wordsQuery(filter ?? "")}`);
+    navigate(`${presetPath(issueKey, to)}${wordsQuery(filter ?? "")}`, {
+      before: () => leaveTheView(to),
+    });
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
     const at = PRESET_ORDER.indexOf(from);

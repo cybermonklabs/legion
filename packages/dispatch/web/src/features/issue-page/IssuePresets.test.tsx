@@ -13,6 +13,7 @@ import { IssuePresets } from "./IssuePresets";
 import { presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
 import type { Filter, PresetSignal } from "./presets";
+import { expectRecordedNavigation } from "./reader-entry-fixture";
 import { FocusAsAddressDraws, StandInStage } from "./stand-in-stage-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -1035,6 +1036,29 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
       }
     } finally {
       view.unmount();
+      restoreMatchMedia();
+    }
+  }
+);
+
+test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
+  "at %i px, choosing a view records the outgoing reader row and top before leaving it",
+  async (width) => {
+    const user = userEvent.setup();
+    const restoreMatchMedia = stubViewport(width);
+    try {
+      await expectRecordedNavigation(
+        <IssuePresets active="decisions" issueKey="CORE-1" signals={SIGNALS} />,
+        async (view) => {
+          if (width === PHONE_WIDTH) {
+            await user.click(view.getByRole("button", { name: /^Decisions\b/ }));
+            await user.click(menuChoice(/^Plan\b/));
+          } else {
+            await user.click(view.getByRole("button", { name: PRESET_NAMES.plan }));
+          }
+        }
+      );
+    } finally {
       restoreMatchMedia();
     }
   }

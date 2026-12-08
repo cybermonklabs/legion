@@ -1,23 +1,23 @@
-import { useEffect, useLayoutEffect } from "react";
-import { useLocation } from "react-router-dom";
+import { useCallback, useEffect, useLayoutEffect } from "react";
+import { createPath, type NavigateOptions, useLocation, useNavigate } from "react-router-dom";
 
 import { keepInEntry } from "../../lib/page-address";
 import { whereTheReaderIs } from "../doc/readers-place";
-import { readerPlaceNode } from "./current-point";
 import { useLastFocusedRow } from "./focused-node";
 import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import { publishedValue } from "./published-value";
 import { abortOnReaderAct } from "./reader-acts";
+import { readerPlaceNode } from "./reader-place-node";
 import { VIEW_ROW } from "./tree-focus";
 
 /**
  * What an entry of the reader's history records of the row they had there, and how the page
  * keeps that record current while they stand at the entry (design part 3.3; the architect's
  * ruling, dispatch://INFRA-6968/comment/34642418-8cf1-488a-82f7-5cb18f5e8f18). A press of a
- * Contents entry or of a line of a view's index records it on the entry it leaves
- * (`slots/contents.tsx`'s `writeEntry`), and Back to that entry lands the row where the record
- * says (`readers-row-landing.ts`). A module of its own, apart from the landing, so the stage, the
- * Contents slot, the outline and each view read one record and none of them imports another.
+ * Contents entry, a view control or a link records it on the entry it leaves (`useWriteEntry`),
+ * and Back to that entry lands the row where the record says (`readers-row-landing.ts`). A
+ * module of its own, apart from the landing, so the stage, the Contents slot, the outline and
+ * each view read one record and none of them imports another.
  *
  * The record is the reader's row by its drawing (`ReaderPlace`): its node, the group the view
  * draws it in, where a check of the Verification view is drawn under each statement it serves,
@@ -30,8 +30,8 @@ import { VIEW_ROW } from "./tree-focus";
  * the history one id, and the group where the view has one, for each row of the view; each write
  * replaces it, so it never grows past the view.
  *
- * The place the reader left is the place they left last (ruling 1): while they stand at an entry
- * that records a place, each end of a scroll and each move of the focus writes it again, once
+ * The place the reader left is the place they left last (ruling 1): every completed landing
+ * records its row, and each end of a scroll and each move of the focus writes it again once
  * they have acted (`useKeepReadersRow`), into the entry in place, its router key kept
  * (`keepInEntry`). Never at `popstate`, which comes once the browser stands on the next entry.
  */
@@ -44,8 +44,8 @@ export interface RowDrawing {
   readonly id: string;
 }
 
-/** Where the reader's row stood as they left the entry: absent from an entry a build before it
- *  wrote, and from the entry a press goes to, which records the node it names alone. */
+/** Where the reader's row stood at landing or as they left the entry: absent from an entry a
+ *  build before it wrote, and from a new destination until its landing completes. */
 export interface ReaderPlace {
   /** The place of the reader's own drawing in `drawings`. */
   readonly at: number;
@@ -64,8 +64,8 @@ export interface ReaderPlace {
  *  index (`spec-filter/address-landing.ts`'s `useAddressLanding`) land on when the reader comes
  *  back to the entry; whether they had the page's very top there, scrolled 0 px, which is then
  *  theirs and not the row's place, so the landing gives the top back and focuses the row where it
- *  stands; and where the row stood (`readerPlace`). The entry a press writes records the node it
- *  names alone, which Forward lands on as its address would. */
+ *  stands; and where the row stood (`readerPlace`). A new destination first records the node it
+ *  names, then its completed landing adds the place, even if the reader leaves by native Back. */
 export interface ReaderRow {
   readonly readerPlace?: ReaderPlace;
   readonly readerRow: string;
@@ -181,7 +181,7 @@ export function useOfferDrawings(drawings: readonly RowDrawing[] | undefined): v
  * What an entry records of the row the reader has now (`ReaderRow`), as they leave it or stand at
  * it: the row of the view the focus was last in (`last`, `focused-node.tsx`'s
  * `useLastFocusedRow`), where it stands on the screen; else the reader's place, the row at the
- * column's top (`current-point.ts`'s `readerPlaceNode`); else that focused row wherever it stands.
+ * column's top (`reader-place-node.ts`'s `readerPlaceNode`); else that focused row wherever it stands.
  * A focus the reader scrolled away from is no row they had: the page's opening focuses its first
  * row, and Back from a place 2,048 to 5,400 px down went to that first row. Undefined where the
  * view draws no such row.
@@ -248,15 +248,64 @@ function standsOnScreen(row: HTMLElement): boolean {
   );
 }
 
+/** What a navigation does before leaving the view, after its outgoing place is read; and an
+ *  optional return address, as Spec's whole-decision link gives its statement to Back. */
+export interface EntryWrite extends NavigateOptions {
+  readonly before?: () => void;
+  readonly returnTo?: string;
+}
+
+/**
+ * Records the outgoing row and its top before a navigation pushes an entry. `before` runs only
+ * after that read: leaving a view blurs its row, and drawing through a group changes geometry.
+ * The replace goes through the router so MemoryRouter keeps the same record as BrowserRouter.
+ * A choice of the address already on replaces it, as a plain router link does.
+ */
+export function useWriteEntry(): (to: string, options?: EntryWrite) => void {
+  const here = useLocation();
+  const navigate = useNavigate();
+  const lastFocused = useLastFocusedRow();
+  return useCallback(
+    (to: string, { before, returnTo, ...options }: EntryWrite = {}) => {
+      const current = createPath(here);
+      const replace = options.replace ?? to === current;
+      const had = replace ? undefined : readersRowNow(lastFocused());
+      before?.();
+      if (!replace && (had !== undefined || returnTo !== undefined)) {
+        const kept = typeof here.state === "object" && here.state !== null ? here.state : {};
+        navigate(returnTo ?? current, { replace: true, state: { ...kept, ...had } });
+      }
+      navigate(to, { ...options, replace });
+    },
+    [here, lastFocused, navigate]
+  );
+}
+
+/** The browser entry a landing starts in. Read before scheduling its frame, not from a router
+ *  render that can still describe the entry a synchronous push just left. */
+export function currentEntryKey(): string | undefined {
+  const entry: unknown = window.history.state;
+  const key = typeof entry === "object" && entry !== null ? Reflect.get(entry, "key") : undefined;
+  return typeof key === "string" ? key : undefined;
+}
+
+/** Records a completed landing without navigating or changing the entry's router key or idx.
+ *  A frame that outlived navigation cannot write into the entry the browser now stands on. */
+export function keepLandedRow(row: HTMLElement, key: string | undefined): void {
+  if (key === undefined) return;
+  const had = readersRowNow(row);
+  if (had?.readerPlace !== undefined) keepInEntry(key, had);
+}
+
 /** How long a scroll or a move of the focus has to have rested before the place is written again
  *  (`useKeepReadersRow`), in ms: the end of a scroll where the browser reports none
  *  (`scrollend`), and the rows a focus opens and closes, laid out, after a move of the focus. */
 const PLACE_RESTS_MS = 150;
 
 /**
- * Keeps the record of the entry the reader stands at current while they stand there (ruling 1):
- * an entry that records a place (`ReaderPlace`), which a press that left it wrote, holds the place
- * as the reader left it last. Once the reader has acted at the entry (`READER_ACTS`), each scroll
+ * Keeps the record of the entry the reader stands at current while they stand there (ruling 1).
+ * Each completed landing records a place (`ReaderPlace`), and an entry without one can acquire
+ * it after the reader acts. Once the reader has acted at the entry (`READER_ACTS`), each scroll
  * that ends (`scrollend`, else once the page has rested, `PLACE_RESTS_MS`) and each move of the
  * focus writes the place again (`readersRowNow`) into the entry itself (`keepInEntry`), its
  * router key kept, so the page's following stays the one it is and nothing is drawn again. Back
@@ -264,21 +313,19 @@ const PLACE_RESTS_MS = 150;
  * not pulled back. A row the view offers no place for writes nothing, and the place the entry
  * holds stays.
  *
- * Until the reader's first act nothing is written: the landing that gave them the place - its
- * focus, its scroll and its hold while the page grows - is the page's, and so is the place it
- * leaves. Nothing is written to the entry a press goes to, which records the node it names, so
- * Forward lands on that node again, nor to one that records no place. A write that comes once the
- * browser stands on another entry - a scroll that ended after Forward - writes nothing, since the
- * entry is no longer the one this key names; and none is made at `popstate`, which fires once the
- * browser already stands on the next entry. The press that leaves the entry writes its own record
- * (`slots/contents.tsx`'s `writeEntry`).
+ * Until the reader's first act nothing is written here: the landing that gives them the place -
+ * its focus, its scroll and its hold while the page grows - writes its own completed place.
+ * A write that comes once the browser stands on another entry writes nothing, since the entry
+ * is no longer the one this key names; and none is made at `popstate`, which fires once the
+ * browser already stands on the next entry. A press that leaves records its outgoing place
+ * through the router (`useWriteEntry`).
+ * A keyless browser entry stays unwritten: before its first in-app push, `useWriteEntry` gives
+ * it a keyed outgoing record through the router. `keepInEntry` still refuses a keyless entry.
  */
 export function useKeepReadersRow(): void {
-  const { key, state } = useLocation();
-  const kept = recordedRowOf(state)?.readerPlace !== undefined;
+  const { key } = useLocation();
   const lastFocused = useLastFocusedRow();
   useEffect(() => {
-    if (!kept) return;
     const armed = new AbortController();
     let resting: number | undefined;
     const write = () => {
@@ -302,5 +349,5 @@ export function useKeepReadersRow(): void {
       armed.abort();
       window.clearTimeout(resting);
     };
-  }, [key, kept, lastFocused]);
+  }, [key, lastFocused]);
 }

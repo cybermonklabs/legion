@@ -5,13 +5,11 @@ import {
   memo,
   type ReactNode,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { Link, useNavigate } from "react-router-dom";
 
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { pageLinkTarget, pageListLine } from "../../../theme/classes";
@@ -27,7 +25,8 @@ import { useKeymap } from "../../shell/keymap";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { chipName, drawnLine } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
-import { focusedNodeOf, landOnRow, useReleaseFocus } from "../IssueTree";
+import { IssueLink as Link } from "../IssueLink";
+import { focusedNodeOf, useReleaseFocus } from "../IssueTree";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { useViewRowOnScreen } from "../NodeRow";
 import { lineOrKindWord, useNodeLine } from "../node-line";
@@ -35,7 +34,8 @@ import { type OneLineBox, oneLineCut, useOneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { BLOCK_ATTRIBUTE_LABELS, CONTROL_LABELS, PLAN_WORDS } from "../page-words";
 import { RowText } from "../RowText";
-import { ROWS_PENDING_ATTRIBUTE } from "../row-chunks";
+import { type ReaderRow, useOfferDrawings, useWriteEntry } from "../readers-row-record";
+import { ROWS_PENDING_ATTRIBUTE, rowsForLanding } from "../row-chunks";
 import { useRowChunks } from "../useRowChunks";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
 import {
@@ -196,10 +196,12 @@ interface DrawnPlace {
 }
 
 /** The row of the chart that holds task `id`, a step's or the cycle's it is in, inside `chart`. */
-function rowHolding(chart: HTMLElement, id: string): HTMLElement | null {
+export function rowHolding(chart: HTMLElement | null, id: string): HTMLElement | null {
   const escaped = CSS.escape(id);
-  return chart.querySelector<HTMLElement>(
-    `[data-plan-bar-row][data-node-id="${escaped}"], [data-plan-cycle-row~="${escaped}"]`
+  return (
+    chart?.querySelector<HTMLElement>(
+      `[data-plan-bar-row][data-node-id="${escaped}"], [data-plan-cycle-row~="${escaped}"]`
+    ) ?? null
   );
 }
 
@@ -254,9 +256,9 @@ export function PlanChart({
   chart: whole,
   holdsEscape,
   inView,
-  land,
-  onLanded,
+  initialStop,
   places,
+  readerRow,
   readings,
   reveal,
 }: {
@@ -267,22 +269,20 @@ export function PlanChart({
   holdsEscape: boolean;
   /** The view's tasks by id: a place is drawn where it holds one of them. */
   inView: ReadonlyMap<string, unknown>;
-  /** The node the address names while it is the view's to put the focus on: once per address
-   *  for the whole view, and not past a press of the switch (`PlanFilterBody`), since the chart
-   *  is drawn anew at every press. */
-  land: string | undefined;
-  /** Says the address's node has taken the focus. */
-  onLanded: (id: string) => void;
+  /** The containing view's opening tab stop, before the stage gives its quiet focus. */
+  initialStop: string | undefined;
   /** The place of each task of the whole plan's chart, by its id (`plan-order.ts`'s
    *  `chartPlaces`), which the view reads once beside the chart. */
   places: ReadonlyMap<string, number>;
+  /** The recorded return row needs rows below it too, so the first chunk has its scroll range. */
+  readerRow: ReaderRow | undefined;
   /** How the page names each target its batched read answered (`PublishedReferences.readings`),
    *  which an opened step names the statement it is drawn under by (`OpenedStep`). */
   readings: PublishedReferences["readings"];
   /** The node the address names: the task a cycle's row stands for where it is one of its own. */
   reveal: string | undefined;
 }): ReactNode {
-  const navigate = useNavigate();
+  const navigate = useWriteEntry();
   const setFocusedNode = useSetFocusedNode();
   const chart = useRef<HTMLDivElement | null>(null);
   const tree = useRef<HTMLDivElement | null>(null);
@@ -322,6 +322,8 @@ export function PlanChart({
       ];
     });
   }, [inView, places, reveal, starts, whole]);
+  const drawings = useMemo(() => rows.map(({ task }) => ({ id: task.id })), [rows]);
+  useOfferDrawings(drawings);
   // How many digits the plan's last place takes, which every place's column is as wide as.
   const digits = String(whole.rows.length).length;
   // The room a step's words have on its one line: the tree's width less the row's other parts.
@@ -347,7 +349,7 @@ export function PlanChart({
   const tabStop = rows.some((place) => place.key === stop)
     ? stop
     : (
-        rows.find((place) => place.task.id === reveal) ??
+        rows.find((place) => place.task.id === initialStop) ??
         rows.find((place) => place.row.kind === "bar") ??
         rows[0]
       )?.key;
@@ -358,11 +360,16 @@ export function PlanChart({
   // of its own, below those. A key that goes to a step not drawn yet draws through it first
   // (`chunks.drawThrough`).
   const placeThrough = (match: (place: DrawnPlace) => boolean): number => rows.findIndex(match) + 1;
+  const returnAt =
+    readerRow?.readerPlace === undefined
+      ? -1
+      : rows.findIndex((place) => place.task.id === readerRow.readerRow);
   const chunks = useRowChunks(
     rows.length,
     Math.max(
       placeThrough((place) => place.key === tabStop),
-      land === undefined ? 0 : placeThrough((place) => place.task.id === land)
+      reveal === undefined ? 0 : placeThrough((place) => place.task.id === reveal),
+      returnAt === -1 ? 0 : rowsForLanding(returnAt, window.innerHeight)
     ),
     tree
   );
@@ -389,20 +396,6 @@ export function PlanChart({
   // leave. The chart edits no row (Enter goes to the conversation), so no edit holds the focus.
   const leave = useCallback(() => setFocused(undefined), []);
   const releaseFocus = useReleaseFocus({ editing: false, onLeave: leave });
-  // An address that names a task puts the focus on its row, a cycle's included, and holds the
-  // row on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s
-  // `landOnRow`): the rows around it are still arriving and push it down the page.
-  const landingHold = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => landingHold.current?.abort(), []);
-  useEffect(() => {
-    if (land === undefined || !rows.some((place) => place.task.id === land)) return;
-    const row = chart.current?.querySelector<HTMLElement>(
-      `[data-node-row][data-node-id="${CSS.escape(land)}"]`
-    );
-    if (row == null) return;
-    onLanded(land);
-    landOnRow(row, landingHold);
-  }, [land, onLanded, rows]);
 
   // The lines of what the focused step needs, from where the browser laid the labels out: from
   // the left end of each needed step's label to the left end of the focused one's, bent into the

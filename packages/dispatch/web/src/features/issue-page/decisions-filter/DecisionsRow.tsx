@@ -1,5 +1,4 @@
 import { memo, type ReactNode, useRef } from "react";
-import { Link } from "react-router-dom";
 
 import type { Actor, Artifact } from "../../../api/types";
 import {
@@ -15,6 +14,7 @@ import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
 import { DecisionActions, rowActionSelector } from "../DecisionActions";
+import { IssueLink as Link } from "../IssueLink";
 import type { ParentLine } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
 import {

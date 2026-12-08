@@ -14,6 +14,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { presetPath } from "./issue-address";
 import { CONTROL_LABELS } from "./page-words";
+import { expectRecordedNavigation } from "./reader-entry-fixture";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
@@ -331,4 +332,13 @@ test("t s that keeps the outline the stage draws leaves the focus on the outline
   } finally {
     view.unmount();
   }
+});
+
+test.each([
+  ["tp", "decisions"],
+  ["ts", "conversation"],
+  ["tf", "threads"],
+] as const)("%s records the outgoing reader row and top before navigating", async (keys, from) => {
+  const user = userEvent.setup();
+  await expectRecordedNavigation(<Chords />, async () => user.keyboard(keys), from);
 });

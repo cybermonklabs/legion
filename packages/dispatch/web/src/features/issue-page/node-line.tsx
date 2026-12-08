@@ -1,5 +1,4 @@
 import { type ReactNode, useMemo } from "react";
-import { Link } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { pageLinkTarget } from "../../theme/classes";
@@ -11,6 +10,7 @@ import { usePlainHeadline } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { drawnLine, firstLineOf } from "./first-line";
+import { IssueLink as Link } from "./IssueLink";
 import { lineReading, type ParentLine, type TreeNode } from "./issue-tree";
 import { authorText, pageChrome } from "./page-structure";
 import { NODE_TYPE_NAMES, type NodeType } from "./page-words";

@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  // biome-ignore lint/style/noRestrictedImports: a click with each modifier and with button 1, which a link's own handler reads off the click alone; user-event sends a non-primary press as auxclick, no click
+  fireEvent,
+  type RenderResult,
+  render,
+  waitFor,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import HistoryItemList from "happy-dom/lib/history/HistoryItemList.js";
 import type { ReactNode } from "react";
@@ -23,6 +31,7 @@ import { useKeymapScope } from "../../shell/keymap";
 import { useWatchReaderPlace } from "../current-point";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { headingAt } from "../heading-line";
+import { IssueLink } from "../IssueLink";
 import {
   HEADING_LINE_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
@@ -30,8 +39,11 @@ import {
 } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { readComment, TWO_THREADS } from "../outline-fixtures";
-import { recordedRowOf } from "../readers-row-record";
+import { drawReaderNavigation, readerColumn } from "../reader-entry-fixture";
+import { landOnReadersRow } from "../readers-row-landing";
+import { type ReaderRow, recordedRowOf } from "../readers-row-record";
 import { blockNodeId } from "../statement-rules";
+import { focusAsOpening } from "../tree-focus";
 import { NO_STATEMENT_GROUP } from "../verification-filter/no-statement-group";
 import { check, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
 import { ContentsSlot } from "./contents";
@@ -124,6 +136,7 @@ function PlaceWatch(): ReactNode {
  *  address back once it ends; and with `viewRow`, under the view row (`AddressedPage`). */
 interface PageOptions {
   readonly history?: "memory" | "window";
+  readonly initialState?: unknown;
   readonly viewRow?: boolean;
 }
 
@@ -133,7 +146,7 @@ function drawPage(
   address: string,
   watchesPlace = false,
   issue: IssueDetails = issueDetails(),
-  { history = "memory", viewRow = false }: PageOptions = {}
+  { history = "memory", initialState, viewRow = false }: PageOptions = {}
 ): { client: QueryClient; held: Held; view: RenderResult } {
   const held: Held = {};
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -157,7 +170,7 @@ function drawPage(
         this.currentItem = entry;
       })
     );
-    window.history.replaceState(null, "", address);
+    window.history.replaceState(initialState ?? null, "", address);
   }
   const view = render(
     history === "window" ? (
@@ -314,8 +327,8 @@ test("Back after a Contents entry chosen at the page's top keeps the top as the 
     }
     unobserve(): void {}
   } as unknown as typeof ResizeObserver;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     return this.matches('[data-node-row][data-node-id="head-a"]')
       ? new DOMRect(0, 595, 300, 400)
@@ -361,8 +374,8 @@ test("Back after a Contents entry chosen far below the focused row lands on the 
     unobserve(): void {}
   } as unknown as typeof IntersectionObserver;
   // The first thread's row stands 2,000 px above the screen.
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     return this.matches(rowOf("head-a").replace("[data-issue-body] ", ""))
       ? new DOMRect(0, -2000, 300, 100)
@@ -618,12 +631,12 @@ test("a press on a line of Decisions' index leaves the part at the column's top,
   // follow 124 px apart.
   const parts = ["open_questions", "review", "yours", "agents"];
   let scrolled = 0;
-  // On `HTMLElement.prototype`, where the file's other cases spy too: a spy of theirs that is
-  // restored leaves the method as an own property of that prototype, which shadows a spy set on
-  // `Element.prototype`, so the case held in one order of the file and not in another.
-  const real = HTMLElement.prototype.getBoundingClientRect;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  // On `Element.prototype`, which owns the method, as every case of this file and the reader-entry
+  // fixture spy: a spy of another case on `HTMLElement.prototype`, once restored, would leave the
+  // method as that prototype's own property and shadow this one in some orders of the file.
+  const real = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     const group = this.closest("[data-group]");
     const part = group?.getAttribute("data-group") ?? "";
@@ -773,11 +786,12 @@ function layOut(
     }
     unobserve(): void {}
   } as unknown as typeof IntersectionObserver;
-  const placed = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const placed = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     const box = boxes.find(([selector]) => this.matches(selector))?.[1];
-    return typeof box === "function" ? box(this) : (box ?? new DOMRect(0, 0, 0, 0));
+    if (typeof box !== "function") return box ?? new DOMRect(0, 0, 0, 0);
+    return this instanceof HTMLElement ? box(this) : new DOMRect(0, 0, 0, 0);
   });
   return () => {
     placed.mockRestore();
@@ -1476,5 +1490,277 @@ test("at 390 px, Back with the Outline sheet open at the entry closes it before 
     document.removeEventListener("focusin", watch, true);
     cleanup();
     testWindow.happyDOM.setViewport({ width });
+  }
+});
+
+/** A native history traversal emits no reader act in the destination being left. Wait for its
+ *  popstate inside act, then restore the browser's saved scroll before the landing's frame. */
+async function nativeTravel(delta: -1 | 1, top: number): Promise<void> {
+  await act(async () => {
+    const arrived = Promise.withResolvers<void>();
+    window.addEventListener("popstate", () => arrived.resolve(), { once: true });
+    if (delta === -1) window.history.back();
+    else window.history.forward();
+    await arrived.promise;
+    window.scrollTo(0, top);
+  });
+}
+
+/** What the browser entry holds now, including writes that deliberately do not redraw the router. */
+function browserRecord(): ReaderRow | undefined {
+  return recordedRowOf(Reflect.get(window.history.state ?? {}, "usr"));
+}
+
+test("a Spec destination records its complete landed place before native Back, so Forward restores it after growth above the statement", async () => {
+  answerSpecReads();
+  const user = userEvent.setup();
+  const grown = { by: 0 };
+  const restore = readerColumn("[data-spec-body] [data-node-row]", grown);
+  const page = drawPage(SPEC, false, issueDetails(), { history: "window" });
+  const second = blockNodeId(SPEC_SLUG, "r2");
+  const selector = `[data-spec-body] [data-node-id="${second}"][role="treeitem"]`;
+  try {
+    await rowTakesFocus(page.view, '[data-spec-body] [role="treeitem"]', "the opening");
+    expect(Reflect.get(window.history.state ?? {}, "key")).toBeUndefined();
+    expect(browserRecord()).toBeUndefined();
+    window.scrollTo(0, 1000 - 332);
+    const left = window.scrollY;
+    await user.click(await indexLineOf(page.view, second));
+    const row = await rowTakesFocus(page.view, selector, "the new destination");
+    await afterFrameAndTasks();
+    const destination = { ...window.history.state };
+    const place = browserRecord()?.readerPlace;
+    expect(browserRecord()?.readerRow).toBe(second);
+    expect(place).toBeDefined();
+    if (place === undefined) throw new Error("the Spec destination recorded no landed place");
+    expect(place).toEqual({
+      at: 1,
+      drawings: STATEMENTS.map((block) => ({ id: blockNodeId(SPEC_SLUG, block) })),
+      top: row.getBoundingClientRect().top,
+    });
+    expect(destination.key).toBe(page.held.key);
+    const away = window.scrollY;
+    await nativeTravel(-1, left);
+    await rowTakesFocus(
+      page.view,
+      `[data-spec-body] [data-node-id="${blockNodeId(SPEC_SLUG, "r1")}"]`,
+      "native Back without acting on the destination"
+    );
+    expect(recordedRowOf(page.held.state)?.readerPlace).toMatchObject({ at: 0, top: 332 });
+    expect(window.history.state.key).toBe(page.held.key);
+    grown.by = 2400;
+    await nativeTravel(1, away);
+    const landed = await rowTakesFocus(page.view, selector, "native Forward after growth");
+    await afterFrameAndTasks();
+    expect(landed.getBoundingClientRect().top).toBe(place.top);
+    expect(window.history.state.key).toBe(destination.key);
+    expect(window.history.state.idx).toBe(destination.idx);
+  } finally {
+    cleanup();
+    restore();
+    window.scrollTo(0, 0);
+    window.history.replaceState(null, "", "/");
+  }
+});
+
+test("Forward to an emptied Decisions part restores its standing replacement at the destination's landed top", async () => {
+  spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
+  const user = userEvent.setup();
+  const grown = { by: 0 };
+  const restore = readerColumn("[data-decisions-body] [data-node-row]", grown);
+  const before = presetPath(KEY, "decisions");
+  const page = drawPage(before, false, issueDetails(), { history: "window" });
+  try {
+    await rowTakesFocus(page.view, decisionsRowOf("ask-open"), "the opening");
+    window.scrollTo(0, 1000 - 332);
+    const left = window.scrollY;
+    await user.click(await indexLineOf(page.view, "yours"));
+    await rowTakesFocus(page.view, decisionsRowOf("ask-answered"), "the part's landing");
+    await afterFrameAndTasks();
+    const placed = browserRecord();
+    expect(placed?.readerRow).toBe("ask-answered");
+    expect(placed?.readerPlace).toBeDefined();
+    if (placed?.readerPlace === undefined) {
+      throw new Error("the Decisions destination recorded no landed place");
+    }
+    expect(placed?.readerPlace?.drawings).toEqual([
+      { group: "open_questions", id: "ask-open" },
+      { group: "yours", id: "ask-answered" },
+    ]);
+    const away = window.scrollY;
+    await nativeTravel(-1, left);
+    await rowTakesFocus(page.view, decisionsRowOf("ask-open"), "Back");
+    spyOn(api, "listIssueAsks").mockResolvedValue([ASKED[0]]);
+    await act(async () => {
+      await page.client.invalidateQueries();
+    });
+    await waitFor(() =>
+      expect(page.view.container.querySelector(decisionsRowOf("ask-answered"))).toBeNull()
+    );
+    await nativeTravel(1, away);
+    const row = await rowTakesFocus(
+      page.view,
+      decisionsRowOf("ask-open"),
+      "the standing replacement"
+    );
+    await afterFrameAndTasks();
+    expect(page.held.address).toBe(`${before}#part-yours`);
+    expect(row.getBoundingClientRect().top).toBe(placed.readerPlace.top);
+  } finally {
+    cleanup();
+    restore();
+    window.scrollTo(0, 0);
+    window.history.replaceState(null, "", "/");
+  }
+});
+
+test("a keyed entry without a place stays untouched until a reader act, then keeps its row and top without changing key or idx", async () => {
+  answerSpecReads();
+  const grown = { by: 0 };
+  const restore = readerColumn("[data-spec-body] [data-node-row]", grown);
+  const page = drawPage(SPEC, false, issueDetails(), {
+    history: "window",
+    initialState: { idx: 0, key: "cold-reader-entry", usr: { kept: "cold" } },
+  });
+  try {
+    await rowTakesFocus(page.view, '[data-spec-body] [role="treeitem"]', "the opening");
+    expect(browserRecord()).toBeUndefined();
+    const second = blockNodeId(SPEC_SLUG, "r2");
+    const row = page.view.container.querySelector<HTMLElement>(
+      `[data-spec-body] [data-node-id="${second}"]`
+    );
+    expect(row).not.toBeNull();
+    act(() => {
+      row?.focus();
+      window.dispatchEvent(new WheelEvent("wheel"));
+      window.scrollTo(0, 1100 - 332);
+      window.dispatchEvent(new Event("scrollend"));
+    });
+    expect(browserRecord()).toMatchObject({
+      readerPlace: { at: 1, top: 332 },
+      readerRow: second,
+      readerTop: false,
+    });
+    expect(window.history.state).toMatchObject({
+      idx: 0,
+      key: "cold-reader-entry",
+      usr: { kept: "cold" },
+    });
+  } finally {
+    cleanup();
+    restore();
+    window.scrollTo(0, 0);
+    window.history.replaceState(null, "", "/");
+  }
+});
+
+test("a view-to-view statement link records the outgoing row and top before opening Verification", async () => {
+  answerVerificationReads({ c1: ["r2"] });
+  const user = userEvent.setup();
+  const grown = { by: 0 };
+  const restore = readerColumn("[data-spec-body] [data-node-row]", grown);
+  const page = drawPage(SPEC, false, verifiedIssue());
+  const id = blockNodeId(SPEC_SLUG, "r2");
+  try {
+    const row = await waitFor(() => {
+      const found = page.view.container.querySelector<HTMLElement>(
+        `[data-spec-body] [data-node-id="${id}"]`
+      );
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    act(() => row.focus());
+    window.scrollTo(0, 1100 - 332);
+    const link = row.querySelector<HTMLElement>("[data-spec-checks]");
+    expect(link).not.toBeNull();
+    await user.click(link as HTMLElement);
+    expect(page.held.address).toBe(`${VERIFICATION}#b-r2`);
+    await go(page.held, -1);
+    expect(recordedRowOf(page.held.state)).toMatchObject({
+      readerPlace: { at: 1, top: 332 },
+      readerRow: id,
+      readerTop: false,
+    });
+  } finally {
+    cleanup();
+    restore();
+    window.scrollTo(0, 0);
+  }
+});
+
+test.each([true, false])(
+  "a pending recorded landing replaces quiet stage focus only when quiet is %s",
+  async (quiet) => {
+    const view = drawReaderNavigation(null);
+    const tree = view.getByRole("tree");
+    const opening = document.createElement("button");
+    tree.prepend(opening);
+    const held: { current: AbortController | undefined } = { current: undefined };
+    try {
+      act(() => {
+        landOnReadersRow(
+          tree,
+          {
+            readerPlace: { at: 0, drawings: [{ id: "reader-row" }], top: 332 },
+            readerRow: "reader-row",
+          },
+          held
+        );
+        focusAsOpening(opening, { quiet });
+      });
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(quiet ? view.getByRole("treeitem") : opening);
+    } finally {
+      held.current?.abort();
+      view.restore();
+    }
+  }
+);
+
+test.each([
+  { ctrlKey: true },
+  { metaKey: true },
+  { shiftKey: true },
+  { altKey: true },
+  { button: 1 },
+  { prevented: true },
+])("a view link leaves non-plain or handled clicks alone: %j", async (click) => {
+  const view = drawReaderNavigation(
+    <IssueLink
+      onClick={(event) => {
+        if ("prevented" in click) event.preventDefault();
+      }}
+      to={SPEC}
+    >
+      Spec link
+    </IssueLink>
+  );
+  const initial = view.held.key;
+  // Stop the browser's own default after React's handlers have decided to leave it alone.
+  const browser = (event: Event) => event.preventDefault();
+  document.addEventListener("click", browser);
+  try {
+    act(() => fireEvent.click(view.getByRole("link", { name: "Spec link" }), click));
+    expect(view.held.key).toBe(initial);
+    expect(view.held.state).toEqual({ kept: true });
+  } finally {
+    document.removeEventListener("click", browser);
+    view.restore();
+  }
+});
+
+test("a view link to the current address replaces it instead of adding a Back entry", async () => {
+  const address = presetPath(KEY, "decisions");
+  const view = drawReaderNavigation(<IssueLink to={address}>This view</IssueLink>);
+  try {
+    await userEvent.click(view.getByRole("link", { name: "This view" }));
+    const key = view.held.key;
+    await act(async () => {
+      await view.held.navigate?.(-1);
+    });
+    expect(view.held.key).toBe(key);
+    expect(view.held.address).toBe(address);
+  } finally {
+    view.restore();
   }
 });

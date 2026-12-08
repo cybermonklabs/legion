@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
@@ -40,6 +40,7 @@ import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
+import { useWriteEntry } from "./readers-row-record";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
 import { useIssueSubscribers } from "./useIssueSubscribers";
@@ -310,7 +311,7 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
 export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const { hash, pathname, search } = useLocation();
   const following = useFollowing();
-  const navigate = useNavigate();
+  const navigate = useWriteEntry();
   const route = parseIssuePath(pathname);
   const addressed =
     route === undefined ? undefined : issueAddress(route, search, hash, primarySpec(issue)?.slug);

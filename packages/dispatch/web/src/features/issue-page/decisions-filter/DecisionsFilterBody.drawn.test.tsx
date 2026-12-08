@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -30,8 +30,10 @@ import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
+import { FocusedNodeProvider } from "../focused-node";
 import { useOfferedHeadings } from "../heading-groups";
 import { headingAt } from "../heading-line";
+import { IssueLink } from "../IssueLink";
 import type { OutlineRequest } from "../IssueTree";
 import {
   HEADING_LINE_HEIGHT_PROPERTY,
@@ -60,6 +62,13 @@ import {
 import { presetView } from "../presets";
 import { blockReads, Publisher, publishedNames } from "../projection-fixture";
 import * as rowTexts from "../RowText";
+import {
+  EntryProbe,
+  type ReaderEntry,
+  readerColumn,
+  returnToReader,
+} from "../reader-entry-fixture";
+import { recordedRowOf } from "../readers-row-record";
 import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "../row-chunks";
 import { ViewStage } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
@@ -336,6 +345,7 @@ function renderBody(
     answeredAgo,
     at = "/",
     main = false,
+    history,
     requests = false,
     stage = false,
   }: {
@@ -348,6 +358,7 @@ function renderBody(
      *  mounts, after the body's own first effects, as on a page opened by a link inside the app
      *  (`PageChangeMain`). */
     main?: boolean;
+    history?: ReaderEntry;
     /** Whether the page's outline requests are held above the body, as the issue page holds
      *  them (`slots/providers.tsx`), with a control beside the body to take the focus to. */
     requests?: boolean;
@@ -389,6 +400,7 @@ function renderBody(
   // The view the slot hands the body where no address names a node and no words are typed
   // (`slots/view-decisions.tsx`).
   const decisionsView = presetView(root, "decisions", "", new Set()).root;
+  const Body = history === undefined ? DecisionsFilterBody : DecisionsAtEntry;
   const body = ({
     children: grown,
     drawn = true,
@@ -405,7 +417,7 @@ function renderBody(
       view ??
       (grown === undefined ? decisionsView : presetView(tree, "decisions", "", new Set()).root);
     const list = drawn ? (
-      <DecisionsFilterBody
+      <Body
         artifacts={artifactsBySlug(issue)}
         emptyLine={EMPTY_LINE}
         holdsEscape={false}
@@ -423,25 +435,42 @@ function renderBody(
     ) : null;
     const staged = stage ? <ViewStage>{list}</ViewStage> : list;
     const held = main ? <PageChangeMain>{staged}</PageChangeMain> : staged;
+    const page = (
+      <>
+        <Publisher published={published} />
+        <IssueScope />
+        <Where />
+        <HeadingsProbe />
+        {history === undefined ? null : (
+          <>
+            <EntryProbe into={history} />
+            <IssueLink to={`/issues/${KEY}/conversation`}>Conversation</IssueLink>
+          </>
+        )}
+        {/* Inside `NoTooltips`, as the view's slot draws it, so an author is named as the
+            page names one. */}
+        <NoTooltips>
+          {requests ? (
+            <OutlineRequestProvider>
+              <button type="button">Elsewhere</button>
+              {held}
+            </OutlineRequestProvider>
+          ) : (
+            held
+          )}
+        </NoTooltips>
+      </>
+    );
     return (
       <MemoryRouter initialEntries={[at]}>
         <AppProviders client={client}>
-          <Publisher published={published} />
-          <IssueScope />
-          <Where />
-          <HeadingsProbe />
-          {/* Inside `NoTooltips`, as the view's slot draws it, so an author is named as the
-              page names one. */}
-          <NoTooltips>
-            {requests ? (
-              <OutlineRequestProvider>
-                <button type="button">Elsewhere</button>
-                {held}
-              </OutlineRequestProvider>
-            ) : (
-              held
-            )}
-          </NoTooltips>
+          {history === undefined ? (
+            page
+          ) : (
+            // The page holds the row the focus was last in above every view and the links that
+            // leave it (`slots/providers.tsx`), which a press that leaves the view records.
+            <FocusedNodeProvider>{page}</FocusedNodeProvider>
+          )}
         </AppProviders>
       </MemoryRouter>
     );
@@ -3490,5 +3519,98 @@ test("entries that arrive after the body was drawn with none are drawn in chunks
     await waitFor(() => expect(rowsPending(view)).toBe(false));
   } finally {
     view.unmount();
+  }
+});
+
+/** A real cross-view move takes the Decisions body away. Back mounts a new body with no stop
+ *  remembered in component state, so only the history record can supply its opening row. */
+function DecisionsAtEntry(props: ComponentProps<typeof DecisionsFilterBody>): ReactNode {
+  const { pathname, state } = useLocation();
+  return pathname.endsWith("/conversation") ? null : (
+    <DecisionsFilterBody {...props} readerRow={recordedRowOf(state)} />
+  );
+}
+
+test("Back from Conversation restores a deep Decisions row at its recorded top before the stage can focus row zero", async () => {
+  const user = userEvent.setup();
+  const history: ReaderEntry = {};
+  const grown = { by: 0 };
+  const selector = "[data-decisions-body] [data-node-row]";
+  const restore = readerColumn(selector, grown);
+  const view = renderBody(
+    manyEntries(40),
+    {},
+    { at: `/issues/${KEY}/decisions`, history, stage: true }
+  );
+  try {
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
+    const ids = drawnRowIds(view);
+    const id = ids[90];
+    expect(id).toBeDefined();
+    act(() => rowOf(view, id).focus());
+    window.scrollTo(0, 1000 + 90 * 100 - 332);
+    await user.click(view.getByRole("link", { name: /^Conversation$/ }));
+    expect(view.container.querySelector(selector)).toBeNull();
+    const focused: string[] = [];
+    const heard = (event: FocusEvent) => {
+      const row = event.target instanceof Element ? event.target.closest("[data-node-row]") : null;
+      if (row !== null) focused.push(row.getAttribute("data-node-id") ?? "");
+    };
+    document.addEventListener("focusin", heard);
+    try {
+      grown.by = 2400;
+      await returnToReader(history, () => rowOf(view, id), 1000 + 90 * 100 - 332);
+      expect(drawnRowIds(view)).toContain(id);
+      expect(recordedRowOf(history.state)?.readerPlace).toMatchObject({ at: 90, top: 332 });
+      expect(rowOf(view, id).getBoundingClientRect().top).toBe(332);
+      expect(focused).not.toContain(ids[0]);
+    } finally {
+      document.removeEventListener("focusin", heard);
+    }
+  } finally {
+    view.unmount();
+    restore();
+    window.scrollTo(0, 0);
+  }
+});
+
+test("a Decisions header count records the outgoing row and top before drawing and placing its part", async () => {
+  const history: ReaderEntry = {};
+  const grown = {
+    // Drawing the destination part changes the outgoing row's geometry before any placement.
+    get by(): number {
+      return document.querySelector('[data-decisions-body] [data-group="yours"]') === null
+        ? 0
+        : 200;
+    },
+  };
+  const restore = readerColumn("[data-decisions-body] [data-node-row]", grown);
+  // In the stage, as the page draws a view, so the row the focus was last in is a view's row.
+  const view = renderBody(
+    manyEntries(100),
+    {},
+    { at: `/issues/${KEY}/decisions`, history, stage: true }
+  );
+  try {
+    const id = drawnRowIds(view)[0];
+    act(() => rowOf(view, id).focus());
+    window.scrollTo(0, 1000 - 332);
+    const link = view.container.querySelector('[data-decisions-header-part="yours"]');
+    expect(link).not.toBeNull();
+    await userEvent.setup().click(link as Element);
+    expect(history.address).toBe(`/issues/${KEY}/decisions#part-yours`);
+    await act(async () => {
+      await history.navigate?.(-1);
+    });
+    expect(recordedRowOf(history.state)).toMatchObject({
+      readerPlace: { at: 0, top: 332 },
+      readerRow: id,
+      readerTop: false,
+    });
+    expect(recordedRowOf(history.state)?.readerPlace?.drawings).toHaveLength(300);
+  } finally {
+    view.unmount();
+    restore();
+    window.scrollTo(0, 0);
   }
 });

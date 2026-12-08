@@ -42,6 +42,7 @@ import {
 } from "./page-words";
 import { filterSignals } from "./presets";
 import { Publisher, publishedTree } from "./projection-fixture";
+import { expectRecordedNavigation } from "./reader-entry-fixture";
 import { SENTENCE_TABLE } from "./sentence-table";
 import { ContentsSlot } from "./slots/contents";
 import { ProvidersSlot } from "./slots/providers";
@@ -1361,3 +1362,14 @@ test("a requirement, a decision and the head of a fully read issue draw no gap t
     view.unmount();
   }
 });
+
+test.each(["plan", "verification"] as const)(
+  "the In short %s row records the outgoing reader row and top before navigating",
+  async (filter) => {
+    const user = userEvent.setup();
+    await expectRecordedNavigation(
+      <Head look="contents" root={treeNode(KEY, "issue")} summary={undefined} />,
+      async () => user.click(rowFor(filter))
+    );
+  }
+);

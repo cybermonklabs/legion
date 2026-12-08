@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPath, Link, parsePath, useLocation, useNavigate } from "react-router-dom";
+import { createPath, parsePath, useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import {
@@ -43,7 +43,6 @@ import {
 } from "../../../theme/shell-classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
-import { isPlainClick } from "../../refs/picture-lightbox";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import { standsFailed } from "../../refs/reference-target";
 import { type PagedReferenceRoute, parseNodeReference } from "../../refs/routes";
@@ -55,6 +54,7 @@ import { useDocumentAdmissions } from "../document-admission";
 import { useDocumentStage } from "../document-stage";
 import { useSetFocusedNode } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
+import { IssueLink as Link } from "../IssueLink";
 import { type BriefCounts, IssueThreeThings } from "../IssueThreeThings";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
 import { blockPath, presetPath } from "../issue-address";
@@ -85,7 +85,12 @@ import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
 import { abortOnReaderAct } from "../reader-acts";
 import { useStandingRow } from "../readers-row-landing";
-import { type ReaderRow, type RowDrawing, useOfferDrawings } from "../readers-row-record";
+import {
+  type ReaderRow,
+  type RowDrawing,
+  useOfferDrawings,
+  useWriteEntry,
+} from "../readers-row-record";
 import { ROWS_PENDING_ATTRIBUTE, rowsForLanding, rowsThrough } from "../row-chunks";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
@@ -114,7 +119,7 @@ import {
   useOfferFilter,
   useStateOn,
 } from "../view-row-tools";
-import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
+import { treeItemOf, useAddressLanding, useAddressStop } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
 import { DECISION_BOX, focusedTreeItem, statementWordsAt } from "./pressed-words";
 import { checksWords, type StatementChecks, statementChecks } from "./spec-checks";
@@ -478,7 +483,7 @@ function SpecBody({
   root,
   view,
 }: SpecBodyProps): ReactNode {
-  const navigate = useNavigate();
+  const navigate = useWriteEntry();
   const {
     asks,
     asksHeld,
@@ -973,21 +978,12 @@ function SpecBody({
   // would take it off screen; the first statement takes it instead. An act aborts `addressActs`
   // and draws nothing, so a tab stop that read it at every render would move at whatever render
   // came next. A row the reader moved to holds the tab stop itself (`stop`).
-  const { acted, following } = useAddressActed(addressActs);
   const addressed = readsSettled ? statements.find((node) => node.id === landsOn) : undefined;
-  const addressKey = addressed === undefined ? undefined : `${following}:${addressed.id}`;
-  const [addressStop, setAddressStop] = useState<{
-    readonly gives: boolean;
-    readonly key: string;
-  }>();
-  if (addressKey !== undefined && addressStop?.key !== addressKey) {
-    setAddressStop({ gives: !acted, key: addressKey });
-  }
-  const addressTakes = addressStop?.key === addressKey && addressStop?.gives === true;
+  const addressStop = useAddressStop(addressActs, addressed?.id);
   const tabStop =
     stop !== undefined && statements.some((node) => node.id === stop)
       ? stop
-      : ((addressTakes ? addressed : undefined) ?? statements[0])?.id;
+      : (addressStop ?? statements[0]?.id);
   const rowProps = (node: TreeNode): SpecRowProps => {
     const rowKey = rowKeys.get(node.id);
     const place = documentOfNode(node.id, artifacts);
@@ -1768,7 +1764,6 @@ function WholeOf({
   decision: SpecDecision;
   statement: TreeNode;
 }): ReactNode {
-  const navigate = useNavigate();
   const { search } = useLocation();
   const to = decisionsPath(decision);
   if (to === undefined) return null;
@@ -1782,11 +1777,7 @@ function WholeOf({
       // and "decision ›" starting the next.
       className={`${pageInlineLink} font-semibold whitespace-nowrap ${pageInkText}`}
       data-spec-whole=""
-      onClick={(event) => {
-        // A press with a key that opens the address elsewhere leaves this tab's history alone.
-        if (back !== undefined && isPlainClick(event.nativeEvent))
-          navigate(back, { replace: true });
-      }}
+      {...(back === undefined ? {} : { returnTo: back })}
       tabIndex={-1}
       to={to}
       {...pageChrome}

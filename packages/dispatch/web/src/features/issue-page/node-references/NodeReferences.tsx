@@ -1,6 +1,5 @@
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 
 import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
@@ -14,6 +13,7 @@ import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
+import { IssueLink as Link } from "../IssueLink";
 import { useMarginDrawer } from "../margin-slot";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";

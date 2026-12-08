@@ -5,7 +5,7 @@ import { useSubscribeWhileShown } from "./pane-shown";
 /**
  * One value that every reader on the page shares and one writer at a time publishes: the Filter
  * states a view offers the view row (`view-row-tools.tsx`), the groups it offers the heading line
- * (`heading-groups.ts`) and the node of the reader's place (`current-point.ts`). It holds no React
+ * (`heading-groups.ts`) and the node of the reader's place (`reader-place-node.ts`). It holds no React
  * component and imports none, so a module that hands a value over through it imports no component
  * with it.
  */

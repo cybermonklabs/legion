@@ -12,9 +12,7 @@ import {
   type PointMark,
   placeOnScreen,
   pointMarks,
-  readerPlaceNode,
   useCurrentPoint,
-  useReaderPlaceEntry,
   useWatchReaderPlace,
 } from "./current-point";
 import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
@@ -22,6 +20,7 @@ import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
 import { PaneShown, usePaneShownSignal } from "./pane-shown";
+import { readerPlaceNode, useReaderPlaceEntry } from "./reader-place-node";
 import { NOTHING_OPENED, type OpenedBranches, treeRows } from "./tree-fold";
 
 /**

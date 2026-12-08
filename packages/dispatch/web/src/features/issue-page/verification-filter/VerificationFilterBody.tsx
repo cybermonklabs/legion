@@ -14,7 +14,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
 import type { Actor, CheckBlock } from "../../../api/types";
 import { ShowMore } from "../../../components/ShowMore";
@@ -45,6 +45,7 @@ import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
+import { IssueLink as Link } from "../IssueLink";
 import { bringOnScreen, LINE_SPACE } from "../identity-block";
 import { blockPath } from "../issue-address";
 import { lineWordsRaw, type NodeChip, type TreeNode } from "../issue-tree";

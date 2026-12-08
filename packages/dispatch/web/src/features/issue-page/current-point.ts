@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
 import { CONTENTS_PANE } from "./IssueContents";
@@ -6,8 +6,7 @@ import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block
 import type { TreeNode } from "./issue-tree";
 import { conversationItem, type OutlineWriter, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
-import { useSubscribeWhileShown } from "./pane-shown";
-import { publishedValue } from "./published-value";
+import { publishReaderPlaceNode } from "./reader-place-node";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 
@@ -242,34 +241,6 @@ export function placeOnScreen({
   return shown[0];
 }
 
-/** The node of the reader's place on the page drawn now (`useWatchReaderPlace`), which every
- *  reader of it shares; undefined while no page watches it. */
-const placeNode = publishedValue<string>();
-
-/** The node id of the row the reader's place is on now (`placeOnScreen`), for a press that reads
- *  it as it happens; undefined while no row is on the screen or no page watches. */
-export function readerPlaceNode(): string | undefined {
-  return placeNode.current();
-}
-
-/** The Contents entry the reader's place stands on, for the pane's and the sheet's current
- *  mark: the entry `nearest` maps the place's node to (`entriesAtOrBefore`). The caller draws
- *  again only when that entry changes, and not at each row that reaches the column's top. In a
- *  Contents pane hidden under a view that draws none it hears no move of the place, and reads it
- *  again as the pane shows (`useSubscribeWhileShown`). */
-export function useReaderPlaceEntry(
-  nearest: ReadonlyMap<string, string | undefined>
-): string | undefined {
-  return useSyncExternalStore(
-    useSubscribeWhileShown(placeNode.subscribe),
-    () => {
-      const node = placeNode.current();
-      return node === undefined ? undefined : nearest.get(node);
-    },
-    () => undefined
-  );
-}
-
 /** The rows the reader's place is read from: every row of the outline or of a view. */
 const PLACE_ROWS = "[data-node-row]";
 
@@ -352,18 +323,18 @@ export function useWatchReaderPlace(
       return undefined;
     };
     const seedFirstRow = () => {
-      if (!told && aimed.current === undefined) placeNode.publish(firstRow());
+      if (!told && aimed.current === undefined) publishReaderPlaceNode(firstRow());
     };
     // The node ids of the rows on the screen, in the page's order; a row is keyed by its node,
     // so its element never comes to stand for another one.
     const publish = () => {
       if (!told) {
         // An address that names a row since the seed ends it: the place waits for the observer.
-        if (aimed.current !== undefined) placeNode.publish(undefined);
+        if (aimed.current !== undefined) publishReaderPlaceNode(undefined);
         return;
       }
       const ids = rows.flatMap((row) => (shown.has(row) ? [row.dataset.nodeId ?? ""] : []));
-      placeNode.publish(placeOnScreen({ addressed: aimed.current, shown: ids }));
+      publishReaderPlaceNode(placeOnScreen({ addressed: aimed.current, shown: ids }));
     };
     const seen: IntersectionObserverCallback = (entries) => {
       told = true;
@@ -434,7 +405,7 @@ export function useWatchReaderPlace(
       window.removeEventListener("resize", later);
       read.current = undefined;
       seed.current = undefined;
-      placeNode.publish(undefined);
+      publishReaderPlaceNode(undefined);
     };
   }, [watched]);
 }

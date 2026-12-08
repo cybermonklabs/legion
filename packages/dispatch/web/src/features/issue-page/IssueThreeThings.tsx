@@ -1,5 +1,4 @@
 import { type ReactNode, useId, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { pageInkBg, pageListLine } from "../../theme/classes";
@@ -23,6 +22,7 @@ import {
   VERIFICATION_WORDS,
 } from "./page-words";
 import { filterSignals, type PresetSignal, presetView } from "./presets";
+import { useWriteEntry } from "./readers-row-record";
 import { leaveTheView } from "./tree-focus";
 import { queryTyped } from "./verification-filter/VerificationFilterBody";
 import { CHECK_STATES, checkTone } from "./verification-filter/verification-states";
@@ -267,7 +267,7 @@ function BriefRow({
   label: string;
 }): ReactNode {
   const id = useId();
-  const navigate = useNavigate();
+  const navigate = useWriteEntry();
   return (
     <button
       aria-describedby={detail === undefined ? undefined : `${id}-counts`}
@@ -277,8 +277,7 @@ function BriefRow({
       onClick={() => {
         // The view the stage draws now goes, so the focus leaves it first, as a press of the
         // view row's control takes it (`leaveTheView`).
-        leaveTheView(filter);
-        navigate(presetPath(issueKey, filter));
+        navigate(presetPath(issueKey, filter), { before: () => leaveTheView(filter) });
       }}
       // A press leaves the focus where it is, as the view row's controls do.
       onMouseDown={(event) => event.preventDefault()}

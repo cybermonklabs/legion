@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createContext, type ReactNode, useCallback, useContext, useMemo } from "react";
-import { createPath, parsePath, useLocation, useNavigate } from "react-router-dom";
+import { createPath, parsePath, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
@@ -9,12 +9,11 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useContentsChosen } from "../contents-chosen";
 import { producingMessages } from "../contents-entries";
-import { entriesAtOrBefore, useReaderPlaceEntry } from "../current-point";
+import { entriesAtOrBefore } from "../current-point";
 import { useDecisionsEntries } from "../decisions-filter/decisions-entries";
 import { decisionsIndex } from "../decisions-filter/decisions-index";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { DECISIONS_STATES, narrowedParts, partWord } from "../decisions-filter/decisions-states";
-import { useLastFocusedRow } from "../focused-node";
 import { useHeadingGroup } from "../heading-groups";
 import {
   ContentsList,
@@ -41,7 +40,8 @@ import { useOutlineReads } from "../outline-reads";
 import { useAskOutline, useFocusBranch } from "../outline-request";
 import { CONTROL_LABELS, SPEC_WORDS, VERIFICATION_WORDS } from "../page-words";
 import { presetView } from "../presets";
-import { type ReaderRow, readersRowNow } from "../readers-row-record";
+import { useReaderPlaceEntry } from "../reader-place-node";
+import { currentEntryKey, useWriteEntry } from "../readers-row-record";
 import type { SlotProps } from "../slot-props";
 import { landOnGroup } from "../spec-filter/address-landing";
 import { specIndex, statementNumbers } from "../spec-filter/spec-index";
@@ -119,38 +119,9 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   // ruling 1).
   const group = useHeadingGroup();
   const indexed = hasIndex(address.preset);
-  const navigate = useNavigate();
-  // The address the reader is at, which a choice of the entry it already names replaces.
+  const writeEntry = useWriteEntry();
+  // Every push records the outgoing row before a Contents request can change its drawing.
   const here = useLocation();
-  // The row of the view the focus was last in, the row the reader had (`useLastFocusedRow`).
-  const lastFocused = useLastFocusedRow();
-  // One entry of the reader's history, which a press of a Contents entry (`onGo`) and a press of a
-  // line of the view's index (`toGroup`) write alike, so one mechanism serves both. The row the
-  // reader had and where it stood (`readersRowNow`) is recorded on the entry they leave, beside
-  // what it holds already, as the words box's mark of its following (`slots/following.ts`); and
-  // where the page stood at its very top, that the top was theirs, which Back gives back. The
-  // record is written as the press leaves the entry, by the router, whose in-memory history a
-  // test's page keeps too; while the reader stands at the entry again after Back, the page keeps
-  // it current behind the router's back (`useKeepReadersRow`). Then `to` is pushed, with
-  // `entryRow` on the entry it writes where it names a node. A press at the address the reader is
-  // at replaces it, as a link to it does (`RowText.tsx`'s `useFollowInPlace`), so a second press
-  // adds nothing to Back.
-  const writeEntry = useCallback(
-    (to: string, entryRow: ReaderRow | undefined): void => {
-      const state = entryRow === undefined ? undefined : { state: entryRow };
-      if (to === createPath(here)) {
-        navigate(to, { replace: true, ...state });
-        return;
-      }
-      const had = readersRowNow(lastFocused());
-      if (had !== undefined) {
-        const kept = typeof here.state === "object" && here.state !== null ? here.state : {};
-        navigate(createPath(here), { replace: true, state: { ...kept, ...had } });
-      }
-      navigate(to, state);
-    },
-    [here, lastFocused, navigate]
-  );
   // A line of the index writes one entry of the reader's history (`writeEntry`), closes the sheet,
   // then brings its group to the top of the column, a frame later, once the sheet has given the
   // focus back (`landOnGroup`: the focus on the group's first row as a view's opening focus, which
@@ -163,9 +134,11 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   // names and lands the group on again at Forward, in a copy of the address and in a new tab.
   const toGroup = useCallback(
     (line: IndexLine) => {
+      let key: string | undefined;
       requestAnimationFrame(() => {
+        if (currentEntryKey() !== key) return;
         const group = document.querySelector<HTMLElement>(line.target);
-        if (group !== null) landOnGroup(group);
+        if (group !== null) landOnGroup(group, key);
       });
       // A statement is a node, whose row the entry records as it does a Contents entry's; a part
       // and the checks that serve no statement are groups, which no row stands for.
@@ -173,8 +146,10 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
       const node = hash?.startsWith("#b-") === true;
       writeEntry(
         keepingTheView(`${pathname ?? ""}${hash ?? ""}`, here.search),
-        node ? { readerRow: line.id } : undefined
+        node ? { state: { readerRow: line.id } } : undefined
       );
+      // The synchronous push has written K2 now; the render that handled the press was K1.
+      key = currentEntryKey();
       chosen();
     },
     [chosen, here.search, writeEntry]
@@ -208,12 +183,13 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
           ask(current, !focusBranch);
         }}
         onGo={(id) => {
-          ask(id, focusBranch);
           const node = pathTo(tree.view, id)?.at(-1);
           const path = node === undefined ? undefined : conversationPath(node);
           if (path !== undefined) {
             const to = createPath({ ...parsePath(path), search: wordsQuery(address.filter) });
-            writeEntry(to, { readerRow: id });
+            writeEntry(to, { before: () => ask(id, focusBranch), state: { readerRow: id } });
+          } else {
+            ask(id, focusBranch);
           }
           chosen();
         }}

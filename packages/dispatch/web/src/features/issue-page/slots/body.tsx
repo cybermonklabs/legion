@@ -7,7 +7,7 @@ import {
   useMemo,
   useRef,
 } from "react";
-import { Link, Navigate, useLocation } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { pageOutlineColumn } from "../../../theme/classes";
@@ -27,6 +27,7 @@ import {
   useAddressTarget,
 } from "../address-target";
 import { useCurrentPoint } from "../current-point";
+import { IssueLink as Link } from "../IssueLink";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { type IssueAddress, issueAddress, presetPath } from "../issue-address";

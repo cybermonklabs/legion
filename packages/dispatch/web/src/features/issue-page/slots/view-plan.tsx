@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo } from "react";
-import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
@@ -8,7 +7,6 @@ import { pageColumn } from "../../../theme/classes";
 import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
-import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
 import { blocksKey, useOutlineReads } from "../outline-reads";
@@ -17,6 +15,7 @@ import { EMPTY_STATE_LINES } from "../page-words";
 import { type PlanFailedRead, PlanFilterBody, type PlanReads } from "../plan-filter/PlanFilterBody";
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
+import { useViewAddress } from "./body";
 import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
@@ -31,13 +30,13 @@ import type { ViewSlotProps } from "./stage";
  * handed the whole plan beside what the words filter left of it, for the order.
  */
 export function ViewPlanSlot({
+  acts,
   issue,
   onAddressDrawn,
   route,
-}: SlotProps & Partial<Pick<ViewSlotProps, "onAddressDrawn">>): ReactNode {
-  const { hash, search } = useLocation();
+}: SlotProps & Partial<Pick<ViewSlotProps, "acts" | "onAddressDrawn">>): ReactNode {
+  const { address, readerRow } = useViewAddress({ issue, route });
   const spec = primarySpec(issue);
-  const address = issueAddress(route, search, hash, spec?.slug);
   // The tree, the line of each read it is built from that stands refused, and whether every one
   // of those reads has settled (`useOutlineReads`), each under the key and with the freshness the
   // tree reads it by, so they cost no request of their own; what the page publishes of its
@@ -168,6 +167,7 @@ export function ViewPlanSlot({
       <div className={`${pageColumn} flex min-w-0 flex-col`}>
         {firstFrame && views !== undefined ? (
           <PlanFilterBody
+            {...(acts === undefined ? {} : { addressActs: acts })}
             artifacts={artifacts}
             context={views.view.context}
             emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
@@ -179,6 +179,8 @@ export function ViewPlanSlot({
             onEditing={onEditing}
             plan={views.whole.root.children}
             published={published}
+            {...(readerRow === undefined ? {} : { readersRow: readerRow })}
+            readsSettled={readsSettled}
             reads={reads}
             {...(request === undefined ? {} : { request })}
             reveal={reveal}

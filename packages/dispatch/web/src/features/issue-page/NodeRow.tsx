@@ -7,7 +7,6 @@ import {
   useMemo,
   useRef,
 } from "react";
-import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -48,6 +47,7 @@ import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
 import { FoldMark } from "./IssueContents";
+import { IssueLink as Link } from "./IssueLink";
 import { bringOnScreen, CLEARANCE, FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";

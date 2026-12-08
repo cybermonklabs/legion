@@ -1,10 +1,11 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { placeInView } from "../../doc/readers-place";
 import { landOnRow } from "../IssueTree";
 import { abortOnReaderAct, followingOf } from "../reader-acts";
 import { landOnReadersRow } from "../readers-row-landing";
-import type { ReaderRow } from "../readers-row-record";
+import { currentEntryKey, keepLandedRow, type ReaderRow } from "../readers-row-record";
 import { useFollowing } from "../slots/following";
 import { focusAsOpening } from "../tree-focus";
 import { holdWhereItStands } from "./hold-where-it-stands";
@@ -64,6 +65,7 @@ export function useAddressLanding({
   acts,
   drawn,
   id,
+  findRow = treeItemOf,
   readerRow,
   tree,
 }: {
@@ -78,6 +80,8 @@ export function useAddressLanding({
    *  they had (`readerRow`), where the view draws it, else the node the address names; undefined
    *  until then. */
   id: string | undefined;
+  /** A view's drawing of a node, where one row can represent several nodes (Plan cycles). */
+  findRow?: (tree: HTMLElement | null, id: string) => HTMLElement | null;
   /** What the entry of the reader's history records of the row they had there, where the view
    *  lands on that row (`readers-row-landing.ts`'s `useStandingRow`): where `id` is that row, the
    *  landing gives the reader the row and their place back (`landOnReadersRow`). */
@@ -92,7 +96,7 @@ export function useAddressLanding({
     const due = dueLanding(taken, following, id, drawn);
     if (due === undefined) return;
     const container = tree.current;
-    const item = treeItemOf(container, due.id);
+    const item = findRow(container, due.id);
     if (container === null || item === null) return;
     taken.current = due.key;
     // The landing ends as it starts: the reader has acted since the following, and the page
@@ -100,7 +104,7 @@ export function useAddressLanding({
     if (acts?.current?.signal.aborted === true) return;
     if (recorded === undefined) landOnRow(item, held);
     else landOnReadersRow(container, recorded, held);
-  }, [acts, drawn, following, id, recorded, tree]);
+  }, [acts, drawn, findRow, following, id, recorded, tree]);
   return held;
 }
 
@@ -135,6 +139,19 @@ export function useAddressActed(acts: RefObject<AbortController | undefined> | u
   };
 }
 
+/** The address's row may be the opening tab stop only if the reader had not acted when it
+ *  first became available in this following. Later redraws do not reconsider that decision. */
+export function useAddressStop(
+  acts: RefObject<AbortController | undefined> | undefined,
+  id: string | undefined
+): string | undefined {
+  const { acted, following } = useAddressActed(acts);
+  const key = id === undefined ? undefined : `${following}:${id}`;
+  const [stop, setStop] = useState<{ readonly gives: boolean; readonly key: string }>();
+  if (key !== undefined && stop?.key !== key) setStop({ gives: !acted, key });
+  return stop?.key === key && stop?.gives === true ? id : undefined;
+}
+
 /** The item of `tree` that draws node `id` - a statement, a decision cell, a row of the
  *  Verification view - or null where none does: the first, where several do. */
 export function treeItemOf(tree: HTMLElement | null, id: string): HTMLElement | null {
@@ -156,11 +173,12 @@ const GROUP_ROW = "[data-node-row]";
  * under the line and the group under the view row, so the line named the group before it.
  * Answers whether a row took the focus.
  */
-export function landOnGroup(group: HTMLElement): boolean {
-  placeInView(group, { block: "start" });
+export function landOnGroup(group: HTMLElement, key = currentEntryKey()): boolean {
   const row = group.matches(GROUP_ROW) ? group : group.querySelector<HTMLElement>(GROUP_ROW);
+  if (row !== null) flushSync(() => focusAsOpening(row));
+  placeInView(group, { block: "start" });
   if (row === null) return false;
-  focusAsOpening(row);
+  keepLandedRow(row, key);
   return true;
 }
 
@@ -211,9 +229,10 @@ export function useGroupLanding({
     held.current?.abort();
     const landing = abortOnReaderAct();
     held.current = landing;
+    const key = currentEntryKey();
     const frame = requestAnimationFrame(() => {
       landing.abort();
-      if (!group.isConnected || !landOnGroup(group)) return;
+      if (!group.isConnected || !landOnGroup(group, key)) return;
       // The group's first row is held where it stands while the page changes around it, as the
       // row the reader had is (`landOnReadersRow`): unheld, at Forward after Back from Decisions'
       // index the group stood 109 px above the column's top once the page had settled (row B4 of
