@@ -85,11 +85,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 48 minutes: the filter generation's 9
-    # (ci-filters-generate.sh says why), 6 for writing this tree's contract files, 3 each for the
-    # three cache restores, the checkout, the Go install, Bun's setup and install, the merge base,
-    # the upload and the paths filter, and 1 each for the ref, the scope and the statement of what
-    # decided each slow suite.
+    # why: .github/ci-notes/ci.md#the-changes-jobs-timeout
     timeout-minutes: 49
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
@@ -108,9 +104,6 @@ jobs:
       private_names_port: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.private_names_port }}
       # why: .github/ci-notes/ci.md#why-the-session-message-wait-suite-has-an-output-of-its-own
       sessions_script: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.sessions_script }}
-      # The step gates of the test and tooling-checks jobs, all in one: the paths filter's own list
-      # of the filters that matched, out of which each harness step and the guides' layout step
-      # read their own; `all` on a run that selects every job and when the filters fell open.
       # why: .github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates
       matched_filters: ${{ steps.scope.outputs.every_job && 'all' || steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}
       # why: .github/ci-notes/ci.md#why-the-docs-output-is-selected-like-any-other
@@ -118,6 +111,8 @@ jobs:
       worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.worker_image }}
       # why: .github/ci-notes/ci.md#why-the-browser-images-build-carries-no-label-term
       browser_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.browser_image }}
+      # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-has-its-own-filter
+      pgvector_textsearch_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.pgvector_textsearch_image }}
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
       merge_window_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.merge_window_image }}
       contracts: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.contracts }}
@@ -214,8 +209,6 @@ jobs:
           echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
           echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
-      # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
-      # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
@@ -263,8 +256,6 @@ jobs:
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      # The base's filters as the push of that commit to main computed them, which the generation
-      # reads rather than generating the base tree again.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
       - if: steps.base.outputs.sha
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -999,9 +990,9 @@ jobs:
   browser-image:
     needs: changes
     if: needs.changes.outputs.browser_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    uses: ./.github/workflows/browser-image.yaml
+    uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
-    permissions:
+    permissions: &image-build
       contents: read
       packages: write
       actions: read
@@ -1009,6 +1000,22 @@ jobs:
       id-token: write
       attestations: write
     with:
+      dockerfile: .github/docker/browser.Dockerfile
+      context: .github/docker
+      job: browser-image
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-has-its-own-filter
+  pgvector-textsearch-image:
+    needs: changes
+    if: needs.changes.outputs.pgvector_textsearch_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-image-build.yaml
+    # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
+    permissions: *image-build
+    with:
+      dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+      context: .github/pgvector-textsearch
+      job: pgvector-textsearch-image
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
@@ -1187,6 +1194,7 @@ jobs:
       - proof-sdk-offline
       - worker-image
       - browser-image
+      - pgvector-textsearch-image
       - merge-window-image
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
