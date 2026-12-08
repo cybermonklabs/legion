@@ -248,13 +248,16 @@
 #  13. a workspace of the root package.json that ci_job_reads.py's WORKSPACES does not name, or a
 #      WORKSPACES entry the root manifest does not list, naming the workspace. A frozen
 #      `bun install` reads every workspace manifest, so the table declares each of them a read of
-#      every Bun job and this check holds every filter gating such a job to all of them. What the
-#      rule prevents is exactly that: a workspace missing from the table is a manifest no filter
-#      has to select, so a change to it starts no job. It prevents nothing else, and
-#      packages/cipher-client is the case that shows the difference - it was outside the table
-#      from the day it was added, and its own typecheck and tests ran in no job for a second
-#      reason no rule reads, that no step ran them. The other way round is a read every Bun job
-#      declares of a manifest no install reads. The manifest is read as
+#      every Bun job, and this check holds every filter gating such a job to those reads.
+#      packages/test-fixtures/package.json is left out of bun_job while it declares no install
+#      hook (ci_job_reads.runs_at_install). ci_job_reads.with_fixtures_manifest adds it per fixture
+#      consumer. What the rule prevents is exactly that: a workspace missing
+#      from the table is a manifest no filter has to select, so a change to it starts no job.
+#      It prevents nothing else, and packages/cipher-client is the case that shows the
+#      difference - it was outside the table from the day it was added, and its own typecheck
+#      and tests ran in no job for a second reason no rule reads, that no step ran them. The
+#      other way round is a read every Bun job declares of a manifest no install reads. The
+#      manifest is read as
 #      `.github/scripts/check-bun-workspace-manifests.sh#root_manifest` reads it, at every shape: a
 #      package.json that is missing or is not valid JSON, and a `workspaces` that is not a list
 #      or holds anything but non-empty strings, are named rather than taken for an empty list; an

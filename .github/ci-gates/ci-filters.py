@@ -52,6 +52,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                  "its directory walk, its constraint-name reader, is_tag, platforms and its go list "
                  "stream decoder"),
     ("package.json", "ci_job_reads.py reads the workspace list from the root manifest"),
+    (TEST_FIXTURES_MANIFEST, "ci_job_reads.py's runs_at_install reads its scripts to choose bun_job's reads"),
     ("tests/models/reads.txt", "ci_job_reads.py's model_validation_reads reads the generated input list"),
     ("tests/models/manifest.json", "the formal-models gate lists the Go tests the manifest references"),
     (GO_TARGETS, "ci_job_reads.py expands the notices and pack runs over it"),

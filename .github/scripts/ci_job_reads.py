@@ -94,6 +94,7 @@ from ci_filter_coverage import at as at_in, gate as gate_in, load_repository_yam
 from bun_test_record import UPLOAD_ACTION, UPLOAD_ACTION_DIR, WRAPPER as BUN_TEST_WRAPPER
 from ci_filter_sources import excluded, load_directives, load_gate_files
 from go_build_tags import compiled, go_skips_dir, tag_sets
+from workflow_paths import glob_regex
 import go_legs
 
 ENVOY = "packages/envoy"
@@ -153,17 +154,38 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     The job is ci.yaml's, which keeps the `if:` the filter gates whichever file holds the
     steps.
 
-    Every such gate reads three files: ci.yaml, where every job's `if:` is (CI_SELF), the file
-    job_file names, where the steps it runs are, and its own file of .github/ci-gates, which its
-    filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
-    appended here rather than written out on each gate, so a gate's own `reads` say only what is
-    its own. The eight gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
-    and the five whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
-    envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job ids of their
-    own - declare what they read themselves, CI_SELF among it."""
+    Each such gate reads three definition files: ci.yaml, where every job's `if:` is (CI_SELF),
+    the file job_file names, where the steps it runs are, and its own file of .github/ci-gates,
+    which its filter is computed from (ci_filter_sources.load_gate_files adds that one). The
+    first two are appended here rather than written out on each gate, so a gate's own `reads`
+    need not repeat them. The eight gates that name a file - docs, dispatch_browser and
+    dispatch_browser_pr, and the five whose jobs run in legs (daemon_go_tests, envoy_go,
+    envoy_go_race, envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job
+    ids of their own - declare what they read themselves, CI_SELF among it.
+
+    If reads passed to gate() include a file under packages/test-fixtures, with_fixtures_manifest
+    adds that package's manifest unless an existing read already covers it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
-    return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
+    return gate_in(filter, job, runs, with_fixtures_manifest(reads), step, exact, workflow or job_file(job))
+
+
+def with_fixtures_manifest(reads):
+    """Add the shared fixtures' manifest when reads passed to gate() include a fixture file.
+    A module that imports @legion/test-fixtures/* is resolved through that manifest's `exports`.
+    The manifest read is derived from those reads, never kept by hand."""
+    if not any(r.glob.startswith(f"{TEST_FIXTURES}/") for r in reads):
+        return reads
+    # An exact manifest read or an already-covering glob needs no extra read.
+    if any(
+        (r.glob == TEST_FIXTURES_MANIFEST or any(c in r.glob for c in "*?["))
+        and glob_regex(r.glob).fullmatch(TEST_FIXTURES_MANIFEST)
+        and not any(glob_regex(b).fullmatch(TEST_FIXTURES_MANIFEST) for b in r.but)
+        for r in reads
+    ):
+        return reads
+    return [*reads, Read(TEST_FIXTURES_MANIFEST, "a module importing @legion/test-fixtures/* (this gate reads "
+                                              f"{TEST_FIXTURES}) resolves it through this manifest's exports")]
 
 
 def targets(path: str, key: str) -> list:
@@ -379,9 +401,23 @@ def bun_job(job, workflow="", *, install_step="bun install --frozen-lockfile"):
         ("patches/**", f"{install} applies the patches `package.json#patchedDependencies` names"),
         ("packages/proof-editor/proof-sdk-*.tgz",
          f"{install} installs proof-sdk-upstream from it, the file: dependency of packages/proof-editor/package.json"),
+        # runs_at_install keeps the fixtures manifest in bun_job only while it declares an install
+        # hook; otherwise with_fixtures_manifest adds it per fixture consumer.
         *[(f"{w}/package.json", f"{install}: `package.json#workspaces` lists {w}; a frozen install reads every workspace manifest")
-          for w in WORKSPACES],
+          for w in WORKSPACES if w != TEST_FIXTURES or runs_at_install(w)],
     )
+
+
+# The Bun pinned by .bun-version runs these four hooks of a workspace another depends on
+# during an install, including a frozen install.
+INSTALL_SCRIPTS = ("preinstall", "install", "postinstall", "prepare")
+
+
+@functools.cache
+def runs_at_install(workspace):
+    """Whether the workspace's manifest declares a script an install runs (INSTALL_SCRIPTS)."""
+    scripts = json.loads(Path(f"{workspace}/package.json").read_text()).get("scripts") or {}
+    return any(name in scripts for name in INSTALL_SCRIPTS)
 
 
 # The module that defines the record and checks whether a run's record is whole.
@@ -510,8 +546,10 @@ def at_browser(step, job=BROWSER_SHARD):
 CONTRACTS_SRC = "packages/contracts/src/**"
 ENVOY_CLIENT_SRC = "packages/envoy-client/src/**"
 BROKER_CLIENT_SRC = "packages/cipher-client/**"
-# The shared test fixtures every other Bun package's tests import.
-TEST_FIXTURES_SRC = "packages/test-fixtures/src/**"
+# The shared test fixtures every other Bun package's tests import, and their manifest.
+TEST_FIXTURES = "packages/test-fixtures"
+TEST_FIXTURES_SRC = f"{TEST_FIXTURES}/src/**"
+TEST_FIXTURES_MANIFEST = f"{TEST_FIXTURES}/package.json"
 
 # The test job's run of the live proofs' libraries, cited by its step id: the root package.json's
 # test:e2e-lib (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), which every runner
