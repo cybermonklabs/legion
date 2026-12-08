@@ -419,6 +419,18 @@ var storeWriteCallSites = map[string]string{
 	// user_threads steps.
 	"inboxwrite/record.go#Queue":        "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"inboxwrite/thread.go#queueKeepRow": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	// A person's own eligible answer or reply dismisses its thread right after that record,
+	// under the same event. The Reply writer takes its owner's lock, the reply's node and row,
+	// its body blocks, event and tuples, then the thread's rows, the reached rows and its own
+	// read mark before the dismissal. The Agent writer has no owner: the person's shared marks
+	// lock, a distinct block parent for no key update, the root for update, then the message's
+	// node, row, body blocks, event, tuples and thread pass before the dismissal and reply-read
+	// rows, whose returning arms state the marks in that same statement (graphstore.MarkArm).
+	// own_dismiss_test.go also checks eligible writes, unread races and atomic commit;
+	// agent_dismissed_root_race_test.go checks the root's lock strength, fresh snapshot and
+	// block-parent order; inbox_dismiss_race_test.go checks dismissals against concurrent replies.
+	"api/own_dismiss.go#queueOwnReplyDismissal": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/own_dismiss.go#queueOwnAgentDismissal": "api#TestOwnAgentDismissalTakesTheStoreLockOrder",
 	// The same writer's clear of the Agent dismissals a session's reply ends
 	// (queueAgentDismissalsClear), under the root message `for no key update`, which the reply's
 	// writer took first (inboxwrite.Recording.QueueRootLock): the retraction of each dismissed
