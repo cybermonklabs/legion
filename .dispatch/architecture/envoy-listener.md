@@ -1,6 +1,6 @@
 ---
 title: Envoy listener
 parent: envoy
-depends_on: [clock, contracts, dispatch-checks, dispatch-platform, envoy]
+depends_on: [contracts]
 paths: [packages/envoy/cmd/listener, packages/envoy/cmd/natstail, packages/envoy/internal/webhook, packages/envoy/internal/routing, packages/envoy/internal/session, packages/envoy/internal/kvwatch, packages/envoy/internal/bus, packages/envoy/internal/cistore, packages/envoy/internal/store, packages/envoy/internal/oidc, packages/envoy/internal/dedupe, packages/envoy/internal/verify, packages/envoy/internal/metrics, packages/envoy/internal/logging, packages/envoy/internal/id, packages/envoy/internal/config, packages/envoy/internal/integration, packages/envoy/internal/smoke, packages/envoy/internal/testnats]
 ---
