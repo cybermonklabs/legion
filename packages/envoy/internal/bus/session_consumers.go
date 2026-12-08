@@ -352,8 +352,7 @@ func (s *SessionConsumers) SetInfoFault(fault func(consumer string) error) {
 
 // SetFlushObserver has every pull started after it tell observe how the flush its Detach sends
 // after the drain's UNSUB ended (SessionPullFlushEnd); nil removes it. It is a seam for tests,
-// which tell a hand-over a caller's wait ended from one that waited out nats.go's own bound;
-// nothing else sets it.
+// which observe how each flush ended and coordinate on it; nothing else sets it.
 func (s *SessionConsumers) SetFlushObserver(observe func(SessionPullFlushEnd)) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
@@ -363,8 +362,8 @@ func (s *SessionConsumers) SetFlushObserver(observe func(SessionPullFlushEnd)) {
 // SetDrainObserver has every pull started after it call observe once, when its Detach has begun
 // the drain of the pull's inbox subscription and before it waits for that drain under its
 // caller's context (the flush that confirms it, and the drain's own end); nil removes it. It is a
-// seam for tests, which hold the server's link until a Release waits for its drain; nothing else
-// sets it.
+// seam for tests, which end a first Detach's context once its drain has begun on a link they hold;
+// nothing else sets it.
 func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()

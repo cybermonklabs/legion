@@ -11,9 +11,9 @@ body: |-
   unsubscribe was confirmed: messages still queued in nats.go may not reach the pull.
   A relay restart that drains a pull which ended waits for that drain within the restart's
   own 5 s call budget.
-  A caller whose context ends while a detach waits no longer records that cancellation as the
-  pull's outcome: a later detach or Release resumes the drain from where it stopped, confirming the
-  unsubscribe if still unconfirmed or finishing the wait without another flush.
+  A caller whose context ends while a detach waits gets its own cancellation back; a later
+  detach or Release resumes the drain from where it stopped, confirming the unsubscribe if still
+  unconfirmed or finishing the wait without another flush.
   When the listener stops, every relay hand-over still waiting 1 s after the stop began ends then,
   whether the stop began it or another cancellation did, and is logged as failed, so a stop on a
   hub that answers nothing spends no more than that on them.

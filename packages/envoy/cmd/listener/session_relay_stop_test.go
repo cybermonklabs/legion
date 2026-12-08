@@ -65,15 +65,10 @@ func (f *flushEnds) require(t *testing.T, want bus.SessionPullFlushEnd) {
 }
 
 // stopRelays stops rig's relays with no deadline of the stop's own, so how long the hand-overs take
-// is the relays' own doing, and waits for the stop with testwait.Receive.
+// is the relays' own doing, and waits for the stop with testwait.Returns.
 func stopRelays(t *testing.T, rig *relayRig) {
 	t.Helper()
-	stopped := make(chan struct{})
-	go func() {
-		rig.relays.stop(context.Background())
-		close(stopped)
-	}()
-	testwait.Receive(t, "the relays' stop to return", stopped)
+	testwait.Returns(t, "the relays' stop to return", func() { rig.relays.stop(context.Background()) })
 }
 
 // requireStopEndedHandOver requires the one hand-over line of sessionID to be a WARN of a failed
