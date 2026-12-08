@@ -24,7 +24,8 @@ type writeReading struct {
 	// (Catalog read 8) and for the definitions of graph_tuples' triggers and the collations of its
 	// kind and to_kind (Catalog read 10), and in the migration's catalog (c.catalog), nil where
 	// Census gives the migration none, for the type a value casts to and the function it calls
-	// (defaultPartsOf).
+	// (defaultPartsOf), and for what the names of a migration's writes and calls resolve to beside
+	// graph_tuples' question triggers (Catalog reads 11 and 12).
 	c *classifier
 	// statements are the migration's statements as Postgres's parser reads them, nil where it does
 	// not parse, and touched the tables each one touches, read the first time a table asks.
@@ -41,13 +42,19 @@ type writeReading struct {
 	// reviewed are the enabled triggers a table may be admitted beside
 	// (CensusOptions.reviewedTriggers).
 	reviewed []reviewedTrigger
+	// migration is the migration's file name, and earlier the census of each pending migration
+	// that applies before it, in order (Census's report.Pending as it stands when Census reads the
+	// migration), whose statements the proof beside graph_tuples' question triggers reads
+	// (questionEarlier).
+	migration string
+	earlier   []MigrationCensus
 }
 
 // boundedVerdict is what boundedWrites answers for one table: where it admits the table, the
 // number of the migration's statements that touch it, each a bounded write, and the table's
-// enabled triggers that run for those writes, each of them on reviewedTriggers, without the
-// question triggers boundedWrites proves run for none of them (questionTupleTriggers); where it
-// does not, why, in words that follow "and".
+// enabled triggers, each of them on reviewedTriggers, whether or not those writes run it, without
+// the question triggers of graph_tuples boundedWrites proves run for none of them
+// (questionTupleTriggers); where it does not, why, in words that follow "and".
 type boundedVerdict struct {
 	statements int
 	triggers   []string
@@ -110,23 +117,29 @@ type boundedVerdict struct {
 // An enabled trigger of the table runs for each row the writes write, and it can read any table,
 // while the census does not read its body, as it reads no function's. So the table is admitted
 // only where each of its enabled triggers is on reviewedTriggers, whose entry says why the
-// trigger's body is bounded, and the report names each one beside the admission (Report.Write).
+// trigger's body is bounded, and the report names each one beside the admission (Report.Write),
+// whether or not the migration's writes run it.
 // Beside the question map's three triggers of graph_tuples, which are not on the list
 // (questionTupleTriggers), graph_tuples alone is admitted where the census proves that none of
 // them runs for the migration's writes of it (questionTriggersUnfired), and the report leaves them
 // out, since they run for no row those writes write; where it cannot prove that, the refusal says
-// why after the list's own words.
+// why after the list's own words. That proof reads every statement of the migration and of each
+// earlier pending migration, whether or not it touches the table, and holds only where none of
+// them can write the table unjudged or make code the census does not read.
 // A foreign key of the table checks each written row against the table it references, by that
 // table's key, and the census reads that table as one the key reaches. A statement that only reads
 // the table, a select of it or an insert into another table from it, is no touch (TouchedTables),
 // so it is not judged here: it holds the writes' row locks for as long as it reads, as it holds
-// the locks of any table a migration the census admits touches. Beside the question triggers,
-// though, the proof refuses every statement that names graph_tuples and is no touch, such a read
-// among them (questionTriggersUnfired).
+// the locks of any table a migration the census admits touches.
 //
 // why is "" where no statement that touches the table is an insert or an update: a migration that
 // writes none of the table's rows took no bounded route, and its refusal is on the size alone.
-// A delete of graph_tuples is the exception: its refusal also names the unsupported delete.
+// A delete of graph_tuples is the exception: its refusal also names the delete. graph_tuples is
+// the one table admitted beside triggers off the list, by a proof that covers inserts alone, and
+// graph_tuples_question_revisions_deleted runs for a delete by the rows it meets, whose values the
+// census does not read, so no delete of the table takes that route, however few rows it names. A
+// refusal on the size alone would read as if a smaller delete could pass; this one names the write
+// the proof does not cover.
 // The refusal of a migration that does not parse is on size alone, since the census cannot read
 // what it writes.
 func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint32) (boundedVerdict, error) {
@@ -158,6 +171,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	}
 	switch {
 	case !writes:
+		// The proof beside graph_tuples' question triggers covers no delete, at any size (above).
 		if table == "graph_tuples" && slices.ContainsFunc(touching, func(i int) bool { return w.statements[i].node == "DeleteStmt" }) {
 			return boundedVerdict{why: "delete is not one"}, nil
 		}
@@ -292,197 +306,30 @@ func unreviewedRefusal(table string, unreviewed []string) string {
 	return fmt.Sprintf("%s has the enabled triggers %s, which are not on the census's reviewed list (reviewedTriggers): a trigger runs for each row a write writes and can read any table, and the census does not read its body", table, strings.Join(unreviewed, ", "))
 }
 
-// questionTupleTriggers are the question map's three triggers of graph_tuples, by name, each with
-// its definition as 20261203165025_question_revisions_graph_tuples_triggers creates it and
-// pg_get_triggerdef prints it, captured on PostgreSQL 18.6 under the search_path "$user", public.
-// All three run graph_tuples_question_revisions. The inserted trigger runs after an insert only
-// for a row whose kind is copied_from and whose to_kind is ask (its when clause), and the other two
-// run only after an update or a delete, so an insert none of whose rows is a copied_from tuple to
-// an ask runs none of them. boundedWrites admits a bounded insert into graph_tuples beside them
-// where it proves that much of the migration's writes (questionTriggersUnfired). It reads no when
-// clause: it compares each definition whole, so a trigger defined in any other way is refused.
-//
-// They are not entries of reviewedTriggers. An entry admits every bounded write beside its
-// trigger, a copied_from tuple to an ask among them, and for such a tuple
-// graph_tuples_question_revisions moves the revisions of every document whose document_blocks
-// rows hold the tuple's from node: a fan-out with no fixed bound, and no person has approved one.
-var questionTupleTriggers = map[string]string{
-	"graph_tuples_question_revisions_changed":  "CREATE TRIGGER graph_tuples_question_revisions_changed AFTER UPDATE ON public.graph_tuples FOR EACH ROW WHEN ((((old.kind = 'copied_from'::text) AND (old.to_kind = 'ask'::text)) OR ((new.kind = 'copied_from'::text) AND (new.to_kind = 'ask'::text)))) EXECUTE FUNCTION graph_tuples_question_revisions()",
-	"graph_tuples_question_revisions_deleted":  "CREATE TRIGGER graph_tuples_question_revisions_deleted AFTER DELETE ON public.graph_tuples FOR EACH ROW WHEN (((old.kind = 'copied_from'::text) AND (old.to_kind = 'ask'::text))) EXECUTE FUNCTION graph_tuples_question_revisions()",
-	"graph_tuples_question_revisions_inserted": "CREATE TRIGGER graph_tuples_question_revisions_inserted AFTER INSERT ON public.graph_tuples FOR EACH ROW WHEN (((new.kind = 'copied_from'::text) AND (new.to_kind = 'ask'::text))) EXECUTE FUNCTION graph_tuples_question_revisions()",
-}
-
-// questionColumns are the columns of graph_tuples the inserted question trigger's when clause
-// compares, in the order it names them, each with the one value it compares the column to: the
-// trigger runs for a row only where every column holds its value.
-var questionColumns = [...]struct{ name, value string }{{"kind", "copied_from"}, {"to_kind", "ask"}}
-
-// questionTuplesQuery, Catalog read 10, reads by a table's oid the names of its enabled triggers,
-// as Catalog read 8 names them, the definition of each, in the same order, and whether its columns
-// kind and to_kind both compare by a deterministic collation. pg_get_triggerdef prints a function's
-// name with its schema where the search_path would not find it without one, so the read runs in the
-// census's transaction, under the search_path the census resolves every name under. It reads the
-// trigger by the catalog's own snapshot, which can be newer than the transaction's, and answers
-// null for a trigger dropped since; the read gives that as an empty text, which is no definition
-// the census holds. A column of no collation, or one the table does not have, reads as not
-// deterministic. It resolves no name.
-const questionTuplesQuery = `with defined as (
-		select t.tgname::text as name, coalesce(pg_get_triggerdef(t.oid), '') as definition
-		from pg_trigger t
-		where t.tgrelid = $1::oid and not t.tgisinternal and t.tgenabled <> 'D'
-	)
-	select coalesce((select array_agg(name order by name) from defined), '{}'),
-		coalesce((select array_agg(definition order by name) from defined), '{}'),
-		coalesce((select count(*) = 2 and bool_and(c.collisdeterministic) from pg_attribute a
-			join pg_collation c on c.oid = a.attcollation
-			where a.attrelid = $1::oid and a.attname in ('kind', 'to_kind') and not a.attisdropped), false)`
-
-// questionTriggersUnfired says why the census cannot prove that none of unreviewed, the enabled
-// triggers of table, graph_tuples (found by oid), that are not on reviewedTriggers, runs for a row
-// the migration writes, in words that follow a colon; "" where it proves it. touching holds the
-// indexes in w.statements of the statements that touch the table, as the census reads touches
-// (CensusTables, over each statement's own text), each a bounded insert or a bounded update
-// (boundedWrites). The proof holds only where:
-//
-//   - each of unreviewed is one of questionTupleTriggers, defined exactly as that map holds it, as
-//     Catalog read 10 reads the definitions before any pending migration applies;
-//   - kind and to_kind each compare by a deterministic collation, under which two strings are equal
-//     only where their bytes are, as Go compares them: under a nondeterministic one, 'Copied_From'
-//     can equal 'copied_from'. Postgres alters the type of no column a trigger's when clause reads,
-//     so a column's collation can change only where the triggers were made again after it did;
-//   - the census reads the relation names of every statement of the migration (treeNamesOf), and
-//     no statement outside touching names a relation table, in any schema or none, quoted or not.
-//     The reader of touched tables matches a name by its text, so a spelling it does not read as
-//     the table (public . graph_tuples, public."graph_tuples") would leave a write of the table
-//     unjudged, while the parse tree names every relation however the statement spells it, in a
-//     WITH, a subquery or as the table a write writes. The proof compares names and resolves none,
-//     so it refuses table in another schema too, which only refuses more. A write that reaches
-//     the table through another relation (a view, a rule), a function or another table's trigger
-//     does not name it, and the census reads no function's or trigger's body, as for every
-//     bounded-write admission;
-//   - every statement of touching is an insert: graph_tuples_question_revisions_changed runs for an
-//     update by the rows it meets, whose old values the census does not read;
-//   - and no row of an insert is one graph_tuples_question_revisions_inserted runs for
-//     (questionRowsUnfired).
-func (w *writeReading) questionTriggersUnfired(table string, oid uint32, unreviewed []string, touching []int) (string, error) {
-	var names, definitions []string
-	var deterministic bool
-	found, err := w.c.read(w.c.census, questionTuplesQuery, oid, &names, &definitions, &deterministic)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "the census could not read the definitions of its triggers and the collations of kind and to_kind", nil
-	}
-	for _, trigger := range unreviewed {
-		known, ok := questionTupleTriggers[trigger]
-		if !ok {
-			return trigger + " is not one of the triggers whose definitions the census holds a proof for", nil
-		}
-		var definition string
-		if i := slices.Index(names, trigger); i >= 0 {
-			definition = definitions[i]
-		}
-		if definition != known {
-			return fmt.Sprintf("%s is defined as %s, not as 20261203165025_question_revisions_graph_tuples_triggers defines it", trigger, definition), nil
-		}
-	}
-	if !deterministic {
-		return "kind or to_kind compares by a nondeterministic collation", nil
-	}
-	// The statements of touching are judged below. Any other whose parse tree names table is one
-	// the reader of touched tables left out, whose writes of the table nothing would judge.
-	for i, s := range w.statements {
-		if !s.namesOK {
-			return fmt.Sprintf("statement %d of the migration names relations the census cannot read", i+1), nil
-		}
-		if slices.Contains(touching, i) {
-			continue
-		}
-		if j := slices.IndexFunc(s.names.relations, func(r rangeVar) bool { return r.Relname == table }); j >= 0 {
-			return fmt.Sprintf("statement %d of the migration names %s as %s, which the census's reader of touched tables does not read as a touch of the table, so the census judges nothing that statement does to the table", i+1, table, s.names.relations[j].sanitized()), nil
-		}
-	}
-	for _, i := range touching {
-		s := w.statements[i]
-		// Only bounded inserts and updates reach the proof (boundedWrites).
-		if s.node != "InsertStmt" {
-			return fmt.Sprintf("statement %d of the migration, an update, is no insert", i+1), nil
-		}
-		if why := questionRowsUnfired(s.tree.GetInsertStmt(), i+1); why != "" {
-			return why, nil
-		}
-	}
-	return "", nil
-}
-
-// questionRowsUnfired says why the census cannot prove that graph_tuples_question_revisions_inserted
-// runs for no row of insert, a bounded insert (boundedInsert) that is statement n of the
-// migration, counted from 1, in words that follow a colon; "" where it proves it. The insert must
-// name kind and to_kind in its column list, since a column the list leaves out takes its default,
-// which the census does not read, and each row must give each of them as a bare string constant
-// (bareString), read by the column list's place of the column, never by the place another
-// migration gives it. A row whose kind is copied_from and whose to_kind is ask is one the trigger
-// runs for.
-func questionRowsUnfired(insert *pg_query.InsertStmt, n int) string {
-	var columns []string
-	for _, col := range insert.GetCols() {
-		columns = append(columns, col.GetResTarget().GetName())
-	}
-	var places [len(questionColumns)]int
-	for i, column := range questionColumns {
-		if places[i] = slices.Index(columns, column.name); places[i] < 0 {
-			return fmt.Sprintf("statement %d of the migration names no %s in its column list", n, column.name)
-		}
-	}
-	for r, row := range insert.GetSelectStmt().GetSelectStmt().GetValuesLists() {
-		values := row.GetList().GetItems()
-		if len(values) != len(columns) {
-			return fmt.Sprintf("row %d of statement %d gives %d values for the %d columns its column list names", r+1, n, len(values), len(columns))
-		}
-		runs := true
-		for i, column := range questionColumns {
-			value, ok := bareString(values[places[i]])
-			if !ok {
-				return fmt.Sprintf("row %d of statement %d gives %s as something other than a bare string constant", r+1, n, column.name)
-			}
-			runs = runs && value == column.value
-		}
-		if runs {
-			return fmt.Sprintf("row %d of statement %d is a copied_from tuple to an ask, which graph_tuples_question_revisions_inserted runs for", r+1, n)
-		}
-	}
-	return ""
-}
-
-// bareString reads value as a string constant with no cast and no COLLATE, whose type Postgres
-// takes from the column it fills: an A_Const of the constant allow-list (aConst) that holds a
-// string. ok is false for any other value, NULL among them, and for a cast, which can change the
-// string: Postgres truncates 'copied_fromX'::varchar(11) to copied_from.
-func bareString(value *pg_query.Node) (string, bool) {
-	c := value.GetAConst()
-	if _, ok := aConst(c); !ok || c.GetSval() == nil {
-		return "", false
-	}
-	return c.GetSval().GetSval(), true
-}
-
 // statementKinds name, for a refusal, the kinds of statement that touch a table and are no bounded
-// write, by their parse node; statementKind names any other by its node.
+// write, and those the proof beside graph_tuples' question triggers does not read whole
+// (questionStatement), by their parse node; statementKind names any other by its node.
 var statementKinds = map[string]string{
-	"AlterTableStmt": "alter table",
-	"CopyStmt":       "copy",
-	"CreateStmt":     "create table",
-	"CreateTrigStmt": "create trigger",
-	"DeleteStmt":     "delete",
-	"DoStmt":         "a DO block",
-	"DropStmt":       "a drop",
-	"IndexStmt":      "create index",
-	"LockStmt":       "lock table",
-	"MergeStmt":      "merge",
-	"RenameStmt":     "a rename",
-	"SelectStmt":     "select",
-	"TruncateStmt":   "truncate",
+	"AlterTableStmt":     "alter table",
+	"CallStmt":           "call",
+	"CopyStmt":           "copy",
+	"CreateFunctionStmt": "create function",
+	"CreateStmt":         "create table",
+	"CreateTableAsStmt":  "create table as",
+	"CreateTrigStmt":     "create trigger",
+	"DeleteStmt":         "delete",
+	"DoStmt":             "a DO block",
+	"DropStmt":           "a drop",
+	"IndexStmt":          "create index",
+	"LockStmt":           "lock table",
+	"MergeStmt":          "merge",
+	"PrepareStmt":        "prepare",
+	"RenameStmt":         "a rename",
+	"RuleStmt":           "create rule",
+	"SelectStmt":         "select",
+	"TruncateStmt":       "truncate",
+	"VariableSetStmt":    "a set or a reset",
+	"ViewStmt":           "create view",
 }
 
 func statementKind(node string) string {
