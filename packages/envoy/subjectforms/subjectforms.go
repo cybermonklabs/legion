@@ -12,7 +12,7 @@
 // readers reads internal/contracts directly.
 package subjectforms
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 
 // IssueTopicPrefix begins every issue event's name in both forms, and RoleTopicPrefix every role
 // lane's.

@@ -10,15 +10,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/spf13/cobra"
 
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/reopenreport"
+	legionclaim "github.com/cybermonklabs/legion/packages/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/reopenreport"
 )
 
 // newReopenedReportCommand is `legion reopened-report`, the controller's read of the requests it

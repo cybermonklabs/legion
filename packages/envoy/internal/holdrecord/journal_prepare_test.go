@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/holdrecord"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // prepareAbortRows are TestTheHoldJournal's rows of a hold whose row was lost in prepare and

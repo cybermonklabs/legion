@@ -10,7 +10,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
 )
 
 // ErrNotFound is a secret the store does not hold: Describe's answer for a name no secret carries,

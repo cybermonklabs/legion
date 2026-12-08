@@ -767,7 +767,7 @@ const TextRefusalHeader = ${JSON.stringify(TEXT_REFUSAL_HEADER)}
 // counted as Unicode code points, the rating's reason holds. Generated from
 // LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST and LEGION_PLAN_REASON_MAX in
 // packages/contracts, so Dispatch's record of the retro and the Legion daemon's completion route,
-// which both hold a rating to CheckPlanRating (the daemon through github.com/sjawhar/envoy/steprecord),
+// which both hold a rating to CheckPlanRating (the daemon through github.com/cybermonklabs/legion/packages/envoy/steprecord),
 // and the plugins' tools hold one scale.
 const PlanRatingLeast = ${LEGION_PLAN_RATING_LEAST}
 const PlanRatingMost = ${LEGION_PLAN_RATING_MOST}
@@ -788,7 +788,7 @@ const HandoffPhasePattern = ${JSON.stringify(HANDOFF_PHASE_PATTERN.source)}
 // and the merge, which no plan names, at the place 0. The results of a run that ended. The codes of
 // the step write's refusals that no retry changes. Generated from STEP_KINDS, STEP_RESULTS and the
 // STEP_*_CODE constants in packages/contracts: Dispatch's store and route use them, and the Legion
-// daemon reads them through github.com/sjawhar/envoy/steprecord, so no word is written twice.
+// daemon reads them through github.com/cybermonklabs/legion/packages/envoy/steprecord, so no word is written twice.
 const (
 	StepKindStep       = ${JSON.stringify(STEP_KINDS[0])}
 	StepKindRetro      = ${JSON.stringify(STEP_KINDS[1])}
@@ -813,7 +813,7 @@ const (
 // whose plan is the plan of another issue (a writer that is not the daemon's session is refused
 // StepWriterCode). Generated from PLAN_INPUT_CODE and PLAN_OTHER_ISSUE_CODE in packages/contracts:
 // Dispatch's plan route answers them, and the Legion daemon reads them through
-// github.com/sjawhar/envoy/steprecord.
+// github.com/cybermonklabs/legion/packages/envoy/steprecord.
 const (
 	PlanInputCode      = ${JSON.stringify(PLAN_INPUT_CODE)}
 	PlanOtherIssueCode = ${JSON.stringify(PLAN_OTHER_ISSUE_CODE)}
@@ -822,7 +822,7 @@ const (
 // StepAgentTextPattern is the form of the agent, the session and the model a step record names:
 // printable ASCII with no space, from 1 to 128 characters. Generated from STEP_AGENT_TEXT_PATTERN in
 // packages/contracts: Dispatch's step write refuses text outside it, and the Legion daemon, through
-// github.com/sjawhar/envoy/steprecord, leaves such text out of the records it writes.
+// github.com/cybermonklabs/legion/packages/envoy/steprecord, leaves such text out of the records it writes.
 const StepAgentTextPattern = ${JSON.stringify(STEP_AGENT_TEXT_PATTERN.source)}
 
 // StepAgentTextRule says StepAgentTextPattern's rule in words, which Dispatch's refusal gives.
@@ -831,7 +831,7 @@ const StepAgentTextRule = ${JSON.stringify(STEP_AGENT_TEXT_RULE_WORDS)}
 
 // StepAnswersMax is the most models a step record's answers names, each with its count of calls.
 // Generated from STEP_ANSWERS_MAX in packages/contracts: Dispatch's step write refuses more, and the
-// Legion daemon, through github.com/sjawhar/envoy/steprecord, writes no more.
+// Legion daemon, through github.com/cybermonklabs/legion/packages/envoy/steprecord, writes no more.
 const StepAnswersMax = ${STEP_ANSWERS_MAX}
 
 // StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
@@ -839,7 +839,7 @@ const StepAnswersMax = ${STEP_ANSWERS_MAX}
 // a digit, at most StepTaskMax bytes. StepTaskRule says it in words, which the refusal of either
 // side gives. Generated from STEP_TASK_PATTERN, STEP_TASK_MAX and STEP_TASK_RULE_WORDS in
 // packages/contracts: Dispatch's step write and plan write refuse a task outside it, and the
-// Legion daemon, through github.com/sjawhar/envoy/steprecord, refuses a plan whose task block has
+// Legion daemon, through github.com/cybermonklabs/legion/packages/envoy/steprecord, refuses a plan whose task block has
 // such an id, whose steps Dispatch could record none of.
 const StepTaskPattern = ${JSON.stringify(STEP_TASK_PATTERN.source)}
 const StepTaskMax = ${STEP_TASK_MAX}
@@ -1550,7 +1550,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // The envelope and the types of its object properties are listenerwire's

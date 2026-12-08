@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 )
 
 // TestOnlyWriteReplacedSubjects runs statement with args against replaced_person_subjects with the

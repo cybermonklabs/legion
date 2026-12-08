@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // eventPayloads is the payload of every event of the issue of type, oldest first, as raw JSON.
@@ -39,7 +39,7 @@ func eventPayloads(t *testing.T, handler http.Handler, issueKey, eventType strin
 // does not know on an event that carries everything.
 func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "EVB", "Event body", "A spec")
 
 	long := paragraphBody(3, 15_000)
@@ -48,6 +48,7 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 		t.Fatalf("the stored comment is %d units, want the %d sent: the event's share is not the item's",
 			itemblocks.Units16(comment.Body), itemblocks.Units16(long))
 	}
+	requireStoredBodyTree(t, database, "the full comment whose event carries only its beginning", long)
 	whole := createThreadComment(t, handler, issue.Key,
 		map[string]any{"body": strings.Repeat("b", contracts.DispatchEventBodyMax)}, "alice")
 
@@ -80,7 +81,7 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 // A message event carries its body the same way: the first part of a long one, all of a short.
 func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "EVM", "Event body", "A spec")
 
 	long := paragraphBody(3, 15_000)
@@ -93,6 +94,7 @@ func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	if message.Body != long {
 		t.Fatalf("the stored message is %d units, want the %d sent", itemblocks.Units16(message.Body), itemblocks.Units16(long))
 	}
+	requireStoredBodyTree(t, database, "the full message whose event carries only its beginning", long)
 
 	payloads := eventPayloads(t, handler, issue.Key, "message.created")
 	if len(payloads) != 1 {

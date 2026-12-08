@@ -1,5 +1,8 @@
 package main
 
+// TestProfileTheColdEditOfTheHeaviestDocuments (memory_profile_test.go) reads three repository
+// documents only when DISPATCH_EDIT_PROFILE_OUT is set, which CI never sets: not a CI read.
+
 import (
 	"encoding/json"
 	"go/constant"
@@ -11,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 // dispatchPodGolden is the pod that envoy-infra's gcp:Dispatch component renders for the app

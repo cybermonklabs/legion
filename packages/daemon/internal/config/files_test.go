@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // A set pointer is authoritative: its file's trimmed contents, or a refusal naming the pointer,

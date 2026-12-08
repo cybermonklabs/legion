@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
 )
 
 // The hub's scrape keeps the nats_consumer_ series of the OSS Verify find-index runner's one

@@ -70,7 +70,7 @@ go_library(
         "wake.go",
     ],
     embedsrcs = ["workspace-after-release.txt"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/workflow",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

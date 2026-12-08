@@ -3,8 +3,8 @@ package launcher
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/memoryguard"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/memoryguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // The pids the reaping cases add to controllerTree: direct children of the shim that the shim

@@ -65,7 +65,7 @@ go_library(
         "workspace_process.go",
         "wrapper.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/cmd/legion",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/daemon/internal/api",

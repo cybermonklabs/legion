@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 )
 
 // TestARepositoryGitHubCannotReadStarvesNoOtherRepository: 101 merged pull requests of a

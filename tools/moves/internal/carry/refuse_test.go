@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/carry"
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/cybermonklabs/legion/tools/moves/internal/carry"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
 )
 
 // refused holds o to a refusal of kind before anything was written: exit 1, the REFUSED line
