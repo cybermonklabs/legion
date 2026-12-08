@@ -87,6 +87,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testdbcost"
+	"github.com/sjawhar/envoy/testdbcost/setunset"
 )
 
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
@@ -96,7 +97,18 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 var shared struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
 	// only Run drops the binary's own templates and waits for the per-test drops.
-	main   bool
+	main bool
+	// pools is the change runPackage makes, before makeEagerly and the tests and so before once,
+	// to the configuration of each pool this package opens, before the pool opens: the admin pool
+	// (openAdmin), each clone's store (clone), and the store this package's own migrates
+	// (migrateWithThisTreeOn, migrateWith) and a Filled's Fill write through (throughStore), whose
+	// configuration the Fill's pools copy (fillThroughStore). An OpenFrom caller's migrate opens
+	// its own connections, which keep the policy the caller gives them. In a copy of the test
+	// binary that setunset.Run started, in either mode (setunset.InCopy), it is
+	// store.PingEveryAcquireForTest, so those pools ping on every acquire in both copies alike; in
+	// every other run it is nil, and each keeps pgxpool's own policy (ShouldPing nil). Nothing
+	// changes it after runPackage.
+	pools  func(*pgxpool.Config)
 	once   sync.Once
 	err    error
 	server url.URL
@@ -176,13 +188,14 @@ func migrateOver(ctx context.Context, database *store.Store, set fs.FS) error {
 	return nil
 }
 
-// throughStore runs write on a store opened on the database databaseURL names, and closes the
-// store's pool before it returns, so write leaves the database with no connection of the store's:
-// a template's migrate (migrateWithThisTreeOn, migrateWith), and a Filled's Fill, which runs on a
-// second store opened beside this one (fillThroughStore).
+// throughStore runs write on a store opened on the database databaseURL names, with shared.pools'
+// change to its pool's configuration (store.OpenConfiguredForTest, which is store.Open where that
+// change is nil), and closes the store's pool before it returns, so write leaves the database with
+// no connection of the store's: a template's migrate (migrateWithThisTreeOn, migrateWith), and a
+// Filled's Fill, which runs on a second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.OpenConfiguredForTest(ctx, databaseURL, shared.pools)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
@@ -214,16 +227,17 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // backend can still be listed as fillThroughStore returns, and noSessionLeftOpen's poll waits for
 // it.
 //
-// Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
-// production configuration and takes no hook, so the store fill is given is a second pool opened
-// from the configuration of throughStore's, with the record and the writer added. The pools the
-// given store opens on demand (store.Pool.Rooms and the rest) copy its configuration, record and
-// writer included, as does a pool fill opens from database.Pool.Config(); a pool fill leaves open
-// closes nothing, so its connections are in no record. throughStore's own pool holds only the
-// connection store.Open pinged on, which fillThroughStore records and ends before fill runs, so
-// that pool closes nothing as throughStore returns. A connection no pool closes and the count below
-// does not see is in no record either, and does not wait: one fill opens otherwise and closes
-// itself.
+// Each pool records a connection as it closes it (pgxpool's BeforeClose). throughStore opens its
+// store for a Fill as for a migrate, with shared.pools' change alone and without the record or the
+// writer, and that store's first connection is made and pinged as it opens, so the store fill is
+// given is a second pool opened from the configuration of throughStore's, shared.pools' change
+// included, with the record and the writer added. The pools the given store opens on demand
+// (store.Pool.Rooms and the rest) copy its configuration, record and writer included, as does a
+// pool fill opens from database.Pool.Config(); a pool fill leaves open closes nothing, so its
+// connections are in no record. throughStore's own pool holds only the connection store.Open
+// pinged on, which fillThroughStore records and ends before fill runs, so that pool closes nothing
+// as throughStore returns. A connection no pool closes and the count below does not see is in no
+// record either, and does not wait: one fill opens otherwise and closes itself.
 //
 // A store's Close returns only once every connection acquired from its pools is given back
 // (pgxpool's Close). Closed at once, the store of a fill that returned with a pgx.Rows it did not
@@ -549,9 +563,10 @@ func serverFromEnv() (raw string, set bool, err error) {
 // clone returns a store on a new database cloned from template, dropped after t ends, and logs
 // `storetest: <database> cloned from <template> in <d>` through t, which go test prints under -v
 // or -json, or where t failed: which test of a process opened a database first, and what one
-// clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
-// drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
-// create and the turn of JIT off are timed as one create span of t's (createTestDatabase).
+// clone cost. The store's pool takes shared.pools' change (store.OpenConfiguredForTest). It closes
+// before the drop runs (closeThroughTheSharedWait), and the drop, which runs after it, ends the
+// connections still held (dropDatabase's forced drop). The create and the turn of JIT off are
+// timed as one create span of t's (createTestDatabase).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
@@ -568,7 +583,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
-	database, err := store.Open(context.Background(), url)
+	database, err := store.OpenConfiguredForTest(context.Background(), url, shared.pools)
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
 	if err != nil {
@@ -1156,8 +1171,9 @@ func adminExec(t testing.TB, statement string, timing *cloneTiming) error {
 // (openAdmin). That one bound ends the wait whatever it waits for: the pool's semaphore, while
 // drops or other statements hold all four of its connections (MaxConns); a new connection's
 // connect, where the pool has none idle; and pgxpool's ping of a connection idle more than a
-// second. So past the connect end the wait for a busy pool and that ping get one second, and a new
-// connection's connect has a second of its own. A drop holds a connection for up to
+// second, or of every connection it hands out in a set-and-unset copy (shared.pools). So past the
+// connect end the wait for a busy pool and that ping get one second, and a new connection's
+// connect has a second of its own. A drop holds a connection for up to
 // testdb.NoDeadlineConnectTimeout while the server holds its login, so a statement whose wait had
 // no bound waited for four such drops past the connect end, into go test's alarm
 // (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool, and in CI
@@ -1337,12 +1353,16 @@ func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, fill
 // for one whose first maker failed does under Main. It makes nothing where Run makes nothing.
 func RunEager(run func() int, filled ...Filled) int { return runPackage(run, filled) }
 
-// runPackage is what Run and RunEager do: before run, where a test could ask for a database
-// (eagerServer), the step makeEagerly takes; then run; then the drops of the binary's own
+// runPackage is what Run and RunEager do: first the change each pool of this package takes
+// (shared.pools), fixed before anything opens one; before run, where a test could ask for a
+// database (eagerServer), the step makeEagerly takes; then run; then the drops of the binary's own
 // templates beside its databases', the wait for all of them under the teardown's bound, and the
 // listing of the server's templates.
 func runPackage(run func() int, filled []Filled) int {
 	shared.main = true
+	if setunset.InCopy() {
+		shared.pools = store.PingEveryAcquireForTest
+	}
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, filled)
 	}
@@ -1627,7 +1647,9 @@ func dropThenForce(name, statement, what string) (failure string, attempts int) 
 // ends at its bound, testdb.TeardownGrace past -timeout from the tests' start, before cmd/go's
 // kill (testdb.TeardownGrace says when that comes), and names each drop still in flight, so a
 // database such a drop leaves on the server is named. Without bounded (no deadline) raw's bound
-// stands, pgxpool's two minutes where raw names none.
+// stands, pgxpool's two minutes where raw names none. The pool takes shared.pools' change before
+// it opens: pgxpool's own policy for a ping on acquire, but every acquire's ping in a set-and-unset
+// copy.
 func openAdmin(raw string, end time.Time, bounded bool) error {
 	server, err := url.Parse(raw)
 	if err != nil {
@@ -1655,6 +1677,9 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 			connection.ConnectTimeout = testdb.TimeoutUntil(end)
 			return nil
 		}
+	}
+	if shared.pools != nil {
+		shared.pools(config)
 	}
 	admin, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {

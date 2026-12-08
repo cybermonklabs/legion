@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Test-only: Dispatch's `storetest` pools ping on every acquire in both recorder-comparison copies.
+  The policy applies before template setup to admin pools, clone stores, template-build stores
+  and replacement Fill pools. It also reaches the harnesses of the `api`, `refs`,
+  `legion/legiontest` and `graphstore/graphseedtest` scenarios.
+  The `delivery/deliverytest` and `embedqueue` scenarios configure their own stores with the same policy before opening them.
+
+  `setunset.InCopy` reads the copy's own marker, not the recorder's state.
+  Other `store.Open` callers and every existing explicit ping policy keep their behaviour.
+  The comparison still records and compares every ping.
+time: 2026-12-08T03:44:16Z
+custom:
+  Issue: pr7215
