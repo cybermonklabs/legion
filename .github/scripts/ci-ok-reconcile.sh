@@ -103,9 +103,11 @@ esac
 # The read goes through retry_fetch at 30 s an attempt, the bound this repository's CI gives one
 # page of a REST route (ci-budgets.md's Retries note), and the ladder runs through gh-read.sh's
 # gh_wait_reset, which waits out a spent API budget only when the wait and one more ladder fit
-# within this step's limit and the job's, and fails by name otherwise. The read is paginated, so
-# gh-read.sh reads the spent budget off GitHub's rate_limit route, and a secondary rate limit,
-# whose retry-after is in an answer it does not read, is one of the ladder's failed attempts.
+# within this step's limit and the job's, and fails by name otherwise. gh-read.sh traces every
+# page. It reads a page-1 refusal directly, and a later refusal when each preceding page has a
+# recognized SDK JSON trace shape. Otherwise it asks GitHub's rate_limit route for a spent
+# budget. A readable 403 or 429 with retry-after is a secondary limit, waited out only when the
+# wait and one more ladder fit the step's and job's limits.
 # The redirection is this shell's own and is applied once: the helper buffers each attempt's
 # output and prints the successful attempt's alone, so no refused attempt's body reaches this
 # file (ci-retry.sh's header says what gh writes there).

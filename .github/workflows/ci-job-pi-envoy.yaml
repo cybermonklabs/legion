@@ -79,7 +79,7 @@ jobs:
         # other work 443 s (run 47242151038) leaves.
         timeout-minutes: 10
         uses: ./.github/actions/install-tmux
-      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         # Its floor: 7-day max 11 s (job 142113015874) + ladder 429.5 s -> 8 min, above the 7 min

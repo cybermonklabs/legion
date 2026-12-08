@@ -158,7 +158,7 @@ else
     exit 0
   fi
   # The base tree's listing needs its own node_modules, which a frozen install fills from the cache
-  # this tree's install just warmed. It retries as every Bun install of this repository's CI does
+  # this tree's install just warmed. It retries through retry_fetch
   # (.github/ci-budgets.md's Retries note): five attempts of 180 s each, 5 x 180 + 150 = 1050 s at
   # the worst, which the changes job's step budget holds. An install that takes what is left of
   # LIMIT leaves the base's run no time, and the check below makes every filter `'**'` then.

@@ -58,10 +58,8 @@ What the fault costs a build:
   counted, whether this head's run saw it meet a fault or not, since which call first reaches a
   host turns on the order BuildKit runs the stages in.
 
-Until round 64 this term was 70 s for each listed host the build reached, which held only for a
-host a call meets on its first attempt: the ladder starts its attempts at 0, 10, 30, 70 and 150
-s, so a host first met on a later attempt costs more, up to the whole ladder (review round 38 of
-dispatch://INFRA-1545).
+The ladder starts its attempts at 0, 10, 30, 70 and 150 s.
+A host first met on a later attempt can cost up to the whole ladder.
 
 The four budgets, each call's sleeps and its failed attempts read from run 45383555145's two
 images jobs as the third term above says:
@@ -77,16 +75,16 @@ images jobs as the third term above says:
   download's four, 133.2 s; the plugin workspace install's one, 56.8 s; the runtime-base RUN's apt
   and pgdg calls, 45.9 s; the three other `apt-get update` calls' three each, 64.2 s; the
   azure-cli wheels' four, 21.5 s; the WebKit download's three, 8.1 s; and 7.3 s across the rest.
-  The other four are the tar stage's `apk add`, musl's release and Ubuntu's two tar source files,
-  which main's #6697 added after that job. Each is charged four failed attempts of 1 s: the
+  The other four are the tar stage's `apk add`, musl's release and Ubuntu's two tar source files.
+  Each is charged four failed attempts of 1 s: the
   stage's `apk add` failed an attempt in 0.753 s on a 504 for Alpine's index in job
   143681402394, which 1 s rounds up, and a curl attempt that met the proxy's 504 failed in
   0.142 s in job 143681402503 (the toolchain stage's uv download). That is 4 x 4 x 1 = 16 s, and
-  338 + 16 = 354 s. The merged tar RUNs use `retry 65` for each file address, not 300 s attempts.
+  338 + 16 = 354 s. The tar RUNs use `retry 65` for each file address.
   `fetch()` tries the next address only after the current address's ladder gives up.
   That ladder's 150 s of sleeps alone outlasts a 60 s outage, so no arm reaches a fallback address.
-  The three file downloads therefore still count as three calls in the 43, and their failed
-  attempts keep the 1 s charge. Neither the call count nor the 16 s addition changes.
+  The three file downloads therefore count as three calls in the 43, and their failed
+  attempts carry the 1 s charge.
   1800 + 4650 + 20 + 68 x 150 + 354 = 17024 s.
 - The Envoy image: the key of `.github/workflows/ci-job-envoy-smoke.yaml`'s job, whose comment
   names this build's own 203 s (job 133743044741), plus the `bun install` and the `go mod
@@ -125,24 +123,6 @@ minutes (one matrix leg per runner).
 The Envoy and held-port arms take each build's own measured time, which envoy-smoke's key names,
 rather than the 1200 s that key carries for its whole job: that term holds both builds and the
 job's tests together, so charging it to each arm would count it twice.
-
-Until job 136575882603 of the run at 95587c62 failed, these arms carried 2720, 920, 500 and 384 s,
-each set by hand from one measured build and a margin. The browser's was 100 + 20 + 264 = 384 s:
-the recovering fault lets the first attempt through no later than 100 s after the proxy starts,
-the probe's 20 s, and four times the 66 s build, about the margin the Envoy image's 920 s kept
-over its 239 s faulted build in job 133724372176. In job 136575882603 the browser arm took 915 s:
-the injected fault on the PostgreSQL signing key recovered on its fourth attempt, then
-azure.archive.ubuntu.com, outside the injected fault, served at 121 kB/s, so two `apt-get install`
-attempts reached their 300 s bound and the third succeeded. The retry held; the budget had assumed
-that every fetch after the fault meets a healthy host. That job's four arms took 540, 272, 130 and
-915 s, each under the budget above.
-
-From then until round 63 they carried the first two terms alone, 6470, 3373, 3181 and 1736 s, and
-one job held the four builds at 347 minutes: 16160 + 4650 = 20810 s. In images job 138228770096
-(at f3e50c3f) the four took 607, 264, 132 and 99 s under one window from each proxy's start.
-Round 63 added 70 s for each listed host the build reached, 10880, 5053, 5211 and 2086 s, at
-263 and 282 minutes for the two jobs, and in jobs 138409597020 and 138409597173 (at fbcc6647)
-the four took 1024, 362, 213 and 192 s under a window per host.
 
 ## The worker image's job of its own
 
@@ -202,9 +182,6 @@ joins it and answers 504 until it ends too. A host first reached less than G s a
 the same call going on, and is passed on. The first host reached G s or more after an outage
 ended opens the next one. A host's first request decides it for the whole run: no later request
 faults it again or extends an outage.
-History, in one sentence: round 63 gave each host a window of its own, and round 65 replaced it
-because a call that met listed hosts in turn spent its ladder on them, as the held-port image's
-`go mod download` did when it exhausted at e3e586f3 in job 138666740472.
 
 A real outage is one stretch of time, and a call that comes through one asks for its later hosts
 at most its ladder's last sleep and one attempt's work after the outage ended, so G is that: 80 s,
@@ -247,8 +224,8 @@ faulted host set from round 61 and 62's table of every host the four builds fetc
 hosts images job 138228770096 (at f3e50c3f) showed each proxy passing and the two run 45383555145
 showed each proxy faulting besides. The configured list is wider than the requests observed at
 the current head in two places, kept in `--hosts` rather than dropped: `jdx.dev` stays in runs 1
-and 2 (`ci-job-download-retry.yaml`), although since round 68's `CI=true` on both `mise --version`
-calls no worker RUN sends a request to `mise.jdx.dev` (zero `mise.jdx.dev` lines in run
+and 2 (`ci-job-download-retry.yaml`), although `CI=true` on both `mise --version`
+calls keeps every worker RUN from sending a request to `mise.jdx.dev` (zero `mise.jdx.dev` lines in run
 45725459870 at `ebabaaf41cf0`; THE STATED LIMIT below), and `registry.yarnpkg.com` stays in run 1
 by INFRA-1310's architect's ruling at 04:17Z although no run reaches it. They are the evidence of
 what each arm faults, not a price: the budgets count retried calls.
@@ -345,8 +322,7 @@ from dl-cdn.alpinelinux.org, as go-base's does. The next RUN fetches
 `https://distfiles.alpinelinux.org/distfiles/v${branch}/musl-${MUSL_VERSION}.tar.gz` and
 `https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz`, in that order,
 where `branch` is the first two fields of `/etc/alpine-release`. musl.libc.org is last because it
-kept dropping connections from GitHub's runners while distfiles.alpinelinux.org served the file
-(dispatch://INFRA-1545/comment/a368dc0e-6a82-48bb-a864-831ab72fa657).
+keeps dropping connections from GitHub's runners while distfiles.alpinelinux.org serves the file.
 The third RUN fetches each of `tar_${TAR_VERSION%-*}.orig.tar.xz` and `tar_${TAR_VERSION}.debian.tar.xz`
 from `https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}`,
 which redirects to launchpadlibrarian.net, then tries
@@ -406,9 +382,7 @@ comes in a clean no-cache build:
   go.etcd.io, go.opencensus.io, go.opentelemetry.io, go.uber.org, go.yaml.in, go4.org, gonum.org,
   gopkg.in, gotest.tools, honnef.co, k8s.io, modernc.org, mvdan.cc and rsc.io. It lists
   distfiles.alpinelinux.org too, for the tar stage's musl download, which asks about 20-30 s in,
-  after that stage's `apk add`. Before the musl addresses were reordered it listed musl.libc.org,
-  the first address then: in job 143866571971 musl.libc.org, first requested at 27.5 s, opened this
-  run's outage 1.
+  after that stage's `apk add`.
 - Run 3, `worker-3`, about 55-100 s in: the notices stage's fetches, from
   raw.githubusercontent.com.
 - Run 4, `worker-4`, about 116 s in: the toolchain stage's azure-cli install, from astral.sh,
@@ -424,15 +398,14 @@ comes in a clean no-cache build:
   that faults them with raw.githubusercontent.com opens its outage there and leaves the notices
   stage's fetches outside it: in job 143866572349, launchpad.net, first requested at 66.7 s, opened
   that run's only outage, and raw.githubusercontent.com came at 144.3 s, after it ended, not
-  faulted. Each source file now has snapshot.ubuntu.com and archive.ubuntu.com fallback addresses,
+  faulted. Each source file has snapshot.ubuntu.com and archive.ubuntu.com fallback addresses,
   as the tar RUNs above describe. No arm reaches those addresses, or musl's later addresses (the
   distfiles v<branch> path and musl.libc.org), in a 60 s outage: the first address's ladder
   outlasts the outage and recovers before `fetch()` can try the next address.
 
-THE STATED LIMIT. Six RUN lines met no faulted request in any run at c7939327bc14, read from its
-run 45590427437 (dispatch://INFRA-1545/artifact/r67-image-run-coverage-md). Five of them stay this
-limit, and the sixth fetches nothing since round 68 (below). Four of the five are the worker
-image's, and no run can fault them: plugin-deps' `bun install` of the Oh My Pi plugins and its
+THE STATED LIMIT. Five fetching RUN lines meet no fault in these arms (coverage measured in
+run 45590427437 at c7939327bc14, dispatch://INFRA-1545/artifact/r67-image-run-coverage-md).
+Four are the worker image's, and no run can fault them: plugin-deps' `bun install` of the Oh My Pi plugins and its
 `bun install` of the CodeGraph CLI (registry.npmjs.org is always first reached, so decided, by the
 stage's workspace `bun install`), the toolchain stage's Cloud SDK install (dl.google.com is decided
 by the same stage's Go tarball through go.dev's redirect) and the tools stage's omp, jj and gh
@@ -449,25 +422,17 @@ those go-get hosts alone would open its outage at the download's first request t
 INFRA-1310's architect ruled at 07:29Z on 2026-11-25 that the arm adds no such run: it would run
 every lane for about two hours more and add its build's 4417 s to download-retry-images' key, to
 prove the inline `retry()` that other RUN lines prove under fault, the same `go mod download` among
-them in the held-port image's wrapper stage and the worker image's go-modules stage. The last run
-in which this line met a fault is round 63's run 45383555145 (job 138409597173, at fbcc6647), whose
-window per host faulted each Envoy host from its own first request: the Envoy image's
+them in the held-port image's wrapper stage and the worker image's go-modules stage. In
+run 45383555145 (job 138409597173, at fbcc6647), a window per host faulted each Envoy host from
+its own first request: the Envoy image's
 `go mod download` failed three attempts, go's fall-through lines at 9.1, 19.2 and 39.3 s into the
 step, and passed on the fourth, done at 84.9 s.
 
-The sixth is the runtime stage's check that every binary runs. Its `mise --version` runs on empty
-cache and data directories, and mise then asks https://mise.jdx.dev/VERSION for a newer release
-(`show_latest` in mise's src/cli/version.rs at v2026.8.12), and jdx.dev is in run 1's `--hosts`.
-In job 139124852335 of run 45590427437, the runtime stage's `mise --version` printed
-`mise WARN  mise version 2026.11.14 available` 1.7 s into its RUN, the tools stage's own
-`mise --version` printed the same, and the proxy saw two requests to mise.jdx.dev, the first at
-134.0 s, `not faulted: after outage 1, within 230 s`. Run 45690695366 at f59ee06091f2 shows the
-same. Neither read is a retried call, and a failed read fails nothing: `fetch_latest_version` logs
-the error at debug level and returns no version. Round 68 sets `CI=true` on both `mise --version`
-calls. `show_latest` returns before the read when ci_info's `is_ci()` is true, and ci_info 0.14.15
-takes any CI, CONTINUOUS_INTEGRATION, BUILD_NUMBER or RUN_ID variable for CI, so no RUN line of the
-worker image asks mise.jdx.dev for anything, and the runtime stage's check that every binary runs
-is no longer a fetching line (INFRA-1310's architect's direction for round 68).
+The runtime stage's check that every binary runs fetches nothing from mise.jdx.dev.
+Both `mise --version` calls set `CI=true`. `show_latest` in mise's src/cli/version.rs at
+v2026.8.12 returns before the read when ci_info's `is_ci()` is true.
+ci_info 0.14.15 takes any CI, CONTINUOUS_INTEGRATION, BUILD_NUMBER or RUN_ID variable for CI,
+so no RUN line of the worker image asks mise.jdx.dev for anything.
 
 Two more RUN lines of the worker image meet a fault in run 1 or not, as BuildKit's stage timing
 falls: the runtime stage's toolchain step, whose bare `az version` reaches
@@ -505,10 +470,10 @@ outage's host in a way only the call's retry passes:
   `--per-host-window`.
 - the Go download. With `|direct` in GOPROXY a go command falls through to the module's own source
   after an error, so a run whose direct sources answered would pass with no retry at all (check
-  #0946ed09). The proxy.golang.org run faults every host in one window from the proxy's start,
-  as recover-go did before round 63: the proxy and every direct source are down together for
-  60 s, sum.golang.org among them, and storage.googleapis.com, first reached after that window,
-  has a run of its own. The storage.googleapis.com run lists the zips' host and the direct
+  #0946ed09). The proxy.golang.org run faults every host in one window from the proxy's start:
+  the proxy and every direct source are down together for 60 s, sum.golang.org among them.
+  storage.googleapis.com, first reached after that window, has a run of its own.
+  The storage.googleapis.com run lists the zips' host and the direct
   sources of packages/envoy's modules under `--per-host-window`: the module path hosts of its
   go.sum and the workspace's, and the repository hosts their go-get pages name (github.com,
   go.googlesource.com, gitlab.com).
@@ -524,20 +489,10 @@ outage's host in a way only the call's retry passes:
   storage.googleapis.com, refused nothing, and passed on attempt 1, so its three checks failed it
   as built. sum.golang.org is asked only after a `|direct` fall-through, which the
   proxy.golang.org run already faults, so an outage of sum.golang.org alone cannot fail this
-  download. The round-64 text here said go asks it about a module go.sum does not hold, which is
-  true and is not this download's case: a run that fetched such a module would drive a download
-  CI does not make.
+  download.
 
-Round 63 faulted each chain's hosts together, each in a window of its own, after job 138228769946
-of run 45329962650 (at f3e50c3f) showed one window from the proxy's start closing before the call
-first reached its second host: release-assets.githubusercontent.com at +68 s and +75 s, and
-storage.googleapis.com and sum.golang.org at +80 s, none of them faulted. But a call that reaches
-each host only once the last has passed then meets the windows in a series. In job 138409596939
-of run 45383555145 (at fbcc6647) recover-go met three in a row, proxy.golang.org from +5.1 s,
-sum.golang.org from +90.9 s and storage.googleapis.com from +167.4 s, and passed on attempt 5 of
-5 with none to spare; recover-omp passed only after "attempt 4 of 5 failed", and recover-changie's
-curl on its eighth attempt of eight. A real outage is one window, and one host a run is one
-outage, under which each ladder keeps attempts to spare: changie's curl, its attempts at 0, 1, 3,
+A real outage is one window, and one host a run is one outage,
+under which each ladder keeps attempts to spare: changie's curl, its attempts at 0, 1, 3,
 7, 15, 31 and 63 s from its first, passes on its seventh of eight once a 60 s window from its
 first request has closed, and install-omp's retry_fetch, at 0, 10, 30 and 70 s, on its fourth of
 five.
@@ -570,17 +525,14 @@ n of 5 failed" line, for each attempt that failed.
 - install-omp: recover-omp ran 158 s and failed four attempts, which slept 10 + 20 + 40 + 80 =
   150 s, so the call took 8 s. Each of its two runs: 150 + 8 + 20 = 178 s.
 - the Go download: recover-go ran 290 s and failed four attempts, which slept 150 s, so the call
-  took 140 s. Each of its two runs: 150 + 140 + 20 = 310 s. That arm faulted every host, each
-  in a window of its own, so it is the measured call of both runs, and the change of round
-  64 to how each run faults its hosts leaves the figure where it was.
+  took 140 s. Each of its two runs: 150 + 140 + 20 = 310 s.
 
-The steps' own keys are unchanged, and each is above its runs' budget, so a run's report can now
-fail it first: install-changie's 29 minutes, install-omp's 8 and the Go download's 18.
+Each step's own key is above its runs' budget, so a run's report can fail it first:
+install-changie's 29 minutes, install-omp's 8 and the Go download's 18.
 Between the Go runs a step empties the module cache, so no run reads what an earlier one fetched.
-The job's key moves with the recover half's sum, from 7020 s to 5962 s in round 64 and to 5652 s
-in round 65, which dropped the sum.golang.org run: .github/workflows/ci-job-download-retry.yaml's
-comment above the job's id derives 13342 + 3416 = 16758 s and 280 minutes, where it read 303
-before round 64 and 285 after it.
+The job's key includes the recover half's 5652 s sum.
+.github/workflows/ci-job-download-retry.yaml's comment above the job's id derives
+13342 + 3416 = 16758 s and 280 minutes.
 
 ## How the proxy reaches an origin
 
@@ -589,13 +541,7 @@ The proxy resolves an origin's name once and connects to its addresses as apt do
 starts the next one 0.25 s later while none has connected, or at once when every one it started
 has failed. The first that connects carries the request, and the proxy gives up after 30 s in all.
 The 0.25 s is apt's own wait before a host's next address:
-Acquire::http::ConnectionAttemptDelayMsec, 250 ms by default, in apt's methods/connect.cc. The
-proxy used to connect with socket.create_connection, which gives each address the whole 30 s in
-turn, so an address that drops the SYN cost each request through the proxy 30 s. In job
-139835657575 of run 45797742953, the `browser-apt` arm, each request to security.ubuntu.com,
-whose name has nine addresses, waited about 30 s or 60 s for its answer. apt-get update then ran
-past its 120 s bound on attempts 4 and 5, after the injected outage had ended. The rig failed a
-site that apt passes on its own path.
+Acquire::http::ConnectionAttemptDelayMsec, 250 ms by default, in apt's methods/connect.cc.
 
 ## Report verdict
 

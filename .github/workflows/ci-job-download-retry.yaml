@@ -997,7 +997,7 @@ jobs:
             hosts: playwright.dev,microsoft.com,windows.net
           # Run 6: the tar stage's two Ubuntu source downloads, about 30-70 s in.
           # launchpad.net redirects to launchpadlibrarian.net; snapshot.ubuntu.com and archive.ubuntu.com
-          # are fallbacks. Each address uses retry 65, not 300 s attempts. fetch() advances only when
+          # are fallbacks. Each address uses retry 65. fetch() advances only when
           # that address's ladder gives up; no arm reaches a fallback in a 60 s outage.
           - run: worker-6
             hosts: launchpad.net,launchpadlibrarian.net

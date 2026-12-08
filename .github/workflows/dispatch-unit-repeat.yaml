@@ -180,7 +180,7 @@ jobs:
       # Per-lane fit beside setup_bun_minutes above.
       - uses: ./.github/actions/setup-bun
         timeout-minutes: ${{ matrix.setup_bun_minutes }}
-      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         # Per-lane fit beside bun_install_minutes above.

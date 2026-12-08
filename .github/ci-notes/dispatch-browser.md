@@ -1970,15 +1970,16 @@ end before this step's limit and the job's, which the job's env passes as JOB_TI
 and the step's as STEP_TIMEOUT_MINUTES, and otherwise fails the step at once, naming the wait
 and the limit. So the wait never outlives either budget, and the budgets need no room for it: a
 step that would have to wait past them fails by name instead, and a re-run after the reset
-reads the jobs again. The read is paginated, so gh-read.sh has no answer of its own to read: it
+reads the jobs again. gh-read.sh traces every page. It reads a page-1 refusal directly, and a
+later refusal when each preceding page has a recognized SDK JSON trace shape. Otherwise it
 asks the rate_limit route, bounded by its own `timeout 30`, once, after a ladder whose last
-attempt exited 1, and the step's budget holds those 30 s on top of the ladder's 350 s. In
+attempt exited 1. The step's budget holds those 30 s on top of the ladder's 350 s. In
 "Reading one, the rows" no wait can ever fit: the first ladder's own waits take 150 s before
 the helper decides, and that margin, 350 + 30 = 380 s, on top of them is more than the step's
 whole 7 min, 420 s, so a rate-limited jobs read there fails by name after its one ladder. The
-key stays at 7 min all the same: a re-run after the reset reads the jobs again. A secondary rate
-limit is not waited for on this read: GitHub names its wait in the answer's retry-after, which a
-paginated read leaves unread, so it is one of the ladder's failed attempts.
+key stays at 7 min all the same: a re-run after the reset reads the jobs again.
+A readable 403 or 429 with retry-after is a secondary rate limit. gh_wait_reset waits for it
+only when the wait and one more ladder fit the step's and job's limits, so it cannot wait here.
 
 So by the rule in this file's head main's job budget is the sum of its step budgets, that
 one step's 240 s, plus the measured maximum of every step without one: 40 s less reading
@@ -2167,8 +2168,8 @@ fetch of Bun and the digest check after it - and each is priced at that file's o
 3416 s -> 57 min. A step sourcing the file twice is priced twice, which over-prices the step
 rather than under-pricing it.
 
-The workspace install retries like every install of this repository's CI (the Retries note of
-.github/ci-budgets.md), at the 180 s bound every Bun install carries: 20.70 s cold on a pod,
+The workspace install outside the dashboard job retries like every install of this repository's
+CI (the Retries note of .github/ci-budgets.md), at 180 s per attempt: 20.70 s cold on a pod,
 against at most 11 s over 180 observations in CI, 5 x 180 + 150 = 1050 s -> 18 min. In the shard
 and alone jobs .github/scripts/ci-retry.sh is sourced by the `sh -e {0}` those jobs' heads name
 rather than by bash, and it and the file it writes each attempt's stop-commands block with,

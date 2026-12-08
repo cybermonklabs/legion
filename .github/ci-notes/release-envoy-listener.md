@@ -149,10 +149,10 @@ to that check's 64,000-byte limit when they were added; this paragraph is theirs
 ## The retried install and module downloads
 
 The workspace install of the `build` and `docker` jobs retries: five bounded attempts through
-`.github/scripts/ci-retry.sh`, the last starting 150 s after the first. 180 s per attempt, the
-bound every Bun install of this repository's CI carries (dispatch://INFRA-1545): this install
-measured 20.70 s cold on a pod, against at most 11 s over 180 observations in the 20 most recent
-successful ci.yaml push runs on main.
+`.github/scripts/ci-retry.sh`, the last starting 150 s after the first.
+Each attempt is bounded at 180 s (dispatch://INFRA-1545): this install measured 20.70 s cold on a
+pod, against at most 11 s over 180 observations in the 20 most recent successful ci.yaml push runs
+on main.
 
 Each job that compiles Go downloads the modules it builds once, in a step of its own before the
 first build, and retries that download, so the build itself reads the module cache and never the

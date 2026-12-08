@@ -232,8 +232,11 @@ label() {
 # .github/ci-budgets.md gives a `gh` read of the API; both captures are safe, since retry_fetch
 # prints the successful attempt's output alone. Both reads are paginated, and the bound is on
 # the whole read, every page of it: the runs come 100 to a page and a run's jobs 30 (read_jobs
-# says why 30). gh-read.sh reads no answer of a paginated read, so it reads a spent budget off
-# GitHub's rate_limit route, and a secondary rate limit is one of the ladder's failed attempts.
+# says why 30). gh-read.sh traces every page. It reads a page-1 refusal directly, and a later
+# refusal when each preceding page has a recognized SDK JSON trace shape. Otherwise it asks
+# GitHub's rate_limit route for a spent budget. A readable 403 or 429 with retry-after is a
+# secondary limit, waited out only when the wait and one more ladder fit the step's and job's
+# limits.
 # The loop is over the earlier runs, one ladder for each, EARLIER_LIMIT at most.
 earlier_runs() {
   local runs ordered id state count

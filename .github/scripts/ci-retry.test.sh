@@ -20,7 +20,7 @@
 # .github/ci-notes/ci-job-test.md#the-download-retry-helpers-test.
 #
 # Its later cases are the answer no retry changes (dispatch://INFRA-1545, R1), with `sleep`
-# stubbed: every captured answer of .github/scripts/testdata/permanent-answers/ through the
+# stubbed: every top-level captured answer of .github/scripts/testdata/permanent-answers/ through the
 # default pattern, curl against a stand-in that counts its requests, install-frozen-bun.sh,
 # the run text of .github/actions/install-omp, pull-test-images and install-tmux, each copy of
 # the Dockerfiles' inline retry() read off its file and run under dash and BusyBox's sh, the

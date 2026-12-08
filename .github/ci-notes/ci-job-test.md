@@ -31,9 +31,8 @@ download that runs out fails the step by name, rather than the job's limit cutti
 ## The Bun installs' retry
 
 Each `bun install --frozen-lockfile` of the test and tooling-checks jobs is retried like every
-install in this workflow (ci-budgets.md's Retries note), at 180 s per attempt, the bound every Bun
-install of this repository's CI carries (dispatch://INFRA-1545). This install measured 20.70 s cold
-on a pod, against at most 11 s over 180 observations in CI.
+install in this workflow (ci-budgets.md's Retries note), at 180 s per attempt.
+This install measured 20.70 s cold on a pod, against at most 11 s over 180 observations in CI.
 
 ## The download retry helper's test
 

@@ -153,9 +153,9 @@ jobs:
       # as its name, the handle .github/scripts/ci_job_reads.py's bun_job cites a frozen install
       # by (ci-budgets.md's Retries note). It retries like every other install of this workflow:
       # the hosts this job faults are the old route's, and registry.npmjs.org, which every
-      # package still comes from, is passed through and can fault on its own. 180 s per attempt,
-      # the bound every Bun install of this repository's CI carries: 20.70 s cold on a pod,
-      # against at most 11 s over 180 observations in CI. Its attempts cannot hide a request for
+      # package still comes from, is passed through and can fault on its own. 180 s per attempt:
+      # this install measured 20.70 s cold on a pod, against at most 11 s over 180 observations
+      # in CI. Its attempts cannot hide a request for
       # a faulted host: each one asks the proxy again, and the verdict below counts the proxy's
       # refusals rather than the installs.
       - name: bun install --frozen-lockfile

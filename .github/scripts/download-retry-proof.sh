@@ -143,15 +143,14 @@
 #            ran its last attempt passed with none to spare or ran out, and the log cannot tell
 #            which. A build log that holds no attempt line at all fails too, since then the fault
 #            reached no retried call of the build.
-#            One call that ran out is let through: an address of a fetch() that tries several
-#            addresses in turn (the worker image's tar stage), on a host this arm did not fault
-#            (the proxy refused or stalled no request of this site for it), where its RUN printed
-#            that it moved on and a later address of the same call then passed with an attempt
-#            to spare. A host down for hours that the proxy did not fault says nothing about
-#            whether a ladder outlasted the injected minute
-#            (dispatch://INFRA-1545/comment/86c10796-6529-433a-9625-cc7008282e1c). The report
-#            names each such address in a line of its own, with its host, each failed attempt's
-#            seconds and curl's error, and the host and attempt the later address passed on. An
+#            Each such address is let through: an address of a fetch() that tries several
+#            addresses in turn (the worker image's tar stage), whose ladder ran out on a host
+#            this arm did not fault (the proxy refused or stalled no request of this site for
+#            it), where its RUN printed that it moved on and a later address of the same call
+#            then passed with an attempt to spare. A host down for hours that the proxy did not fault says nothing about
+#            whether a ladder outlasted the injected minute. The report names each such address
+#            in a line of its own, with its host, each failed attempt's seconds and curl's error,
+#            and the host and attempt the later address passed on. An
 #            address on a host this arm faulted, the last address of a fetch(), and an address
 #            whose later address passed on its last attempt fail as any other call does.
 #   stall    the step failed, which is the retry exhausting its five attempts against a host

@@ -113,7 +113,7 @@ jobs:
       - uses: ./.github/actions/setup-bun
         # Fits: other work 752 s (run 47450933848) leaves 77 min; step unmeasured.
         timeout-minutes: 57
-      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         # Fits: other work 752 s (run 47450933848) leaves 77 min; step unmeasured.

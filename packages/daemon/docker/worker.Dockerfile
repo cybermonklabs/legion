@@ -338,9 +338,8 @@ ARG UBUNTU_SNAPSHOT=20261203T000000Z
 # folder of the stage's own Alpine branch, the first two fields of /etc/alpine-release. The edge
 # folder drops a musl version once edge's musl moves on, while the branch's own folder keeps the
 # version the stage's apk installs. When both fail, it fetches it from musl.libc.org, which is
-# asked last because it keeps dropping connections from GitHub's runners
-# (dispatch://INFRA-1545/comment/a368dc0e-6a82-48bb-a864-831ab72fa657). The stage checks the archive
-# against MUSL_SHA256 whichever host served it.
+# asked last because it keeps dropping connections from GitHub's runners.
+# The stage checks the archive against MUSL_SHA256 whichever host served it.
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # The CodeGraph CLI is pinned here, and the dev box follows it: the worker image is the source of its
@@ -461,11 +460,13 @@ COPY docs/site/package.json docs/site/package.json
 # workspace with the same flag.
 # The workspace install is the largest fetch in this file: every dependency the root lockfile pins,
 # tens of megabytes of tarballs from the npm registry, so an attempt gets 450 s. The longest
-# install of the seven days INFRA-8091 measured took 354.5 s and printed no registry warning
-# (worker-image / build job 144415399322), a slow download that a bound must not cut, and one cut
-# attempt with its retry still fits in the build job's 30 minutes
-# (dispatch://INFRA-1545/comment/a71f8ddd-4ce5-4b36-8ad0-457f1837fd0d). The two frozen installs
-# below are small, and each says what its own bound is.
+# install in the worker-image / build jobs of the seven days to 2026-12-07 took 354.5 s and
+# printed no registry warning (job 144415399322), a slow download that a bound must not cut.
+# One cut attempt at the workspace install and one at the plugins' install, with their first
+# waits, cost 450 + 10 + 60 + 10 = 530 s. The longest build with no cache in those seven days
+# took 729 s (job 143203236313), and the job's other steps took at most 349 s (job 142372557631).
+# In all, 530 + 729 + 349 = 1,608 s, under the job's 30 minutes, 1,800 s.
+# The two frozen installs below are small, and each says what its own bound is.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
@@ -498,12 +499,12 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-# The install retries on a 60 s bound. Its longest install with no registry warning, in the seven
-# days INFRA-8091 measured, took 8.2 s (job 144404640219); its two longest, 360.6 s each, were Bun
-# waiting on the registry, which printed `registry requests failed, retrying` at 360.4 s and then
-# finished at once (jobs 144415399322 and 143686996269). A cut at 60 s puts a new attempt in place
-# of that wait: in job 143681420883 the attempt after a cut finished in 0.7 s
-# (dispatch://INFRA-1545/comment/a71f8ddd-4ce5-4b36-8ad0-457f1837fd0d).
+# The install retries on a 60 s bound. Its longest install with no registry warning, in the
+# worker-image / build jobs of the seven days to 2026-12-07, took 8.2 s (job 144404640219).
+# Its two longest, 360.6 s each, were Bun waiting on the registry, which printed
+# `registry requests failed, retrying` at 360.4 s and then finished at once
+# (jobs 144415399322 and 143686996269). A cut at 60 s puts a new attempt in place of that wait:
+# in job 143681420883 the attempt after a cut finished in 0.7 s.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
@@ -529,10 +530,9 @@ RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check fa
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
 # The install retries on a 370 s bound. Its two packages carry a bundled Node runtime, and its
-# longest install in the seven days INFRA-8091 measured took 288.2 s and printed no registry
-# warning (job 143725202614), a working download that a cut would throw away
-# (dispatch://INFRA-1545/comment/b63f88ba-88c3-423a-bd3f-20b281f71ecf). The copy out of
-# node_modules and the two version reads touch no network and stay bare.
+# longest install in the worker-image / build jobs of the seven days to 2026-12-07 took 288.2 s
+# and printed no registry warning (job 143725202614), a working download that a cut would throw
+# away. The copy out of node_modules and the two version reads touch no network and stay bare.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
@@ -693,7 +693,7 @@ COPY .omp-pin /omp-pin
 # version its pin names.
 # Each download retries, as every fetch of this file does (go-base's `apk add` among them, and
 # .github/scripts/check-download-retry.sh refuses a fetch by any of its verbs here that does not):
-# five attempts of 300 s each, the bound the one curl carried before (dispatch://INFRA-1545).
+# five attempts of 300 s each (dispatch://INFRA-1545).
 # gh-stack's binary goes through the same `fetch` and the same bound.
 ARG OMP_SHA256
 ARG JJ_SHA256
@@ -1636,9 +1636,8 @@ ARG PGDG_KEY_SHA256
 # ca-certificates and curl, the 300 s package set; the key is 4 KB of armored text and takes 60 s;
 # and the second install is this image's whole Debian set — Chromium, PostgreSQL 18 with pgvector,
 # gcc, WebKit's host libraries and the rest — which is why it alone takes 600 s. With busybox, tmux
-# and the WebKit list it is 442 MB of archives, 1662 MB installed (325 MB and 1249 MB before them),
-# and this whole RUN took 168.5 s where it had taken 98.6 s (worker-image builds of
-# cybermonklabs/legion#4377, job 135176358267, and of #2918, job 135217448205), the second install
+# and the WebKit list it is 442 MB of archives, 1662 MB installed. This whole RUN took 168.5 s
+# in the worker-image build of cybermonklabs/legion#2918 (job 135217448205), the second install
 # about 150 s of it, so the bound is four times the attempt measured. Everything else here, the
 # checksum of the key included, is local and stays bare. Both index reads carry this file's
 # error-mode option.

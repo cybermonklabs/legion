@@ -156,8 +156,8 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       # The browser suite's jobs of these names, at the bounds their own comments derive
       # (.github/ci-budgets.md's Retries note): two `ci_tools_fetch` calls for the Bun install,
-      # 2 x 1708 = 3416 s -> 57 min, and one `retry_fetch` call at the 180 s bound every Bun
-      # install of this repository's CI carries, 5 x 180 + 150 = 1050 s -> 18 min.
+      # 2 x 1708 = 3416 s -> 57 min, and one `retry_fetch` call at 180 s per attempt for the
+      # workspace install, 5 x 180 + 150 = 1050 s -> 18 min.
       - uses: ./.github/actions/setup-bun
         # Cut to fit: other work 1232 s (run 47430469445) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).

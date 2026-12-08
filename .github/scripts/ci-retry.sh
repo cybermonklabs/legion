@@ -156,6 +156,10 @@ fi
 # leaves bash's own refusal on standard error and changes nothing else, so the call still
 # returns the command's status.
 #
+# THE COMMAND'S ATTEMPT BOUND. CI_RETRY_ATTEMPT_BOUND is set to the attempt's bound in seconds
+# for each attempt's command. A command may use it to bound its own child, as gh-read.sh does
+# for its traced gh child, so that the child keeps the same bound if its wrapper dies.
+#
 # AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1). A transient fault — a dropped
 # connection, a timeout, a 5xx, a 408 or a 429 — is retried as above; a persistent one still fails
 # the call after its fifth attempt. An answer no retry can change — a 404, a 401, a 403 that is no
@@ -322,6 +326,10 @@ retry_fetch() {
   # inline retry() writes for that tool in its RUN's `permanent=` (packages/daemon/docker/
   # worker.Dockerfile, above its first retry()), so .github/scripts/ci-retry.test.sh drives both
   # with the same lines.
+  # .github/scripts/ci-retry.test.sh takes each piece's tool name from the first word of the
+  # comment above its permanent_default= line, and .github/scripts/check-ci-images.sh extracts
+  # the crane piece with a regex, so renaming a comment's first word drops its copy from the
+  # equality check.
   local permanent_default
   # curl -f
   permanent_default='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'

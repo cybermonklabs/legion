@@ -933,8 +933,8 @@ check "7 calls whose failed attempts each print a \`curl: (N)\` line before thei
 check "and each call is printed with the URL its \`what\` names taken out" \
   "$(is "$(grep -c '^    #14 (toolchain 3/9) [a-z]* download from <url>: attempt 2 of 5 reached, 1 failed$' <<<"$rig_out"):$(contains "$rig_out" 'download from https://')" 7:false)"
 
-# A fetch() that tries several addresses in turn, as the worker image's tar stage fetches musl's
-# release: one retry() call for each address, its `what` being `<name> from <url>`. When a call
+# A two-address fetch() on two hosts, the shape of the worker image's tar stage's call:
+# one retry() call for each address, its `what` being `<name> from <url>`. When a call
 # runs out, fetch() prints `tar: <name> did not download from <url> (exit <s>)` and tries the
 # next address, and when one passes it prints `tar: <name> from <url>`; each failed attempt
 # prints curl's line and then retry()'s. This proxy faults fetch.invalid alone, so musl.libc.org

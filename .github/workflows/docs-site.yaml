@@ -159,9 +159,8 @@ jobs:
       # wait rather than a red run (dispatch://INFRA-1545, R1). The step is named for the command
       # it runs, which is the handle .github/scripts/ci_job_reads.py's bun_job cites it by.
       #
-      # 180 s per attempt, the bound every Bun install of this repository's CI carries
-      # (dispatch://INFRA-1545): this install measured 20.70 s cold on a pod, against at most
-      # 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main,
+      # 180 s per attempt (dispatch://INFRA-1545): this install measured 20.70 s cold on a pod,
+      # against at most 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main,
       # so the bound is over eight times the cold reading.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.

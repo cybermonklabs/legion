@@ -90,7 +90,7 @@ jobs:
         # Cut to fit: other work 488 s (run 47450933848) leaves 24 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 24
-      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         # Fits: other work 484 s (run 47450933848) leaves 24 min.
@@ -584,7 +584,7 @@ jobs:
         # Cut to fit: other work 466 s (run 47450933848) leaves 7 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
-      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         # Its floor: 7-day max 10 s (job 145299097006) + ladder 429.5 s -> 8 min, above the 7 min

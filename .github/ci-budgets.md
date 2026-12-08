@@ -25,10 +25,10 @@ every job that compiles Go carries such a step, whether its own `run:` body comp
 each job carries the step because a reader put it there, and review round 17 of dispatch://INFRA-1545 found two jobs that lacked the step.
 A `go install` or `go run` of a `module@version` is not covered by that step at all, whatever the job downloaded first:
 it builds from that module's own go.mod and reads no go.work, so it is a download site of its own and retries where it is written (review round 18 of the same issue).
-Four bounds are the same wherever that kind of fetch is made, because the kind rather than the step decides them (dispatch://INFRA-1545):
+The workflow steps use these bounds for each kind of fetch (dispatch://INFRA-1545):
 a `gh api` read is bounded at 30 s an attempt, which is ten times the about 3 s one takes;
 a release asset or release archive at 60 s, a download of tens of megabytes, the Bun release zip measured at 51,794,595 bytes;
-a `bun install` or `bun add` at 180 s, against 20.70 s measured cold on a pod and 11 s in CI over 180 observations;
+a `bun install` or `bun add` at 180 s, unless its step sets a shorter bound through `.github/scripts/install-frozen-bun.sh`, against 20.70 s measured cold on a pod and 11 s in CI over 180 observations;
 and a `go mod download` at 180 s, 1.6 times the 113 s of the slowest cold run measured (packages/envoy/infra;
 packages/daemon 81 s, packages/envoy 77 s, each on an empty module cache on 2026-11-07).
 That last bound is the tightest of the four against its measurement, and it is the one that can afford to be:
@@ -304,7 +304,7 @@ Every RUN line of a Dockerfile that reaches a listed host is meant to meet a fau
 Each report prints, beside the requests its proxy passed on by host, the requests it faulted by host, with the second each host's first request came after the proxy started, and the outages the proxy opened and the hosts it left within G.
 Each report also reads its build's own log, BuildKit's plain progress, which `build` keeps beside the job log, and the rig builds the committed Dockerfiles themselves, never a copy of them:
 each inline retry() prints `retry: <what>: attempt <k> of 5 failed` on stderr for each attempt that fails, from an echo in the one definition of it each of those Dockerfiles writes, and the report prints each call that failed an attempt with the last attempt it reached.
-THE ATTEMPT CHECK OF AN IMAGE BUILD fails a build where a call's attempt 4 of 5 failed, since its last attempt then ran, and where a ladder printed `<what> failed after 5 attempts`, but for the one address of a fetch() it lets through (below);
+THE ATTEMPT CHECK OF AN IMAGE BUILD fails a build where a call's attempt 4 of 5 failed, since its last attempt then ran, and where a ladder printed `<what> failed after 5 attempts`, except for each such address of a fetch() that it lets through (below);
 and where the log holds no attempt line at all, since then the fault reached no retried call of the build.
 The attempt check lets through an address of a fetch() that tries several in turn (the worker image's tar stage) that ran out on a host for which the arm's proxy refused or stalled no request, where the RUN printed that it moved on and a later address of the same call then passed with an attempt to spare: a host down for hours that the proxy did not fault says nothing about whether a ladder outlasted the injected minute, and the report names each such address in a line of its own, with each failed attempt's seconds and curl's error.
 An address on a host the arm faulted, the last address of a fetch(), and an address whose later address passed on its last attempt fail the check as any other call does.

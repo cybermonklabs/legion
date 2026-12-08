@@ -1,9 +1,9 @@
 # What each tool prints for an answer no retry changes, and for one a retry can
 
-Each file is the verbatim standard error of one failed run of the tool its name begins with, so the retry paths of dispatch://INFRA-1545 (R1) are driven with what the tools print rather than with a guess at it.
+Each top-level `.stderr` file is the verbatim standard error of one failed run of the tool its name begins with, so the retry paths of dispatch://INFRA-1545 (R1) are driven with what the tools print rather than with a guess at it.
 A `.permanent.stderr` file is an answer no retry changes: retry_fetch's default pattern (`.github/scripts/ci-retry.sh`) and the `permanent` pattern of each inline `retry()` of the Dockerfiles that runs the tool must end the ladder at it.
 A `.transient.stderr` file is a fault a retry can outlast, or an error the tool does not distinguish from such a fault: neither may end the ladder at it.
-`.github/scripts/ci-retry.test.sh` drives every file through both.
+`.github/scripts/ci-retry.test.sh` drives each top-level `.stderr` file through both.
 
 ## Captured on this issue's pod on 2026-12-05
 
@@ -182,22 +182,17 @@ git 2.47.3 ran on its own, not as Go's subprocess, through the pod's own git wra
 | --- | --- | --- |
 | `git-fetch-not-our-ref.permanent.stderr` | git 2.47.3 | `git -C <scratch-repo.git> fetch --quiet --no-tags --filter=blob:none origin 1111111111111111111111111111111111111111`, captured 2026-12-07T01:42:58Z; exit 128 |
 
-## GitHub, artifact and crane captures on 2026-12-07
+## GitHub and crane captures on 2026-12-07
 
-`gh-read.test.sh` reads every file under `gh/`, one iteration a capture in its case on them.
+One case of `gh-read.test.sh` reads every file under `gh/`, one capture at a time.
 A stand-in gh writes each capture of `gh run list`, `gh cache` and `gh workflow run` as gh's stderr.
 For each capture of `gh api`, the real gh must write its words, and the stand-in GitHub answers each GraphQL one with its `.stdout` body, which the harness's other GraphQL cases also read.
 `check-ci-images.test.sh` reads the top-level `crane-config-*` files through a stand-in crane, behind its miniature repository and TLS proxy.
-The files under `fetch-artifact/` are what `dispatch-browser-fetch-artifact.sh` printed when the zip read got a 403 that names no rate limit.
-They were captured at commit `f1622529cb13b7f72ff188ba0ad9a842180c7c61`, whose script made five attempts for each.
-`dispatch-browser-fetch-binaries.test.sh` makes its stand-in GitHub give the same two answers.
-`gh/` and `fetch-artifact/` are subdirectories because `ci-retry.test.sh` drives each top-level `*.stderr` file through `retry_fetch`'s default pattern.
-gh's own stderr does not show which status gh got, and the artifact read gives its own pattern, so those files are not for the default pattern.
+`gh/` is a subdirectory because `ci-retry.test.sh` drives each top-level `*.stderr` file through `retry_fetch`'s default pattern.
+gh's own stderr does not show which status gh got, so those files are not for the default pattern.
 
 The pod's gh was 2.98.0, and the runner image `20261129.29.1` has gh 2.106.0.
 The two gave the same first line, attempts and requests in each stand-in case.
-The artifact captures used curl 8.5.0 (`8.5.0-2ubuntu10.16`), CI's version.
-The pod's curl 8.14.1 gave the same 403 line and counts.
 crane 0.22.1 is CI's release. These captures used its x86_64 build, and the ci-images job installs the arm64 build.
 
 In the commands, `<zero>` is `sha256:` and 64 zeros, and `<built>` is `sha256:0589687bf99e9db46c22f76eddfc090d41be20497a878f19ab07482ff97ed3f5`.
@@ -220,8 +215,6 @@ A capture against real GitHub or ghcr.io counts no HTTP requests, because those 
 | `gh/gh-api-graphql-pull-not-found.permanent.stderr.stdout` | gh 2.98.0 | The standard output of the command above, with `errors[].type == "NOT_FOUND"`. |
 | `gh/gh-api-graphql-repository-not-found.permanent.stderr` | gh 2.98.0 | `gh api graphql -f 'query=query{repository(owner:"cybermonklabs",name:"no-such-repository-acme"){pullRequests(states:OPEN,labels:["priority"],first:100){nodes{number}}}}'`; real GraphQL 200 with a NOT_FOUND error for the repository; requests not counted; exit 1; 2026-12-07T03:21:13Z. |
 | `gh/gh-api-graphql-repository-not-found.permanent.stderr.stdout` | gh 2.98.0 | The standard output of the command above, with `errors[].type == "NOT_FOUND"`. |
-| `fetch-artifact/fetch-artifact-zip-403.permanent.stderr` | dispatch-browser-fetch-artifact.sh, curl 8.5.0 | `GITHUB_API_URL=http://127.0.0.1:<port> GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 GH_TOKEN=test-token DISPATCH_BROWSER_FETCH_SPEED_LIMIT=1000 DISPATCH_BROWSER_FETCH_SPEED_TIME=1 .github/scripts/dispatch-browser-fetch-artifact.sh <out> dispatch-browser-pr-binaries`; stand-in mode `forbidden`: the API redirects, and the blob answers 403; one list read, five API zip requests and five blob requests; script exit 1, curl exit 22 on each attempt; 2026-12-07T01:45:10Z to 01:45:26Z. |
-| `fetch-artifact/fetch-artifact-api-403.permanent.stderr` | dispatch-browser-fetch-artifact.sh, curl 8.5.0 | The same command, stand-in mode `apiforbidden`: the API answers 403 `Resource not accessible by integration`, with no rate limit; one list read, five API zip requests and no blob request; script exit 1, curl exit 22 on each attempt; 2026-12-07T01:45:10Z to 01:45:26Z. |
 | `crane-config-denied.permanent.stderr` | crane 0.22.1 | `DOCKER_CONFIG=<empty-config> crane config --platform linux/amd64 ghcr.io/cybermonklabs/no-such-package-acme@<zero>`; real ghcr.io answers the token read DENIED; requests not counted; exit 1; 2026-12-07T03:21:14Z. |
 | `crane-config-badlogin.permanent.stderr` | crane 0.22.1 | `DOCKER_CONFIG=<bad-login> crane config --platform linux/amd64 ghcr.io/cybermonklabs/legion/ci@<zero>`; real ghcr.io answers the token read DENIED; requests not counted; exit 1; 2026-12-07T01:39:38Z. |
 | `crane-config-invalid-token.permanent.stderr` | crane 0.22.1 | `DOCKER_CONFIG=<invalid-token> crane config --platform linux/amd64 ghcr.io/cybermonklabs/legion/ci@<zero>`; real ghcr.io answers the manifest read DENIED; requests not counted; exit 1; 2026-12-07T01:39:44Z. |
