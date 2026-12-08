@@ -266,8 +266,8 @@ REFUSED = {"status": 401, "type": "error", "model": None, "error": "authenticati
 
 class FakeSandbox:
     """The sandbox, as a fake: `judge_tools`, `answers`, `model_changes`, `served`, `resolved`,
-    `top_calls`, `record`, `manifests`, `drop`, `failure`, `listing`, `copied`, `files` and `key`
-    change what it gives back or holds; `preflight_record` and `preflight_failure` change its
+    `top_calls`, `record`, `manifests`, `drop`, `failure`, `listing`, `copied` and `files`
+    change what it gives back; `preflight_record` and `preflight_failure` change its
     preflight, whose probe answers each call of the model it is given unless `preflight_record`
     names another. `copied` names a path outside the work tree that holds the first bundle's bytes.
     Its layout puts the emptyDir at the test's own root, where the driver's bundles and calls are.
@@ -298,7 +298,6 @@ class FakeSandbox:
         self.during = None
         self.files = {}
         self.copied = None
-        self.key = None
         for name, value in changes.items():
             setattr(self, name, value)
 
@@ -1044,13 +1043,7 @@ class JudgingTest(Base):
         self.assertIn("the sandbox started no judge, so no judge has a transcript",
                       self.outcome("a1")["deviation"]["problems"])
 
-    def test_the_gateway_key_is_kept_in_no_file_and_a_request_whose_files_held_it_is_a_deviation(self):
-        leaked = {"sessions/top/judge2.jsonl.extra": b"read " + KEY + b" here\n"}
-        self.assertEqual(self.judged_kind(files=leaked, key=KEY), "key")
-        for directory, _, names in os.walk(self.out):
-            for name in names:
-                self.assertNotIn(KEY, got(os.path.join(directory, name)), name)
-        shutil.rmtree(self.out)
+    def test_a_request_whose_sandbox_recorded_its_token_in_a_file_in_keyFound_is_a_key_deviation(self):
         self.assertEqual(self.judged_kind(record={"keyFound": ["sessions/top/judge1.jsonl"]}), "key")
 
     def test_a_judge_asked_or_served_another_model_or_marked_a_fallback_is_a_deviation(self):
@@ -1231,7 +1224,7 @@ class StageTest(Base):
                 {"status": 200, "type": "error", "model": None, "error": "overloaded_error", "message": "busy"}])}},
             "fewer calls than the probe makes": {"preflight_record": {"probe": probe_of(
                 self.pins.model, probe_of(self.pins.model)["calls"][1:])}},
-            "a record that held the gateway key": {"preflight_record": {"keyFound": ["record.json"]}},
+            "a record that held the sandbox's token": {"preflight_record": {"keyFound": ["record.json"]}},
         }
         for name, changes in cases.items():
             with self.subTest(name=name):
@@ -2277,23 +2270,37 @@ class JobSpecTest(unittest.TestCase):
 
     def test_the_sandbox_runs_only_the_image_and_digest_its_driver_runs(self):
         cases = {
-            "another image": (IMAGE.replace("/sandbox@", "/other@"), own_pod()["status"]),
-            "another digest": (IMAGE, {"containerStatuses": [{"name": "session", "imageID": IMAGE[:-1] + "b"}]}),
-            "no imageID": (IMAGE, {"containerStatuses": [{"name": "session"}]}),
-            "an empty imageID": (IMAGE, {"containerStatuses": [{"name": "session", "imageID": ""}]}),
-            "another container's status": (IMAGE, {"containerStatuses": [{"name": "sidecar", "imageID": IMAGE}]}),
-            "no container statuses": (IMAGE, {}),
-            "no pod status": (IMAGE, None),
+            "another image": (IMAGE.replace("/sandbox@", "/other@"), own_pod()["status"], "docker-pullable://" + IMAGE),
+            "another digest": (IMAGE, {"containerStatuses": [{"name": "session", "imageID": IMAGE[:-1] + "b"}]},
+                               IMAGE[:-1] + "b"),
+            "no imageID": (IMAGE, {"containerStatuses": [{"name": "session"}]}, None),
+            "an empty imageID": (IMAGE, {"containerStatuses": [{"name": "session", "imageID": ""}]}, ""),
+            "another container's status": (IMAGE, {"containerStatuses": [{"name": "sidecar", "imageID": IMAGE}]}, None),
+            "no container statuses": (IMAGE, {}, None),
+            "no pod status": (IMAGE, None, None),
         }
         self.assertIsNone(JOB.image_refusal(own_pod(), IMAGE))
-        for name, (image, status) in cases.items():
+        for name, (image, status, image_id) in cases.items():
             with self.subTest(name=name):
                 pod = own_pod()
                 pod["status"] = status
                 refusal = JOB.image_refusal(pod, image)
-                self.assertIn("this driver's own pod runs", refusal)
+                self.assertIn(f"{IMAGE} ({image_id})", refusal)
                 with self.assertRaisesRegex(STORE.CannotRun, "the sandbox runs only the image its driver runs"):
                     JOB.job_spec("s10-judge-1", pod, image, JOB.SERVICE_ACCOUNT, {}, self.environ)
+
+    def test_an_image_refusal_names_every_container_with_its_own_running_imageID(self):
+        pod = own_pod()
+        sidecar = IMAGE.replace("/sandbox@", "/sidecar@")
+        pending = IMAGE.replace("/sandbox@", "/pending@")
+        pod["spec"]["containers"].extend([
+            {"name": "sidecar", "image": sidecar}, {"name": "pending", "image": pending}])
+        pod["status"]["containerStatuses"].insert(0, {"name": "sidecar", "imageID": "docker-pullable://" + sidecar})
+        image = IMAGE.replace("/sandbox@", "/other@")
+        refusal = JOB.image_refusal(pod, image)
+        self.assertIn(f"{IMAGE} (docker-pullable://{IMAGE})", refusal)
+        self.assertIn(f"{sidecar} (docker-pullable://{sidecar})", refusal)
+        self.assertIn(f"{pending} (None)", refusal)
 
     def test_a_nonmatching_sidecar_does_not_select_the_driver_container(self):
         cases = {
@@ -2373,7 +2380,6 @@ class KubeRunnerTest(unittest.TestCase):
         runner = self.runner({})
         self.assertEqual(runner.constructed, ["get pod"])
         self.assertEqual((runner.namespace, runner.own_pod()["metadata"]["name"]), ("sessions", "session-1"))
-        self.assertIsNone(runner.key)
         self.assertEqual(runner.calls, [])
 
     def test_the_constructor_refuses_an_unset_empty_or_invalid_audience_before_any_api_call(self):
@@ -2512,7 +2518,6 @@ class KubeRunnerTest(unittest.TestCase):
 
         runner.invoke = invoke
         self.assertIsNone(runner.preflight("anthropic/claude-opus-5-5").failure)
-        self.assertIsNone(runner.key)
         [spec] = created
         pod = spec["spec"]["template"]["spec"]
         volumes = {one["name"]: one for one in pod["volumes"]}

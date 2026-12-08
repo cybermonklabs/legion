@@ -242,10 +242,15 @@ def result_of(log):
 
 
 def image_refusal(pod, image):
-    """Return why no driver container matches `image` and its running digest, or None."""
+    """Why no driver container matches `image` and its running digest, or None: a refusal names
+    every container's spec image and running imageID, matched by name, with None where no status names it."""
     if driver_container(pod, image) is not None:
         return None
-    return (f"--image is {image}, but no container in this driver's own pod runs that image with a matching digest: "
+    statuses = {one.get("name"): one.get("imageID")
+                for one in (pod.get("status") or {}).get("containerStatuses") or []}
+    running = ", ".join(f"{container.get('image')} ({statuses.get(container['name'])})"
+                        for container in pod["spec"]["containers"])
+    return (f"--image is {image}, and this driver's own pod runs {running}: "
             "the sandbox runs only the image its driver runs")
 
 
@@ -266,7 +271,6 @@ class KubeRunner:
     It refuses images that no driver container runs with the same digest.
     It also refuses the driver's ServiceAccount.
 
-    The driver never reads the Job's projected token, so `key` is None for callers that redact results.
     The sandbox redacts its own token and records any files that contained it in `keyFound`.
 
     The runner retries each failed Kubernetes API call after each of `pauses`.
@@ -287,7 +291,6 @@ class KubeRunner:
         refusal = image_refusal(self.own_pod(), image) or account_refusal(self.own_pod(), account)
         if refusal is not None:
             raise CannotRun(refusal)
-        self.key = None
 
     def invoke(self, arguments, stdin):
         """One `kubectl` call in this pod's namespace, as it completed."""
