@@ -151,6 +151,11 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	}
 
 	m := vcs.Merge{Tree: merged.Tree, Head: head, Upstream: upstream, Target: target}
+	if patches != nil {
+		for _, id := range patches.FormatPending {
+			_, _ = fmt.Fprintf(stdout, "legion-carry: FORMATTING PENDING: map %s: bazel_format did not run on your branch's side, which holds a patch conflict; once you resolve the conflict, finish the formatting as tools/moves/README.md, \"Formatting left pending by a patch conflict\", says, before you commit\n", id)
+		}
+	}
 	if merged.Clean {
 		if err := co.WriteClean(ctx, m, o.NoCommit); err != nil {
 			return result, err
@@ -182,7 +187,8 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 // When P cannot take the map either, no tree the map applies to exists, and only a merge by hand
 // carries the branch. A refusal of the map itself (unsupported-kind, go_decl_extract's invalid-map,
 // file_split's bad-move-map) is no tree's fault, and is returned as it is, as is a refusal of the
-// machine: no Bun on PATH for the specifier pass (no-bun).
+// machine: no Bun on PATH for the specifier pass (no-bun), or no Bazel tool for bazel_format
+// (no-bazel-tool).
 func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upstream, target string, o Options, err error) error {
 	r := co.Repo()
 	var original *refuse.Refusal
@@ -190,7 +196,7 @@ func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upst
 	if !mapped || !errors.As(err, &original) {
 		return fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
 	}
-	if original.Kind == "unsupported-kind" || original.Kind == "invalid-map" || original.Kind == "bad-move-map" || original.Kind == "no-bun" {
+	if original.Kind == "unsupported-kind" || original.Kind == "invalid-map" || original.Kind == "bad-move-map" || original.Kind == "no-bun" || original.Kind == "no-bazel-tool" {
 		return original
 	}
 	parent, parentErr := moveParent(ctx, r, base, upstream, m.ID)

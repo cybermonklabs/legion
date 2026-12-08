@@ -48,7 +48,19 @@ func buildCarry(t *testing.T) string {
 func patchBinary(t *testing.T) string {
 	t.Helper()
 	bin := buildCarry(t)
-	// Drop the pod's repository pointers and credentials before any fixture command.
+	dropPodEnvironment(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	testrepo.Isolate(t)
+	return bin
+}
+
+// dropPodEnvironment unsets, for the rest of the test, the pod's repository pointers and
+// credentials, before any fixture command.
+func dropPodEnvironment(t *testing.T) {
+	t.Helper()
 	for _, kv := range os.Environ() {
 		name, value, _ := strings.Cut(kv, "=")
 		if strings.HasPrefix(name, "GIT_") || strings.HasPrefix(name, "JJ_") || strings.HasPrefix(name, "LEGION_") || strings.HasPrefix(name, "GH_") || strings.HasPrefix(name, "GITHUB_") || strings.HasPrefix(name, "OMP_SESSION_") || name == "SSH_AUTH_SOCK" || name == "SSH_ASKPASS" {
@@ -58,12 +70,6 @@ func patchBinary(t *testing.T) string {
 			}
 		}
 	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	testrepo.Isolate(t)
-	return bin
 }
 
 func patchCLI(t *testing.T, dir, bin string, want int, args ...string) string {

@@ -13,10 +13,13 @@ A branch edit that overlaps a hunk of a map's patch stays a conflict for you to 
 This build handles `file_rename`, `file_split`, `go_decl_extract` and `module_merge`.
 A build older than a kind's transform refuses that kind's maps as an `unsupported-kind` ("Build `legion-carry`", below).
 A map of any supported kind may also apply full-index diffs with `patches` and `patches_base`.
+A map may also set `bazel_format: true` to run native Gazelle after its kind and patches, with buildozer and buildifier ("Bazel files after a move", below).
 
 ## Build `legion-carry`
 
-Build it from `main`'s `tools/` module, not from the branch you carry, which may predate the tool or a transform a newer move needs:
+Workers use the `legion-carry` on `PATH` from their pinned image when that image includes the required operation.
+Use the image's buildozer, buildifier and native Bazel launcher with it.
+For a developer checkout or an older image that lacks an operation, build from the fetched target that supplies it, not from the branch being carried:
 
 ```bash
 git fetch origin
@@ -29,6 +32,8 @@ git worktree remove "$src"
 
 `go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
 The build writes `legion-carry`, `buildozer` and `buildifier` into the directory that holds `$bin`; `tools/go.mod` pins the two buildtools commands with `tool` directives.
+The Go build makes no Gazelle binary.
+`bazel_format` uses the transformed checkout's own native Gazelle target and configuration.
 
 In jj, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
 After `jj git fetch`, extract the fetched target's `tools/` into `src` with `git --git-dir="$(jj git root)" archive "origin/$ref" tools | tar -x -C "$src"`, with `ref` set to the fetched branch name.
@@ -39,6 +44,7 @@ Remove the temporary directory when the merge attempt finishes or you stop.
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
 A `module_merge` also needs `go` on `PATH`, with support for the folded modules' Go versions and the `go mod edit -tool` and `-ignore` flags.
+A map with `bazel_format: true` also needs `bazel`, buildozer and buildifier on `PATH` ("Bazel files after a move", below).
 A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 Its first run installs TypeScript from the `bun.lock` embedded in the binary into `legion-carry/` under your user cache directory, with `bun install --frozen-lockfile`, which checks it against the hash the lock records and reads npm's registry once.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
@@ -201,14 +207,26 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
 {
   "id": "20261210120000-root-module",
   "kind": "module_merge",
-  "sources": ["a", "b"],
-  "module": "example.com/root",
-  "replace": ["example.com/dependency=example.com/fork@v1.0.0"],
-  "ignore": ["node_modules"],
-  "non_go_targets": ["BUILD.bazel"],
-  "writes": ["a", "b", "go.mod", "go.sum", "go.work", "go.work.sum", "BUILD.bazel"]
+  "sources": ["packages/envoy", "packages/daemon", "packages/envoy/infra", "tools", "scripts/nats-census"],
+  "module": "github.com/cybermonklabs/legion",
+  "replace": ["github.com/gorilla/websocket=github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4"],
+  "ignore": ["./packages/envoy-client/test/fixtures", "./packages/pi-legion/scripts/skill-scenarios", "./docs/research/internet-of-cognition", "node_modules"],
+  "non_go_targets": ["**/BUILD.bazel", "**/*.bzl"],
+  "patches": ["diffs/configuration.diff"],
+  "patches_base": "e1d913cca477f8dc94e99aa99fec09691b0d4e78",
+  "bazel_format": true,
+  "writes": [
+    "**/*.go", "**/BUILD.bazel", "**/*.bzl",
+    "**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum",
+    "go.mod", "go.sum", "go.work", "go.work.sum", "MODULE.bazel"
+  ]
 }
 ```
+
+This example folds the modules of the Bazel preparation tree at the recorded `patches_base`.
+Create `diffs/configuration.diff` against that commit's kind-transformed tree, as the patch procedure below describes.
+It changes `go_sdk.from_file` and `go_deps.from_file` in `MODULE.bazel` from `go_work = "//:go.work"` to `go_mod = "//:go.mod"`, and the `srcs` of `//:go_work` to `["go.mod", "go.sum"]`.
+Those changes must be in the patch before native Bazel evaluates the merged graph.
 
 - `sources` names the module-root directories to fold.
   Nested module roots are allowed.
@@ -265,7 +283,7 @@ Neither a missing base nor a base with no patch files is accepted.
 Each diff section must have exactly one full `index` line, including full zero IDs for new or deleted files.
 The carry reads the files from the target's immutable registry tree, never from the carried branch's replacement files.
 
-The order is always the kind transform, then each patch.
+The order is always the kind transform, then each patch, then `bazel_format` when the map sets it.
 Before applying the patches, the carry generates the kind transform of `patches_base` in the object store.
 This makes generated preimage blobs available in a fresh clone even when the branch's merge base is older or newer.
 Git applies each diff with `git apply --cached --3way` through a temporary index, without changing the checkout.
@@ -323,6 +341,119 @@ The first command keeps an explicit `--base`; the second lets the newly committe
 When one merge introduced both maps and its parent lacks the earlier map, no such intermediate carry exists.
 The `Next:` line instead gives the Git or jj command to merge the target by hand.
 Run that command, resolve all conflicts, run the required checks, and finish the merge.
+
+### Bazel files after a move
+
+`bazel_format: true` runs the transformed checkout's own `bazel run //:gazelle -- <dirs>`.
+Use the standard pinned [Bazelisk launcher](https://github.com/bazelbuild/bazelisk/releases/tag/v1.27.0) as `bazel` on `PATH`; it follows that checkout's `.bazelversion`.
+The checkout must include its complete native Bazel inputs: `MODULE.bazel`, the root Gazelle target and directives, its Bazel support files, and its module files.
+Bazel may fetch pinned repositories and toolchains on a cache miss.
+No standalone Gazelle binary or substitute repository configuration is used.
+Buildozer and buildifier must also be on `PATH`, built at the carry source's buildtools pin (`v0.0.0-20260211083412-859bfffeef82` here) by the build step above.
+A missing program is a `no-bazel-tool` refusal that names it.
+Heavy native Bazel work uses the deployment's CI/build route, not an issue pod.
+
+The formatter checks out the transformed tree in a scratch directory and makes these changes:
+
+1. In each package a `file_rename` moved, parse its `BUILD.bazel` with buildtools.
+   Select rules of Gazelle v0.54.0's Go kinds (`language/go/kinds.go`): `go_binary`, `go_library`, `go_proto_library`, `go_repository`, `go_test` and `go_tool_library`.
+   Leave a rule alone when Gazelle's `rule.ShouldKeep` finds `# keep` on the rule, its `visibility` or a value of that attribute.
+   Buildozer removes `visibility` from the selected rules, so Gazelle can write it from their new package path.
+   A handwritten rule such as a filegroup keeps its visibility.
+
+2. Buildozer sets the names in `bazel_renames`.
+   That field maps an absolute label at a moved destination package to its new target name.
+   It requires `bazel_format: true` and is not accepted on a declaration extraction.
+   The carry's existing non-Go text rewrite follows each old label throughout `BUILD.bazel` and `.bzl` files, and each old name inside its package, including a kept `of = "old_test"` reference.
+   List every library, binary and test whose name follows a changed last path element.
+
+3. Native Gazelle updates the moved packages and every existing directory of a Go file the kind or patches added, changed or removed.
+   This includes rewritten importers.
+   A `go_decl_extract` moves no package: it skips visibility removal and renaming and updates the source, destination and rewritten importers without resetting their visibility or names.
+
+4. Buildifier formats each changed `BUILD.bazel` or `.bzl` file.
+   Only those Bazel files are read back into the tree.
+   For each moved package whose last path element changed, native Gazelle also generates a fresh `BUILD.bazel` in scratch.
+   Buildozer's `print kind name` lists its Go rules and the carried file's.
+   Different lists refuse the map with `bad-move-map`, naming the package and both lists: Gazelle's ordinary update and diff keep a library name matched by `importpath`, so those modes alone cannot detect a missing rename.
+   The scratch checkout and its Bazel server/output base are removed afterwards.
+
+For a `file_rename`, include the Bazel files in `non_go_targets` so the kind rewrites package labels and `importpath` before formatting:
+
+```json
+{
+  "id": "20261210130000-stream",
+  "kind": "file_rename",
+  "sources": ["packages/envoy/cmd/listener"],
+  "destinations": ["packages/envoy/cmd/stream"],
+  "non_go_targets": ["**/BUILD.bazel", "**/*.bzl"],
+  "bazel_format": true,
+  "bazel_renames": {
+    "//packages/envoy/cmd/stream:listener_lib": "stream_lib",
+    "//packages/envoy/cmd/stream:listener": "stream",
+    "//packages/envoy/cmd/stream:listener_test": "stream_test"
+  },
+  "writes": ["**/*.go", "**/BUILD.bazel", "**/*.bzl"]
+}
+```
+
+The root-module example above composes all three stages.
+When making its patch, record the diff after the kind-only transform, restore the checkout and index to the kind-only map commit, then commit the complete map and patch and run `legion-carry apply <id>` once.
+Do not apply the patch again to its own output.
+
+### Formatting left pending by a patch conflict
+
+The clean base and each clean patched head receive `bazel_format`.
+If a patch conflicts on the carried head, the carry keeps the conflict stages and clean hunks, skips native formatting on that head and reports `FORMATTING PENDING`, with the map ID.
+A conflicted `MODULE.bazel` is not passed to Bazel after `module_merge` deletes `go.work`.
+The carry still exits 2, not a native evaluation error.
+The later-map refusal described above still applies.
+
+Before committing that conflict recovery:
+
+1. Resolve and stage the patch conflicts (`git add <paths>`; in jj, resolve them in `@`).
+   Keep the module/configuration inputs consistent with the transformed tree.
+   Do not reapply the kind transform to this already-transformed tree.
+
+2. Finish the standard-tool steps above for each pending map.
+   Remove visibility only from the moved generated rules that hold no keep marker, using `buildozer 'remove visibility' //new/package:target`.
+   Apply each pending name with `buildozer 'set name new_name' //new/package:old_name`.
+   Repair references to that old label throughout BUILD and `.bzl` files and old names inside the package by the edits listed in the map, or standard buildozer commands such as `buildozer 'replace deps //new/package:old_name //new/package:new_name' //importer:target` and `buildozer 'set of new_test' //new/package:test_part`.
+   Keep every other attribute and keep marker.
+   Run `bazel run //:gazelle -- <moved-and-changed-Go-dirs>` and compare fresh-file names when the last path element changed.
+   For a root-module map with no moved package, use `bazel run //:gazelle` over the whole tree.
+   Run buildifier on the changed BUILD and `.bzl` files.
+
+3. Require a clean whole-tree `bazel run //:gazelle -- -mode=diff`, then run the full native dependency, build and vet checks the move requires.
+   Resolve any remaining reference to a name in `bazel_renames` before those checks.
+   Stage the results and finish the git merge commit, or describe the resolved jj merge and run `jj new`.
+
+### Test bazel_format
+
+The five `TestBazelFormat` tests and `TestRegistryComposedMap` use complete fixtures from the pinned public preparation commit `e1d913cca477f8dc94e99aa99fec09691b0d4e78` (#6877), not a copy of a few Gazelle directives.
+Each test fetches that commit into its own git repository, builds this checkout's real `legion-carry`, and runs it with buildozer, the fixture's native Gazelle target and buildifier.
+The visibility test first uses the actual `module_merge` and configuration patch.
+The extraction test prepares a destination package with native Gazelle, then extracts with aliases enabled and disabled.
+The composed-map test checks regeneration, a real configuration-conflict carry and the recovery above.
+
+Put the three native prerequisites on `PATH`, populate the Go module cache as in the build step, and set `LEGION_TEST_BAZEL_GRAPH` to a git repository or URL holding that commit.
+For example, prepare a shallow fixture source outside the checkout:
+
+```bash
+graph=$(mktemp -d)
+git -C "$graph" init -q
+git -C "$graph" fetch --depth=1 --no-tags https://github.com/cybermonklabs/legion e1d913cca477f8dc94e99aa99fec09691b0d4e78
+export LEGION_TEST_BAZEL_GRAPH="$graph"
+go -C tools test ./moves/... -run 'TestBazelFormat|TestRegistryComposedMap' -timeout 60m -p=1 -count=1 -v
+```
+
+Run this on the permitted native build route, never in an issue pod.
+The long package timeout covers repeated complete native checkouts and root-module tidy runs; it does not replace any assertion.
+A shared Bazel disk cache in the runner's own `.bazelrc` avoids recompiling Gazelle in each scratch checkout.
+Run at most two build steps concurrently, through that runner's standard Bazel resource settings.
+Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
+A verification run must supply all of them and have no FAIL or SKIP.
+
 
 ## Make a move
 

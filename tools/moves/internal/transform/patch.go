@@ -14,11 +14,13 @@ import (
 
 // PatchCarry tracks native head patch conflicts separately from the valid trees Compose
 // passes to later transformers. Use the same state first on the base, then on the head.
-// Its base-side trace detects later maps that change a path only on that side.
+// Its base-side trace detects later maps that change a path only on that side. FormatPending
+// lists, in order, the maps whose bazel_format the head skipped because it held a conflict.
 type PatchCarry struct {
-	Conflicts []PatchConflict
-	changes   map[string][]string
-	preimages map[patchPreimageKey][]patchPreimage
+	Conflicts     []PatchConflict
+	FormatPending []string
+	changes       map[string][]string
+	preimages     map[patchPreimageKey][]patchPreimage
 }
 
 // PatchConflict is a native apply conflict at Git's destination path, attributed to its map.
@@ -48,6 +50,17 @@ type patchPreimage struct {
 // Other callers remain strict and fail on every patch conflict.
 func WithPatchCarry(ctx context.Context, state *PatchCarry, head bool) context.Context {
 	return context.WithValue(ctx, patchCarryKey{}, patchSide{state: state, head: head})
+}
+
+// headFormatPending reports whether map id's bazel_format waits on the carried head, which holds
+// a native patch conflict of this map or an earlier one, and records that it waits.
+func headFormatPending(ctx context.Context, id string) bool {
+	side, _ := ctx.Value(patchCarryKey{}).(patchSide)
+	if side.state == nil || !side.head || len(side.state.Conflicts) == 0 {
+		return false
+	}
+	side.state.FormatPending = append(side.state.FormatPending, id)
+	return true
 }
 
 func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {

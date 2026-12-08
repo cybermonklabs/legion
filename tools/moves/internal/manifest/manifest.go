@@ -80,6 +80,11 @@ type Manifest struct {
 	// PatchesBase is the full commit whose kind-transformed tree supplied their preimages.
 	Patches     []string `json:"patches,omitempty"`
 	PatchesBase string   `json:"patches_base,omitempty"`
+	// BazelFormat brings the Bazel files the map changes to what Gazelle writes, after the kind
+	// transform and the patches (tools/moves/README.md, "Bazel files after a move").
+	// BazelRenames maps a label of a moved package, at its new path, to the target's new name.
+	BazelFormat  bool              `json:"bazel_format,omitempty"`
+	BazelRenames map[string]string `json:"bazel_renames,omitempty"`
 	// Registry is the tree of the map's registry directory in the revision Read read the map
 	// from (the target, for a carry; the move's head, for apply and its map test): a file_split
 	// runs its splitter from it. No JSON sets it.
@@ -112,8 +117,8 @@ var schemaKeys = func() map[string]bool {
 // Parse reads one map and refuses: an unknown field, a field's key in a case other than the
 // schema's included, an unknown kind, an ID that is not 14 UTC digits naming a real second, a
 // dash and a slug, an empty writes or sources, missing destinations except for module_merge, a
-// path that is empty, absolute, unclean or leaves the tree, and a file_rename whose sources and
-// destinations differ in length.
+// path that is empty, absolute, unclean or leaves the tree, a file_rename whose sources and
+// destinations differ in length, and bazel_renames that no file_rename with bazel_format takes.
 func Parse(data []byte) (Manifest, error) {
 	var m Manifest
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -209,6 +214,9 @@ func Parse(data []byte) (Manifest, error) {
 		}
 	}
 	if err := validatePatchFields(m, fields); err != nil {
+		return Manifest{}, err
+	}
+	if err := validateBazelFields(m, fields); err != nil {
 		return Manifest{}, err
 	}
 	return m, nil
