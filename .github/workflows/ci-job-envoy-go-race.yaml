@@ -67,20 +67,20 @@ jobs:
     # forced-order.sh's -timeout of 10 minutes, 15, so 136. The script's own test compiles two more
     # hooked builds, up to 5 minutes each. One fixture has one test that skips. The other has one
     # passing, one failing and one skipping test. The tests in each fixture finish at once, so 146.
-    # The connections report's own minute makes 147 in all, under 150. At a35f091f70f3 (job
-    # 143169218501) the linked step took 7 minutes 6 s and the 2.10.29 step 2 minutes 33 s. "Test
-    # forced-order.sh's refusals" took 6 s at head d3598391 in run 46117989670 (job 140896159680),
-    # against 3 s at main c1ab2b6f in run 46117567959.
+    # The step that reads the service's settings back adds its 2, so 148, and the connections
+    # report's own minute makes 149 in all, under 150. The step that checks the service's
+    # max_connections sets no timeout, so the sum leaves it out. At a35f091f70f3 (job
+    # 143169218501) the linked step took 7 minutes 6 s and the 2.10.29 step 2 minutes 33 s.
     timeout-minutes: 150
     services:
       postgres:
-        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
