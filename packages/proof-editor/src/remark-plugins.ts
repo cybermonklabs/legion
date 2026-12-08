@@ -228,8 +228,8 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkGfm, writesSyntax: true },
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkContainerDirectives, writesSyntax: true },
-  // The writer's escape of a paragraph line the readers would refuse as a text directive. It reads
-  // nothing (./directive-like-lines.ts).
+  // The writer's escape of a paragraph's or a heading's line that a reader would refuse as a
+  // directive. It reads nothing (./directive-like-lines.ts).
   { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },
   { plugin: remarkStrictHtmlFlow },
   { plugin: remarkProofMarks },

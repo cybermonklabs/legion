@@ -2,7 +2,11 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { DocumentJSON } from "../src/document-json.js";
-import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
+import {
+  BLOCK_ID_ATTR,
+  createHeadlessProof,
+  type HeadlessProofEditor,
+} from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
@@ -13,12 +17,14 @@ import { withMarksEditor } from "./marks-editor";
  * the bytes each writer writes for that document, so each language reads the other writer's bytes
  * as well as its own.
  *
- * Both readers refuse a paragraph line that, past the whitespace it opens with, starts with a
- * colon, a character a directive's name can start with, and holds a `{`. A text that would be
- * written as such a line is written with that colon escaped, wherever the line starts: a block's
- * first line, a line after a hard break, a line after a no-break space, a line whose `{` stands in
- * a code span after it. A text that reads back as written keeps the bytes it always had: `10:30`,
- * `ratio 3:2`, `at 10:30 {x}`, a line `:30 min`.
+ * Both readers refuse a paragraph line that, past the whitespace it opens with, reads as a
+ * directive: a colon, a character a directive's name can start with and a `{` on the line, a leaf
+ * directive, or three colons that open no typed block; Go's reader refuses such a line of a setext
+ * heading as well. A text that would be written as such a line is written with that colon
+ * escaped, wherever the line starts: a block's first line, a line after a hard break, a line after
+ * a no-break space, a line whose `{` stands in a code span after it. A text that reads back as
+ * written keeps the bytes it always had: `10:30`, `ratio 3:2`, `at 10:30 {x}`, a line `:30 min`,
+ * a quote's later line after a no-break space.
  */
 interface Fixture {
   readonly contexts: Readonly<Record<string, string>>;
@@ -58,7 +64,7 @@ function placed(json: DocumentJSON, text: string): { json: DocumentJSON; count: 
 
 /** `json` without its block ids, which each parse mints anew. */
 function withoutBlockIds(json: DocumentJSON): DocumentJSON {
-  const { blockId: _, ...attrs } = json.attrs ?? {};
+  const { [BLOCK_ID_ATTR]: _, ...attrs } = json.attrs ?? {};
   return {
     ...json,
     ...(json.attrs === undefined ? {} : { attrs }),

@@ -8,7 +8,8 @@
     "after a hard break": "a\\\nPLACE\n",
     "quote, after a hard break": "> a\\\n> PLACE\n",
     "before a bold word": "PLACE **b**\n",
-    "before a code span": "PLACE `{x}`\n"
+    "before a code span": "PLACE `{x}`\n",
+    "setext heading": "PLACE\\\nb\n===\n"
   },
   "rows": [
     {
@@ -316,6 +317,48 @@
       "text": ":0{x}",
       "browser": "> a\\\n> \\:0{x}\n",
       "go": "> a\\\n> \\:0{x}\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0::a",
+      "browser": "\u00a0\\::a\n",
+      "go": "\u00a0\\::a\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0::::a{x=\"1\"}",
+      "browser": "\u00a0\\::::a{x=\"1\"}\n",
+      "go": "\u00a0\\::::a{x=\"1\"}\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0:::a{x=1}",
+      "browser": "\u00a0:::a{x=1}\n",
+      "go": "\u00a0:::a{x=1}\n"
+    },
+    {
+      "context": "quote, after a hard break",
+      "text": "\u00a0:0{x}",
+      "browser": "> a\\\n> \u00a0:0{x}\n",
+      "go": "> a\\\n> \u00a0:0{x}\n"
+    },
+    {
+      "context": "setext heading",
+      "text": ":0{x}",
+      "browser": "\\:0{x}\\\nb\n=\n",
+      "go": "\\:0{x}\\\nb\n===\n"
+    },
+    {
+      "context": "setext heading",
+      "text": "\u00a0:0{x}",
+      "browser": "\u00a0:0{x}\\\nb\n=\n",
+      "go": "\u00a0:0{x}\\\nb\n===\n"
+    },
+    {
+      "context": "setext heading",
+      "text": ":30 min",
+      "browser": ":30 min\\\nb\n=\n",
+      "go": ":30 min\\\nb\n===\n"
     }
   ]
 }
