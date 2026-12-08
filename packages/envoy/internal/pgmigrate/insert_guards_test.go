@@ -2,6 +2,7 @@ package pgmigrate
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -160,9 +161,8 @@ func TestCensusRefusesUncertainInstalledInsertGuards(t *testing.T) {
 		{"cast of a guard column", "create or replace trigger installed_guard after insert on guarded for each row when (new.kind::varchar(1) = 'c') execute function guard_body()", insert, "installed_guard", false, nil},
 		{"a second firing statement", "", insert + "; insert into guarded (kind, target, stamp) values ('copied_from', 'ask', now())", "installed_guard", false, nil},
 		{"safe insert beside update", "", insert + "; update guarded set target = 'value' where id = 1", "installed_guard", false, []string{"statement 2", "update"}},
-		{"safe insert beside delete", "", insert + "; delete from guarded where id = 1", "installed_guard", false, nil},
+		{"safe insert beside delete", "", insert + "; delete from guarded where id = 1", "installed_guard", false, []string{"statement 2", "delete"}},
 		{"insert select", "", "insert into guarded (kind, target, stamp) select 'waits_on_person', 'value', now()", "installed_guard", false, nil},
-		{"delete", "", "delete from guarded where id = 1", "installed_guard", false, nil},
 		{"unsupported comparison", "create or replace trigger installed_guard after insert on guarded for each row when (new.kind > 'copied_from') execute function guard_body()", insert, "installed_guard", false, nil},
 		{"replacement guard fires for formerly safe input", "create or replace trigger installed_guard after insert on guarded for each row when (new.kind = 'waits_on_person') execute function guard_body()", insert, "installed_guard", false, nil},
 		{"unknown unguarded trigger", "create trigger unknown_guard after insert on guarded for each row execute function guard_body()", insert, "unknown_guard", false, nil},
@@ -443,6 +443,398 @@ func TestCensusResolvesQualifiedAndSearchPathWriteTargets(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, sql); err != nil {
 		t.Fatalf("execute the admitted search_path-resolved writes: %v", err)
+	}
+}
+
+// A DELETE-only migration does not open the bounded-writes gate and keeps its existing general
+// size-only refusal; beside an INSERT or UPDATE, DELETE still joins touching and refuses there.
+func TestCensusKeepsSizeOnlyRefusalForDeleteOnlyMigration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedWriteTargetDatabase(t, ctx)
+	entry := censusOf(t, ctx, conn, []string{"delete from guarded where id = 1"})[0]
+	table, found := tableNamed(entry, "guarded")
+	if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 {
+		t.Fatalf("delete-only migration must be refused on size: %+v, table %+v", entry, table)
+	}
+	if !refusalSays(entry, "guarded is ", aboveTheLimit) || refusalSays(entry, boundedWritesRule) || refusalSays(entry, "installed_guard") {
+		t.Fatalf("delete-only migration must keep the general size-only refusal: %+v", entry)
+	}
+}
+
+// Every table-writing and invalidating DDL/lock statement kind must be selected from its parsed
+// target across equivalent spellings and three-part names, distinct quoted wrong-case names must
+// not suppress a firing write to guarded elsewhere in the migration, and earlier pending
+// non-exempt migrations with alternate spellings must invalidate changedBy by resolved OID.
+func TestCensusSelectsEveryWriteSpellingFromItsParseTree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedWriteTargetDatabase(t, ctx)
+
+	var dbName string
+	var guardedOID, distinctOID uint32
+	if err := conn.QueryRow(ctx,
+		`select current_database(), 'public.guarded'::regclass::oid, 'public."Guarded"'::regclass::oid`,
+	).Scan(&dbName, &guardedOID, &distinctOID); err != nil {
+		t.Fatalf("read fixture identifiers: %v", err)
+	}
+	threePart := dbName + ".public.guarded"
+
+	const safeFirst = "insert into guarded (id, kind, target) values (2, 'waits_on_person', 'value'); "
+	const firingThird = "; insert into guarded (id, kind, target) values (4, 'copied_from', 'ask')"
+
+	type spellingRow struct {
+		name, target string
+		distinct     bool
+		threePart    bool
+	}
+	spellings := []spellingRow{
+		{name: "bare", target: `guarded`},
+		{name: "spaced", target: `public . guarded`},
+		{name: "quoted table", target: `public."guarded"`},
+		{name: "quoted schema and table", target: `"public"."guarded"`},
+		{name: "upper schema", target: `PUBLIC.guarded`},
+		{name: "distinct case", target: `"Guarded"`, distinct: true},
+		{name: "three-part", target: threePart, threePart: true},
+	}
+
+	type kindRow struct {
+		name   string
+		sql    string
+		voided bool
+		direct bool
+		says   string
+	}
+	kinds := []kindRow{
+		{name: "INSERT", sql: "insert into %s (id, kind, target) values (3, 'copied_from', 'ask')", direct: true},
+		{name: "UPDATE", sql: "update %s set target = 'ask' where id = 1", direct: true},
+		{name: "DELETE", sql: "delete from %s where id = 1", direct: true, says: "delete is not one"},
+		{name: "ALTER TABLE", sql: "alter table %s alter column kind set default 'x'", says: "alter table is not one"},
+		{name: "COPY FROM", sql: "copy %s (id, kind, target) from stdin", voided: true, direct: true},
+		{name: "CREATE TRIGGER", sql: "create trigger extra_guard after insert on %s for each row execute function guard_body()", says: "create trigger is not one"},
+		{name: "TRUNCATE", sql: "truncate %s", voided: true, direct: true},
+		{name: "LOCK TABLE", sql: "lock table %s in share row exclusive mode", says: "lock table is not one"},
+		{name: "DROP TABLE", sql: "drop table %s", says: "a drop is not one"},
+		{name: "table RENAME", sql: "alter table %s rename to guarded_renamed", voided: true},
+	}
+
+	// Verify parsed target extraction directly across all 10x7 combinations, including statement
+	// kinds that the keep-on list voids before boundedWrites iterates statements.
+	t.Run("readWriteTargets inventory", func(t *testing.T) {
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		for _, kind := range kinds {
+			for _, sp := range spellings {
+				stmtSQL := fmt.Sprintf(kind.sql, sp.target)
+				stmts, parsed := parseStatements(stmtSQL)
+				if !parsed || len(stmts) != 1 {
+					t.Fatalf("%s/%s did not parse as one statement: %q", kind.name, sp.name, stmtSQL)
+				}
+				w := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: tx}, statements: stmts}
+				if err := w.readWriteTargets(); err != nil {
+					t.Fatalf("%s/%s readWriteTargets: %v", kind.name, sp.name, err)
+				}
+				got := w.writeTargets[0]
+				switch {
+				case sp.threePart:
+					if !got.unread || got.reason != writeTargetUnsupported {
+						t.Errorf("%s/%s: got %+v, want unread with writeTargetUnsupported", kind.name, sp.name, got)
+					}
+				case sp.distinct:
+					if got.unread || !slices.Equal(got.oids, []uint32{distinctOID}) {
+						t.Errorf("%s/%s: got %+v, want distinct OID %d", kind.name, sp.name, got, distinctOID)
+					}
+				default:
+					if got.unread || !slices.Equal(got.oids, []uint32{guardedOID}) {
+						t.Errorf("%s/%s: got %+v, want guarded OID %d", kind.name, sp.name, got, guardedOID)
+					}
+				}
+			}
+		}
+	})
+
+	for _, kind := range kinds {
+		for _, sp := range spellings {
+			t.Run(kind.name+"/"+sp.name, func(t *testing.T) {
+				second := fmt.Sprintf(kind.sql, sp.target)
+				if sp.distinct {
+					sql := safeFirst + second + firingThird
+					entry := censusOf(t, ctx, conn, []string{sql})[0]
+					table, found := tableNamed(entry, "guarded")
+					if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 || len(entry.Refusals) == 0 {
+						t.Fatalf("distinct %q must not suppress firing write to guarded: %+v, table %+v", sp.target, entry, table)
+					}
+					if kind.voided {
+						if !refusalSays(entry, "off the list of statements that keep the catalog reads on") {
+							t.Fatalf("expected voided refusal for %s: %+v", kind.name, entry)
+						}
+						return
+					}
+					if !refusalSays(entry, "installed_guard") {
+						t.Fatalf("expected installed_guard refusal when distinct target precedes firing write: %+v", entry)
+					}
+					if kind.direct && !refusalSays(entry, "statement 3") {
+						t.Fatalf("direct distinct target must skip statement 2 and refuse firing statement 3: %+v", entry)
+					}
+					return
+				}
+
+				sql := safeFirst + second
+				entry := censusOf(t, ctx, conn, []string{sql})[0]
+				table, found := tableNamed(entry, "guarded")
+				if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 || len(entry.Refusals) == 0 {
+					t.Fatalf("must refuse %s/%s paired after safe insert: %+v, table %+v", kind.name, sp.name, entry, table)
+				}
+				if kind.voided {
+					if !refusalSays(entry, "off the list of statements that keep the catalog reads on") {
+						t.Fatalf("expected keep-on refusal for %s/%s: %+v", kind.name, sp.name, entry)
+					}
+					return
+				}
+				if !refusalSays(entry, "installed_guard", "statement 2") {
+					t.Fatalf("%s/%s must refuse naming statement 2 and installed_guard: %+v", kind.name, sp.name, entry)
+				}
+				if sp.threePart {
+					if !refusalSays(entry, "unread", "not a supported relation name") {
+						t.Fatalf("%s/%s must refuse three-part name as unread: %+v", kind.name, sp.name, entry)
+					}
+				} else if kind.says != "" && !refusalSays(entry, kind.says) {
+					t.Fatalf("%s/%s must name %q: %+v", kind.name, sp.name, kind.says, entry)
+				}
+			})
+		}
+	}
+
+	t.Run("column RENAME spaced qualification", func(t *testing.T) {
+		sql := safeFirst + "alter table public . guarded rename column target to target_renamed"
+		entry := censusOf(t, ctx, conn, []string{sql})[0]
+		table, found := tableNamed(entry, "guarded")
+		if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 ||
+			!refusalSays(entry, "installed_guard", "statement 2", "a rename is not one") {
+			t.Fatalf("spaced column rename must refuse at statement 2: %+v, table %+v", entry, table)
+		}
+	})
+
+	for _, row := range []struct {
+		name, earlier string
+		admit         bool
+	}{
+		{
+			name:    "earlier pending alter table with spaced schema",
+			earlier: "alter table public . guarded alter column kind set default 'x'",
+			admit:   false,
+		},
+		{
+			name:    "earlier pending unbounded update with spaced schema",
+			earlier: "update public . guarded set target = 'x'",
+			admit:   false,
+		},
+		{
+			name:    "earlier pending three-part alter table",
+			earlier: "alter table " + threePart + " alter column kind set default 'x'",
+			admit:   false,
+		},
+		{
+			name:    "earlier pending create and insert of new table does not block guarded",
+			earlier: "create table newly_created_target (id int primary key); insert into newly_created_target values (1)",
+			admit:   true,
+		},
+	} {
+		t.Run("changedBy/"+row.name, func(t *testing.T) {
+			pending := censusOf(t, ctx, conn, []string{
+				row.earlier,
+				"insert into guarded (id, kind, target) values (2, 'waits_on_person', 'value')",
+			})
+			entry := pending[1]
+			table, found := tableNamed(entry, "guarded")
+			if !found || !table.Exists || table.Bytes <= 1 {
+				t.Fatalf("guarded must be judged above limit: %+v, table %+v", entry, table)
+			}
+			if row.admit {
+				if len(entry.Refusals) != 0 || table.BoundedWrites != 1 {
+					t.Fatalf("expected guarded admitted after unrelated new-table migration: %+v, table %+v", entry, table)
+				}
+				return
+			}
+			const says = "the earlier pending migration 0002_row.up.sql touches guarded with more than bounded writes"
+			if table.BoundedWrites != 0 || !refusalSays(entry, "guarded is ", aboveTheLimit, boundedWritesRule, says) {
+				t.Fatalf("later safe insert must refuse naming earlier pending migration: %+v, table %+v", entry, table)
+			}
+		})
+	}
+}
+
+func TestWriteSearchPathParsingAndOrdering(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, setting string
+		want          []string
+		ok            bool
+	}{
+		{"default user and public", `"$user", public`, []string{"$user", "public"}, true},
+		{"empty", "", []string{}, true},
+		{"whitespace only", "   \t  ", []string{}, true},
+		{"quoted mixed case and escaped quote", `"MixedCase", "a""b", public`, []string{"MixedCase", `a"b`, "public"}, true},
+		{"unquoted keywords", "select, user, public", []string{"select", "user", "public"}, true},
+		{"mixed case keywords", `SELECT, "SELECT", public`, []string{"select", "SELECT", "public"}, true},
+		{"pg_temp and pg_catalog explicit", "other, pg_catalog, pg_temp, public", []string{"other", "pg_catalog", "pg_temp", "public"}, true},
+		{"string literal refused", "'public'", nil, false},
+		{"trailing comma refused", "public,", nil, false},
+		{"leading comma refused", ",public", nil, false},
+		{"semicolon refused", "public; select 1", nil, false},
+		{"qualified name refused", "a.b", nil, false},
+		{"number refused", "123", nil, false},
+		{"empty quoted ident refused", `""`, nil, false},
+		{"comment only refused", "/* comment */", nil, false},
+		{"invalid utf8 refused", string([]byte{0xff}), nil, false},
+	} {
+		t.Run("parse/"+row.name, func(t *testing.T) {
+			got, ok := writeSearchPath(row.setting)
+			if ok != row.ok || !slices.Equal(got, row.want) {
+				t.Fatalf("writeSearchPath(%q) = (%q, %v), want (%q, %v)", row.setting, got, ok, row.want, row.ok)
+			}
+		})
+	}
+
+	t.Run("catalog resolution", func(t *testing.T) {
+		ctx := context.Background()
+		conn := fixtureDatabase(t, ctx, "pgmigrate_search_path", "search_path target tests", `
+			create schema other;
+			create schema "MixedCase";
+			create schema "select";
+			create table public.guarded (id int);
+			create table other.guarded (id int);
+			create table other.pg_class (id int);
+			create table "MixedCase".guarded (id int);
+			create table "select".guarded (id int);
+		`)
+		var publicOID, otherOID, otherPgClassOID, pgCatalogPgClassOID, mixedOID, selectOID uint32
+		if err := conn.QueryRow(ctx, `select
+			'public.guarded'::regclass::oid,
+			'other.guarded'::regclass::oid,
+			'other.pg_class'::regclass::oid,
+			'pg_catalog.pg_class'::regclass::oid,
+			'"MixedCase".guarded'::regclass::oid,
+			'"select".guarded'::regclass::oid`).Scan(
+			&publicOID, &otherOID, &otherPgClassOID, &pgCatalogPgClassOID, &mixedOID, &selectOID,
+		); err != nil {
+			t.Fatalf("read search_path fixture OIDs: %v", err)
+		}
+
+		resolve := func(t *testing.T, searchPath, targetSQL string, withTemp bool) (writeRelationReading, uint32) {
+			t.Helper()
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var tempOID uint32
+			if withTemp {
+				if _, err := tx.Exec(ctx, `create temp table guarded (id int) on commit drop`); err != nil {
+					t.Fatalf("create temp table: %v", err)
+				}
+				if err := tx.QueryRow(ctx, `select 'pg_temp.guarded'::regclass::oid`).Scan(&tempOID); err != nil {
+					t.Fatalf("read temp table OID: %v", err)
+				}
+			}
+			if _, err := tx.Exec(ctx, "select set_config('search_path', $1, true)", searchPath); err != nil {
+				t.Fatalf("set local search_path %q: %v", searchPath, err)
+			}
+			stmts, parsed := parseStatements("insert into " + targetSQL + " values (1)")
+			if !parsed || len(stmts) != 1 {
+				t.Fatalf("parse target %q", targetSQL)
+			}
+			w := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: tx}}
+			reading, err := w.writeRelationOID(stmts[0].tree.GetInsertStmt().GetRelation())
+			if err != nil {
+				t.Fatalf("writeRelationOID(%q) under %q: %v", targetSQL, searchPath, err)
+			}
+			return reading, tempOID
+		}
+
+		if got, _ := resolve(t, `"$user", public`, "guarded", false); !got.known || got.oid != publicOID {
+			t.Errorf(`"$user", public: got %+v, want public OID %d`, got, publicOID)
+		}
+		if got, _ := resolve(t, `"MixedCase", public`, "guarded", false); !got.known || got.oid != mixedOID {
+			t.Errorf(`quoted schema: got %+v, want MixedCase OID %d`, got, mixedOID)
+		}
+		if got, _ := resolve(t, `select, public`, "guarded", false); !got.known || got.oid != selectOID {
+			t.Errorf(`keyword schema: got %+v, want select OID %d`, got, selectOID)
+		}
+		if got, _ := resolve(t, ``, "guarded", false); got.known || got.reason != writeTargetMissing {
+			t.Errorf(`empty search_path unqualified: got %+v, want writeTargetMissing`, got)
+		}
+		if got, _ := resolve(t, ``, "public.guarded", false); !got.known || got.oid != publicOID {
+			t.Errorf(`empty search_path qualified: got %+v, want public OID %d`, got, publicOID)
+		}
+		if got, _ := resolve(t, `other, public`, "pg_class", false); !got.known || got.oid != pgCatalogPgClassOID {
+			t.Errorf(`implicit pg_catalog precedes explicit path: got %+v, want pg_catalog.pg_class OID %d`, got, pgCatalogPgClassOID)
+		}
+		if got, _ := resolve(t, `other, pg_catalog, public`, "pg_class", false); !got.known || got.oid != otherPgClassOID {
+			t.Errorf(`explicit pg_catalog follows earlier schema: got %+v, want other.pg_class OID %d`, got, otherPgClassOID)
+		}
+		if got, tempOID := resolve(t, `public`, "guarded", true); !got.known || got.oid != tempOID {
+			t.Errorf(`implicit pg_temp precedes public: got %+v, want temp OID %d`, got, tempOID)
+		}
+		if got, _ := resolve(t, `public, pg_temp`, "guarded", true); !got.known || got.oid != publicOID {
+			t.Errorf(`explicit pg_temp after public: got %+v, want public OID %d`, got, publicOID)
+		}
+		if got, tempOID := resolve(t, `public`, "pg_temp.guarded", true); !got.known || got.oid != tempOID {
+			t.Errorf(`qualified pg_temp.guarded: got %+v, want temp OID %d`, got, tempOID)
+		}
+		if got, _ := resolve(t, `other, public`, "guarded", false); !got.known || got.oid != otherOID {
+			t.Errorf(`other precedes public: got %+v, want other OID %d`, got, otherOID)
+		}
+
+		// Invalid search_path text must refuse as writeTargetPathUnread.
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		stmts, _ := parseStatements("insert into guarded values (1)")
+		w := &writeReading{
+			c:         &classifier{ctx: ctx, census: tx, catalog: tx},
+			writePath: &writeTargetPath{setting: "'public'", known: true},
+		}
+		if got, err := w.writeRelationOID(stmts[0].tree.GetInsertStmt().GetRelation()); err != nil || got.known || got.reason != writeTargetPathUnread {
+			t.Errorf("invalid search_path: got (%+v, %v), want writeTargetPathUnread", got, err)
+		}
+	})
+}
+
+func TestCensusRefusesNonTableWriteTargetsAsUnread(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedWriteTargetDatabase(t, ctx)
+	if _, err := conn.Exec(ctx, `
+		create view guarded_view as select id, kind, target from guarded;
+		create table guarded_part (id integer, kind text, target text) partition by list (kind);
+		create table guarded_part_a partition of guarded_part for values in ('copied_from', 'waits_on_person');
+	`); err != nil {
+		t.Fatalf("install non-table targets: %v", err)
+	}
+	const first = "insert into guarded (id, kind, target) values (2, 'waits_on_person', 'value'); "
+	for _, row := range []struct {
+		name, target string
+	}{
+		{"view", "guarded_view"},
+		{"partitioned table", "guarded_part"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sql := first + "insert into " + row.target + " (id, kind, target) values (3, 'copied_from', 'ask')"
+			entry := censusOf(t, ctx, conn, []string{sql})[0]
+			table, found := tableNamed(entry, "guarded")
+			if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 {
+				t.Fatalf("non-table target %s must refuse guarded: %+v, table %+v", row.target, entry, table)
+			}
+			if !refusalSays(entry, "unread", "not a plain table", "statement 2", "installed_guard") {
+				t.Fatalf("non-table target %s must refuse as unread non-table at statement 2: %+v", row.target, entry)
+			}
+		})
 	}
 }
 

@@ -414,6 +414,8 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// (boundedTableQuery): its primary key and the key's types, the columns foreign keys
 	// reference, its rules, its row-level security, its child tables and its enabled triggers.
 	changedBy := map[string]string{}
+	changedByOID := map[uint32]string{}
+	unreadChangedBy := ""
 	for _, p := range pending {
 		migration := p.migration
 		entry := MigrationCensus{Migration: *migration}
@@ -457,7 +459,14 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// migration or of an earlier pending one, can change the table before the writes run, or
 		// where a statement of the migration can make its names resolve to another table than the
 		// one the census read.
-		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, changedBy: changedBy, reviewed: options.reviewedTriggers}
+		writes := &writeReading{
+			c:               &classifier{ctx: ctx, census: tx, catalog: catalog},
+			statements:      classified.statements,
+			changedBy:       changedBy,
+			changedByOID:    changedByOID,
+			unreadChangedBy: unreadChangedBy,
+			reviewed:        options.reviewedTriggers,
+		}
 		switch {
 		case classified.statements == nil:
 		case classified.laterExemptionsOff.does != "":
@@ -519,6 +528,25 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 					}
 				}
 				changedBy[table.Name] = migration.Name
+			}
+		}
+		if !entry.ConcurrentIndex && !plainColumns && classified.statements != nil && catalog != nil {
+			if err := writes.readWriteTargets(); err != nil {
+				return nil, fmt.Errorf("census: %s: read write targets: %w", migration.Name, err)
+			}
+			for _, targets := range writes.writeTargets {
+				for _, oid := range targets.oids {
+					if !writes.admittedOIDs[oid] && changedByOID[oid] == "" {
+						changedByOID[oid] = migration.Name
+					}
+				}
+				if unreadChangedBy == "" && (classified.readsOff && (len(targets.oids) > 0 || targets.unread) ||
+					targets.unread && (targets.reason == writeTargetUnsupported ||
+						targets.reason == writeTargetRebound ||
+						targets.reason == writeTargetPathUnread ||
+						targets.reason == writeTargetCatalogUnread)) {
+					unreadChangedBy = migration.Name
+				}
 			}
 		}
 		if migration.Census != "" {
