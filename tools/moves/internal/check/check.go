@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/transform"
 )
 
 // RegenerationMismatch reports the verified differences between a map's expected tree and the

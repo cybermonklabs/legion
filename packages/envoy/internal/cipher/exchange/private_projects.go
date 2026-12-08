@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // projectKeyPattern is a whole project key, the one rule Dispatch creates keys by.

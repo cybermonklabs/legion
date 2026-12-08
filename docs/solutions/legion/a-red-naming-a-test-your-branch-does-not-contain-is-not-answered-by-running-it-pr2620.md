@@ -36,7 +36,7 @@ Extends docs/solutions/legion/a-red-check-in-a-package-the-branch-does-not-touch
 sjawhar/legion#2620. `ci-ok` was red at head `e9e218e8312c` through `envoy-go` alone (run
 41331799009, job 124923436999), on
 `--- FAIL: TestMigrationSetTakesNumbersThenTimestamps` with
-`FAIL github.com/sjawhar/envoy/internal/dispatch/store 191.875s`.
+`FAIL github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store 191.875s`.
 
 `go test ./internal/dispatch/store/ -run TestMigrationSetTakesNumbersThenTimestamps` in the
 branch's own workspace answered `ok … [no tests to run]`, exit 0. The test was not in the branch

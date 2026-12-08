@@ -30,7 +30,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // Surface is the files every input names.

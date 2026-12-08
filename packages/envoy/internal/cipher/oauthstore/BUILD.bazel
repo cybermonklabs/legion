@@ -10,7 +10,7 @@ go_library(
         "result_grants.go",
         "store.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/oauthstore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",

@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
+	"github.com/cybermonklabs/legion/tools/bazelci/internal/shell"
 )
 
 // Run is one recorded ci.yaml run: a pull-request run or a merge-group build.
