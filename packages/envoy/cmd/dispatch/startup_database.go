@@ -35,6 +35,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 
 	// A test process told to creates the elements its manifest stages for the next version
 	// (applyStagedSetting, which the production build answers with nothing). The switch is set
