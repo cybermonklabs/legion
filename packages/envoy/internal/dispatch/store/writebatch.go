@@ -27,7 +27,9 @@ import (
 // A batch is built for the context its transaction serves (NewWriteBatch) and carries the run of
 // the command bar that context names (Run), so a writer that queues on it reads the run off the
 // batch rather than off a context of its own: every statement of one write phase is made for one
-// run, or for none. The zero WriteBatch is made for no run.
+// run, or for none. It carries too whether the viewer of that context reads every row
+// (ReadsEveryRow), which a writer reads off the batch in the same way. The zero WriteBatch is made
+// for no run and for no viewer that reads every row.
 type WriteBatch struct {
 	batch pgx.Batch
 	// builds holds, beside each statement queued, the function that builds its arguments when
@@ -38,8 +40,9 @@ type WriteBatch struct {
 	sections []ownerSection
 	// owning is true while QueueAsOwner queues a section, so a section queued inside it is part of
 	// it.
-	owning bool
-	run    string
+	owning   bool
+	run      string
+	everyRow bool
 }
 
 // ownerSection is one owner section of a write phase (QueueAsOwner): the indexes of its two
@@ -126,13 +129,33 @@ func RunOf(ctx context.Context) string {
 }
 
 // NewWriteBatch is an empty write phase built for ctx: its writes are made for the run ctx
-// carries (RunOf), which the batch keeps for every statement queued on it (Run).
+// carries (RunOf), which the batch keeps for every statement queued on it (Run), and it keeps
+// whether the viewer ctx carries reads every row (ReadsEveryRow).
 func NewWriteBatch(ctx context.Context) WriteBatch {
-	return WriteBatch{run: RunOf(ctx)}
+	batch := WriteBatch{run: RunOf(ctx)}
+	if viewed, ok := ctx.Value(viewerKey{}).(*viewerContext); ok {
+		// Every form of a viewer's settings carries the same answer (newViewerContext), and a
+		// viewer whose settings cannot be sent carries none, so it answers false.
+		batch.everyRow = viewed.settings[asRequestRole].readsEveryRow()
+	}
+	return batch
 }
 
 // Run is the run of the command bar the batch's writes are made for, the empty string for none.
 func (b *WriteBatch) Run() string { return b.run }
+
+// ReadsEveryRow is whether the batch is built for a context whose viewer reads every row
+// (model.Viewer.ReadsEveryRow): an open viewer while no project is private, to whom every policy
+// passes every row by its fast path. It is what viewerSettings.readsEveryRow answers for that
+// viewer, which is also what switchesToOwner reads off a transaction the request pool began under
+// that context. Where it is true, Send sends no switch of an owner section (QueueAsOwner) on such a
+// transaction, or on one the system pool began, which runs as the owner: each section runs as the
+// statements around it run. So a writer that puts rows in an owner section only so that no policy
+// filters them can queue those rows in its other statements on such a batch (graphstore's
+// QueueNodes and QueueCaused). The zero WriteBatch answers false, and so does a batch built for a
+// context with no viewer or with a viewer whose settings cannot be sent: on such a batch a writer
+// keeps those rows in their owner sections.
+func (b *WriteBatch) ReadsEveryRow() bool { return b.everyRow }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
 // events id sequence's currval, which the event's insert set (events.Broker.QueueAppend). A
