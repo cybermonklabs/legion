@@ -331,6 +331,9 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     after every block of the whole render (record) and after every block rendered here.
 //   - bareEmptyCode and wroteBlankEmptyCode: false in an incremental render (finish) and in each
 //     rendered block (G7).
+//   - breakLineHTML: set for each rendered block from that block and its written form alone
+//     (htmlOnBreakLines), which is the whole render's set within the block, since a hard break's
+//     line and the html nodes on it stand in one paragraph.
 //   - blockOffsets do not shape the markdown. The renderer records a rendered block's offsets as a
 //     whole render records them there, its buffer holding the new markdown up to the block; a kept
 //     block's are its old ones, moved by as many bytes as its start moved, since its bytes are its
@@ -593,6 +596,7 @@ func (s *splicer) render(old int) bool {
 	r := s.r
 	r.otherListMarker = other
 	spans := r.spanBudget
+	r.breakLineHTML = htmlOnBreakLines(node, written)
 	r.block(written, "")
 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false
