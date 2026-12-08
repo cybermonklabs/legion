@@ -209,7 +209,7 @@ function brokenJson(from: string, to: string): string {
   return layout.replace(from, to);
 }
 
-test("a JSON layout cut short, or with anything after its object, is no layout", () => {
+test("a JSON layout cut short, or with an extra closing brace, is no layout", () => {
   expect(parseTmuxLayout(capturedLayout(tmux38).slice(0, -1))).toBeUndefined();
   expect(parseTmuxLayout(`${capturedLayout(tmux38)}}`)).toBeUndefined();
 });

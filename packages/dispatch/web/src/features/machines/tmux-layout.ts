@@ -256,7 +256,7 @@ function collectPanes(cell: TmuxLayoutCell, into: TmuxLayoutPane[]): void {
 /**
  * Reads a tiled `window_layout` string of either form into its root cell and its panes, or answers
  * undefined for a string neither form covers whole — a truncated or unbalanced one, a cell that
- * is neither a pane nor a split, anything after the root cell, a floating JSON cell or another
+ * is neither a pane nor a split, a floating JSON cell or another
  * JSON version — and for one longer than `TMUX_LAYOUT_MAX`, whatever it holds. A layout holding
  * a floating cell is refused whole, never read as its tiled cells alone.
  */
