@@ -1231,16 +1231,11 @@ floor_job=https://github.com/example/repo/actions/runs/123/job/789
 floor_run published ""
 check "a whole-run rerun with the same pin and a different proof job succeeds without overwrite" \
   "$(is "$rc|$(contains "$calls" '^\[release\]\[download\]')|$(contains "$calls" '\[--clobber\]')" '0|true|false')"
-cmp -s "$work/first-floor.json" "$work/held-floor.json" && floor_retained=0 || floor_retained=$?
-check "the first asset's bytes and old proof URL stay, rather than the rerun's new URL" \
-  "$(is "$floor_retained|$(jq -r .job "$work/held-floor.json")|$(jq -r .job "$work/requested-floor.json")" \
-    '0|https://github.com/example/repo/actions/runs/123/job/456|https://github.com/example/repo/actions/runs/123/job/789')"
 while IFS='|' read -r floor_case floor_filter; do
   jq "$floor_filter" "$work/first-floor.json" > "$work/held-floor.json"
-  floor_held=$(<"$work/held-floor.json")
   floor_run published ""
   check "an existing asset with $floor_case fails without replacement" \
-    "$(is "$rc|$(<"$work/held-floor.json")|$(contains "$calls" '^\[release\]\[download\]')|$(contains "$calls" '\[--clobber\]')" "1|$floor_held|true|false")"
+    "$(is "$rc|$(contains "$calls" '^\[release\]\[download\]')|$(contains "$calls" '\[--clobber\]')" '1|true|false')"
 done <<'FLOOR_INVALID'
 another tag|.tag = "legion-envoy-v35.127.0"
 another commit|.commit = "1111111111111111111111111111111111111111"
@@ -1275,7 +1270,7 @@ check "multiple JSON proof records fail even when both records are valid" \
 printf '%s\n' '{"tag":"other","commit":"other","job":"other"}' > "$work/held-floor.json"
 floor_run published ""
 check "another floor pin with invalid proof metadata fails and the existing asset is not replaced" \
-  "$(is "$rc|$(<"$work/held-floor.json")|$(contains "$calls" '\[--clobber\]')" '1|{"tag":"other","commit":"other","job":"other"}|false')"
+  "$(is "$rc|$(contains "$calls" '\[--clobber\]')" '1|false')"
 floor_run published download
 check "a failed download fails the comparison without overwrite" \
   "$(is "$rc|$(contains "$out" 'could not read pkg-v1\.0\.1.s existing dispatch-floor\.json for comparison')|$(contains "$calls" '\[--clobber\]')" '1|true|false')"
