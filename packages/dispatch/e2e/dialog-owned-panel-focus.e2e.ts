@@ -10,6 +10,8 @@ import { REMOVE_CHIP } from "./table-controls";
 import { expect, test } from "./test";
 
 // The search bar's frame, held late as WebKit holds a busy page's, leaves the focus in its panel.
+// SLOW(>=2s): a fresh database, a whole page load and the Inbox's first server read come before
+// the keyboard flow, which takes about 0.5 s: 1.7 s in all in a build Job, 2.2 s on a CI shard.
 test("the search bar's frame, run after a pick in its Filter panel, leaves the focus on the panel's last chip", async ({
   page,
 }) => {
