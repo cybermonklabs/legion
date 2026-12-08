@@ -57,8 +57,8 @@ async function answered<T>(step: Promise<T>, deadline: number, what: string): Pr
   }
 }
 
-/** How long the teardown gives the row's connections to close, side by side; a close past it is
- *  left behind, and the container's removal ends the connection. */
+/** How long the teardown gives the row's connections to close, side by side. `stop` then reads
+ *  the monitor; a client still connected when that read ends fails teardown after cleanup. */
 const CLOSE_MS = 5_000;
 
 // The shared consumer delivery is the one place both plugins answer the listener's relay frames

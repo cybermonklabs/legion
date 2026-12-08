@@ -33,12 +33,13 @@ const NATS_AUTH_TIMEOUT_SECONDS = 30;
 export interface NatsServer {
   /** The container's name, which every error of `start` and `stop` names. */
   readonly name: string;
-  /** The server's client URL, `nats://127.0.0.1:<port>`. It throws until `start` has returned. */
+  /** The server's client URL, `nats://127.0.0.1:<port>`. It throws until `start` reads the client
+   *  port. A later monitor-port read can still fail the start after this URL becomes available. */
   readonly url: string;
   /**
    * Writes the server's configuration file, runs the container, waits until the server logs that
-   * it is ready, and reads its port. Each docker call is killed at `deadline` (a
-   * `performance.now()` reading); a start that fails throws naming the container and the step it
+   * it is ready, and reads its client and monitor ports. Each docker call is killed at `deadline`
+   * (a `performance.now()` reading); a start that fails throws naming the container and the step it
    * was in, with the error it wraps, which says whether docker failed or the time ran out.
    */
   start(deadline: number): Promise<void>;
@@ -53,6 +54,9 @@ export interface NatsServer {
    * address after the container is gone, and Docker can publish another test's server on the same
    * port, which the stray client then reaches. Every client a test opens is closed before its
    * server stops.
+   *
+   * If the first monitor response cannot be read, cleanup still runs before the stop throws. A
+   * second stop after removal can also fail that read.
    *
    * `leftOpen` names clients the caller left open on purpose, as the leak check's control does: the
    * read then ends the moment the server's clients are exactly those, since a client left open never

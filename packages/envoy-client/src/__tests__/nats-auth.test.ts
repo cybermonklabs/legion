@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { connect, nkeys } from "nats";
@@ -72,10 +71,10 @@ async function settleAll(steps: readonly Promise<void>[]): Promise<void> {
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
 
-/** The guard of the leak check's control row: Bun's kill of the row (`test`'s third argument) and
- *  the deadline of its waits (`useRowGuard`). The row starts a server and stops it, and stops it a
- *  second time when that stop does not fail naming the client, so its bound is one start's and two
- *  stops'; package.json's `"//"` note gives the row's reading. */
+/** The guard of the leak check's control row: Bun's kill of the row (`test`'s third argument).
+ *  The row starts a server and stops it, and stops it a second time when that stop does not fail
+ *  naming the client, so its bound is one start's and two stops'; package.json's `"//"` note gives
+ *  the row's reading. */
 const LEAK_CONTROL_ROW_MS = NATS_START_HOOK_MS + 2 * NATS_STOP_HOOK_MS;
 
 // Docker-backed: CI runs this package's tests with LEGION_E2E=1 after pulling the image.
@@ -120,7 +119,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real 
   test(
     "stopping a server a client is still connected to fails, naming the client",
     async () => {
-      useRowGuard(LEAK_CONTROL_ROW_MS);
       const server = natsServer(serverDirectory);
       try {
         await server.start(natsHookDeadline(NATS_START_HOOK_MS));
