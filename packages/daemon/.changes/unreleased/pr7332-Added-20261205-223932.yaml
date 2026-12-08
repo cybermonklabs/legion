@@ -1,12 +1,12 @@
 kind: Added
 body: |-
-  Under role_profile: rebuilt, each of Legion's roles gets its repository's role file,
-  .legion/roles/<role>.md, after Legion's own role text, where the file exists. The architect,
+  Each of Legion's roles gets its repository's role file, .legion/roles/<role>.md, after
+  Legion's own role text, where the file exists. The architect,
   planner, implementer, tester, reviewer and merger read their issue's repository at the default
   branch the issue records, and the controller reads its project's default repository in Dispatch;
   legion controller start gets the controller's file from the daemon. A read that fails uses the
   copy the daemon last read and logs a warning; with no earlier copy the launch fails and is
-  retried. A project on legacy, and a role the deployment defines, read no file.
+  retried. A role the deployment defines reads no file.
 time: 2026-12-05T22:39:32Z
 custom:
   Issue: pr7332

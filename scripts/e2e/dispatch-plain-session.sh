@@ -13,20 +13,17 @@
 #   pi-envoy-ships                    the skills the packed pi-envoy ships
 #   plain-session-offers              the skills the plain session's first model request offers
 #   dispatch-search-help              `dispatch search --help` of the plugin's own dispatch command
-# The stage rule (Verification, "Checks across rounds") keeps dispatch, outside-message and
-# approval-review while today's role texts stay: the run prints those assertions KEPT, never ok.
+# The packed pi-envoy ships, and the plain session offers, none of the retired dispatch,
+# outside-message and approval-review skills.
 #
 # The model: every model request goes through the driver's recorder, which keeps it and answers it
 # as the driver's stand-in. What the steps read is what the session sends, so the run names no
 # model and no key, and drops any it is given.
 #
 # Each control runs the steps it serves and exits 0 only when its line below is printed:
-#   final-stage-skills        the final stage's rule, which keeps nothing, at this head:
-#                             FAIL pi-envoy-ships at ships-neither-outside-message-nor-approval-review
 #   search-help-no-patterns   the search patterns cut from the plugin copy's dispatch command:
 #                             FAIL dispatch-search-help at search-help-holds-the-patterns
-# Only search-help-no-patterns mutates the run's plugin copy, never this checkout.
-# final-stage-skills checks the unchanged copy against the final-stage rule.
+# The control mutates the run's plugin copy, never this checkout.
 #
 # Inputs: LEGION_TEST_PG_DSN, a loopback PostgreSQL with pgvector where the run creates a database of
 # its own and drops it; LEGION_OMP_PATH, the Oh My Pi to run (default the omp on PATH, else
@@ -43,7 +40,6 @@ started=$SECONDS
 check=setup
 
 declare -A expected=(
-  [final-stage-skills]='FAIL pi-envoy-ships at ships-neither-outside-message-nor-approval-review'
   [search-help-no-patterns]='FAIL dispatch-search-help at search-help-holds-the-patterns'
 )
 
@@ -80,8 +76,6 @@ for variable in $(compgen -e); do
 done
 
 arm=${control:-check}
-stage=open
-if [ "$control" = final-stage-skills ]; then stage=final; fi
 
 evidence=${PLAIN_SESSION_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/dispatch-plain-session-$arm-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs"
@@ -173,7 +167,7 @@ if [ -n "$prebuilt" ]; then
     [ -x "$prebuilt/$name" ] || fail "PLAIN_SESSION_PREBUILT names $prebuilt, which holds no executable $name"
   done
 fi
-note "arm $arm; session the driver's stand-in; stage $stage"
+note "arm $arm; session the driver's stand-in"
 note "Oh My Pi $omp ($("$omp" --version 2>/dev/null | head -1)); nats-server $("$nats_bin" --version); head $(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
 echo "ok prerequisites"
 
@@ -259,12 +253,12 @@ echo "ok services"
 natives=$(omp_natives_dir)
 mkdir -p "$natives" "$work/home/.omp" "$work/tmp"
 ln -sfT "$natives" "$work/home/.omp/natives"
-jq -n --arg arm "$arm" --arg stage "$stage" \
+jq -n --arg arm "$arm" \
   --arg evidence "$evidence" --arg work "$work" --arg omp "$omp" --arg home "$work/home" \
   --arg plugin "$work/pi-envoy" --arg dispatch "http://127.0.0.1:$dispatch_port" --arg envoy "http://127.0.0.1:$envoy_port" \
   --arg nats "$nats_url" --arg agent_token "$work/dispatch-token" --arg envoy_token "$work/envoy-token" \
   --arg pids "$work/omp.pids" --args '{
-    arm: $arm, stage: $stage,
+    arm: $arm,
     evidence: $evidence, work: $work, omp: $omp, home: $home, profile: "plain", plugin: $plugin,
     shipped: $ARGS.positional, dispatchUrl: $dispatch, envoyUrl: $envoy, natsUrl: $nats,
     agentTokenFile: $agent_token, envoyTokenFile: $envoy_token, pidFile: $pids
@@ -279,7 +273,7 @@ bun "$root/scripts/e2e/dispatch-plain-session.ts" "$work/rig.json" 2>&1 | tee "$
 if [ -n "$control" ]; then
   check="control $control"
   want=${expected[$control]}
-  grep -E '^(FAIL|KEPT|ok) ' "$evidence/driver.log" | sed 's/^/   step: /' || true
+  grep -E '^(FAIL|ok) ' "$evidence/driver.log" | sed 's/^/   step: /' || true
   grep -qF -- "$want (" "$evidence/driver.log" || fail "the control did not end where it must: no line \"$want\""
   verdict_pass="PASS ($control): the run ended where the control must: $(grep -F -- "$want (" "$evidence/driver.log" | head -1)"
 elif [ "$status" -ne 0 ]; then
@@ -287,7 +281,6 @@ elif [ "$status" -ne 0 ]; then
   failed=$(grep -E '^FAIL ' "$evidence/driver.log" | paste -sd ';' -) || true
   fail "${failed:-the driver exited $status and printed no FAIL line; see $evidence/driver.log}"
 else
-  kept=$(grep -E '^KEPT ' "$evidence/driver.log" | sed 's/ ([0-9]*s)//' | paste -sd ';' -) || true
-  verdict_pass="PASS${kept:+, with $kept}"
+  verdict_pass=PASS
 fi
 run_end

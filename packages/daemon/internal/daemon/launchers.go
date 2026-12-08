@@ -76,7 +76,7 @@ const claudePluginDirEnv = "LEGION_CLAUDE_PLUGIN_DIR"
 // resolveClaude is how a pane runs Claude Code, for a configuration whose worker_backends puts a role
 // on claude: `claude` and the `bun` its MCP server runs on, each by its LEGION_<TOOL>_PATH override
 // or on PATH, and the claude-envoy plugin at LEGION_CLAUDE_PLUGIN_DIR, which must hold its built
-// channel server, legacy manifest and every rebuilt role plugin manifest. Nothing in a checkout carries them: unpack an
+// channel server and every role plugin manifest (capabilities.ClaudePluginFiles). Nothing in a checkout carries them: unpack an
 // `npm pack @sjawhar/claude-envoy` of the published release, or run `bun scripts/build.ts --out
 // <dir>` in packages/claude-envoy to build them from any tree. Every gap is named in one refusal.
 func resolveClaude(_ config.Config, lookupEnv func(string) (string, bool), _ func(string) string) (launchReads, error) {

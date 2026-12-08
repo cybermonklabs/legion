@@ -110,7 +110,6 @@ on:
       - 'packages/daemon/internal/projection/**'
       - 'packages/daemon/internal/promptrefs/**'
       - 'packages/daemon/internal/prompts/*'
-      - 'packages/daemon/internal/prompts/legacy/**'
       - 'packages/daemon/internal/prompts/roles/*'
       - 'packages/daemon/internal/prompts/roles/core/**'
       - 'packages/daemon/internal/record/**'

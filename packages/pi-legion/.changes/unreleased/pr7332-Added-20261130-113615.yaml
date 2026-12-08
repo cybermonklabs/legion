@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  Under `role_profile: rebuilt`, after each compaction and each restart, the controller's next
-  model request carries its job and its open records, read from Dispatch: each open issue of the
+  After each compaction and each restart, the controller's next model request carries its job
+  and its open records, read from Dispatch: each open issue of the
   project with the label `person-request` and the open asks on it, and the records closed since its
   last read with their outcomes. The read names the label, not a session, so a new session of the
   controller finds the records its earlier sessions filed. A failed read or one past its 8-second

@@ -249,18 +249,16 @@ export default function legionExtension(pi: PiApi): void {
     }
   });
   // Whether this is the daemon-launched controller, whose Slack subscriptions its role owns, and
-  // whether it is a controller of either launch form. For a controller the Envoy entry drops
-  // legacy watched-workflow interests from a resumed session (`watchedWorkflowsRoleOwned`).
-  // The controller no longer follows those workflows; the daemon's alert route handles them.
-  // `controllerProcess` also makes the Envoy entry deliver only daemon wakes, escalations and a
-  // person's input, check targeted Dispatch requests against the stored copy, and drop every
-  // GitHub interest before restoring the rest. Set here, at load, because recovery runs in the
-  // Envoy entry's session_start, before this entry's claim.
+  // whether it is a controller of either launch form. `controllerProcess` makes the Envoy entry
+  // deliver only daemon wakes, escalations and a person's input, check targeted Dispatch requests
+  // against the stored copy, and drop every GitHub interest of a resumed session, the legacy
+  // watched-workflow interests among them, before restoring the rest: the controller no longer
+  // follows those workflows, and the daemon's alert route handles them. Set here, at load,
+  // because recovery runs in the Envoy entry's session_start, before this entry's claim.
   if (daemonLaunchedController(process.env)) {
     legionRoleClaimBridge().slackRoleOwned = true;
   }
   if (controllerProcess(process.env)) {
-    legionRoleClaimBridge().watchedWorkflowsRoleOwned = true;
     legionRoleClaimBridge().controllerProcess = true;
   }
 

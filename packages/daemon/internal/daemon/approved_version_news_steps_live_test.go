@@ -174,10 +174,9 @@ func parentStart(root, child string) string {
 // which the proof makes in the place of root's architect once the child's architect has told that
 // parent of the version. The proof posts a `dispatch comment` on the child as the parent's own
 // session, as the parent's prompt tells it to (packages/daemon/internal/prompts/roles/architect.md,
-// "Review each version of a child's spec"). Its first line follows
-// skill://legion-architect/references/decomposition.md ("Reviewing a child's spec"): it names the
-// child and the root in words with a link to each (sessionsParentReviewLine). Its second line is
-// `Verification document v2`, followed by the reason. The proof then sends an Envoy message from
+// "Review each version of a child's spec"). Its first line names the child and the root in words
+// with a link to each (sessionsParentReviewLine). Its second line is `Verification document v2`,
+// followed by the reason. The proof then sends an Envoy message from
 // the parent's session to the role topic of the child's architect in the parent's verdict form,
 // `<root> review of <child>: <verdict>, spec v1 and Verification document v2`, naming the comment.
 // If the comment does not read back as an approval (sessionsApprovedReview) or the listener

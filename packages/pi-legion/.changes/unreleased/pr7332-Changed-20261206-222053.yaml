@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
-  A controller under `role_profile: rebuilt` subscribes to no watched workflow, whatever its
-  daemon's registration names: it hears no GitHub event, and its daemon sends each failed run to
-  the alert route itself. A legacy controller follows the list its registration names as before.
+  A controller subscribes to no watched workflow, whatever its daemon's registration names:
+  it hears no GitHub event, and its daemon sends each failed run to the alert route itself.
 time: 2026-12-06T22:20:53Z
 custom:
   Issue: pr7332

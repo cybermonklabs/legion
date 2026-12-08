@@ -195,18 +195,16 @@ type ControllerRegisterResponse struct {
 	// its Envoy role claim. Only the daemon's own controller has a claim that abandons a session
 	// (replacedSession); the operator's controller registers on no claim and is answered none.
 	Replaces string `json:"replaces,omitempty"`
-	// WatchedWorkflows is the project's watched workflows (watchedWorkflowsContract), absent for a
-	// project that watches none: the topics the controller's plugin subscribes once its claim is
-	// done. Both launch forms are answered the same list, whatever the runtime, since the list is
-	// the project's configuration and not the launch's.
+	// WatchedWorkflows is the list supplied through Options.WatchedWorkflows
+	// (watchedWorkflowsContract), absent when empty. The daemon leaves it empty because its
+	// intake routes failed workflow runs to its alert route, not to the controller.
 	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows,omitempty"`
 	// RepositorySkills are the files of the skill directories of the project's default
 	// repository that the daemon read with the launch's repository role file, at the same commit
 	// (Options.ControllerSkills, repositoryRoleContract), which the controller's plugin writes
-	// where it offers the session its skills. Only the daemon's own controller under
-	// `role_profile: rebuilt` is answered them: the operator's registers once its Oh My Pi has
-	// found its skills, and `legion controller start` wrote those from the controller secret's
-	// answer. Absent where there are none.
+	// where it offers the session its skills. Only the daemon's own controller is answered them:
+	// the operator's registers once its Oh My Pi has found its skills, and `legion controller
+	// start` wrote those from the controller secret's answer. Absent where there are none.
 	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
 }
 
@@ -218,8 +216,8 @@ type ControllerRegisterResponse struct {
 // at registration, so minting for it would only cut the running controller off (a `legion` binary
 // replaced before its daemon restarted, or the other way round). A daemon that launches its own
 // controller (`controller: daemon`) refuses every request, since a mint would cut that controller
-// off for a second one. Under `role_profile: rebuilt` the controller's repository role file and
-// its repository's skills are read before the mint (controllerRepository), and a read that fails,
+// off for a second one. The controller's repository role file and its repository's skills are
+// read before the mint (controllerRepository), and a read that fails,
 // which happens only when the daemon holds no earlier copy of them, refuses the request, naming
 // the repository and the role, since the controller would start without the rules its repository
 // gives it. Every refusal is one log line and mints nothing.
@@ -478,10 +476,9 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 // and keeps the boot token out of the record, whose invariant that function's doc states. The
 // answer is the operator's controller's registration, its generation the launch's, which the
 // agent's ready names, with the session the controller's claim abandoned as `replaces`
-// (replacedSession), read from the claim the machine's acceptance left, the project's watched
-// workflows, the same list the operator's controller is answered, and, under `role_profile:
-// rebuilt`, the skills of the project's default repository that the daemon read with this
-// launch's repository role file (controllerSkills), which no read of GitHub repeats here.
+// (replacedSession), read from the claim the machine's acceptance left, and the skills of the
+// project's default repository that the daemon read with this launch's repository role file
+// (controllerSkills), which no read of GitHub repeats here.
 func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest, launch BootToken, m *supervise.Machine) {
 	ctx, decided := s.decision(r, launch.Claim)
 	defer decided()

@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  The `legion-worker`, `legion-architect` and `legion-pr-state` skills state one rule for a merge
-  of the base: its triggers, the comment before the push, a scratch merge for a check that needs
+  The role prompts and the `legion-pr-state` skill state one rule for a merge of the base:
+  its triggers, the comment before the push, a scratch merge for a check that needs
   newer base code, and an approval that carries by itself only where the remerge diff is empty.
   The role that makes the merge records the results, and a queued entry stays in the queue. The
   `sign_off` description sends a parent back only when its passes name a base commit without a

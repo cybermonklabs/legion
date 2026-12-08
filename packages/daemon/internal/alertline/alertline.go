@@ -1,9 +1,7 @@
 // Package alertline sends operational alerts to the people who run the deployment.
-// Alerts reach the deployment's topic where one is configured. Where none is, a project of the
-// legacy role profile tells its controller each controller notice of an alert kind, marked alert,
-// and never reaches this package for it; a project of the rebuilt profile never tells its
-// controller an alert, so its alert reaches no person, and Deliver answers that failure
-// (ErrNoTopic) with a line at ERROR beside the alert line.
+// Alerts reach the deployment's topic where one is configured, never the controller. Where no
+// topic is configured, the alert reaches no person, and Deliver answers that failure (ErrNoTopic)
+// with a line at ERROR beside the alert line.
 //
 // An alert is always written to the daemon's log as one alert line. Where the deployment names an
 // alert topic (TopicVariable), the alert is also published to that Pub/Sub topic as a program's

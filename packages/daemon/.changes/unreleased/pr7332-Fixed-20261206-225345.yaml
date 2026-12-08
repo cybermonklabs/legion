@@ -1,13 +1,13 @@
 kind: Fixed
 body: |-
-  Today's and the rebuilt role prompts follow one rule for a merge of the base. A role pushes a
+  Role prompts follow one rule for a merge of the base. A role pushes a
   merge only for a conflict that `git merge-tree` or two `DIRTY` reads a minute apart confirm, for
   a named check that needs the base's newer code, or for an approved `BEHIND` head on a strict base
   with no merge queue. A `BEHIND` state, a retarget or the branch's age alone starts none. The merge
   keeps the issue in its phase, starts no tester or reviewer round, moves no work back and takes no
   entry out of the merge queue. The role that made it records the results at the new head, and the
   merger asks no other role for them. A parent goes back for its checks only when they name a base
-  commit without a needed child's merge. The rebuilt sub-owner reviews its parts with two
+  commit without a needed child's merge. The sub-owner reviews its parts with two
   `plan-reviewer` calls, which every role's session offers. The pod update task puts code and
   scripts on the issue's branch, and logs and evidence files in the storage the deployment names.
 time: 2026-12-06T22:53:45Z

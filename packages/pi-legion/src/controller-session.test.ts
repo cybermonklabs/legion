@@ -10,7 +10,6 @@ import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled as settledWithin, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ControllerSession } from "./controller-session";
 import { HOST_STOP_GRACE_MS } from "./host-stop";
@@ -33,7 +32,6 @@ restoreEnvironment([
   "LEGION_SLACK_CHANNELS",
   "LEGION_DAEMON_URL",
   "LEGION_CONTROLLER_START_MESSAGE",
-  "LEGION_ROLE_PROFILE",
   "LEGION_CONTROLLER_SECRET",
   "LEGION_CONTROLLER_SECRET_FILE",
 ]);
@@ -80,7 +78,6 @@ interface DaemonAnswers {
   readonly register?: () => Response | Promise<Response>;
   readonly hostStop?: () => Promise<void> | undefined;
   readonly steps?: string[];
-  readonly tell?: (message: Told["message"]) => void;
 }
 
 /**
@@ -91,11 +88,9 @@ interface DaemonAnswers {
  * subscription with `subscribe` of its topic and the session it names (both default to landing),
  * recording each. The host's stop is `answers.hostStop`; by default none has begun. Every exit is
  * recorded, in `exits` and as `exit <code>` on `answers.steps`, and `exited` settles at the first.
- * The session takes each message the process hands it unless `answers.tell` throws for it, which
- * refuses it as `pi.sendMessage` throws. Every line the Oh My Pi log takes, every message the
- * session took (`told`), every daemon route, role claim and subscription in the order they were
- * asked (`order`), and the session each subscription was asked for with its topic
- * (`subscribedFor`) is recorded too.
+ * The session takes each message the process hands it. Every line the Oh My Pi log takes, every
+ * message the session took (`told`), every daemon route (`posted`), role claim and subscription is
+ * recorded too.
  */
 function daemonLaunchedController(answers: DaemonAnswers) {
   process.env.LEGION_CONTROLLER = "1";
@@ -107,13 +102,11 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   process.env.LEGION_SLACK_CHANNELS = answers.slackChannels ?? "";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
   const posted: string[] = [];
-  const order: string[] = [];
   const daemon = createLegionDaemonClient("http://daemon.test", {
     pluginContract: 60,
     fetch: (async (input) => {
       const route = new URL(input.toString()).pathname;
       posted.push(route);
-      order.push(`post ${route}`);
       if (route === "/healthz") {
         return new Response(daemonFixture("health.json"), {
           headers: { "content-type": "application/json" },
@@ -132,17 +125,13 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   });
   const claims: string[] = [];
   const subscriptions: string[] = [];
-  const subscribedFor: string[] = [];
   legionRoleClaimBridge().instances.push({
     claim: async (_sessionID, role) => {
       claims.push(role);
-      order.push(`claim ${role}`);
       await (answers.claims?.[claims.length - 1] ?? (async () => undefined))();
     },
     subscribe: async (sessionID, topic) => {
       subscriptions.push(topic);
-      subscribedFor.push(`${sessionID} ${topic}`);
-      order.push(`subscribe ${topic}`);
       await answers.subscribe?.(topic, sessionID);
     },
     sessionID: () => CONTROLLER_SESSION,
@@ -155,7 +144,6 @@ function daemonLaunchedController(answers: DaemonAnswers) {
     persistedTranscript: async () => ({ sessionFile: TRANSCRIPT, agentId: CONTROLLER_SESSION }),
     pi: {
       sendMessage: (message: Told["message"], options: unknown) => {
-        answers.tell?.(message);
         told.push({ message, options });
       },
     } as unknown as PiApi,
@@ -180,12 +168,10 @@ function daemonLaunchedController(answers: DaemonAnswers) {
     context,
     claims,
     subscriptions,
-    subscribedFor,
     exits,
     exited: exited.promise,
     lines,
     posted,
-    order,
     told,
     stopSink,
   };
@@ -428,30 +414,43 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
   }
 });
 
-test.each([false, true])("a controller follows no watched workflow, including an older registration: %s", async (older) => {
-  const registration = JSON.parse(daemonFixture("register-controller.json")) as Record<string, unknown>;
-  registration.watchedWorkflows = older
-    ? [{ owner: "acme", repo: "widgets", workflow: "nightly.yaml", events: ["schedule", "workflow_dispatch"] }]
-    : [];
-  const channel = "C00000000";
-  const run = daemonLaunchedController({
-    slackChannels: channel,
-    register: () => Response.json(registration),
-  });
-  try {
-    await run.controller.handleSessionStart(run.context);
-    await settled();
-    expect(run.subscriptions).toEqual([
-      "notifications.legion.legion.controller",
-      slackMentionTopic(channel),
-    ]);
-    expect(run.posted).toContain("/legion/v1/claims/ready");
-    expect(run.told).toEqual([]);
-    expect(run.exits).toEqual([]);
-  } finally {
-    run.stopSink();
+test.each([false, true])(
+  "a controller follows no watched workflow, including an older registration: %s",
+  async (older) => {
+    const registration = JSON.parse(daemonFixture("register-controller.json")) as Record<
+      string,
+      unknown
+    >;
+    registration.watchedWorkflows = older
+      ? [
+          {
+            owner: "acme",
+            repo: "widgets",
+            workflow: "nightly.yaml",
+            events: ["schedule", "workflow_dispatch"],
+          },
+        ]
+      : [];
+    const channel = "C00000000";
+    const run = daemonLaunchedController({
+      slackChannels: channel,
+      register: () => Response.json(registration),
+    });
+    try {
+      await run.controller.handleSessionStart(run.context);
+      await settled();
+      expect(run.subscriptions).toEqual([
+        "notifications.legion.legion.controller",
+        slackMentionTopic(channel),
+      ]);
+      expect(run.posted).toContain("/legion/v1/claims/ready");
+      expect(run.told).toEqual([]);
+      expect(run.exits).toEqual([]);
+    } finally {
+      run.stopSink();
+    }
   }
-});
+);
 
 /**
  * The controller `legion controller start` launched for the operator (`LEGION_CONTROLLER=1` and a

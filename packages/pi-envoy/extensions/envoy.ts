@@ -26,7 +26,6 @@ import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   GITHUB_TOPIC_PREFIX,
-  isGithubDefaultBranchWorkflowSubject,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
@@ -5947,7 +5946,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // (`roleTopicFollows.open`).
     const registry = await handle.readInterest(sessionID);
     const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
-    const watchedRetired = publishedInterface?.roleClaim.watchedWorkflowsRoleOwned === true;
     const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
     const registered = registry.known ? (registry.row?.topics ?? []) : [];
     const state = newestReplayState(activeSessionContext?.sessionManager.getEntries() ?? []);
@@ -5960,7 +5958,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         : roleTopics.names(topic) && !own.has(topic)
           ? "role"
           : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-              (watchedRetired && isGithubDefaultBranchWorkflowSubject(topic)) ||
               (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
             ? "retired"
             : "follow";

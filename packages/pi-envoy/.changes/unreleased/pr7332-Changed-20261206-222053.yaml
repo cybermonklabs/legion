@@ -1,10 +1,9 @@
 kind: Changed
 body: |-
-  A Legion controller under `role_profile: rebuilt` is told no alert: a daemon notice whose
-  read-back the daemon answers as `class: "alert"` is dropped before any card, as a hint the daemon
-  answers no notice for is. A run of a watched workflow reaches it no more, even on a subject its
-  role follows: it is a GitHub event, which such a controller is never told. A legacy controller
-  is told both as before.
+  A Legion controller is told no alert: a daemon notice whose read-back the daemon answers as
+  `class: "alert"` is dropped before any card, as a hint the daemon answers no notice for is.
+  A run of a watched workflow reaches it no more, even on a subject its role follows: it is a
+  GitHub event, which a controller is never told.
 time: 2026-12-06T22:20:53Z
 custom:
   Issue: pr7332

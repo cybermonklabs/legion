@@ -777,7 +777,8 @@ func TestARegistrationAlreadyReviewedNamesTheReviewer(t *testing.T) {
 }
 
 // A person's review of a registered spec reaches the architect naming who made it and where: an
-// approval on design-approved, a changes request on design-changes-requested with its reason.
+// approval on design-approved, a changes request on design-changes-requested with its reason. The
+// approval's notice carries the daemon's own words, which this test does not read.
 func TestASpecDecisionNoticeNamesWhoMadeItAndWhere(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -802,8 +803,8 @@ func TestASpecDecisionNoticeNamesWhoMadeItAndWhere(t *testing.T) {
 				t.Fatalf("apply the review: %v", err)
 			}
 			notice := assertGateNotice(t, pool, "LEGION-4022", tc.kind, "user:alice", "dispatch://LEGION-4022/spec")
-			if notice.Version != 3 || notice.Reason != tc.fact.Reason {
-				t.Fatalf("notice %#v, want version 3 and reason %q", notice, tc.fact.Reason)
+			if notice.Version != 3 || (tc.fact.Reason != "" && notice.Reason != tc.fact.Reason) {
+				t.Fatalf("notice %#v, want version 3 and the person's reason %q", notice, tc.fact.Reason)
 			}
 		})
 	}

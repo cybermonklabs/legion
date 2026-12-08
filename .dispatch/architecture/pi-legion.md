@@ -23,7 +23,7 @@ The controller the daemon launches works no checkout, so its registration carrie
 The plugin pins and bundles `superpowers` and `compound-engineering` (`dependencies`, `bundledDependencies`), and runs no extension or start text of either.
 A role the deployment defines gets the implementer's Legion skills alone.
 All sessions discover one canonical task-agent set in `agents/`, with no second extension root or same-name overlay.
-Both controller launch forms set `watchedWorkflowsRoleOwned` and `controllerProcess` on the shared bridge, enabling pi-envoy's inbound filter.
+Both controller launch forms set `controllerProcess` on the shared bridge, enabling pi-envoy's inbound filter.
 The controller always reads back daemon notices with its grant (`src/controller-notice-reader.ts`, `readControllerNotice`).
 After compaction and restart, its first model request carries its job and open records (`src/controller-open-records.ts`).
 It reads them from Dispatch again each time: the issues labelled `person-request`, their asks, and the records closed since the last read.

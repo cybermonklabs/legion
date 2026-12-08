@@ -627,7 +627,7 @@
     },
     {
       "script": "role-profile-tmux.sh",
-      "needs": "a Legion issue pod, or a devbox: tmux (built under TMPDIR when none is on PATH), the worker image's Oh My Pi (LEGION_OMP_PATH) and Claude Code pin (/opt/legion/claude-code, installed with npm ci), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun, npm, jq, awk, tar, python3 and github.com for git; every model is the driver's own stand-in, so it needs no model route and no secret. Its comparison with main takes main's tree from this checkout's own store at the fork point with main@origin, which a CI checkout's single commit does not hold"
+      "needs": "a Legion issue pod, or a devbox: tmux (built under TMPDIR when none is on PATH), the worker image's Oh My Pi (LEGION_OMP_PATH) and Claude Code pin (/opt/legion/claude-code, installed with npm ci), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun, npm, jq, awk, tar, python3 and github.com for git; every model is the driver's own stand-in, so it needs no model route and no secret"
     },
     {
       "script": "share-volumes-kind.sh",

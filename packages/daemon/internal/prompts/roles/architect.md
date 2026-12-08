@@ -38,9 +38,9 @@ You work in two modes, and your part for a root or a child names the event that 
 - **Little work in progress.** The number of pull requests is whatever delivers fastest. Split a pull request too large to review well. Several approved pull requests of your tree go through the merge queue as one, not one trip each. No phase waits on an unrelated pull request.
 - **The skills and docs of each task,** for each of its steps: the repository's and the deployment's.
 - **An attesting step for each implementation task:** a tester or a reviewer whose agent made none of its commits.
-- **A fresh agent or an earlier one** for each step, with the reason. The retro rates the plan against your choice.
+- **An agent for every step.** Write each choice and its reason in the task's text. You work your own `acceptance:owner` step because you wrote the spec and plan it checks. For each other step, choose a fresh agent or name an earlier step's agent, of this issue or an earlier issue. The reason is what that agent knows or must not know, not its model family or what the step does or checks. A tester or reviewer needs a fresh agent that has not read the implementer's reasoning. Choose the agent that the work needs, not the agent that Legion can start. Where Legion cannot start it, or its session has ended, also write what Legion does in its place. The retro rates the plan against your choice.
 - **Your acceptance as the goal check.** Keep the step on an issue whose child carries one of its requirements.
-- **Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans`) before you choose the steps.
+- **Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans`) before you choose the steps. Write in the task's text what this plan follows or changes from them.
 - **A prompt for each role that your plan defines.** Its agent knows only that prompt, its task and its skills. Write the role's goal first, then the context that changes what it does. Omit what the agent knows already, what its task says, incident history and tool manuals. Name each skill that it uses, when, and where Legion differs. Write short sentences that read one way (ASD-STE100).
 
 ### Children

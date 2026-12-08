@@ -3515,7 +3515,9 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 		"--permission-mode", "bypassPermissions",
 		"--strict-mcp-config", "--mcp-config", generationDir(spec.Generation) + "/claude-mcp.json",
 		"--plugin-dir", "/opt/legion/claude-envoy",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/legion",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/superpowers",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/compound-engineering",
 		"--session-id", session,
 		"--append-system-prompt-file", generationDir(spec.Generation) + "/system-prompt.md",
 	}

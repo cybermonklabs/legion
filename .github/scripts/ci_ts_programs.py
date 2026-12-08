@@ -20,8 +20,8 @@ The pairs are hand-kept and few; the files of each program are derived, which is
 job that typechecks a second project is a second entry (dispatch_ui's five programs, the
 dashboard's four, its app, unit tests, scripts and browser tests, which dispatch-ui-harness
 typechecks with one `tsc -b` over their solution, and the proof editor's, which dispatch-ui
-typechecks, both jobs of the file ci.yaml's dispatch-ui calls; and the tooling-checks job's six,
-its five script directories that are no workspace and the guide checker's project file,
+typechecks, both jobs of the file ci.yaml's dispatch-ui calls; and the tooling-checks job's five,
+its four script directories that are no workspace and the guide checker's project file,
 scripts/tsconfig.guide-layout.json).
 """
 

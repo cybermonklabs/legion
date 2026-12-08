@@ -101,19 +101,6 @@ export type LegionRoleClaimBridge = {
   /**
    * Whether this process is a Legion controller, of either launch form: the Legion entry's factory
    * sets it from its environment, in that process alone, so it is the same in every instance;
-   * false in any other process. While it is true, the Envoy entry removes legacy watched-workflow
-   * default-branch interests (`isGithubDefaultBranchWorkflowSubject` of `@legion/contracts`)
-   * before restoring a resumed session's other registered interests, in the same removal as the
-   * Slack topics `slackRoleOwned` drops. An edge listener judges the GitHub topics of the stored
-   * row at each registration, so a restored one could refuse the role claim and every other
-   * topic while the edge cannot read the project's repositories. The controller no longer follows
-   * watched workflows; the daemon's alert route handles those runs. `controllerProcess` removes
-   * every GitHub interest, these legacy topics included.
-   */
-  watchedWorkflowsRoleOwned: boolean;
-  /**
-   * Whether this process is a Legion controller, of either launch form: the Legion entry's factory
-   * sets it from its environment, in that process alone, so it is the same in every instance;
    * false in any other process. A
    * `task` subagent registers no Envoy session, so every delivery of such a process is the
    * controller session's. While it is true, the Envoy entry:
@@ -176,15 +163,6 @@ export class RoleNotHeldError extends Error {
   constructor(sessionID: string, role: string) {
     super(`Envoy session ${sessionID} does not hold role ${role} for a notice subscription`);
   }
-}
-
-/**
- * Whether `error` is a subscription refused because the session does not hold the role it names
- * (`RoleNotHeldError`). It is read by its name, not by class, because different plugin bundles
- * can load separate copies of this module.
- */
-export function refusedForRoleNotHeld(error: unknown): boolean {
-  return error instanceof Error && error.name === "RoleNotHeldError";
 }
 
 /** The bridge, read from the interface at each call: a consumer never keeps the object, so the

@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-    Under `role_profile: rebuilt`, workers receive the community skills selected for their role.
-    Brainstorming is available only to architects. Two shared Legion skills cover merging the base
-    forward and reading required checks. The controller's set_status help explains how to restart a
+    Workers receive the community skills selected for their role. Brainstorming is available only
+    to architects. The legion-pr-state skill covers merging the base forward and reading required
+    checks. The controller's set_status help explains how to restart a
     root without a separate skill. It names the claim states to check before setting todo and the
     note to leave if the restart must wait.
 time: 2026-11-30T02:29:01Z

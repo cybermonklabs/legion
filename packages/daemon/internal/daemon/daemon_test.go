@@ -1475,21 +1475,36 @@ func bootStages(log string, started time.Time) string {
 	return strings.Join(stages, ", ")
 }
 
+// repositoriesGitHubHead is the commit repositoriesGitHub names every repository's main at.
+const repositoriesGitHubHead = "5ab1e0f000000000000000000000000000000000"
+
 // repositoriesGitHub is GitHub's REST API answering a read of any repository,
-// /repos/<owner>/<name>, with default branch main, and every other request with 404: a test
-// daemon's launches read their repository's default branch here, and nothing a test leaves
-// unanswered reaches github.com.
+// /repos/<owner>/<name>, with default branch main; the read of its main
+// (/git/ref/heads/main) with repositoriesGitHubHead; the tree of that commit
+// (/git/trees/<repositoriesGitHubHead>) as an empty tree; and every other request with 404. A
+// test daemon's launches read their repository's default branch here, and their repository's role
+// file at that commit (repositoryRoles.fetch), which the 404 of /contents/... answers as no file,
+// and the controller's its repository's skills, of which the empty tree holds none. Nothing a test
+// leaves unanswered reaches github.com.
 func repositoriesGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 		parts := strings.Split(rest, "/")
-		if r.Method != http.MethodGet || !isRepository || len(parts) != 2 {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		switch {
+		case r.Method != http.MethodGet || !isRepository || len(parts) < 2:
+		case len(parts) == 2:
+			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+			return
+		case strings.Join(parts[2:], "/") == "git/ref/heads/main":
+			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+repositoriesGitHubHead+`","type":"commit"}}`)
+			return
+		case strings.Join(parts[2:], "/") == "git/trees/"+repositoriesGitHubHead:
+			_, _ = io.WriteString(w, `{"sha":"`+repositoriesGitHubHead+`","tree":[],"truncated":false}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	}})
 }
 
@@ -2537,9 +2552,12 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // boot queues for every recorded issue Dispatch has not closed (daemon.queueRecordedGatesPublish)
 // and that same sweep sends; the publish of an issue's role sessions, which the boot queues for
 // every issue with a recent claim (daemon.queueRoleHoldersPublish) and each boot ready and each
-// change of a claim's role holder queues again (roleHoldersChanged, the store's putClaim); and the
+// change of a claim's role holder queues again (roleHoldersChanged, the store's putClaim); the
 // read of a gate's own document, which the boot's catch-up makes for every root it reads
-// (bindGateRequest through dispatch.Client.Approval). It reports whether it answered r. A board
+// (bindGateRequest through dispatch.Client.Approval); and the list of projects, which a launch of
+// the controller reads for its project's default repository (repositoryRoles.projectRepository),
+// answered with the project alone and no `default_repo`, so the controller reads no role file or
+// skill of GitHub. It reports whether it answered r. A board
 // that leaves one of these to its own default arm fails the test with an unexpected request,
 // which is what this helper exists to stop: none of them belongs to a test here. A gate's
 // document is read too before each start the design gate holds and by the boot's gate seed of each
@@ -2586,6 +2604,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		// slug or the role — register_gate's document check — meets the zero value and fails,
 		// which is the board telling it to model the document rather than guess at one.
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
+	case r.URL.Path == "/api/v1/projects":
+		body = []map[string]string{{"key": project}}
 	default:
 		return false
 	}

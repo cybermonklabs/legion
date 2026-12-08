@@ -1349,7 +1349,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         managedSessions: new Set(),
         regained: undefined,
         slackRoleOwned: false,
-        watchedWorkflowsRoleOwned: false,
         controllerProcess: false,
         readControllerNotice: undefined,
       },

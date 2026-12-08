@@ -1,9 +1,8 @@
 kind: Changed
 body: |-
-    Under `role_profile: rebuilt`, daemon-launched Legion workers use their role prompt instead of
-    the generic Dispatch startup text. A source checkout gives Envoy only its own skill partition,
-    just like a packaged plugin: it leaves both Legion catalogs to pi-legion and keeps Envoy's own
-    and unrelated skill sources.
+    Daemon-launched Legion workers use their role prompt instead of the generic Dispatch startup
+    text. A source checkout gives Envoy only its own skill partition, just like a packaged plugin:
+    it leaves Legion's role catalog to pi-legion and keeps Envoy's own and unrelated skill sources.
 time: 2026-11-30T04:30:59Z
 custom:
     Issue: pr7332

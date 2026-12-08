@@ -1783,12 +1783,8 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 // approved an older version than that, which Dispatch reports current for it (dispatch://INFRA-6065
 // R3), the approval is named with the clause `, which Dispatch reports current for version
 // <current>,` after it. onBasis is the gated steps that stand open on an ancestor's approval.
-// Every opening keeps the two parts that the legacy merger's text (prompts/legacy/roles/merger.md,
-// "A closed design gate") quotes to name the opening: `The design gate of <tree> opened:` and
-// `every step the deployment gates now stands open`, and the person's clause keeps the words it
-// quotes before them (`a person approved version <n> of its <step> document (<id>)`). That text
-// reads the opening as releasing nothing of a merge already at work, which a closed gate does not
-// hold: the gate holds only a merger the daemon has not started. Where the step whose move opened
+// The merger's guidance (prompts/roles/merger.md) says that a closed design gate holds only work
+// that has not started: it does not hold a merge already at work. Where the step whose move opened
 // the gate stands on a person's approval, that approval is named first, as the person's clause.
 // Where onBasis is empty, that clause is the whole cause of the opening, and the message says the
 // design worked to is the approved one. Otherwise each step on a basis is named after it with the

@@ -114,7 +114,6 @@ import type {
 import {
   claimEnvoyRole,
   onEnvoyRoleRegained,
-  refusedForRoleNotHeld,
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { takeTaskSignals } from "@legion/pi-shared/task-values";
@@ -15550,11 +15549,9 @@ console.log(JSON.stringify(args));
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
   });
 
-  // The Legion plugin tells this refusal from any other by its name, since it crosses the two
-  // plugins' bundles: the controller's plugin stops subscribing its role's watched workflow topics
-  // with one log line once its session holds the role no more (pi-legion's
-  // controller-session.ts), rather than giving each of them up and telling the session so.
-  test("a plugin's subscription while the session does not hold the role it names is refused with the error the Legion plugin reads by name", async () => {
+  // The refusal carries its own name, RoleNotHeldError, and message, which the subscribing plugin
+  // sees across the two plugins' bundles, and no topic is followed for it.
+  test("a plugin's subscription while the session does not hold the role it names is refused with a RoleNotHeldError", async () => {
     const notice = "notifications.legion.ACME.release";
     const { fixture, context } = await gatedRoleFixture(
       "subscription-role-not-held",
@@ -15576,7 +15573,6 @@ console.log(JSON.stringify(args));
     expect((refused as Error).message).toBe(
       "Envoy session ses_role_not_held does not hold role release-captain for a notice subscription"
     );
-    expect(refusedForRoleNotHeld(refused)).toBe(true);
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
   });
 

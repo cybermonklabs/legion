@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  The texts the daemon sends every role, whichever catalog the project selects, now hold for
-  both: the merge-forward message names no skill and says that every role but the reviewer
+  The texts the daemon sends every role follow the single catalog: the merge-forward message
+  names no skill and says that every role but the reviewer
   shares the issue workspace; the pod update task tells the reviewer to push only what its role
   text lets it push; the claim-write-refused notice tells the architect to send a role that stays
   stuck to the controller with the legion tool's escalate; and the skip of a test with no

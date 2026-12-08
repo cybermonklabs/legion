@@ -107,13 +107,10 @@ type ConsumerSpec struct {
 	// without case does, while the deployment configures none.
 	Renames ghrepo.Renames
 	// WatchedWorkflows are the watched workflows whose failed runs alert: the project's
-	// `watched_workflows` (config.Project.WatchedWorkflows) for a project of the rebuilt role
-	// profile and for one whose daemon's alert route has a topic, and none where the project's
-	// controller follows them itself, a legacy project whose route has none (the daemon's
-	// watchedWorkflowsFor). The GitHub consumer hears the default-branch subject of each event of
-	// each entry, also for a repository it hears nothing else of (watchedRuns.filters), and each
-	// completed run there that failed goes to Alerts (watchedRunAlert): never a fact, and never a
-	// notice of the controller. None watches none.
+	// `watched_workflows` (config.Project.WatchedWorkflows). The GitHub consumer hears the
+	// default-branch subject of each event of each entry, also for a repository it hears nothing
+	// else of (watchedRuns.filters), and each completed run there that failed goes to Alerts
+	// (watchedRunAlert): never a fact, and never a notice of the controller. None watches none.
 	WatchedWorkflows []config.WatchedWorkflow
 	// watched is WatchedWorkflows as normalizedSpec indexes it (newWatchedRuns).
 	watched watchedRuns

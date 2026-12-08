@@ -697,9 +697,26 @@ func (a roleProfileAgent) describes() string {
 	return folded
 }
 
-// namedIn matches a whole agent ID, not a longer name that happens to contain it.
+// namedIn matches a whole agent ID, not a longer name that happens to contain it: an occurrence of
+// the name with no ID character (agentIDByte) on either side.
 func (a roleProfileAgent) namedIn(catalog string) bool {
-	return regexp.MustCompile(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(a.name) + `($|[^A-Za-z0-9_-])`).MatchString(catalog)
+	for at := 0; ; {
+		found := strings.Index(catalog[at:], a.name)
+		if found < 0 {
+			return false
+		}
+		start, end := at+found, at+found+len(a.name)
+		if (start == 0 || !agentIDByte(catalog[start-1])) && (end == len(catalog) || !agentIDByte(catalog[end])) {
+			return true
+		}
+		at = start + 1
+	}
+}
+
+// agentIDByte is whether b may be part of an agent ID: an ASCII letter or digit, `_` or `-`. A byte
+// of a multibyte character is none, as a character outside that set is none.
+func agentIDByte(b byte) bool {
+	return b == '_' || b == '-' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
 
 func TestPackageRemovalRejectsAMissingTaskToolOrRetainedCanonicalAgent(t *testing.T) {

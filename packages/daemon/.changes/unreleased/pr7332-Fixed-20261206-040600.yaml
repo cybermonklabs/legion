@@ -1,8 +1,7 @@
 kind: Fixed
 body: |-
-  `legion controller start` removes the directories its probe created when the daemon answers
-  an unsupported role profile or the rebuilt controller's agent catalog cannot be selected,
-  before it writes the controller secret. Legacy remains the default role profile.
+  `legion controller start` removes the directories its probe created when the probe fails
+  or the daemon refuses the controller capability mint, before it writes the controller secret.
 time: 2026-12-06T04:06:00Z
 custom:
   Issue: pr7332

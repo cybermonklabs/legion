@@ -5305,13 +5305,11 @@ test("a claim's registration and the controller's name the session they replace,
 });
 
 // Contract entry 20261127193422: the controller's registration names the project's watched
-// workflows, each with its owner, repository, workflow file and events, from which the
-// controller's plugin builds one default-branch topic per event. The golden carries one workflow
-// watching two events. A daemon before the entry, and a project that watches none, write no key,
-// which reads as none; an entry without one of its four fields, or with no event, is refused,
-// since the plugin builds each topic from all four. The secret's answer carries the same list and
-// always writes it.
-test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer without it as none", () => {
+// workflows, and an answer without the key, which a daemon before the entry writes, reads as
+// none. The controller follows no watched workflow and reads none of the list, so an entry that
+// lacks any of its four parts still registers. The secret's answer carries the same list for
+// `legion controller start` and always writes it.
+test("LegionControllerRegisterResponse reads watchedWorkflows, and an entry missing a part registers", () => {
   const golden = fixture("register-controller.json") as Record<string, unknown>;
   const entry = {
     owner: "acme",
@@ -5327,23 +5325,18 @@ test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer wit
   for (const field of ["owner", "repo", "workflow", "events"] as const) {
     const { [field]: _dropped, ...partial } = entry;
     expect(
-      LegionControllerRegisterResponse.safeParse({ ...golden, watchedWorkflows: [partial] }).success
-    ).toBeFalse();
+      LegionControllerRegisterResponse.parse({ ...golden, watchedWorkflows: [partial] })
+        .watchedWorkflows
+    ).toEqual([partial]);
   }
-  expect(
-    LegionControllerRegisterResponse.safeParse({
-      ...golden,
-      watchedWorkflows: [{ ...entry, events: [] }],
-    }).success
-  ).toBeFalse();
 
   const secret = fixture("controller-secret.json") as Record<string, unknown>;
   expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([entry]);
   const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
   expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
 });
-// Contract entry 20261205222410: the secret's answer carries the controller's repository role file
-// under the rebuilt role profile, as the golden does. An answer without it, which a project with
+// Contract entry 20261205222410: the secret's answer carries the controller's repository role
+// file, as the golden does. An answer without it, which a project with
 // no such file and a daemon before the entry write, reads as no file.
 test("LegionControllerSecretResponse reads repositoryRole, and an answer without it as none", () => {
   const secret = fixture("controller-secret.json") as Record<string, unknown>;

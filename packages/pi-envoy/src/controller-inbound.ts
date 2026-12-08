@@ -2,7 +2,7 @@ import { LEGION_NOTICE_TOPIC_PREFIX, ROLE_TOPIC_PREFIX } from "@legion/contracts
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 
 /**
- * Classify an inbound event delivered to a Legion controller of `role_profile: rebuilt`. The
+ * Classify an inbound event delivered to a Legion controller. The
  * controller is told daemon wakes, escalations and a person's input, and nothing else. A daemon
  * notice reaches it only as the notice the daemon answers on read-back, and never one the daemon
  * answers as an alert (`readBackTold`): alerts go to the deployment's alert route. Other agents'
@@ -137,9 +137,8 @@ export function controllerInbound(rendered: RenderInboundResult): ControllerInbo
 /**
  * Whether `notice`, the notice the daemon answered on read-back for a daemon hint's key
  * (`readControllerNotice`), is one a Legion controller is told: a wake or an escalation, never an
- * alert (`class: "alert"`), which a daemon publishes to the controller only for a legacy project
- * whose alert route has no topic. The class read is the daemon's own answer for the key, never the
- * hint's, which any session can write.
+ * alert (`class: "alert"`), which an older daemon may publish to the controller. The class read
+ * is the daemon's own answer for the key, never the hint's, which any session can write.
  */
 export function readBackTold(notice: Readonly<Record<string, unknown>>): boolean {
   return notice.class !== "alert";

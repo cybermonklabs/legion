@@ -163,10 +163,9 @@ Each item below names a script, then what it proves.
 - `dispatch-plain-session.sh`
 
   the plain-session lists and help of INFRA-6331's check `c-dispatch-factoring`:
-  a plain session, Oh My Pi with this checkout's pi-envoy alone, against a scratch Dispatch built from the checkout, offers the Dispatch skills pi-envoy ships, and its `dispatch search --help` holds the search patterns.
+  a plain session, Oh My Pi with this checkout's pi-envoy alone, against a scratch Dispatch built from the checkout, offers the Dispatch skills pi-envoy ships and none of the retired `dispatch`, `outside-message` and `approval-review` skills, and its `dispatch search --help` holds the search patterns.
   The driver's stand-in answers every request, which the run keeps; no real model or model reader runs.
   `search-help-no-patterns` mutates only the run's plugin copy.
-  `final-stage-skills` checks the unchanged copy against the final-stage rule.
 
 - `dispatch-live-stop.sh`
 
@@ -223,7 +222,7 @@ Each item below names a script, then what it proves.
   The implementer runs Claude Code and every other role runs Oh My Pi.
   The driver boots the whole daemon beside its own NATS and Envoy listener, using a caller-supplied PostgreSQL.
   Every model and GitHub API is a stand-in.
-  Each of its fourteen negative controls must fail at its own check.
+  Each of its thirteen negative controls must fail at its own check.
 
 - `burstable-kind.sh`
 
@@ -475,7 +474,8 @@ Each item below names a script, then what it proves.
 
   every composition in `packages/daemon/internal/prompts/size_test.go` runs in a real Oh My Pi process.
   The driver reads each process's `/proc/<pid>/cmdline` and the prompt file it names, then measures its composed role text.
-  The daemon launches eight compositions with the current roles. `legion controller start` launches the operator's controller at a pseudo-terminal.
+  The daemon launches eight compositions with the current roles.
+  `legion controller start` launches the operator's controller at a pseudo-terminal.
   The five sub-owner compositions have no production launch path, so the driver starts those processes directly and reports that limitation.
   Tasks sent through the daemon must reach each workflow role with its assigned address, and the child architect's address must name the root architect.
   The `over-ceiling` and `within-ceiling` controls add exactly 501 and 499 bytes to the merger's prompt part in a scratch copy.
@@ -1221,24 +1221,24 @@ The clone that each workspace runs contains none of these stand-in files.
 | --- | --- |
 | `<leg>-boot` | The configuration loads and the daemon serves. |
 | `<leg>-…-sends-its-first-request` | Each released launch sends a request with tools. |
-| `<leg>-the-controller-hears-another-session-as-its-profile-says` | The controller drops a peer's message and receives a person's message. |
-| `rebuilt-the-architect-dispatches-the-package-simplification-persona` | The normal architect reads `ce-simplify-code`, its dispatch instructions and its complete package-owned Code Reuse Reviewer persona, then dispatches that actual read result to the offered generic `task` agent. The subagent's own model request must contain the complete brief. |
-| `<leg>-the-reviewer-loads-the-structure-audit-through-its-own-tool` | The reviewer's own read returns the hidden structure-audit skill. |
+| `rebuilt-the-controller-hears-another-session-as-its-profile-says` | The controller drops a peer's message and receives a person's message. |
+| `rebuilt-the-architect-dispatches-the-package-simplification-persona` | The normal architect reads `ce-simplify-code`, its dispatch instructions and its complete package-owned Code Reuse Reviewer persona, then dispatches that actual read result to the offered generic `task` agent, whose own model request must contain the complete brief. |
+| `rebuilt-the-reviewer-loads-the-structure-audit-through-its-own-tool` | The reviewer's own read returns the hidden structure-audit skill. |
 | `<leg>-each-prompt-is-the-selected-composition` | The actual request contains the role, backend, repository file, addressing and deployment instructions. |
-| `<leg>-each-role-holds-its-repository-role-file` | A role file appears at the correct layer, without its front matter. An absent file adds nothing. |
+| `<leg>-each-role-holds-its-repository-role-file` | A role file appears at the correct layer without its front matter, and an absent file adds nothing. |
 | `<leg>-each-repository-role-file-follows-the-precedence-line` | The repository guidance has its heading and precedence rule before the file. |
-| `<leg>-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` | The controller sees both repository skills and reads each marked reference. |
+| `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` | The controller sees both repository skills and reads each marked reference. |
 | `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | Author checks, CI-lane policy and architecture rules appear in the repository layer, not the generic role text. |
 | `<leg>-each-role-lists-its-selected-skills` | Visible Legion and community skills match the role's row. |
-| `<leg>-each-role-offers-its-selected-task-agents` | OMP and Claude offer every canonical ID and description from pi-legion's unchanged source catalog. Generated omissions cannot reduce the required Claude set. |
-| `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | No request offers `ask` or `AskUserQuestion`, or holds community start text. Each has dispatch-first text. |
+| `<leg>-each-role-offers-its-selected-task-agents` | OMP and Claude offer every canonical ID and description from pi-legion's unchanged source catalog, and generated omissions cannot reduce the required Claude set. |
+| `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | No request offers `ask` or `AskUserQuestion` or holds community start text, and each has dispatch-first text. |
 | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` | Replace retains Working with Legion, not the whole role text, while keeping its first message and tools. |
 | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` | Explicit overlay and plain files produce the same prompt, skills and tools. |
 | `every-other-source-gives-each-launch-the-same-skills` | Other plugins, repository discovery and harness skills stay visible. |
-| `no-deployment-file-or-setting-names-the-repository-role-files` | Repository files load without a deployment pointer. A planted pointer is detected. |
+| `no-deployment-file-or-setting-names-the-repository-role-files` | Repository files load without a deployment pointer, and a planted pointer is detected. |
 | `legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file` | Repository role tables select shipped skills without importing another guide. |
 | `the-start-text-and-ask-reads-see-what-a-control-holds` | Ordinary Oh My Pi sessions expose the community start text and native `ask` tool that role launches omit. |
-| `a-session-with-pi-legion-removed-offers-no-canonical-agent` | After the daemon roles and ordinary controls stop, native `plugin uninstall` removes pi-legion from the isolated profile and the proof deletes its unpacked target. A fresh ordinary session in an empty scratch cwd retains pi-envoy, offers `task`, and offers none of the unchanged canonical IDs or descriptions. |
+| `a-session-with-pi-legion-removed-offers-no-canonical-agent` | After the daemon roles and ordinary controls stop, native `plugin uninstall` removes pi-legion from the isolated profile and the proof deletes its unpacked target; then a fresh ordinary session in an empty scratch cwd retains pi-envoy, offers `task`, and offers none of the unchanged canonical IDs or descriptions. |
 
 `TestLegionsOwnRoleFilesMapKindsOfIssueToSkills` runs the repository-table check without launching roles.
 It accepts any table heading words and detects missing tables or file pointers on planted copies.
@@ -1953,7 +1953,7 @@ Each item below names a check, then what it holds.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable LEGION_OMP_PATH=/opt/omp/bin/omp \
-  bash scripts/e2e/dispatch-plain-session.sh      # → "dispatch plain session[check]: PASS, with KEPT … in <n>s (evidence: <dir>)", exit 0
+  bash scripts/e2e/dispatch-plain-session.sh      # → "dispatch plain session[check]: PASS in <n>s (evidence: <dir>)", exit 0
 LEGION_TEST_PG_DSN=… LEGION_OMP_PATH=… \
   bash scripts/e2e/dispatch-plain-session.sh --control <name>      # → "dispatch plain session[<name>]: PASS (<name>): the run ended where the control must: …", exit 0
 ```
@@ -1967,11 +1967,11 @@ The steps read what the session sends, never what a model answers, and no real m
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
-| `pi-envoy-ships` | the packed tarball | its `dist/skills`: the four Dispatch skills ship (`ships-the-four-dispatch-skills`), and the stage rule's skills, below |
-| `plain-session-offers` | a session told to reply `READY` | the `<skills>` block of its first model request offers the four Dispatch skills (`offers-the-four-dispatch-skills`) |
+| `pi-envoy-ships` | the packed tarball | its `dist/skills`: the four Dispatch skills ship (`ships-the-four-dispatch-skills`), and none of `dispatch`, `outside-message` and `approval-review` does (`ships-no-retired-skill`) |
+| `plain-session-offers` | a session told to reply `READY` | the `<skills>` block of its first model request offers the four Dispatch skills (`offers-the-four-dispatch-skills`) and none of the retired three (`offers-no-retired-skill`) |
 | `dispatch-search-help` | the plugin's own `dispatch search --help` | the help names two or three words, removing a word before adding one, and `OR` for alternatives (`search-help-holds-the-patterns`) |
 
-The stage rule (Verification, "Checks across rounds") keeps `dispatch`, `outside-message` and `approval-review` while today's role texts stay: their assertions print `KEPT`, never `ok`, and `--control final-stage-skills` holds this head to the final stage's rule, which keeps nothing.
+The retired skills ship from no plugin, so their assertions fail on any head that still ships or offers one.
 Each control runs the steps it serves, and the script exits 0 only when the line its header names is printed.
 `search-help-no-patterns` cuts the search patterns from the run's copy of the plugin's `dispatch` command, never from the checkout.
 
@@ -5462,7 +5462,7 @@ What it does not cover:
 no daemon runs, so that the task line it writes is the line a daemon sends is the daemon's own tests' to prove, not this drive's;
 the session holds no `legion` tool, no jj workspace and no GitHub, so it completes no phase, opens no pull request and records nothing on the issue;
 Envoy is an address nothing listens on, so no role topic, message or notice reaches the session;
-and `skill://legion-worker` resolves to the `skills/legion-worker/SKILL.md` installed on the box, never this checkout's, so a change to that file is read by this drive rather than driven by it.
+and a session's `skill://` reads resolve to the skills installed on the box, never this checkout's, so a change to a skill file here is read by this drive rather than driven by it.
 With `--tasks 2`, a run whose two files name the same design does not say whether the session read the plan again, only that the second file carries no newer design.
 Two arms over a few runs are a reproduction and a control, not a rate.
 
@@ -7379,15 +7379,15 @@ the script sources it, and so does its bundle recipe, which builds every such dr
 . "$root/scripts/e2e/lib/role-profile-controls.sh"     # sourced, never run
 control_mutation CONTROL                       # sets mutation_file, mutation_sed, mutation_mark and mutation_count
 copy_control_tree ROOT TREE                    # the checkout's Go workspace into TREE
-copy_unfiltered_skill_tree ROOT TREE           # scratch plugin source with no rebuilt community skill filter
+copy_control_plugin_tree ROOT TREE CONTROL     # scratch plugin source with CONTROL's behavior changed
 build_control_driver ROOT TREE CONTROL OUT     # CONTROL's driver into OUT
 ```
 
 The caller defines `note` and `fail`, which exits.
 `control_mutation CONTROL` sets the one change `CONTROL`'s driver is built with, and fails for a control that runs the proof's own driver: the `sed` script `mutation_sed` rewrites `mutation_file`, below the checkout, after which `mutation_count` of its lines hold `mutation_mark`.
 `copy_control_tree ROOT TREE` copies `go.work`, `go.work.sum`, `packages/daemon` and `packages/envoy` of the checkout `ROOT` into `TREE`, an empty directory, with no `node_modules`.
-`copy_unfiltered_skill_tree ROOT TREE` stages pi-legion's source and the scripts that pack it, linking its `node_modules` and the other workspace entries as `pack-plugin.sh` does.
-It changes only the scratch copy's `resources_discover` contribution: rebuilt launches receive both complete community `skills/` roots instead of their role-specific community rows.
+`copy_control_plugin_tree ROOT TREE CONTROL` stages pi-legion's source and the scripts that pack it, linking its `node_modules` and the other workspace entries as `pack-plugin.sh` does.
+For `unfiltered-community-skills`, it changes only the scratch copy's `resources_discover` contribution: launches receive both complete community `skills/` roots instead of their role-specific community rows.
 The entry script names that tree in `LEGION_E2E_ROLE_PROFILE_PLUGIN_TREE`, and the control driver's one Go change makes `prepareTmux` use it only for plugin installation.
 The driver's checkout root and every expected row and agent definition remain unchanged.
 `build_control_driver ROOT TREE CONTROL OUT` makes `CONTROL`'s change to `TREE`'s copy of its file and notes it, fails where other than `mutation_count` lines then hold `mutation_mark`, builds the daemon package's `-tags e2e` test binary from `TREE` into `OUT`, and puts `ROOT`'s file back.

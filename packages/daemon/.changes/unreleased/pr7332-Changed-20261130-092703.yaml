@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
-  For a project under `role_profile: rebuilt`, and for a legacy project where
-  `LEGION_ALERT_TOPIC` names a topic, the runs of `projects.<KEY>.watched_workflows` go to the
-  daemon's alert route, and the project's controller is told no list. The daemon's GitHub intake
+  The runs of `projects.<KEY>.watched_workflows` go to the daemon's alert route, and the
+  project's controller is told no list. The daemon's GitHub intake
   hears each entry's completed runs on its repository's default branch and sends each failed run,
   one that ended `failure`, `timed_out`, `startup_failure` or `cancelled`, to the alert route,
   keyed `run/<owner>/<repo>/<run id>/<attempt>`. A cancelled run is quiet when a newer run of the
@@ -12,24 +11,21 @@ body: |-
   is delivered again, and given up with an `intake-gave-up` wake once the intake's bound is
   reached. That controller's prompt has no `Watched workflows:` line,
   `POST /legion/v1/claims/register` names no list, and `POST /legion/v1/controller/secret`
-  answers `watchedWorkflows` as `[]`. For a legacy project where the variable is unset, the
-  controller is told the list and follows the runs as before.
+  answers `watchedWorkflows` as `[]`.
 
   A controller notice of an alert kind, `claim-write-refused`, `session-store-fault`,
-  `worker-stalled` or `stall-stopped`, reaches no controller of a rebuilt project, nor of a legacy
-  project where `LEGION_ALERT_TOPIC` names a topic: the daemon delivers it to the alert route,
-  keyed `outbox/<row id>`, and where the route has a topic its outbox row stays for its backoff
-  until the publish succeeds. For a legacy project where the variable is unset, the notice goes to
-  the controller as before, marked `class: "alert"`.
+  `worker-stalled` or `stall-stopped`, reaches no controller: the daemon delivers it to the
+  alert route, keyed `outbox/<row id>`, and where the route has a topic its outbox row stays
+  for its backoff until the publish succeeds.
 
-  A rebuilt project whose daemon runs with `LEGION_ALERT_TOPIC` unset sends its alerts to no
+  A project whose daemon runs with `LEGION_ALERT_TOPIC` unset sends its alerts to no
   person: each one, a watched workflow's failed run included, is written as the `legion alert`
   log line and followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
   naming the alert and the variable. Its outbox row ends with an ERROR line rather than retry, and
   its watched run is acknowledged rather than given up, so no `intake-gave-up` wake carries it to
-  the controller. Set the variable before a project switches to `rebuilt`. `legion config check`
-  prints a project's entries with both cases. Upgrade the daemon before the plugin, and roll the
-  plugin back before the daemon.
+  the controller. Set the variable before upgrading. `legion config check` prints a project's
+  entries and explains alert delivery with and without a topic. Upgrade the daemon before the
+  plugin, and roll the plugin back before the daemon.
 time: 2026-11-30T09:27:03Z
 custom:
   Issue: pr7332

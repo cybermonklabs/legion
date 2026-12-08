@@ -1179,8 +1179,10 @@ func (r *roleProfileRun) register(l *roleProfileLeg) {
 
 // ---- reading each launch ------------------------------------------------------------------------
 
-// captureFresh reads the controller and sub-architect, then the held starts the leg names.
-// The plain leg also reads the controller's repository skills and the reviewer's structure audit.
+// captureFresh reads the controller and sub-architect, then the held starts the leg names. The
+// plain leg also reads the controller's repository skills and probes the controller's peer and
+// person routing, and its loadSkill has the architect dispatch the simplification persona and the
+// reviewer load the structure audit, the reads the stand-in scripts for that leg alone (scripted).
 func (l *roleProfileLeg) captureFresh() {
 	r := l.run
 	name := l.spec.name
@@ -1211,7 +1213,9 @@ func (l *roleProfileLeg) captureFresh() {
 	if l.spec.loadSkill {
 		r.check(name+"-the-architect-dispatches-the-package-simplification-persona", l.simplificationPersona)
 	}
-	r.check(name+"-the-controller-hears-another-session-as-its-profile-says", func(c *roleProfileCheck) { l.switchMessage(c, controller, root) })
+	if l.spec.copy == roleProfileCopyPlain {
+		r.check(name+"-the-controller-hears-another-session-as-its-profile-says", func(c *roleProfileCheck) { l.switchMessage(c, controller, root) })
+	}
 	r.check(name+"-each-phase-worker-sends-its-first-request", func(c *roleProfileCheck) {
 		l.suspend(c, root)
 		for _, slug := range []string{"planner", "implementer", "tester", "reviewer", "merger", "retro"} {
@@ -1228,7 +1232,9 @@ func (l *roleProfileLeg) captureFresh() {
 		}
 		l.suspend(c, controller)
 	})
-	r.check(name+"-the-reviewer-loads-the-structure-audit-through-its-own-tool", l.reviewerLoad)
+	if l.spec.loadSkill {
+		r.check(name+"-the-reviewer-loads-the-structure-audit-through-its-own-tool", l.reviewerLoad)
+	}
 }
 
 // awaitFirst waits for c's first main request, sent after the stand-in's request numbered mark,
@@ -2186,10 +2192,18 @@ func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock 
 	}
 	// Only a child's received user assignment identifies it: a parent can carry the same persona
 	// in assistant tool arguments or tool-result text without ever having dispatched a subagent.
+	// The user text is parsed only once a launch that dispatches the persona is registered.
 	if request.kind == "turn" && len(request.req.Tools) > 0 {
-		user := request.req.userText()
+		user, parsed := "", false
 		for _, parent := range r.registered {
-			if proof := parent.simplification; proof != nil && strings.Contains(user, proof.scope) {
+			proof := parent.simplification
+			if proof == nil {
+				continue
+			}
+			if !parsed {
+				user, parsed = request.req.userText(), true
+			}
+			if strings.Contains(user, proof.scope) {
 				request.personaFor = parent
 				if proof.child == nil {
 					proof.child = request

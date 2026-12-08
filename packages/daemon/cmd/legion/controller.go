@@ -238,8 +238,9 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// The same HOME holds the operator's `agent-secrets login` sign-in, which the client would
 	// trade for the controller's own Dispatch and Envoy credentials, so the set also carries
 	// PERSON_SIGNIN_TRADE=off under every configuration (controllerPersonTradeVar).
-	// After probing, controllerStart sets LEGION_CONTROLLER_START_MESSAGE. GH_CONFIG_DIR changes too:
-	// it names the default owner's directory only once the credential fetch names that owner.
+	// controllerEnvironment sets LEGION_CONTROLLER_START_MESSAGE, so the probe runs with it too.
+	// GH_CONFIG_DIR changes after the probe: it names the default owner's directory only once the
+	// credential fetch names that owner.
 	env := processEnvironment()
 	delete(env, natsauth.DaemonSeedVariable)
 	delete(env, natsauth.DaemonSeedFileVariable)
@@ -279,8 +280,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		removeDirs(created)
 		return 0, err
 	}
-
-	env["LEGION_CONTROLLER_START_MESSAGE"] = daemon.ControllerStartMessage
 	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret); err != nil {
 		return 0, fmt.Errorf("write the controller secret: %w", err)
 	}
@@ -338,11 +337,10 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// holds its directories (daemon.RepositoriesClause). It is the sentence
 	// a daemon that launches its own controller writes from its own read of the installations
 	// (daemon.RepositoriesSentence), so the one controller prompt quotes one sentence.
-	// The project's watched workflows follow, when it names any, in the line the daemon tells its
-	// own controller (daemon.WatchedWorkflowsFragment), from the secret's answer: the system prompt
-	// is what a turn an Envoy card starts still reads after a compaction. The list this process
-	// starts with is the one its prompt names; a list changed since reaches the controller at its
-	// next start.
+	// The watched workflows an earlier daemon's secret answers follow, when it names any
+	// (daemon.WatchedWorkflowsFragment): the system prompt is what a turn an Envoy card starts
+	// still reads after a compaction. This daemon answers none, since it sends each failed run of
+	// a watched workflow to its alert route itself.
 	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole)
 	// selects the controller composition by its mode, as it does for a daemon launch.
 	// An answer without it, including an older daemon's, adds none.
@@ -403,9 +401,9 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 // environment: the controller marker and role, the daemon, project and state directory, the Envoy,
 // GitHub and Dispatch settings every pane carries, PI_SHELL_PREFIX, which keeps this state
 // directory's bin (the legion launcher, the gh wrapper and, where Install writes one, the git
-// wrapper) first in the agent's bash tool as on every pane, and
-// LEGION_ROLE_PROFILE=rebuilt, the launch metadata every launch carries. After the probe,
-// controllerStart supplies daemon.ControllerStartMessage as LEGION_CONTROLLER_START_MESSAGE, which pi-legion's
+// wrapper) first in the agent's bash tool as on every pane,
+// LEGION_ROLE_PROFILE=rebuilt, the launch metadata every launch carries, and
+// LEGION_CONTROLLER_START_MESSAGE, daemon.ControllerStartMessage, which pi-legion's
 // daemon.ControllerStartCommand sends as the session's first turn. LEGION_GH_OWNERS_DIR names
 // `<state_dir>/gh`, the gh bundle controllerStartGitHubCredential writes and keeps fresh, and
 // LEGION_GH_PATH gh, the real gh the wrapper runs; GH_CONFIG_DIR names the bundle's root here, an

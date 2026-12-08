@@ -668,7 +668,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // GitHub refused for good records the refusal as its issue's refusal of its generation
 // (record.Store.RefuseBranch), which the state names, and tells the owning architect
 // (branchRefusedNotice) only where that record is new: a second refused row of the generation, and
-// one run again after a restart, tell nobody. A controller notice of an alert kind that a rebuilt
+// one run again after a restart, tell nobody. A controller notice of an alert kind that the
 // project's alert route with no topic could deliver to no person (alertline.ErrNoTopic) tells
 // nobody and writes a line at ERROR, since the controller hears no alert.
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
@@ -835,12 +835,12 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 				"row", row.ID, "issue", row.Issue, "write", refusal.Write, "refusal", refusal.Kind, "told", first, "error", kept)
 		}
 	case record.ControllerNotice:
-		// Nobody is told: the one failure that ends this row is an alert of a rebuilt project whose
-		// alert route has no topic (permanentRefusal, alertline.ErrNoTopic), which reaches no
+		// Nobody is told: the one failure that ends this row is an alert whose route has no topic
+		// (permanentRefusal, alertline.ErrNoTopic), which reaches no
 		// person and never the controller. The route wrote the alert line, with the whole text,
 		// and its own line at ERROR; this line says the row ended undelivered.
 		told = func() {
-			r.log.Error("outbox alert finished undelivered: the daemon's alert route has no topic, and a rebuilt project's controller is told no alert",
+			r.log.Error("outbox alert finished undelivered: the daemon's alert route has no topic, and the controller is told no alert",
 				"row", row.ID, "issue", row.Issue, "kind", value.Kind, "variable", alertline.TopicVariable, "error", kept)
 		}
 	}
@@ -1146,7 +1146,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
 	case record.OutboxKindControllerNotice:
-		// An alert of a rebuilt project whose alert route has no topic (alertline.ErrNoTopic): a
+		// An alert whose route has no topic (alertline.ErrNoTopic): a
 		// retry meets the same route, which only a daemon started again with a topic changes, and
 		// the row on its issue's board lane would hold every later status write and notice of the
 		// issue, the controller's wakes among them, behind it for ever.
@@ -3278,16 +3278,13 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // for the daemon's project (store.RetainControllerNotice), since the row is gone once the publish
 // finishes it; a record that fails leaves the row to its retry, publishing nothing.
 //
-// A notice of an alert kind (record.ClassAlert) goes to the daemon's alert route for a project of
-// the rebuilt role profile, and for one of the legacy profile once that route has a topic
-// (alertsLeaveController): published there, keyed by its row, so the deployment's alert sink posts
-// it once, and never to the controller, nor recorded for its read-back. A publish the topic
-// refuses is the row's failure, and the row is tried again on its backoff rather than finished
-// with the alert lost. A rebuilt project's route with no topic reaches no person: the route writes
-// the alert line and a line at ERROR, and answers alertline.ErrNoTopic, which finishes the row
-// refused (permanentRefusal, finishRefused), logged at ERROR, never told to the controller. For a
-// legacy project whose route has no topic the alert line alone would reach no person, so the
-// notice goes to the controller like any other, marked `alert`.
+// A notice of an alert kind (record.ClassAlert) goes to the daemon's alert route: published there,
+// keyed by its row, so the deployment's alert sink posts it once, and never to the controller, nor
+// recorded for its read-back. A publish the topic refuses is the row's failure, and the row is tried
+// again on its backoff rather than finished with the alert lost. A route with no topic reaches no
+// person: the route writes the alert line and a line at ERROR, and answers alertline.ErrNoTopic,
+// which finishes the row refused (permanentRefusal, finishRefused), logged at ERROR, never told to
+// the controller.
 //
 // The topic the daemon published controller notices to before dispatch://INFRA-1585,
 // notifications.legion.<project>.controller, is still readable at the listener for the daemons of

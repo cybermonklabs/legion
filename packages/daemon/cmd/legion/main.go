@@ -477,9 +477,10 @@ func defaultStepsLine(key string, project config.Project) string {
 
 // watchedWorkflowsLine is `legion config check`'s line for one project's `watched_workflows`:
 // each entry with the events it resolved to (`schedule` for an entry that named none), quoted so
-// its commas stay inside it, and who hears the runs, by the project's role_profile and the
-// daemon's LEGION_ALERT_TOPIC, which the check does not read. A project that names none gets no
-// line, so every configuration without the key prints what it printed before.
+// its commas stay inside it, and who hears the runs: the daemon alerts on each failed one through
+// its alert route, which reaches a person only where the daemon's LEGION_ALERT_TOPIC names a
+// topic, which the check does not read. A project that names none gets no line, so every
+// configuration without the key prints what it printed before.
 func watchedWorkflowsLine(key string, project config.Project) string {
 	if len(project.WatchedWorkflows) == 0 {
 		return ""
@@ -489,8 +490,7 @@ func watchedWorkflowsLine(key string, project config.Project) string {
 		entries[i] = fmt.Sprintf("%q", workflow.String())
 	}
 	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: "+
-		"the daemon alerts on each failed one for a rebuilt project, and for a legacy one where its %s names a topic, and a rebuilt project's alert reaches no one while it names none; "+
-		"the controller of a legacy project hears each completed one where it names none",
+		"the daemon alerts on each failed one where its %s names a topic, and where it names none logs each such alert as having no recipient",
 		key, strings.Join(entries, ", "), alertline.TopicVariable)
 }
 

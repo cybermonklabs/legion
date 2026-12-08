@@ -46,10 +46,9 @@ const stallStoppedSource = "stall-stopped"
 
 // stallStopped queues a root architect's stopped stall watch as an alert: one controller notice of
 // kind stall-stopped on the architect's own issue (record.StallStoppedNotice), whose class is an
-// alert, so the outbox delivers it to the daemon's alert route and never to the controller, but
-// for a legacy project whose alert route has no topic, whose controller is told it like any notice;
-// a rebuilt project's alert with no topic reaches no one and is logged as undelivered (the daemon's
-// alertsLeaveController). A repeat of the same claim, call and stop queues nothing and is answered
+// alert, so the outbox delivers it to the daemon's alert route and never to the controller. An
+// alert with no topic reaches no one and is logged as undelivered (alertline.ErrNoTopic).
+// A repeat of the same claim, call and stop queues nothing and is answered
 // the same, so a caller may send it again. Its text is the daemon's own, built from the report's
 // typed fields. It takes an architect's grant alone (`403 ARCHITECT_REQUIRED`) whose claim is an
 // architect of its own issue's tree now (`403 ISSUE_OUTSIDE_TREE`, `404 ISSUE_NOT_FOUND`), a known

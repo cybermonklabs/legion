@@ -161,10 +161,10 @@ export function claudeAgent(file: string, source: string, legionSkills?: Set<str
  *  `legion_phase_hook` that server offers (packages/claude-envoy/src/legion-phase-hook.ts).
  *  Claude Code substitutes each `${…}` as a string, which the endpoint parses.
  *
- *  They belong to the Legion plugin alone, never to `hooks/hooks.json`: `@sjawhar/claude-envoy`
- *  is also installed as a plain Claude Code plugin, where `--mcp-config` registers no `legion`
- *  server and every one of these would be a hook error on every turn. A Legion pane loads both
- *  plugin directories, so its worker still gets them. */
+ *  They belong to each row's Legion plugin alone, never to `hooks/hooks.json`:
+ *  `@sjawhar/claude-envoy` is also installed as a plain Claude Code plugin, where `--mcp-config`
+ *  registers no `legion` server and every one of these would be a hook error on every turn. A
+ *  Legion pane loads its row's `legion` plugin beside this one, so its worker still gets them. */
 // biome-ignore-start lint/suspicious/noTemplateCurlyInString: Claude Code substitutes each `${…}`
 // into the hook's input before it calls the tool; they are its syntax, not this file's.
 const LEGION_HOOKS: readonly {

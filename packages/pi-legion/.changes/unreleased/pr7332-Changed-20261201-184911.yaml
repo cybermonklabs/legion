@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    Under `role_profile: rebuilt`, the merge-forward skill uses legion-carry when the issue branch or its base adds a move map.
+    The merge-forward skill uses legion-carry when the issue branch or its base adds a move map.
     When both sides have the same map, including after a squash merge, it carries the branch's work instead of applying the map again.
     With neither map, it still merges with jj. A failed carry is not retried as a plain merge.
     It runs checks from a child of the resolved merge, so the registry check reads the merge before the issue bookmark moves.

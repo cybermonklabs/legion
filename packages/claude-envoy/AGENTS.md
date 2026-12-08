@@ -16,5 +16,5 @@
 
 - Hand the relay the nats.js `Msg` itself, never a copy: its `data`, `headers` and `reply` are prototype getters that an object spread drops.
 
-- The Legion hook entries go in the legacy plugin's `legion/hooks/hooks.json` and each role's `legion/roles/<role>/legion/hooks/hooks.json` (`LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts`), never `hooks/hooks.json`:
+- The Legion hook entries go in each role's `legion/roles/<role>/legion/hooks/hooks.json` (`LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts`), never `hooks/hooks.json`:
   a plain install has no `legion` server, so each would fail on every turn.

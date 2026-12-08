@@ -837,8 +837,8 @@ What each part is for:
   on the repository's own default branch — `pull_request`, `pull_request_target`,
   `pull_request_review`, `pull_request_review_comment`, `merge_group` and `workflow_call`, and
   `release` and `create` for a tag — hears nothing.
-  Wherever the daemon sends failed runs to its alert route, its GitHub intake hears completed runs
-  even on a repository no issue names. A run fails when it ends `failure`, `timed_out`,
+  Its GitHub intake hears completed runs even on a repository no issue names.
+  A run fails when it ends `failure`, `timed_out`,
   `startup_failure` or `cancelled`, and each failed run is one alert keyed
   `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that fails again alerts again.
   A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
@@ -848,8 +848,7 @@ What each part is for:
   An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
   it gives the run up the controller is told, as for any message it gives up
   ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
-  A rebuilt project's failed run with the variable unset is logged as undelivered and taken no
-  more, since no retry reaches a person.
+  A failed run with the variable unset is logged as undelivered and taken no more, since no retry reaches a person.
   The key needs no `controller` setting, no runtime and no secrets broker, and a changed list
   takes effect at the daemon's next start.
   The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.

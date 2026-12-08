@@ -69,9 +69,8 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
-	// alerts is the route shared by the outbox and watched-workflow intake. With the project's
-	// role_profile, its topic decides whether daemon alerts go to the controller or to the route
-	// (alertsLeaveController).
+	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
+	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
@@ -259,10 +258,10 @@ type workflowRuntime struct {
 	// the asked-for one as (repositories.serving), so a name recorded before a configured rename's
 	// transfer is read on the installation that holds the repository now.
 	defaultBranches *defaultBranches
-	// roleFiles reads a repository's role file, `.legion/roles/<role>.md`, for a launch under
-	// `role_profile: rebuilt`: a worker's at its issue's recorded default branch and the
-	// controller's from the project's default repository (repositoryRoles), which the plan lends
-	// the launch's specs and the controller secret route.
+	// roleFiles reads a repository's role file, `.legion/roles/<role>.md`, for a launch:
+	// a worker's at its issue's recorded default branch and the controller's from the project's
+	// default repository (repositoryRoles), which the plan lends the launch's specs and the
+	// controller secret route.
 	roleFiles *repositoryRoles
 	// repositories is the repository state: what GitHub answered for each repository the daemon
 	// prepared, and the repositories the live records name. installs answers each App's

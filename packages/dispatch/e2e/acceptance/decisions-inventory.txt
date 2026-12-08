@@ -1,16 +1,14 @@
-# The instruction inventory of c-spelling-gone's second sweep, which decisions-gone.sh reads.
+# The documentation and configuration inventory of c-spelling-gone's second sweep, which
+# decisions-gone.sh reads.
 #
-# One line for each file of skills/, docs/ and packages/daemon/internal/prompts/, the root
-# AGENTS.md, each AGENTS.md and README.md under packages/, the eval
-# packages/pi-envoy/test/decisions-materiality.eval.md, the judge prompts
-# packages/pi-legion/scripts/skill-scenarios/judge-prompts.ts and
+# One line for each file under docs/, each README.md under packages/, and
 # deploy/kubernetes/daemon/legion.yaml.example. Each line is the file's path, a tab, and `yes` or
-# `no`: whether the file tells an agent to move a person's decision out of a spec (into a separate
-# decisions document, or anywhere else). The sweep reads meaning, not strings: a prompt can carry
+# `no`: whether the file tells its reader to move a person's decision out of a spec (into a separate
+# decisions document, or anywhere else). The sweep reads meaning, not strings: a file can carry
 # that instruction without spelling the document's name.
 #
-# Research records under docs/research/ have their lines here too, under the same two forms: the
-# first sweep leaves them out as research evidence it does not sweep, and this one reads them.
+# Research records under docs/research/ have their lines here too: the first sweep leaves them out
+# as research evidence it does not sweep, and this one reads them.
 #
 # A path that names an issue key of the private tracker (many docs/solutions/ file names on main
 # end in one) is written as `sha256:` and the SHA-256, in hex, of the path's bytes with no newline,
@@ -20,7 +18,6 @@
 #
 # Read on 2026-11-17T13:26:21Z. A file added to one of those places is added here, with its
 # answer, in the same change.
-AGENTS.md	no
 deploy/kubernetes/daemon/legion.yaml.example	no
 docs/brainstorms/2026-02-12-opencode-legion-mvp-phases-2-4-brainstorm.md	no
 docs/deployment.md	no
@@ -1845,63 +1842,21 @@ docs/superpowers/specs/2026-09-10-legion-dispatch-lifecycle-design.md	no
 docs/superpowers/specs/assets/2026-09-09-dispatch-native-issue-desktop.png	no
 docs/superpowers/specs/assets/2026-09-09-dispatch-native-issue-phone.png	no
 docs/testing.md	no
-packages/claude-envoy/AGENTS.md	no
 packages/claude-envoy/README.md	no
 packages/claude-envoy/codex/README.md	no
-packages/contracts/AGENTS.md	no
 packages/contracts/README.md	no
 packages/contracts/fixtures/classification/README.md	no
 packages/daemon/internal/githubtest/testdata/captured/README.md	no
 packages/daemon/internal/notify/testdata/publish/README.md	no
-packages/daemon/internal/prompts/code_precedence_test.go	no
-packages/daemon/internal/prompts/common_part_test.go	no
-packages/daemon/internal/prompts/controller_test.go	no
-packages/daemon/internal/prompts/go/architect-common.md	no
-packages/daemon/internal/prompts/go/architect-root.md	no
-packages/daemon/internal/prompts/go/architect.md	no
-packages/daemon/internal/prompts/go/claude-mechanics.md	no
-packages/daemon/internal/prompts/go/controller-headless.md	no
-packages/daemon/internal/prompts/go/controller-interactive.md	no
-packages/daemon/internal/prompts/go/implementer.md	no
-packages/daemon/internal/prompts/go/merger.md	no
-packages/daemon/internal/prompts/go/planner.md	no
-packages/daemon/internal/prompts/go/reviewer.md	no
-packages/daemon/internal/prompts/go/tester.md	no
-packages/daemon/internal/prompts/go/worker-common.md	no
-packages/daemon/internal/prompts/part_rules_test.go	no
-packages/daemon/internal/prompts/prompts.go	no
-packages/daemon/internal/prompts/prompts_test.go	no
-packages/daemon/internal/prompts/roles/architect-root.md	no
-packages/daemon/internal/prompts/roles/architect.md	no
-packages/daemon/internal/prompts/roles/controller-root.md	no
-packages/daemon/internal/prompts/roles/core/common.md	no
-packages/daemon/internal/prompts/roles/core/implementer.md	no
-packages/daemon/internal/prompts/roles/core/oracle.md	no
-packages/daemon/internal/prompts/roles/core/planner.md	no
-packages/daemon/internal/prompts/roles/core/reviewer.md	no
-packages/daemon/internal/prompts/roles/core/tester.md	no
-packages/daemon/internal/prompts/roles/implementer.md	no
-packages/daemon/internal/prompts/roles/mechanics/headless.md	no
-packages/daemon/internal/prompts/roles/mechanics/interactive.md	no
-packages/daemon/internal/prompts/roles/merger.md	no
-packages/daemon/internal/prompts/roles/planner.md	no
-packages/daemon/internal/prompts/roles/reviewer.md	no
-packages/daemon/internal/prompts/roles/tester.md	no
-packages/daemon/internal/prompts/roles_test.go	no
 packages/daemon/internal/repocache/fakegcs/testdata/README.md	no
-packages/dispatch/AGENTS.md	no
 packages/dispatch/README.md	no
-packages/dispatch/web/src/AGENTS.md	no
 packages/envoy-client/README.md	no
-packages/envoy/AGENTS.md	no
 packages/envoy/README.md	no
 packages/envoy/cmd/cipher/README.md	no
 packages/envoy/cmd/cipher/testdata/broker-answers/README.md	no
 packages/envoy/cmd/cipherd/README.md	no
-packages/envoy/cmd/dispatch/AGENTS.md	no
 packages/envoy/cmd/dispatch/README.md	no
 packages/envoy/deploy/README.md	no
-packages/envoy/infra/AGENTS.md	no
 packages/envoy/infra/README.md	no
 packages/envoy/internal/cipher/identity/README.md	no
 packages/envoy/internal/cipher/proxyrules/lean/README.md	no
@@ -1909,98 +1864,13 @@ packages/envoy/internal/dispatch/deliveryaudit/README.md	no
 packages/envoy/internal/dispatch/store/README.md	no
 packages/envoy/loadtest/README.md	no
 packages/envoy/scripts/README.md	no
-packages/pi-envoy/AGENTS.md	no
 packages/pi-envoy/README.md	no
 packages/pi-envoy/scripts/README.md	no
-packages/pi-envoy/test/decisions-materiality.eval.md	no
-packages/pi-legion/AGENTS.md	no
 packages/pi-legion/README.md	no
 packages/pi-legion/scripts/forward-count/fixtures/README.md	no
-packages/pi-legion/scripts/skill-scenarios/judge-prompts.ts	no
-packages/pi-shared/AGENTS.md	no
-packages/proof-editor/AGENTS.md	no
-skills/AGENTS.md	no
-skills/agent-secrets/SKILL.md	no
-skills/agent-secrets/references/store-a-secret.md	no
-skills/approval-review/SKILL.md	no
-skills/approval-review/references/never-decide.md	no
-skills/asd-ste100/LICENSE	no
-skills/asd-ste100/SKILL.md	no
-skills/asd-ste100/examples/before-after.md	no
-skills/dispatch-first/SKILL.md	no
-skills/dispatch-writing-specs/SKILL.md	no
-skills/dispatch/SKILL.md	no
-skills/envoy/SKILL.md	no
-skills/envoy/references/check-settlement.md	no
-skills/envoy/references/deliveries.md	no
-skills/envoy/references/legion.md	no
-skills/envoy/references/roles.md	no
-skills/envoy/references/sources.md	no
-skills/legion-architect/SKILL.md	no
-skills/legion-architect/references/acceptance-steps.md	no
-skills/legion-architect/references/acceptance.md	no
-skills/legion-architect/references/capped-pull-request.md	no
-skills/legion-architect/references/decomposition.md	no
-skills/legion-architect/references/design-gate.md	no
-skills/legion-architect/references/operations.md	no
-skills/legion-architect/references/plan-changes.md	no
-skills/legion-architect/references/plan.md	no
-skills/legion-architect/references/surface-round.md	no
-skills/legion-architect/references/wake-routing-steps.md	no
-skills/legion-architect/references/wake-routing.md	no
-skills/legion-controller/SKILL.md	no
-skills/legion-controller/references/admission.md	no
-skills/legion-controller/references/backlog-stewardship.md	no
-skills/legion-controller/references/consolidation.md	no
-skills/legion-controller/references/daily-report.md	no
-skills/legion-controller/references/escalation.md	no
-skills/legion-controller/references/finding-asks-steps.md	no
-skills/legion-controller/references/finding-asks.md	no
-skills/legion-controller/references/merge-holds.md	no
-skills/legion-controller/references/operations-steps.md	no
-skills/legion-controller/references/operations.md	no
-skills/legion-controller/references/park-asks.md	no
-skills/legion-controller/references/parked-decisions.md	no
-skills/legion-controller/references/session.md	no
-skills/legion-controller/references/slack-mentions.md	no
-skills/legion-controller/references/triage.md	no
-skills/legion-controller/references/wakes.md	no
-skills/legion-controller/references/weekly-audit.md	no
-skills/legion-oracle/SKILL.md	no
-skills/legion-retro/SKILL.md	no
-skills/legion-retro/references/learnings.md	no
-skills/legion-retro/references/pr-body-content.md	no
-skills/legion-worker/SKILL.md	no
-skills/legion-worker/references/ci-checks.md	no
-skills/legion-worker/references/conflicts-and-rewrites.md	no
-skills/legion-worker/references/conflicts-and-rewrites-steps.md	no
-skills/legion-worker/references/findings-steps.md	no
-skills/legion-worker/references/findings.md	no
-skills/legion-worker/references/gvisor.md	no
-skills/legion-worker/references/merge-gate.md	no
-skills/legion-worker/references/plan-tests.md	no
-skills/legion-worker/references/pr-body.md	no
-skills/legion-worker/references/results.md	no
-skills/legion-worker/references/review-threads.md	no
-skills/legion-worker/references/stop-rules.md	no
-skills/legion-worker/references/tools-steps.md	no
-skills/legion-worker/references/tools.md	no
-skills/legion-worker/references/withheld-capability.md	no
-skills/outside-message/SKILL.md	no
-skills/plain-words/SKILL.md	no
-skills/simplify-settled-diff/LICENSE	no
-skills/simplify-settled-diff/SKILL.md	no
-skills/simplify-settled-diff/references/personas/code-quality-reviewer.md	no
-skills/simplify-settled-diff/references/personas/code-reuse-reviewer.md	no
-skills/simplify-settled-diff/references/personas/efficiency-reviewer.md	no
-skills/thermonuclear-code-quality/LICENSE	no
-skills/thermonuclear-code-quality/SKILL.md	no
-skills/thermonuclear-deep-review/LICENSE	no
-skills/thermonuclear-deep-review/SKILL.md	no
 docs/solutions/testing/a-fresh-nats-cluster-member-drops-the-answer-to-its-first-jetstream-request-until-its-reply-wildcard-is-routed.md	no
 docs/solutions/testing/a-three-copy-step-after-a-cluster-forms-waits-until-every-member-holds-every-members-jetstream-statistics.md	no
 packages/contracts/fixtures/hash-gate/README.md	no
-packages/daemon/internal/prompts/go/sub-owner.md	no
 packages/dispatch/web/src/features/dashboard/fixtures/README.md	no
 packages/dispatch/web/src/features/issue-page/fixtures/README.md	no
 packages/dispatch/web/src/features/issue-page/threads/fixtures/README.md	no
@@ -2008,10 +1878,6 @@ packages/envoy/infra/scripts/testdata/operator-token-minters-runs/README.md	no
 packages/envoy/internal/dispatch/api/testdata/search_split/README.md	no
 packages/pi-legion/scripts/skill-scenarios/controls/patches/README.md	no
 packages/pi-legion/scripts/skill-scenarios/controls/pr-4902-head/README.md	no
-skills/legion-architect/references/merge-window.md	no
-skills/legion-controller/references/watched-workflows.md	no
-skills/legion-worker/references/gh-and-credentials.md	no
-skills/legion-worker/references/github-reads.md	no
 docs/rollbacks/20261203110224_claim_session_agent.md	no
 docs/rollbacks/20261204000100_task_held.md	no
 docs/rollbacks/20261204000200_step_wait.md	no
@@ -2020,15 +1886,9 @@ docs/rollbacks/20261204000300_delivery_branch.md	no
 docs/site/src/content/docs/legion/repository-guides.md	no
 packages/envoy/loadtest/testdata/opendocs/README.md	no
 packages/pi-legion/scripts/skill-scenarios/README.md	no
-skills/legion-controller/references/workspace-notices.md	no
-skills/legion-worker/references/repository-guides.md	no
-skills/plain-words/LICENSE	no
-skills/plain-words/references/patterns.md	no
-skills/plain-words/references/terminology.md	no
 docs/rollbacks/20261204000400_tree_run.md	no
 docs/rollbacks/20261204000500_stacked_merge_snapshots.md	no
 packages/daemon/cmd/legion/testdata/gh-relay/README.md	no
-skills/legion-controller/references/held.md	no
 packages/dispatch/e2e/README.md	no
 packages/dispatch/e2e/acceptance/README.md	no
 packages/dispatch/e2e/stub/README.md	no
@@ -2086,54 +1946,3 @@ docs/testing/what-a-spec-costs-the-browser-lane.md	no
 docs/testing/when-each-shell-harness-ran-its-cases.md	no
 docs/testing/which-bun-tests-a-ci-job-ran.md	no
 docs/testing/which-tests-a-ci-job-ran.md	no
-packages/daemon/internal/prompts/legacy.go	no
-packages/daemon/internal/prompts/legacy/go/architect-common.md	no
-packages/daemon/internal/prompts/legacy/go/architect-root.md	no
-packages/daemon/internal/prompts/legacy/go/architect.md	no
-packages/daemon/internal/prompts/legacy/go/claude-mechanics.md	no
-packages/daemon/internal/prompts/legacy/go/controller-headless.md	no
-packages/daemon/internal/prompts/legacy/go/controller-interactive.md	no
-packages/daemon/internal/prompts/legacy/go/implementer.md	no
-packages/daemon/internal/prompts/legacy/go/merger.md	no
-packages/daemon/internal/prompts/legacy/go/planner.md	no
-packages/daemon/internal/prompts/legacy/go/reviewer.md	no
-packages/daemon/internal/prompts/legacy/go/sub-owner.md	no
-packages/daemon/internal/prompts/legacy/go/tester.md	no
-packages/daemon/internal/prompts/legacy/go/worker-common.md	no
-packages/daemon/internal/prompts/legacy/roles/architect-root.md	no
-packages/daemon/internal/prompts/legacy/roles/architect.md	no
-packages/daemon/internal/prompts/legacy/roles/controller-root.md	no
-packages/daemon/internal/prompts/legacy/roles/core/common.md	no
-packages/daemon/internal/prompts/legacy/roles/core/implementer.md	no
-packages/daemon/internal/prompts/legacy/roles/core/oracle.md	no
-packages/daemon/internal/prompts/legacy/roles/core/planner.md	no
-packages/daemon/internal/prompts/legacy/roles/core/reviewer.md	no
-packages/daemon/internal/prompts/legacy/roles/core/tester.md	no
-packages/daemon/internal/prompts/legacy/roles/implementer.md	no
-packages/daemon/internal/prompts/legacy/roles/mechanics/headless.md	no
-packages/daemon/internal/prompts/legacy/roles/mechanics/interactive.md	no
-packages/daemon/internal/prompts/legacy/roles/merger.md	no
-packages/daemon/internal/prompts/legacy/roles/planner.md	no
-packages/daemon/internal/prompts/legacy/roles/reviewer.md	no
-packages/daemon/internal/prompts/legacy/roles/tester.md	no
-packages/daemon/internal/prompts/profile_test.go	no
-packages/daemon/internal/prompts/repository_role.go	no
-packages/daemon/internal/prompts/repository_role_test.go	no
-packages/daemon/internal/prompts/roles/architect-child.md	no
-packages/daemon/internal/prompts/roles/claude-mechanics.md	no
-packages/daemon/internal/prompts/roles/controller-headless.md	no
-packages/daemon/internal/prompts/roles/controller-interactive.md	no
-packages/daemon/internal/prompts/roles/controller.md	no
-packages/daemon/internal/prompts/roles/pod.md	no
-packages/daemon/internal/prompts/roles/sub-owner.md	no
-packages/daemon/internal/prompts/sections.go	no
-packages/daemon/internal/prompts/size_test.go	no
-skills/asking-well/SKILL.md	no
-skills/legion-architect/references/release-refusals.md	no
-skills/legion-fast-feedback/SKILL.md	no
-skills/legion-plan-review/SKILL.md	no
-skills/legion-pr-state/SKILL.md	no
-skills/legion-pr-state/references/merge-queue.md	no
-skills/legion-pr-state/references/merge-the-base.md	no
-skills/legion-stalled-work/SKILL.md	no
-skills/using-dispatch/SKILL.md	no

@@ -1,15 +1,14 @@
 kind: Added
 body: |-
-  A change of role_profile reaches the running controller: a daemon restarted under the other
-  profile relaunches its controller once, in the same session, after the turn it is in, with
-  the new profile's prompt, start message and inbound filter. Under Kubernetes the controller's
-  address record legion.dev/addresses-controller names the profile its launch ran
-  (LEGION_ROLE_PROFILE) and, once the daemon accepts that generation's ready, the confirmed
-  generation; under tmux the controller's claim_launches row holds both. A record from before
-  the profile reads as legacy, so a project with no setting relaunches nothing. Every launch of
-  every role records its profile in its claim_launches row, each step record the daemon writes to
-  Dispatch names its agent's launch profile, and the claim views and the operator's claim routes
-  answer launchProfile (daemon contract entry 20261205232616).
+  An upgrade from legacy role prompts relaunches the running controller once, in the same
+  session, after its current turn, with the rebuilt prompt, start message and inbound filter.
+  Under Kubernetes the controller's address record legion.dev/addresses-controller names the
+  catalog its launch ran (LEGION_ROLE_PROFILE) and, once the daemon accepts that generation's
+  ready, the confirmed generation; under tmux the controller's claim_launches row holds both.
+  A record from before catalog metadata reads as legacy for comparison. Every new launch records
+  rebuilt, while earlier launch rows keep their recorded catalog. Each step record the daemon
+  writes to Dispatch names its agent's launch profile, and the claim views and the operator's
+  claim routes answer launchProfile (daemon contract entry 20261205232616).
 time: 2026-12-05T23:28:42Z
 custom:
   Issue: pr7332

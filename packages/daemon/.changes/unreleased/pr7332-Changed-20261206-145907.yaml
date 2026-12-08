@@ -4,11 +4,11 @@ body: |-
   and again at each counted round after it, one for each, for every project, and still never at a
   conflict round. The cap's message on the issue and its prompts to the agents of the task still go
   once for each value the cap holds, marked by the row's cap mark as before, so a notice at a round
-  that prompted nobody names no prompt. Under `role_profile: rebuilt` the notice also names
-  `skill://legion-stalled-work` and, on an issue with no plan rows, names no task; the
+  that prompted nobody names no prompt. The notice also names `skill://legion-stalled-work`
+  and, on an issue with no plan rows, names no task; the
   design-approved notice of a root, and the resume task that stands for it, tell its architect
   that it now owns the work and that its goal is to deliver as fast as it can without
-  compromising the spec's goals. A project with no setting keeps its texts.
+  compromising the spec's goals.
   A repository's `.legion/roles/<role>.md` is read at the commit its default branch stands at,
   which the daemon reads from GitHub first, and
   each launch logs one line naming the repository, the role, the path and that commit; the copy a

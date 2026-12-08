@@ -130,8 +130,9 @@ The example runs the roles that write on Claude and the cross-check roles on GPT
 `plan` and `deep` (the deep-worker agent) name `anthropic/claude-fable-5-1`; `review` and `oracle`
 name `openai/gpt-6.1-sol`. The agents that read a plan, a spec, a design or a change run on
 those two: plan-reviewer, fresh-reader, goal-red-team and the thermonuclear reviewers on `@review`,
-and spec-reviewer, design-outsider, plan-gap-analyst and oracle on `@oracle`. So the work is read on
-another vendor's model than the one that wrote it. This is the example's default, not a rule:
+and spec-reviewer and design-outsider on `@oracle`.
+So the work is read on another vendor's model than the one that wrote it.
+This is the example's default, not a rule:
 Legion refuses no review by the writer's vendor.
 
 ### One provider

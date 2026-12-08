@@ -8,10 +8,10 @@
 //
 //   bun scripts/e2e/dispatch-plain-session.ts <rig.json>
 //
-// Each step prints `== <step>`, what it read, then `ok <step> (<s>s)`, `KEPT <step> (<s>s): …`
-// where only the stage rule keeps a skill, or one `FAIL <step> at <assertion> (<s>s)` line for each
-// assertion that does not hold. The exit status is 0 when no assertion failed, 1 when one did, and
-// 2 when the run could not be set up. report.json in the evidence directory holds every assertion.
+// Each step prints `== <step>`, what it read, then `ok <step> (<s>s)`, or one
+// `FAIL <step> at <assertion> (<s>s)` line for each assertion that does not hold. The exit status
+// is 0 when no assertion failed, 1 when one did, and 2 when the run could not be set up.
+// report.json in the evidence directory holds every assertion.
 import {
   appendFileSync,
   cpSync,
@@ -36,8 +36,6 @@ type Json = Record<string, unknown>;
 interface Rig {
   /** check, rehearsal, or the control's name. */
   readonly arm: string;
-  /** `open` keeps the skills the stage rule keeps; `final` keeps none. */
-  readonly stage: "open" | "final";
   readonly evidence: string;
   readonly work: string;
   readonly omp: string;
@@ -80,17 +78,14 @@ const DISPATCH_SKILLS = [
   "asking-well",
   "dispatch-writing-specs",
 ];
-/** The skills the stage rule keeps until the stage that deletes them (Verification, "Checks across
- *  rounds"): `dispatch` stays while today's role texts do, `outside-message` and
- *  `approval-review` until their own stage. */
-const KEPT_UNTIL_THEIR_STAGE = ["outside-message", "approval-review"];
-const KEPT_WITH_TODAYS_ROLES = ["dispatch"];
+/** The skills no plugin ships any more, which pi-envoy must not ship and the plain session must not
+ *  offer. */
+const RETIRED_SKILLS = ["dispatch", "outside-message", "approval-review"];
 
 /** Which steps each arm runs; a control runs the steps its assertion is in. */
 function planFor(arm: string): ReadonlySet<string> {
   const all = [STEP.ships, STEP.offers, STEP.help];
   const only: Record<string, string[]> = {
-    "final-stage-skills": [STEP.ships],
     "search-help-no-patterns": [STEP.help],
   };
   return new Set(only[arm] ?? all);
@@ -99,7 +94,7 @@ const plan = planFor(rig.arm);
 
 // ---- output and the report ----------------------------------------------------------------------
 
-type Outcome = "ok" | "fail" | "kept";
+type Outcome = "ok" | "fail";
 interface Assertion {
   readonly name: string;
   readonly outcome: Outcome;
@@ -116,12 +111,10 @@ interface StepContext {
   note(line: string): void;
   holds(assertion: string, detail: string): void;
   fails(assertion: string, detail: string): void;
-  kept(assertion: string, detail: string): void;
 }
 
 const report = {
   arm: rig.arm,
-  stage: rig.stage,
   session: "stand-in",
   steps: [] as StepRecord[],
   scenarios: {} as Record<string, unknown>,
@@ -150,31 +143,22 @@ async function step(
   };
   const add = (assertion: string, outcome: Outcome, detail: string) => {
     record.assertions.push({ name: assertion, outcome, detail });
-    say(
-      `${outcome === "ok" ? "holds" : outcome === "kept" ? "kept" : "fails"} ${assertion}: ${detail}`
-    );
+    say(`${outcome === "ok" ? "holds" : "fails"} ${assertion}: ${detail}`);
   };
   try {
     await body({
       note: say,
       holds: (a, d) => add(a, "ok", d),
       fails: (a, d) => add(a, "fail", d),
-      kept: (a, d) => add(a, "kept", d),
     });
   } catch (error) {
     add("none of its named assertions", "fail", `a read of the step failed: ${message(error)}`);
   }
   record.seconds = Math.round((Date.now() - since) / 1000);
   const failed = record.assertions.filter((a) => a.outcome === "fail");
-  const kept = record.assertions.filter((a) => a.outcome === "kept");
   if (failed.length > 0) {
     record.outcome = "fail";
     for (const a of failed) console.log(`FAIL ${name} at ${a.name} (${record.seconds}s)`);
-  } else if (kept.length > 0) {
-    record.outcome = "kept";
-    console.log(
-      `KEPT ${name} (${record.seconds}s): ${kept.map((a) => a.name).join(", ")}, by the stage rule`
-    );
   } else {
     console.log(`ok ${name} (${record.seconds}s)`);
   }
@@ -669,24 +653,10 @@ async function shipsStep(): Promise<void> {
     const missing = DISPATCH_SKILLS.filter((name) => !rig.shipped.includes(name));
     if (missing.length === 0) s.holds("ships-the-four-dispatch-skills", DISPATCH_SKILLS.join(", "));
     else s.fails("ships-the-four-dispatch-skills", `missing ${missing.join(", ")}`);
-    const late = KEPT_UNTIL_THEIR_STAGE.filter((name) => rig.shipped.includes(name));
-    if (late.length === 0)
-      s.holds("ships-neither-outside-message-nor-approval-review", "neither ships");
-    else if (rig.stage === "open")
-      s.kept(
-        "ships-neither-outside-message-nor-approval-review",
-        `${late.join(" and ")} ship, kept until the stage that deletes them`
-      );
-    else
-      s.fails(
-        "ships-neither-outside-message-nor-approval-review",
-        `${late.join(" and ")} ship at the final stage`
-      );
-    const old = KEPT_WITH_TODAYS_ROLES.filter((name) => rig.shipped.includes(name));
-    if (old.length === 0) s.holds("ships-no-dispatch-skill", "the dispatch skill does not ship");
-    else if (rig.stage === "open")
-      s.kept("ships-no-dispatch-skill", "dispatch ships, kept while today's role texts stay");
-    else s.fails("ships-no-dispatch-skill", "dispatch ships at the final stage");
+    const retired = RETIRED_SKILLS.filter((name) => rig.shipped.includes(name));
+    if (retired.length === 0)
+      s.holds("ships-no-retired-skill", `none of ${RETIRED_SKILLS.join(", ")} ships`);
+    else s.fails("ships-no-retired-skill", `${retired.join(", ")} ship`);
   });
 }
 
@@ -750,14 +720,10 @@ async function firstRequestSteps(): Promise<void> {
       if (missing.length === 0)
         s.holds("offers-the-four-dispatch-skills", DISPATCH_SKILLS.join(", "));
       else s.fails("offers-the-four-dispatch-skills", `does not offer ${missing.join(", ")}`);
-      const kept = [...KEPT_UNTIL_THEIR_STAGE, ...KEPT_WITH_TODAYS_ROLES].filter((name) =>
-        listed.includes(name)
-      );
-      if (kept.length > 0) {
-        if (rig.stage === "open")
-          s.kept("offers-no-kept-skill", `${kept.join(", ")} offered, kept by the stage rule`);
-        else s.fails("offers-no-kept-skill", `${kept.join(", ")} offered at the final stage`);
-      }
+      const retired = RETIRED_SKILLS.filter((name) => listed.includes(name));
+      if (retired.length === 0)
+        s.holds("offers-no-retired-skill", `none of ${RETIRED_SKILLS.join(", ")} is offered`);
+      else s.fails("offers-no-retired-skill", `${retired.join(", ")} offered`);
     },
     firstStarted
   );
@@ -890,7 +856,7 @@ function plantText(): void {
 
 async function main(): Promise<void> {
   console.log(`== setup`);
-  console.log(`   arm ${rig.arm}, stage ${rig.stage}; session ${report.session}`);
+  console.log(`   arm ${rig.arm}; session ${report.session}`);
   try {
     const recorder = startRecorder();
     writeProfile(recorder);
@@ -907,11 +873,8 @@ async function main(): Promise<void> {
   await searchHelpStep();
   writeReport();
   const failed = report.steps.filter((s) => s.outcome === "fail");
-  const kept = report.steps.flatMap((s) =>
-    s.assertions.filter((a) => a.outcome === "kept").map((a) => `${s.name}/${a.name}`)
-  );
   console.log(
-    `steps: ${report.steps.length}, failed: ${failed.map((s) => s.name).join(", ") || "none"}, kept by the stage rule: ${kept.join(", ") || "none"}; model requests: ${requestCount}`
+    `steps: ${report.steps.length}, failed: ${failed.map((s) => s.name).join(", ") || "none"}; model requests: ${requestCount}`
   );
   process.exit(failed.length > 0 ? 1 : 0);
 }

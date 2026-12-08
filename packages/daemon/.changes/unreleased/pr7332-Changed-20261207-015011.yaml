@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Today's merger and the rebuilt one, through `legion-pr-state`, take an entry out of the merge
-  queue, or enter the same head again, only where their text says so, and never to change the
+  The merger, through `legion-pr-state`, takes an entry out of the merge queue, or enters the
+  same head again, only where its text says so, and never to change the
   entry's place in the queue. A merge group's job is never run again. After a `failed_checks`
   removal, the log of the job that decided each failed required check decides the cause, once the
   merger leaves out a check that the removal itself ended or that its own run's cancel ended. A
@@ -20,8 +20,8 @@ body: |-
   with no merge group still gets one entry again for each head. For a queued entry,
   `mergeStateStatus` `DIRTY` or a merge-forward message alone takes nothing out: the merger first
   tests the head on the tip of the base with `git merge-tree`, and a clean merge keeps the entry in
-  the queue. In today's merger, a closed design gate no longer takes a queued entry out or stops a
-  merge already at work: it holds only a merger that has not started, and approved design news that
+  the queue. A closed design gate no longer takes a queued entry out or stops a merge already at
+  work: it holds only a merger that has not started, and approved design news that
   makes the head stale moves the issue back like any other head that must change.
 time: 2026-12-07T01:50:11Z
 custom:

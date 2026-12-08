@@ -426,8 +426,7 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 	}
 
 	s := launchSpecs(cfg, &p, log, false, nil, nil)
-	shared := func(part string) string { return filepath.Join(cfg.StateDir, "prompts", "legacy", "roles", part) }
-	daemon := func(part string) string { return filepath.Join(cfg.StateDir, "prompts", "legacy", "go", part) }
+	part := func(name string) string { return filepath.Join(cfg.StateDir, "prompts", "roles", name) }
 	launch := func(s specs, issue string, role claim.Role, wantPaths []string) string {
 		t.Helper()
 		token, err := claim.NewToken(s.project, issue, role)
@@ -462,14 +461,13 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 		}
 		return text
 	}
-	plannerParts := []string{shared("mechanics/headless.md"), copied, daemon("planner.md"), daemon("worker-common.md")}
+	plannerParts := []string{part("pod.md"), copied, part("composed/planner-5.md"), part("core/common.md")}
 	if text := launch(s, "S1-2", claim.RolePlanner, plannerParts); !strings.Contains(text, "\n\n"+original+"\n") {
 		t.Error("first planner launch lacks the prompt file's words")
 	}
 	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
 		parts := []string{
-			shared("mechanics/headless.md"), config.RolePromptCopy(cfg.StateDir, role),
-			daemon(string(role) + ".md"), daemon("worker-common.md"),
+			part("pod.md"), config.RolePromptCopy(cfg.StateDir, role), part(string(role) + ".md"), part("core/common.md"),
 		}
 		if text := launch(s, fmt.Sprintf("S1-%d", 10+i), role, parts); !strings.Contains(text, "\n\nJob text for "+string(role)+".\n") {
 			t.Errorf("first %s launch lacks its prompt file's words", role)
@@ -477,19 +475,13 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 	}
 	defaultSpecs := s
 	defaultSpecs.rolePromptFiles = nil
-	launch(defaultSpecs, "S1-3", claim.RoleTester, []string{
-		shared("core/common.md"), shared("core/tester.md"), shared("mechanics/headless.md"), shared("tester.md"),
-		daemon("tester.md"), daemon("worker-common.md"),
-	})
-	launch(s, "S1-4", "checker", []string{shared("mechanics/headless.md"), checkerCopy, daemon("worker-common.md")})
+	launch(defaultSpecs, "S1-3", claim.RoleTester, []string{part("composed/tester-0.md")})
+	launch(s, "S1-4", "checker", []string{part("pod.md"), checkerCopy, part("core/common.md")})
 	subOwner, err := s.prompts.ComposeSubOwner(claim.RolePlanner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSubOwner := []string{
-		shared("core/common.md"), shared("core/planner.md"), shared("mechanics/headless.md"), shared("planner.md"),
-		daemon("architect-common.md"), daemon("sub-owner.md"),
-	}
+	wantSubOwner := []string{part("composed/planner-2.md")}
 	if !slices.Equal(subOwner.RolePromptPaths, wantSubOwner) {
 		t.Errorf("planner sub-owner parts = %q, want %q", subOwner.RolePromptPaths, wantSubOwner)
 	}

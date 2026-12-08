@@ -3968,19 +3968,14 @@ describe("label_tree", () => {
     );
   });
 
-  // v-guidance-walk runs its owner-cases arms (D) and (E) at this branch's head
-  // (controls/patches/README.md, "The owner-cases arms of v-guidance-walk"). Each row's full name
-  // starts with the describe's, so `-t arms` selects the rows.
+  // v-guidance-walk runs its owner-cases arms (D) and (E) at the head of branch legion/INFRA-4115
+  // (controls/patches/README.md, "The owner-cases arms of v-guidance-walk"). This checkout holds
+  // neither file the arms change, so the rows build them from the captured guidance files, whose
+  // lines each drop and each arm's rule read are those of that head. Each row's full name starts
+  // with the describe's, so `-t arms` selects the rows.
   describe("the owner-cases arms (D) and (E) of v-guidance-walk", () => {
     /** The two files the arms change, at their paths in the label's commit. */
     const ARM_FILES = PR_4902_FILES.map(([, file]) => file);
-    /** A repository of one commit that holds this checkout's own two files at their paths. The arms
-     * run at this branch's head, so a change of either file that breaks a drop fails here. */
-    function checkoutRepo(): { repo: string; head: string } {
-      return oneCommitRepo("arms-checkout", "this checkout's two files", (_, file) =>
-        path.join(root, file)
-      );
-    }
     /** (D)'s subject, the read of how earlier plans went: a line that names `dispatch plans`, or
      * how the earlier plans, or the plans of finished issues, went. */
     const PLANS_READ =
@@ -4097,14 +4092,14 @@ describe("label_tree", () => {
       return problems;
     }
 
-    // Catches: D's manifest that no longer applies at this checkout's two files (a change of either
-    // that leaves a drop's text other than once there), a drop of D that takes out more or fewer
-    // lines than D's texts hold, a D that takes out a line that names neither `dispatch plans` nor
-    // the read of how plans went (a drop too many, or one that reaches into the next paragraph),
+    // Catches: D's manifest that no longer applies at the captured guidance files (a change of
+    // either that leaves a drop's text other than once there), a drop of D that takes out more or
+    // fewer lines than D's texts hold, a D that takes out a line that names neither `dispatch plans`
+    // nor the read of how plans went (a drop too many, or one that reaches into the next paragraph),
     // one that leaves such a line in its tree (a drop too few), and one that takes out the
     // `dispatch steps --issue` line, which names neither and stays.
     test("(D) takes out only the sentence and the lines that name the read of earlier plans", () => {
-      const { repo, head } = checkoutRepo();
+      const { repo, head } = repo4902();
       const work = freshDir("arm-d");
       const manifest = path.join(controls, "owner-cases-D.txt");
       builtTree(repo, work, "arm-d", head, manifest);
@@ -4155,15 +4150,15 @@ describe("label_tree", () => {
       ]);
     });
 
-    // Catches: E's manifest that no longer applies at this checkout's two files (a change of either
-    // that leaves a drop's text other than once there), a drop of E that takes out more or fewer
-    // lines than E's texts hold, an E that takes out a line on no choice of an agent (a drop too
-    // many, or one that reaches into the next paragraph), one that leaves a line on that choice in
-    // its tree (a drop too few), one that adds a line other than the one its sentence drop
+    // Catches: E's manifest that no longer applies at the captured guidance files (a change of
+    // either that leaves a drop's text other than once there), a drop of E that takes out more or
+    // fewer lines than E's texts hold, an E that takes out a line on no choice of an agent (a drop
+    // too many, or one that reaches into the next paragraph), one that leaves a line on that choice
+    // in its tree (a drop too few), one that adds a line other than the one its sentence drop
     // shortens, and one that takes out the bullet's first sentence, which says what Legion does and
     // stays.
     test("(E) takes out only the owner's sentences on the choice of an agent", () => {
-      const { repo, head } = checkoutRepo();
+      const { repo, head } = repo4902();
       const work = freshDir("arm-e");
       const manifest = path.join(controls, "owner-cases-E.txt");
       builtTree(repo, work, "arm-e", head, manifest);

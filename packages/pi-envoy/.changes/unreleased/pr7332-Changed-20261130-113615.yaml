@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Under `role_profile: rebuilt`, a Legion controller receives requests from people and authorized
-  daemon notices. The plugin reads notices back from the daemon before showing them and excludes
+  A Legion controller receives requests from people and authorized daemon notices.
+  The plugin reads notices back from the daemon before showing them and excludes
   unrelated agent messages.
   The controller checks the stored author and delivery attempt of a targeted Dispatch request before it takes the request.
   It keeps the delivery pending while Dispatch cannot answer that read.

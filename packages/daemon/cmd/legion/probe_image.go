@@ -61,7 +61,7 @@ var digits = regexp.MustCompile(`^[0-9]+$`)
 // launch, both defaulting to where the worker image carries them; the daemon's probe Sandbox
 // names neither. The image build's run checks them in the Claude lane. The image carries no Claude
 // Code — its licence grants no redistribution and the image is public — so the lane holds the
-// root's built channel server, legacy manifest and every rebuilt role plugin, and its manifest to the same
+// root's built channel server and every role plugin's manifest, and its manifest to the same
 // contract, and holds the pin to one a pod can install and verify, exact and checksummed
 // (daemon.ProbeImage, whose verifyClaude says why it reads the pin rather than installing from it).
 // In both runs the claude-code capability row checks the root's files and the pin, but not the
