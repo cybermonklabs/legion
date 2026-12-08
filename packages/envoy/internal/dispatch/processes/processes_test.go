@@ -801,17 +801,20 @@ func requireNotLost(t *testing.T, registration *Registration, what string) {
 	}
 }
 
-// requireRefusal waits up to 10 s for the registration's heartbeat to report a refusal naming the
-// peer and the rotation advice, then requires that, a few heartbeats later, nothing made the
-// process live again.
+// requireRefusal waits for the registration's heartbeat to report a refusal naming the peer and
+// the rotation advice, then requires that, a few heartbeats later, nothing made the process live
+// again. If no refusal comes, the shared wait's failure names the live processes (liveAtGiveUp).
 func requireRefusal(t *testing.T, database *store.Store, registration *Registration, peer, what string) {
 	t.Helper()
 	var refusal error
-	select {
-	case refusal = <-registration.Lost():
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s reported no refusal within 10 s of heartbeats; live = %v", what, liveIDs(t, database))
-	}
+	testwait.Until(t, what+" to report a refusal from its heartbeat", func() (liveAtGiveUp, bool) {
+		select {
+		case refusal = <-registration.Lost():
+			return liveAtGiveUp{}, true
+		default:
+			return liveAtGiveUp{t, database}, false
+		}
+	})
 	if !errors.Is(refusal, ErrKeySetMismatch) {
 		t.Fatalf("%s reported %v, want ErrKeySetMismatch", what, refusal)
 	}
@@ -825,6 +828,15 @@ func requireRefusal(t *testing.T, database *store.Store, registration *Registrat
 		t.Errorf("live = %v after %s was refused, want the peer %s alone", got, what, peer)
 	}
 }
+
+// liveAtGiveUp is the reading requireRefusal's wait prints when it gives up: the live processes,
+// read from the database when the failure is written (String), not at each poll.
+type liveAtGiveUp struct {
+	t        *testing.T
+	database *store.Store
+}
+
+func (l liveAtGiveUp) String() string { return fmt.Sprintf("live = %v", liveIDs(l.t, l.database)) }
 
 // A process whose heartbeat lapsed beside a process registered meanwhile with a key set it does
 // not share is refused by its next heartbeat, which reports it (Lost) and records nothing; beside a

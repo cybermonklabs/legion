@@ -14,9 +14,9 @@
 # retried. Each run's output goes to gs://<bucket>/out/builds/infra-5577/<RUN>/. Fill the ${…}
 # variables (and only those); LABEL_DOMAIN and BUCKET are the deployment's own, which this public
 # file names neither of, so the render refuses when one is unset, as it refuses any variable unset:
-#   export RUN=<run> HEAD=<commit> SCALE=1 AFTER=5m READ_TIMEOUT=30m ARMS="stated recorded sleep" \
+#   export RUN=<run> HEAD=<commit> SCALE=1 AFTER=5m ARMS="stated recorded sleep" \
 #     OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
-#   python3 -c 'import os, re, sys; names = ("RUN", "HEAD", "SCALE", "AFTER", "READ_TIMEOUT", "ARMS", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("r7.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
+#   python3 -c 'import os, re, sys; names = ("RUN", "HEAD", "SCALE", "AFTER", "ARMS", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("r7.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
 #     < r7.yaml > "$TMPDIR/r7.yaml"
 #   kubectl -n builds create --dry-run=server -f "$TMPDIR/r7.yaml" && kubectl -n builds create -f "$TMPDIR/r7.yaml"
 # The pod holds no service-account token, so it cannot read its node's labels, and the downward
@@ -93,7 +93,6 @@ spec:
         - {name: HEAD, value: "${HEAD}"}
         - {name: SCALE, value: "${SCALE}"}
         - {name: AFTER, value: "${AFTER}"}
-        - {name: READ_TIMEOUT, value: "${READ_TIMEOUT}"}
         - {name: ARMS, value: "${ARMS}"}
         - {name: BUCKET, value: "${BUCKET}"}
         - name: NODE_NAME
@@ -105,7 +104,7 @@ spec:
         - |
           set -euo pipefail
           mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE"
-          echo "MARK start $(date -u +%FT%TZ) run=$RUN head=$HEAD scale=$SCALE after=$AFTER read_timeout=$READ_TIMEOUT arms=[$ARMS] node=$NODE_NAME"
+          echo "MARK start $(date -u +%FT%TZ) run=$RUN head=$HEAD scale=$SCALE after=$AFTER arms=[$ARMS] node=$NODE_NAME"
           gcloud storage cp "gs://$BUCKET/in/builds/infra-5577/$RUN/legion.bundle" /scratch/legion.bundle
           git clone --filter=blob:none --no-checkout https://github.com/cybermonklabs/legion /scratch/src
           cd /scratch/src
@@ -114,7 +113,7 @@ spec:
           git checkout --detach "$HEAD"
           echo "MARK checkout $(git rev-parse HEAD)"
           rc=0
-          R7_WORK=/scratch/work R7_SOURCE=/scratch/src R7_SCALE="$SCALE" R7_AFTER="$AFTER" R7_READ_TIMEOUT="$READ_TIMEOUT" \
+          R7_WORK=/scratch/work R7_SOURCE=/scratch/src R7_SCALE="$SCALE" R7_AFTER="$AFTER" \
             R7_ARMS="$ARMS" bash packages/envoy/internal/dispatch/legion/legionbench/r7.sh 2>&1 | tee /scratch/out.txt || rc=${PIPESTATUS[0]}
           echo "MARK failures:"; grep '^FAIL' /scratch/out.txt || echo "MARK none"
           echo "MARK end $(date -u +%FT%TZ) rc=$rc"

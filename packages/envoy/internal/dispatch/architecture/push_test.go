@@ -229,16 +229,7 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 		t.Fatalf("the push's import held in its blob read cost %d head lookups; want 1: it looked the head up before the hold", heads-before)
 	}
 	// Close ends the held read by cancelling its request, and waits for the worker.
-	closed := make(chan struct{})
-	go func() {
-		importer.Close()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-time.After(30 * time.Second):
-		t.Fatal("Close did not return within 30s of a push's import held in its blob read; want it to end the import and wait for the worker")
-	}
+	testwait.Returns(t, "Close to return after ending the push's held import and waiting for its worker", importer.Close)
 
 	if left := pendingPushes(importer); left != 0 {
 		t.Fatalf("%d sources hold pushes after Close; want none", left)

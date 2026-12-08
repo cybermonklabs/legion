@@ -33,8 +33,10 @@
 #   R7_WORK          scratch for everything the run writes (required)
 #   R7_SOURCE        the checkout of this head (the repository this script is in)
 #   R7_SCALE (1), R7_SEED (5577), R7_NOW (the current UTC midnight): the load's -scale, -seed, -now
-#   R7_AFTER (5m), R7_READ_TIMEOUT (30m): how long the drive runs after the read, and how long the
-#                    read may take
+#   R7_AFTER (5m): how long the drive runs after the read
+#   R7_ARM_TIMEOUT (1h): each arm's test binary -test.timeout, the one bound on its server's start
+#                    and its whole read (the test's waits give up 30 s before it); three arms and
+#                    the setup fit inside the pod's 4 h (r7.yaml)
 #   R7_ARMS ("stated recorded sleep"): the arms to run, in order
 #   R7_PGPORT (55432), R7_SHARED_BUFFERS (2GB), PGBIN (the newest /usr/lib/postgresql/*/bin)
 set -euo pipefail
@@ -151,8 +153,7 @@ for arm in ${R7_ARMS:-stated recorded sleep}; do
   rc=0
   LEGIONBENCH_DATABASE_URL="$url" LEGIONBENCH_SERVER="$server" LEGIONBENCH_WORK="$work/run" LEGIONBENCH_ARM="$arm" \
     LEGIONBENCH_GATE="$gate" LEGIONBENCH_RATE="$rate" LEGIONBENCH_AFTER="${R7_AFTER:-5m}" \
-    LEGIONBENCH_READ_TIMEOUT="${R7_READ_TIMEOUT:-30m}" \
-    "$work/bin/legionbench.test" -test.run '^TestFarmChangeLockHolds$' -test.v -test.count=1 -test.timeout 3h || rc=$?
+    "$work/bin/legionbench.test" -test.run '^TestFarmChangeLockHolds$' -test.v -test.count=1 -test.timeout "${R7_ARM_TIMEOUT:-1h}" || rc=$?
   mark "arm $arm exits $rc"
   if [ "$arm" = sleep ]; then
     # The sleep gate passes the test only when the drain missed R7's hold bound over at least 40

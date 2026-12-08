@@ -657,13 +657,8 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 	if f.Answers[0].Error != "" {
 		t.Fatalf("the forward-merge answer that starts the pass: %+v", f.Answers[0])
 	}
-	var stopped time.Time
-	select {
-	case <-reached:
-		stopped = time.Now()
-	case <-time.After(time.Minute):
-		t.Fatal("no maintenance pass reached its repack")
-	}
+	testwait.Receive(t, "a maintenance pass to reach its repack", reached)
+	stopped := time.Now()
 
 	// A fetch and comparisons while the pass is stopped in its repack.
 	askBoth(conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")}, conflicts.Question{Head: o.SHA("m_apart"), Protected: o.SHA("p12")})

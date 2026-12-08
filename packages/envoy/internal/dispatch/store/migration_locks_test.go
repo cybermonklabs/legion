@@ -6,12 +6,13 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
@@ -29,7 +30,7 @@ import (
 // list admits it, because a sample of the production database's locks found graph_edges with no
 // holder in 66.5% of samples, with gaps up to 9.2 s.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
-	// Not parallel: it gives each concurrent index build a 10 s wall-clock window to be seen waiting on its holder's lock, which the load of the package's tests beside it could stretch.
+	t.Parallel()
 	ctx := context.Background()
 
 	older := readOlderMigrations(t, "testdata/older_migrations.txt")
@@ -325,12 +326,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			holderConn.Close(ctx)
 			t.Fatalf("begin holder tx for %s: %v", m.Name, err)
 		}
+		// release ends the holder's transaction and closes its connection, once: after the locks
+		// are read, and on every failure, so a wait that gave up leaves the migration free to end.
+		var rollbackErr error
+		release := sync.OnceFunc(func() {
+			rollbackErr = holderTx.Rollback(ctx)
+			holderConn.Close(ctx)
+		})
+		defer release()
 		for _, table := range tables {
 			stmt := fmt.Sprintf("lock table %s in row exclusive mode",
 				pgx.Identifier{table}.Sanitize())
 			if _, err := holderTx.Exec(ctx, stmt); err != nil {
-				_ = holderTx.Rollback(ctx)
-				holderConn.Close(ctx)
 				t.Fatalf("lock %s in row exclusive mode for %s: %v", table, m.Name, err)
 			}
 		}
@@ -341,43 +348,36 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			done <- execErr
 		}()
 
-		var observed map[string][]string
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
+		observed := testwait.Until(t, fmt.Sprintf("%s to wait on the holder and hold a relation lock", m.Name), func() (map[string][]string, bool) {
 			blocked, err := waiting(runnerPID)
+			var locks map[string][]string
 			if err == nil && blocked {
-				observed, err = readRelationLocks(runnerPID)
+				locks, err = readRelationLocks(runnerPID)
 			}
 			if err != nil {
-				_ = holderTx.Rollback(ctx)
-				holderConn.Close(ctx)
-				<-done
+				release()
+				testwait.Receive(t, "the migration to finish after its holder was released", done)
 				t.Fatalf("poll pg_locks during %s: %v", m.Name, err)
 			}
-			if blocked {
-				break
+			if blocked && len(locks) > 0 {
+				return locks, true
 			}
 			select {
 			case execErr := <-done:
-				_ = holderTx.Rollback(ctx)
-				holderConn.Close(ctx)
 				t.Fatalf("%s finished before its locks were observed (err=%v)", m.Name, execErr)
-			case <-time.After(10 * time.Millisecond):
+			default:
 			}
-		}
+			return locks, false
+		})
 
-		if err := holderTx.Rollback(ctx); err != nil {
-			holderConn.Close(ctx)
+		release()
+		if rollbackErr != nil {
 			<-done
-			t.Fatalf("rollback holder tx for %s: %v", m.Name, err)
+			t.Fatalf("rollback holder tx for %s: %v", m.Name, rollbackErr)
 		}
-		holderConn.Close(ctx)
 
 		if execErr := <-done; execErr != nil {
 			t.Fatalf("apply %s: %v", m.Name, execErr)
-		}
-		if len(observed) == 0 {
-			t.Fatalf("timed out waiting for %s to wait on the holder and hold a relation lock", m.Name)
 		}
 		checkLocks(m.Name, observed, wantAbove, hasWant)
 	}

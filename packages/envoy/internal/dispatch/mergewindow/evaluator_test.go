@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // freeTitle is the title of a pass of pull request n.
@@ -1550,17 +1551,9 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); h.Pass() }()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("worker request did not start")
-	}
+	testwait.Receive(t, "the worker request to start", entered)
 	h.Clock.Advance(5 * time.Minute)
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("pass did not end at the worker deadline")
-	}
+	testwait.Receive(t, "the pass to end at the worker deadline", done)
 	if !slices.ContainsFunc(h.Posted(), func(p mergewindowtest.PostedCheckRun) bool {
 		return p.Conclusion == "failure" && strings.HasPrefix(p.Title, "Not judged:")
 	}) {

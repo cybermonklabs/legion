@@ -320,13 +320,14 @@ func TestHorizonStallWarningNamesTheHolderAndNeverFailsSafe(t *testing.T) {
 // needs would queue behind them. So one diagnosis is in flight at a time, and the next is due
 // once it has ended.
 func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
-	// Not parallel: it gives a second stall diagnosis 100 ms to start while the first is in
-	// flight, a quiet window the parallel tests' load could make vacuous.
+	t.Parallel()
 	ctx := context.Background()
 	// The diagnosis hands over and then holds: it is in flight from the send until release
-	// closes, so a second one started meanwhile shows up as a second receive below.
+	// closes.
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	letDiagnosisEnd := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letDiagnosisEnd)
 	var diagnoses atomic.Int32
 	db := &scriptedHorizonDB{holder: func(...any) error {
 		diagnoses.Add(1)
@@ -348,48 +349,55 @@ func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
 	horizon.stallAfter = 0
 	horizon.warnEvery = 0
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
+	// scheduled reports whether the observation the last Safe made scheduled a stall diagnosis:
+	// stalled marks one it schedules by setting warnedAt to that observation's time and diagnosing,
+	// under horizon.mu, before Safe returns. Each step moves the clock, so a warnedAt still at an
+	// earlier step's time is an observation that scheduled none.
+	scheduled := func() bool {
+		horizon.mu.Lock()
+		defer horizon.mu.Unlock()
+		return horizon.warnedAt.Equal(now) && horizon.diagnosing
+	}
 
 	if safe, err := horizon.Safe(ctx); err != nil || safe != 0 {
 		t.Fatalf("Safe = %d, %v; want 0 and no error", safe, err)
 	}
-	<-entered // the first diagnosis is in flight, and stays so until release closes
+	if !scheduled() {
+		t.Fatal("the first stalled observation scheduled no diagnosis")
+	}
+	testwait.Receive(t, "the first stall diagnosis to reach its query", entered)
 	for step := range 2 {
 		now = now.Add(time.Second)
 		if safe, err := horizon.Safe(ctx); err != nil || safe != 0 {
 			t.Fatalf("Safe at step %d, while a diagnosis is in flight, = %d, %v; want 0 and no error", step, safe, err)
 		}
-	}
-	select {
-	case <-entered:
-		t.Fatalf("a second stall diagnosis started while the first was in flight; %d have run", diagnoses.Load())
-	case <-time.After(100 * time.Millisecond): // let a diagnosis spawned by either observation reach its query
+		if scheduled() {
+			t.Fatalf("a second stall diagnosis started while the first was in flight; %d have reached their query", diagnoses.Load())
+		}
 	}
 
-	close(release)
+	letDiagnosisEnd()
 	if got := waitForStallWarnings(t, logged, 1); got != 1 {
 		t.Fatalf("stall warnings once the first diagnosis ended = %d, want 1; log:\n%s", got, logged.String())
 	}
 	// The flag is cleared in warnStall's defer, after the line is logged, so the next
 	// observation waits on the flag rather than on the log.
-	for ended := time.Now().Add(10 * time.Second); ; {
+	testwait.Until(t, "the first stall diagnosis to clear its flag after logging its warning", func() (bool, bool) {
 		horizon.mu.Lock()
 		diagnosing := horizon.diagnosing
 		horizon.mu.Unlock()
-		if !diagnosing {
-			break
-		}
-		if time.Now().After(ended) {
-			t.Fatal("the first stall diagnosis logged its warning but never cleared the flag")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return diagnosing, !diagnosing
+	})
 	// Suppression while one stands, not one warning for the whole stall: the next observation
 	// diagnoses again.
 	now = now.Add(time.Second)
 	if safe, err := horizon.Safe(ctx); err != nil || safe != 0 {
 		t.Fatalf("Safe once the first diagnosis ended = %d, %v; want 0 and no error", safe, err)
 	}
-	<-entered
+	if !scheduled() {
+		t.Fatal("the stalled observation after the first diagnosis ended scheduled no diagnosis")
+	}
+	testwait.Receive(t, "the next stall diagnosis to reach its query", entered)
 	if got := waitForStallWarnings(t, logged, 2); got != 2 {
 		t.Fatalf("stall warnings over %d stalled observations = %d, want 2; log:\n%s", observations, got, logged.String())
 	}
