@@ -80,7 +80,7 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 		return fmt.Errorf("open the memory seed people store: %w", err)
 	}
 	sessions := store.NewPgSessionStore(database.Pool)
-	identity := requestIdentityFor(boot, signingKey, people, sessions, nil)
+	identity := requestIdentityFor(boot, signingKey, people, sessions, nil, nil)
 	broker := events.NewBroker()
 	documents, _ := newDocumentService(boot, "", docs.Deps{Store: database, Events: broker, Identity: identity})
 	lifetime, cancel := context.WithCancel(context.Background())

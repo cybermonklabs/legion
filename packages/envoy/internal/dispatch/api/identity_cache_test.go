@@ -310,7 +310,7 @@ func cacheRows() []cacheRow {
 					}}
 				})
 				ctx := t.Context()
-				if err := process.people.SignIn(ctx, cookiePerson, "refresh-token"); err != nil {
+				if err := process.people.SignIn(ctx, cookiePerson, "refresh-token", ""); err != nil {
 					t.Fatalf("record the sign-in: %v", err)
 				}
 				generation, err := process.sessions.EnsureSession(ctx, cookiePerson)
