@@ -2493,12 +2493,15 @@ linters:
       - path: ^internal/dispatch/delivery/held_durable\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
-      - path: ^internal/dispatch/delivery/held_durable\.go$ # bus.Client's JS(): dispatch://INFRA-7349
-        linters: [forbidigo]
-        text: ^use of `[^`]*\.(JS)`
       - path: ^internal/dispatch/delivery/held_durable_export\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/held_durable_takeover\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/held_durable_takeover\.go$ # bus.Client's JS(): dispatch://INFRA-7349
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS)`
       - path: ^internal/dispatch/delivery/intake\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
