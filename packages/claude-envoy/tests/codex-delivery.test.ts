@@ -160,6 +160,22 @@ describe("the Codex inbox", () => {
     recordQueued(directory, "cut start", { content: "the whole text", eventId: "ev" }, at)
     expect(deliveries.queued("cut start", made(at))).toEqual({ cut: true, eventId: "ev" })
   })
+
+  // Two Sends of the same words queued seconds apart each name their own message: the runs of a
+  // session never overlap, so the later run's record is the one whose id came after it.
+  test("two messages of the same text queued within one run's window each name their own message", () => {
+    const directory = inbox()
+    const at = 1_794_614_400_000
+    const made = (ms: number): string => {
+      const time = ms.toString(16).padStart(12, "0")
+      return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
+    }
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "first" }, at)
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "second" }, at + 2_000)
+    const deliveries = inboxDeliveries(directory)
+    expect(deliveries.queued("yes", made(at + 10))).toEqual({ dispatchMessageId: "first" })
+    expect(deliveries.queued("yes", made(at + 2_010))).toEqual({ dispatchMessageId: "second" })
+  })
 })
 
 describe("createCodexDelivery", () => {

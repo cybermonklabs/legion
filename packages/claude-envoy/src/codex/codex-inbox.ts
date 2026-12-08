@@ -348,8 +348,12 @@ export function uuidV7Time(id: string): number | undefined {
  * each ask, so a record kept after a first ask is found at the next one and a restart reads what
  * the live process read. A user message is a queued one where a record of its very text names a
  * run that started at most `QUEUE_RUN_MAX_MS` before Codex made the message's version-7 client
- * id, and not after: each run makes its own id, so each record names one message, and a person
- * who types the same text gets an id of another version.
+ * id, and not after. The runs of one session never overlap: the delivery hands Codex one message
+ * at a time and waits for each `codex queue` to exit (`./codex-delivery`, `./codex-cli`), and a
+ * run makes its id after its record is kept. So of the records of one text, the latest that
+ * started at or before the id was made is that message's run, also where two messages of the
+ * same text were queued within `QUEUE_RUN_MAX_MS`. A person who types the same text gets an id of
+ * another version.
  */
 export function inboxDeliveries(directory: string): CodexDeliveries {
   return {
@@ -371,7 +375,9 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
       if (made === undefined) return undefined
       const sent = record(readRecord(join(directory, "sent", `${digestOf(text)}.json`)))?.["sent"]
       if (!Array.isArray(sent)) return undefined
-      for (const entry of sent) {
+      // The latest run that started at or before the id was made is the one that made it.
+      for (let index = sent.length - 1; index >= 0; index--) {
+        const entry = sent[index]
         const fields = record(entry)
         const at = fields?.["at"]
         if (typeof at !== "number" || made < at || made > at + QUEUE_RUN_MAX_MS) continue
