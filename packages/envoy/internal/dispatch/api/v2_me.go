@@ -901,6 +901,10 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		slices.Sort(rows.seenUnread)
 		rows.seenUnread = slices.Compact(rows.seenUnread)
 	}
+	// Whether the request asked to dismiss or restore, read off the rows it named before step 2
+	// drops those it did not take: a request that asked and found nothing to write still names
+	// its count, 0.
+	asked := dismissals.dismiss.named() || dismissals.restore.named()
 	threads := slices.Concat(dismissals.read, dismissals.dismiss.threads, dismissals.restore.threads)
 	slices.Sort(threads)
 	threads = slices.Compact(threads)
@@ -928,8 +932,9 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	dismissals.dismiss.roots = roots
 	updated := 0
 	// dismissed is how many threads the dismiss pass dismissed, which the request line names where
-	// either pass ran: a restore dismisses none, and a request of read marks or snoozes alone names
-	// no count.
+	// the request asked to dismiss or restore, whatever the passes found to write: 0 where it
+	// dismissed none, as a restore never dismisses any, and no count for a request of read marks
+	// or snoozes alone.
 	dismissed := 0
 	var events []model.Event
 	for _, pass := range []struct {
@@ -977,7 +982,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
 	}
-	if dismissals.dismiss.named() || dismissals.restore.named() {
+	if asked {
 		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
 	return updated, appended, nil
