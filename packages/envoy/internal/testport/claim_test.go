@@ -3,6 +3,9 @@
 package testport
 
 import (
+	"bufio"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // deadPid is the id of a process that has exited.
@@ -267,5 +272,168 @@ func TestClaimRefusesADirectoryAnotherUserCouldEnter(t *testing.T) {
 	owner := "owned by uid " + strconv.FormatUint(uint64(stat.Uid), 10)
 	if _, err := Claim("/root", os.Getpid()); err == nil || !strings.Contains(err.Error(), owner) {
 		t.Fatalf("Claim in /root, a directory of uid %d, gave %v; want a refusal naming its owner (%s)", stat.Uid, err, owner)
+	}
+}
+
+// claimProcessDirEnv, set in a copy of this test binary, names the claims directory the copy's
+// TestClaimProcess claims in.
+const claimProcessDirEnv = "TESTPORT_CLAIM_PROCESS_DIR"
+
+// claimProcesses is how many copies of this test binary claim in one directory at once.
+const claimProcesses = 8
+
+// staleHost is the address of the stale claim every copy draws first.
+const staleHost = "127.117.118.119"
+
+// TestClaimProcess is the body of each copy TestConcurrentProcessesKeepOneOwnerPerAddress starts.
+// The copy runs it alone (-test.run=^TestClaimProcess$), so a build without a TestMain starts no
+// copy of its own; in the package's own run claimProcessDirEnv is unset and it skips. It prints
+// "ready", waits for the barrier (end of file on its descriptor 3), claims with staleHost drawn
+// first, prints "claimed <address>" and keeps the claim until its stdin ends.
+func TestClaimProcess(t *testing.T) {
+	t.Parallel()
+	dir := os.Getenv(claimProcessDirEnv)
+	if dir == "" {
+		t.Skip("only TestConcurrentProcessesKeepOneOwnerPerAddress starts this claim process")
+	}
+	start := os.NewFile(3, "claim barrier")
+	defer start.Close()
+	fmt.Println("ready")
+	if _, err := io.Copy(io.Discard, start); err != nil {
+		t.Fatal(err)
+	}
+	first := true
+	host, err := ClaimFrom(dir, os.Getpid(), func() net.IP {
+		if first {
+			first = false
+			return net.ParseIP(staleHost)
+		}
+		return LoopbackIP()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := Release(dir, host, os.Getpid()); err != nil {
+			t.Error(err)
+		}
+	}()
+	fmt.Println("claimed " + host)
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Copies of this test binary, each its own process, meet one stale claim with the same first
+// draw, staleHost. They start together: each waits for end of file on one pipe, which the test
+// closes once every copy has said it is ready. Each copy keeps its claim live until the test has
+// read every copy's address, so two copies that report one address are two live owners, and the
+// test names both. Each trial is a new directory, so the trials meet the stale claim's read and
+// removal in sweep and in claim in many orders.
+func TestConcurrentProcessesKeepOneOwnerPerAddress(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("off Linux Claim claims nothing")
+	}
+	staleOwner := deadPid(t)
+	for trial := range 64 {
+		t.Run(strconv.Itoa(trial), func(t *testing.T) {
+			dir := claimsDir(t)
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeClaim(t, filepath.Join(dir, staleHost), staleOwner)
+			start, release, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer start.Close()
+			defer release.Close()
+
+			type report struct {
+				pid  int
+				line string
+			}
+			// Each copy sends at most three reports: ready, its address and its exit.
+			reports := make(chan report, 3*claimProcesses)
+			holds := make([]io.WriteCloser, 0, claimProcesses)
+			done := make([]<-chan error, 0, claimProcesses)
+			ctx := testwait.Context(t)
+			for range claimProcesses {
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestClaimProcess$", "-test.v")
+				cmd.Env = append(os.Environ(), claimProcessDirEnv+"="+dir)
+				cmd.ExtraFiles = []*os.File{start}
+				hold, err := cmd.StdinPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = hold.Close() })
+				out, err := cmd.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd.Stderr = cmd.Stdout
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				exited := make(chan error, 1)
+				go func() {
+					scanner := bufio.NewScanner(out)
+					var output strings.Builder
+					for scanner.Scan() {
+						line := scanner.Text()
+						fmt.Fprintln(&output, line)
+						if line == "ready" || strings.HasPrefix(line, "claimed ") {
+							reports <- report{cmd.Process.Pid, line}
+						}
+					}
+					scanErr := scanner.Err()
+					err := cmd.Wait()
+					reports <- report{cmd.Process.Pid, fmt.Sprintf("exited: %v; read: %v\n%s", err, scanErr, &output)}
+					exited <- err
+					close(exited)
+				}()
+				t.Cleanup(func() {
+					_ = cmd.Process.Kill()
+					<-exited
+				})
+				holds = append(holds, hold)
+				done = append(done, exited)
+			}
+			for range claimProcesses {
+				got := testwait.Receive(t, "each claim process to reach the barrier", reports)
+				if got.line != "ready" {
+					t.Fatalf("claim process %d before the barrier: %s", got.pid, got.line)
+				}
+			}
+			if err := release.Close(); err != nil {
+				t.Fatal(err)
+			}
+			owners := make(map[string]int)
+			for range claimProcesses {
+				got := testwait.Receive(t, "each live claim process to report its address", reports)
+				host, claimed := strings.CutPrefix(got.line, "claimed ")
+				if !claimed {
+					t.Fatalf("claim process %d before reporting an address: %s", got.pid, got.line)
+				}
+				if previous, duplicate := owners[host]; duplicate {
+					t.Errorf("live processes %d and %d both claimed %s", previous, got.pid, host)
+				}
+				owners[host] = got.pid
+			}
+			for _, hold := range holds {
+				if err := hold.Close(); err != nil {
+					t.Error(err)
+				}
+			}
+			for i, exited := range done {
+				if err := testwait.Receive(t, fmt.Sprintf("claim process %d to release and exit", i), exited); err != nil {
+					t.Errorf("claim process %d: %v", i, err)
+				}
+			}
+		})
+		if t.Failed() {
+			return
+		}
 	}
 }

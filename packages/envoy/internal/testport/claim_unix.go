@@ -86,9 +86,39 @@ func kindOf(info fs.FileInfo) string {
 	}
 }
 
+// lockClaimDir takes an exclusive flock(2) on dir, which claim, sweep and Release each hold while
+// they read a claim and then write or remove it, so no two of them, in this process or another,
+// decide on one claim at once. flock locks the open file and each call opens dir anew, so two
+// goroutines of one process exclude each other too. The lock is on dir itself, which nothing here
+// removes or replaces, so it adds no file that sweep would meet. ClaimFrom refuses a directory
+// ownClaimDir refuses before it takes the lock. Closing the returned file releases the lock.
+func lockClaimDir(dir string) (*os.File, error) {
+	directory, err := os.Open(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open the loopback claims directory for locking: %w", err)
+	}
+	for {
+		err := syscall.Flock(int(directory.Fd()), syscall.LOCK_EX)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil {
+			directory.Close()
+			return nil, fmt.Errorf("lock the loopback claims directory: %w", err)
+		}
+		return directory, nil
+	}
+}
+
 // sweep removes every claim in dir whose process no longer runs. It is housekeeping: an entry it
 // cannot read or remove is left for a later sweep, and claim takes a stale claim it meets anyway.
 func sweep(dir string) {
+	directory, err := lockClaimDir(dir)
+	if err != nil {
+		return
+	}
+	defer directory.Close()
+
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -104,6 +134,12 @@ func sweep(dir string) {
 // claim creates path holding owner's id, and reports whether it now holds it: false when a live
 // process holds the claim. A claim naming a process that no longer runs is removed and taken.
 func claim(path string, owner int) (bool, error) {
+	directory, err := lockClaimDir(filepath.Dir(path))
+	if err != nil {
+		return false, err
+	}
+	defer directory.Close()
+
 	for {
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
@@ -147,6 +183,15 @@ func holderRuns(path string) bool {
 
 // Release removes owner's claim on host, and leaves a claim another process holds.
 func Release(dir, host string, owner int) error {
+	directory, err := lockClaimDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+
 	path := filepath.Join(dir, host)
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {

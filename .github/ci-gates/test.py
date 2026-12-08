@@ -4,11 +4,13 @@
 # (the test.<filter>.py files beside this one), whose reads this job's filter carries too, since
 # the job must be selected for the step to run in it (ci_filter_coverage.gate_read_sets adds
 # them) - and the Bun suites of scripts/, all but three harnesses queued through the harness pool.
-# Two go commands are left, the builds Bun tests start: the listener's (held-port.test.ts) and
-# natsd's (envoy-session-states-restart.test.ts). packages/envoy/scripts/lib/nats-host.sh's build
-# of loopbackhost is no third: this job reads that library (below), and the scripts it runs that
-# call its claim_nats_host, lib/live-daemon-proof.sh in live-daemon-proof.test.ts and
-# approved-version-news.sh through it in approved-version-news-runs.test.ts, run with
+# The go commands left are the builds Bun tests start: the listener's (held-port.test.ts), and
+# natsd's and loopbackhost's (envoy-session-states-restart.test.ts). The latter releases the
+# harness shell's claim through testport's ownership lock. The other build of loopbackhost, in
+# packages/envoy/scripts/lib/nats-host.sh, is stood in: this job reads that library (below), and
+# the scripts it runs that call its claim_nats_host, lib/live-daemon-proof.sh in
+# live-daemon-proof.test.ts and approved-version-news.sh through it in
+# approved-version-news-runs.test.ts, run with
 # live-daemon-proof-fixture.ts's stand-in go first on PATH, which writes a stand-in loopbackhost,
 # while claude-backend-choices.test.ts stands in claim_nats_host itself. This job's bun test of
 # scripts/e2e/lib leaves out nats-image.test.ts and worker-tar.test.ts (E2E_LIB_TESTS): lint runs
@@ -18,6 +20,8 @@ GATE = gate("test", "test", runs=[
                at("test", E2E_LIB_TESTS), ENVOY, ["./cmd/listener"], mode="build"),
     script_run("scripts/e2e/lib/envoy-session-states-restart.test.ts", 'const build = Bun.spawnSync(["go", "build", "-o", natsd, "./internal/testnats/cmd/natsd"], {',
                at("test", E2E_LIB_TESTS), ENVOY, ["./internal/testnats/cmd/natsd"], mode="build"),
+    script_run("scripts/e2e/lib/envoy-session-states-restart.test.ts", '["go", "build", "-o", loopbackhost, "./internal/testnats/cmd/loopbackhost"],',
+               at("test", E2E_LIB_TESTS), ENVOY, ["./internal/testnats/cmd/loopbackhost"], mode="build"),
 ], reads=reads(
     # Every harness step but three queues its harness through the pool, and the wait step is the
     # verdict on them, so a change to the pool must start this job whatever gate it hits.

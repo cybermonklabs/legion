@@ -25,8 +25,9 @@ func ClaimDir() string {
 // On every platform but Linux it is 127.0.0.1, the address LoopbackIP gives there, and nothing is
 // claimed: every server there shares it.
 //
-// Two processes that draw the same address at the same moment, both after its owner died, can
-// both take it; with 16,516,096 addresses to draw from, that is no case a script meets.
+// Each read, write and removal of a claim in dir holds an exclusive flock(2) on dir, which every
+// claim, sweep and release of this package takes: two processes that meet one stale claim at once
+// cannot both take its address.
 func Claim(dir string, owner int) (string, error) {
 	return ClaimFrom(dir, owner, LoopbackIP)
 }
