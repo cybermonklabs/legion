@@ -108,9 +108,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261206140100_refs_forms_store_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
-		"20261208152428_definition_question_owed": {
-			"definitions": {"AccessExclusiveLock", "ShareLock"},
-		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},

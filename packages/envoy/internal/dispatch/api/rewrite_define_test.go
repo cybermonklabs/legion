@@ -1361,19 +1361,11 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 			t.Fatalf("record definition %s's side question as not sent: %v", id, err)
 		}
 	}
-	read := func(id string) definitionAgent {
-		t.Helper()
-		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/definitions/"+id, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("alice's read of definition %s: %d %s", id, response.Code, response.Body.String())
-		}
-		return decodeBody[definitionRead](t, response).Agent
-	}
-	if agent := read(answeredFirst.ID); agent.State != definitionAgentAnswered || agent.Answer != agentAnswer ||
+	if agent := rig.agentOf(answeredFirst.ID); agent.State != definitionAgentAnswered || agent.Answer != agentAnswer ||
 		agent.Question == "" || agent.Session != askWriter {
 		t.Fatalf("the answered definition's agent = %+v, want the answer with its question", agent)
 	}
-	if agent := read(unanswered.ID); agent.State != definitionAgentNone || agent.Question != "" || agent.Session != "" {
+	if agent := rig.agentOf(unanswered.ID); agent.State != definitionAgentNone || agent.Question != "" || agent.Session != "" {
 		t.Fatalf("the unanswered definition's agent = %+v, want no side question", agent)
 	}
 }

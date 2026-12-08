@@ -508,9 +508,7 @@ func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 	var total int64
 	for {
 		settled, err := s.deps.Store.Pool.Exec(ctx, `
-			update definitions set question_owed = false,
-				writer = case when agent_answer is null then null else writer end,
-				agent_question = case when agent_answer is null then null else agent_question end
+			update definitions set `+settleUnsentSideQuestionSet+`
 			where id in (
 				select id from definitions
 				where question_owed and (agent_answer is not null or created_at + $1::interval <= now())

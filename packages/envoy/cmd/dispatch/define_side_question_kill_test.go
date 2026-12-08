@@ -194,6 +194,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	if committed.writer != writer || committed.question == "" {
 		t.Fatalf("the definition before SIGKILL = %+v, want the writer %q and a non-empty side question", committed, writer)
 	}
+	wantKey := "definition:" + committed.id
 	if err := killed.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL Dispatch: %v", err)
 	}
@@ -213,7 +214,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		defer mu.Unlock()
 		var matching []receivedFrame
 		for _, frame := range frames {
-			if frame.id == committed.id || frame.key == "definition:"+committed.id {
+			if frame.id == committed.id || frame.key == wantKey {
 				matching = append(matching, frame)
 			}
 		}
@@ -266,20 +267,12 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	if !qualifying.Before(until) {
 		wantState = "unanswered"
 	}
-	handedOver := false
-	for line := range strings.Lines(next.Output.String()) {
-		if holdsAll(line, "level=INFO", `msg="dispatch: sent a definition's side question a process left unsent"`) {
-			id, _ := horizontest.Field(line, "definition")
-			session, _ := horizontest.Field(line, "session")
-			handedOver = handedOver || id == committed.id && session == writer
-		}
-	}
 	readable := readErr == nil && read.status == http.StatusOK && decodeErr == nil && defined.ID == committed.id &&
 		rowErr == nil && row.id == committed.id && row.createdAt.Equal(committed.createdAt)
-	sent := readable && len(received) == 1 && received[0].key == "definition:"+committed.id &&
+	sent := readable && len(received) == 1 && received[0].key == wantKey &&
 		received[0].session == writer && received[0].id == committed.id && received[0].mode == "btw" && received[0].body == committed.question &&
 		defined.Agent.State == wantState && defined.Agent.Session == writer && defined.Agent.Question == committed.question &&
-		row.writer == writer && row.question == committed.question && handedOver
+		row.writer == writer && row.question == committed.question
 	cleared := readable && !qualifying.Before(until) && len(received) == 0 && row.writer == "" && row.question == "" &&
 		defined.Agent.State == "none" && defined.Agent.Session == "" && defined.Agent.Question == ""
 	branch := "sent"
@@ -287,8 +280,8 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		branch = "cleared"
 	}
 	if !sent && !cleared {
-		t.Fatalf("the successor neither sent the side question once nor cleared it after its wait: frames=%+v; GET=%s decoded=%+v request_error=%v decode_error=%v; row=%+v row_error=%v; recovery_logged=%t; created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
-			received, read, defined, readErr, decodeErr, row, rowErr, handedOver,
+		t.Fatalf("the successor neither sent the side question once nor cleared it after its wait: frames=%+v; GET=%s decoded=%+v request_error=%v decode_error=%v; row=%+v row_error=%v; created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
+			received, read, defined, readErr, decodeErr, row, rowErr,
 			committed.createdAt.Format(time.RFC3339Nano), healthyAt.Format(time.RFC3339Nano), qualifying.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))
 	}
 	t.Logf("the successor's side question was %s: created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",

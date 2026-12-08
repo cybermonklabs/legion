@@ -361,6 +361,12 @@ func (s *server) settleSideQuestion(id, writer, question string) error {
 	return tx.Commit(ctx)
 }
 
+// settleUnsentSideQuestionSet settles the owed mark and clears the writer and question unless an
+// answer already landed. A failed send and the delivery sweep use the same assignments.
+const settleUnsentSideQuestionSet = `question_owed = false,
+			writer = case when agent_answer is null then null else writer end,
+			agent_question = case when agent_answer is null then null else agent_question end`
+
 // recordSideQuestionNotSent records that a send of the definition id's side question reported an
 // error. The error does not show that the frame never reached the session, since a receipt can
 // time out after it did, but no receipt confirms it either. While the owed mark (question_owed)
@@ -383,9 +389,7 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
-		update definitions set question_owed = false,
-			writer = case when agent_answer is null then null else writer end,
-			agent_question = case when agent_answer is null then null else agent_question end
+		update definitions set `+settleUnsentSideQuestionSet+`
 		where id = $1 and question_owed`, id); err != nil {
 		return err
 	}
