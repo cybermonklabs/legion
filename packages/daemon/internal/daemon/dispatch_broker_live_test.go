@@ -1256,7 +1256,11 @@ func (p *rigReport) write(name string) string {
 // that belongs to no issue — a session's own conversation, a direct message, the caller itself.
 func (r *dispatchBrokerRig) names(record proxyRecord) string {
 	route, _, _ := strings.Cut(record.Route, "?")
-	parts := strings.Split(strings.TrimPrefix(route, "/api/v1/"), "/")
+	rest, ok := strings.CutPrefix(route, "/api/v1/")
+	if !ok {
+		rest = strings.TrimPrefix(route, "/api/v2/")
+	}
+	parts := strings.Split(rest, "/")
 	switch {
 	case len(parts) >= 2 && parts[0] == "issues":
 		project, _, _ := strings.Cut(parts[1], "-")
@@ -1828,7 +1832,7 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its fifteen writes and every read, Whoami among them, on the
+// internal/dispatch's HTTPClient, its sixteen writes and every read, Whoami among them, on the
 // daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token.
 // ArtifactToken reads that document's whole-document token by the slug the upload answered, and
@@ -1876,6 +1880,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
+	call("IssueRow", true, readIssue)
+	call("SetStatusMarked", false, func() error {
+		_, err := client.SetStatusMarked(ctx, issue, "in_progress", uuid.NewString(), 0)
+		return err
+	})
 	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.") })
