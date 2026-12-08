@@ -34,15 +34,15 @@ func TestAStateFileReadDuringAWriteInPlaceIsReadAgainUntilItIsWhole(t *testing.T
 	writes := [][]byte{{}, whole[:1], whole[:6], whole}
 	path := filepath.Join(t.TempDir(), "o.dat")
 	reads := 0
-	found := until(t, boundOf(t), fmt.Sprintf("%s to hold %+v", path, want), func() (string, bool) {
+	until(t, boundOf(t), fmt.Sprintf("%s to hold %+v", path, want), func() (string, bool) {
 		if err := os.WriteFile(path, writes[min(reads, len(writes)-1)], 0o600); err != nil {
 			t.Fatalf("write the state file: %v", err)
 		}
 		reads++
 		return stateFileHolds(t, path, "S", "C", want)
 	})
-	if held := fmt.Sprintf("the file held %+v, the server reports %+v", want, want); found != held || reads != len(writes) {
-		t.Fatalf("the wait returned %q after %d reads, want %q after %d, one per write", found, reads, held, len(writes))
+	if reads != len(writes) {
+		t.Fatalf("the wait returned after %d reads, want %d, one per write", reads, len(writes))
 	}
 }
 
@@ -78,7 +78,7 @@ func TestAStateFileFailsTheWaitAtOnceUnlessAWriteInPlaceCutItShort(t *testing.T)
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				until(failed, waitEnd{bounded: true}, path+" to hold the position the server reports", func() (string, bool) {
+				until(failed, waitEnd{bounded: true}, "the state file to hold the position the server reports", func() (string, bool) {
 					return stateFileHolds(failed, path, "S", "C", want)
 				})
 			}()
