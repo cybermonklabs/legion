@@ -41,8 +41,8 @@ func Commit(t testing.TB) string {
 // MainCommit answers the full id of the commit MAIN_BASELINE_SHA names (commitOf).
 func MainCommit(t testing.TB) string {
 	t.Helper()
-	return commitOf(t, MainVariable, "name the commit of main's build, such as "+
-		MainVariable+"=$(git merge-base origin/main HEAD), the newest commit of main this branch holds")
+	return commitOf(t, MainVariable, "name the commit of main's build that the run command in the "+
+		"calling test's file sets "+MainVariable+" to")
 }
 
 // commitOf answers the full id of the commit the environment variable variable names. It fails
