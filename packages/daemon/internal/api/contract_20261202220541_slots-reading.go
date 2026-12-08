@@ -28,6 +28,10 @@ package api
 // before a rollback, with the two tables and the column the migration adds for the times the
 // reading dates a holder by. No request shape moves.
 //
+// Correction: the fixture omitted `admission.slots.working.oldest`, the optional time this entry
+// already describes for every holder bucket and record.HolderStateOf emits for working holders.
+// Add that existing path to the record; no response meaning changes.
+//
 // slotsReadingContract is this entry's id: the daemon contract that added the slots reading to
 // the state, `admission.slots`, what the slots in use are spent on with the sentence `legion
 // state` prints for it, each issue's `rank` and `rootRank`, and each slot's `state` and `since`.

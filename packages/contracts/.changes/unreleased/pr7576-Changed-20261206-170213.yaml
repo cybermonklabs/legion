@@ -3,6 +3,8 @@ body: |-
   Claim views accept the optional registrationDeadline, launchFailures and
   launchFailureLimit fields. Agent-action responses no longer expose suspendedBy
   or suspensionHeldBy. The operator's claim response still exposes both fields.
+  The slots-reading entry fixture now records admission.slots.working.oldest, the
+  optional timestamp already described for working slot holders.
 time: 2026-12-06T17:02:13Z
 custom:
   Issue: pr7576

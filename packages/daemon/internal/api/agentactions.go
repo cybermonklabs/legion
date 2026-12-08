@@ -28,7 +28,7 @@ type AgentActionResponse struct {
 	// State is the claim's state after the request: retired after a stop; suspended after a
 	// suspension that landed, and still working or launching after one held for the agent's
 	// turn or its ready (the 202 answer); launching after a resume, answered 202 once its start
-	// is under way (dispatch://INFRA-5649 R4), or after a retry the claim's own machine ran; and
+	// is under way, or after a retry the claim's own machine ran; and
 	// still failed or retired after a retry of a phase worker, whose start the issue's phase
 	// queued and runs once that start comes (the 202 answer, retryStart).
 	State string `json:"state"`
@@ -327,7 +327,7 @@ func (s *server) refuseClaimInATurn(w http.ResponseWriter, r *http.Request, toke
 // status, with the retry's sentence where it has one (notRestarted), as the answer the agent
 // actions' row of the table names (AnswerAgentAction), and logs what the caller did to which agent,
 // as the caller named it. The log line names who holds a suspension over the agent, read from the
-// machine's view as the answer once carried it — the source of a landed suspension while the claim
+// machine's view — the source of a landed suspension while the claim
 // is suspended, and the source of a held one — which only the daemon's log and the operator's claim
 // routes carry.
 func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, target claimTarget, did string, status int, notRestarted string) {

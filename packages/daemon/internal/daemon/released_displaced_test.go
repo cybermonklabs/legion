@@ -30,8 +30,6 @@ const (
 	gonePodSweepLogMsg      = "supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue"
 )
 
-// TestABootedDaemonReleasesAClaimWithNoWorkWhosePodWent proves c-released-without-work end to end
-// over a booted daemon on PostgreSQL and JetStream with the fake runtime.
 func TestABootedDaemonReleasesAClaimWithNoWorkWhosePodWent(t *testing.T) {
 	t.Parallel()
 

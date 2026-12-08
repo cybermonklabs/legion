@@ -582,6 +582,33 @@ func withoutLeakCheckCauses(t *testing.T, body []byte) []byte {
 	return encoded
 }
 
+// registrationViewKeys are the claim-view keys claimRegistrationViewContract added (api's
+// withoutRegistrationView).
+var registrationViewKeys = []string{"registrationDeadline", "launchFailures", "launchFailureLimit"}
+
+// withoutRegistrationViewKeys is a state body with no claim view carrying registrationViewKeys,
+// which is what a caller below claimRegistrationViewContract is served of a state that carries
+// them. It serves the table below as withoutLeakCheckCauses does.
+func withoutRegistrationViewKeys(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var served map[string]any
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode state %s: %v", body, err)
+	}
+	for _, issue := range served["issues"].(map[string]any) {
+		for _, view := range decodedClaimViews(issue.(map[string]any)) {
+			for _, key := range registrationViewKeys {
+				delete(view, key)
+			}
+		}
+	}
+	encoded, err := json.Marshal(served)
+	if err != nil {
+		t.Fatalf("encode the state %s without its registration views: %v", body, err)
+	}
+	return encoded
+}
+
 // stripAnswerKeys takes the answer keys off one issue of a decoded state body: its `why`, and
 // every field of its waiting-line view beside the `place` and the `length` waitingLineContract
 // added before it. The two go together because they are one contract and one strip on the
@@ -1126,6 +1153,9 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				if tc.contract < entryNumber(slotsReadingContract) {
 					want = withoutSlotsReadingBody(t, want)
 				}
+				if tc.contract < entryNumber(claimRegistrationViewContract) {
+					want = withoutRegistrationViewKeys(t, want)
+				}
 				if !tc.giveUps {
 					want = withoutIntakeGiveUpsKey(t, want)
 				}
@@ -1262,6 +1292,10 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 					}
 				}
 				for _, view := range decodedClaimViews(issue) {
+					// Every row here is below claimRegistrationViewContract.
+					for _, key := range registrationViewKeys {
+						delete(view, key)
+					}
 					if !tc.rounds {
 						delete(view, "updateRound")
 						delete(view, "updateHead")
