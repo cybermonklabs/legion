@@ -556,6 +556,12 @@ func TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 		":::check{#c2 branches=\"legion/ACME-1-p2\"}\nCheck another part.\n:::\n")
 }
 
+func TestTaskSizeIsReadBeforeItIsWritten(t *testing.T) {
+	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}, 16, SchemaVersion()+1,
+		":::plan_task{#t1 size=\"1h30m\"}\nMake the change.\n:::\n",
+		":::plan_task{#t2 size=\"45m\"}\nMake another change.\n:::\n")
+}
+
 func TestTheShippedSchemaCanCreateTaskOwner(t *testing.T) {
 	if _, err := ParseForWrite(":::plan_task{#f owner=\"architect\"}\nBody.\n:::\n", nil); err != nil {
 		t.Fatalf("the shipped schema cannot create plan_task.owner: %v", err)
@@ -725,17 +731,17 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 // This build creates the decision and reading blocks, every attribute of decision and an ask's
 // shaped, each read from version 12 and created from version 15, the release of the typed-node
 // pass that writes their nodes. It reads the plan_role block, read from version 13, check's
-// ci_repo, read from version 14, and check's branches, read from version 16, and creates none of
+// ci_repo, read from version 14, and check's branches and plan_task's size, read from version 16, and creates none of
 // them: each is created only from the version after this build's. A raise of the version by a
 // change that is not an element's writer sets that element's creatable_since to the new version
-// plus one, so each raise that writes none of the three keeps them created from the version after
+// plus one, so each raise that writes none of the four keeps them created from the version after
 // it. This build reads a document that holds one of them and edits beside it; it writes an element
 // of the decision group into a document that holds none, and refuses a write that puts plan_role,
-// ci_repo or branches into one, saying it cannot write it yet (api's
+// ci_repo, branches or size into one, saying it cannot write it yet (api's
 // TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
 // of the build at 12, which reads the decision group and creates none of it). This case reads the
 // shipped manifest as it is, so it fails when blocks.json moves a since or the decision group's
-// numbers, or makes one of the three creatable at or before this build's version.
+// numbers, or makes one of the four creatable at or before this build's version.
 func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()
@@ -749,6 +755,7 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{Kind: TypedBlockElement, Name: "plan_role"}:               {Since: 13, CreatableSince: version + 1},
 		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}:  {Since: 14, CreatableSince: version + 1},
 		{Kind: AttributeElement, Block: "check", Name: "branches"}: {Since: 16, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "plan_task", Name: "size"}: {Since: 16, CreatableSince: version + 1},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
@@ -775,6 +782,7 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{"a plan_role", Element{Kind: TypedBlockElement, Name: "plan_role"}, question + "\n:::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n:::\n"},
 		{"a check's ci_repo", Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}, question + "\n" + checkWithCIRepo},
 		{"a check's branches", Element{Kind: AttributeElement, Block: "check", Name: "branches"}, question + "\n:::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"},
+		{"a task's size", Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}, question + "\n:::plan_task{#t1 size=\"1h30m\"}\nMake the change.\n:::\n"},
 	} {
 		stored, err := Parse(write.markdown)
 		if err != nil {

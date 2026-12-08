@@ -596,6 +596,7 @@ go_test(
         "plan_record_publish_test.go",
         "plan_restart_test.go",
         "plan_second_group_test.go",
+        "plan_task_size_live_test.go",
         "plugin_test.go",
         "pod_end_fact_test.go",
         "podstart_outbox_test.go",

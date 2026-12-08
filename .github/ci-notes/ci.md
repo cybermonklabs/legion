@@ -415,11 +415,14 @@ The Go copies its tests hold the TypeScript to: src/dispatch-href.test.ts's "the
 reader's table is the same table" and src/dispatch-text-references.test.ts's "the Go
 reader's text table is the same table" read the Go reader's JSON tables,
 src/dispatch-block-ref.test.ts reads pmdoc's block pointer and typed block id
-tables, scripts/gen-go.test.ts checks every file scripts/gen-go.ts writes - the
-Go contract, the Go copy of the tool specs, pmdoc's generated block schema, the server's copy
-of the dashboard's pages file and contracts' own generated TypeScript - is current, and
-src/dispatch-tools.test.ts reads that Go copy of the tool specs for the rule and the bounds
-each tool states. Not pmdoc/schema, the
+tables. scripts/gen-go.test.ts checks that every file scripts/gen-go.ts writes is current:
+the Go contract and listener envelope, the Go copy of the tool specs, pmdoc's generated block schema,
+pmdoc's task-size-values.json table, the server's copy of the dashboard's pages file,
+the Dispatch frame schema, verdicts and generated Go, the daemon client's keyed_generated.go,
+and contracts' own generated TypeScript.
+Each hand-edit case reads and copies that generated inventory before checking its stale copy.
+src/dispatch-tools.test.ts reads the Go copy of the tool specs for each tool's rule and bounds.
+Not pmdoc/schema, the
 block schema those generated types are the shape of: this job generates that Go from
 packages/contracts/schemas, and reads no file of pmdoc/schema itself.
 

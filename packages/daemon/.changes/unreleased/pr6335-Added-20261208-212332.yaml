@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A real-process size proof runs the staged Dispatch reader and a candidate writer on a
+  disposable database, then registers a size-only plan change through the whole daemon.
+  It holds an implementer working and checks that task, step, phase entry, worker, claim,
+  session, state and launch counts do not change while the registered version advances.
+  Size remains authored document metadata, with no daemon task field or scheduling change.
+time: 2026-12-08T21:23:32Z
+custom:
+  Issue: pr6335

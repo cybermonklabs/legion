@@ -1,10 +1,10 @@
 -- 20261207001559_graph_supertags_check_branches.up.sql
 --
 -- The block schema moves from version 15 to 16. `pmdoc/schema/blocks.json` declares version 16,
--- the version of the release that reads `check`'s attribute `branches`: the branches whose pull
--- requests a `before_merge` check compares with. This migration adds the attribute node
--- `check/branches`, a string read from version 16 and created from version 17, since this release
--- reads `branches` and is not its writer: a later release, which writes it, creates it.
+-- the version of the release that reads `check.branches` and `plan_task.size`. The former names
+-- the branches whose pull requests a `before_merge` check compares with; the latter holds an
+-- optional authored estimate. Both are strings read from version 16 and created from version 17:
+-- this release reads them and a later release creates them. Neither has a default.
 --
 -- The raise keeps uncreatable the elements version 16 stages: the type `plan_role`, read from
 -- version 13, and `check`'s attribute `ci_repo`, read from version 14, which
@@ -25,7 +25,7 @@
 -- A type is a node of the store, and the server installs the schema it builds from those nodes,
 -- not the file, so the change reaches a store only as a migration, in the release of the binary
 -- that handles its version (20261109051232): without this one a binary built for version 16
--- installs version 15, which reads no `branches`. Every block type's supertag node carries the
+-- installs version 15, which reads neither `branches` nor `size`. Every block type's supertag node carries the
 -- version of the schema the store holds, and the schema the nodes build takes the highest of them,
 -- so each of the eight block types goes to 16, not one alone; requireEveryBlockTypeCarriesVersion
 -- in cmd/dispatch/supertag_nodes_test.go fails naming a type that does not, since the version
@@ -70,16 +70,16 @@
 -- 20261201075933.
 --
 -- Locks. The updates take ROW EXCLUSIVE on graph_nodes and a row lock on each of the nine nodes
--- they name, and the insert of the attribute node takes ROW EXCLUSIVE on graph_nodes too; the
--- insert of the tuples takes ROW EXCLUSIVE on graph_tuples. None blocks a read, and no route or
+-- they name, and the inserts of the attribute nodes take ROW EXCLUSIVE on graph_nodes too; the
+-- inserts of the tuples take ROW EXCLUSIVE on graph_tuples. None blocks a read, and no route or
 -- command writes a type or attribute node (requireNoRouteOrCommandWritesAType in
 -- cmd/dispatch/supertag_nodes_test.go), so no request waits on those row locks.
 --
 -- Rolling deploy. A build of version 12 to 15 installs a store schema above its own version at its
 -- own version (pmdoc.Install, asOfVersion), so it serves beside this build on one database. A build
--- of version 15 or earlier leaves `branches` out, so it reads a document that holds one as a
--- document it does not know (409 DOC_NEWER_CONTENT); no build creates `branches` before version 17,
--- this one included, so a document holds one only where a build of version 17 or later wrote it.
+-- of version 15 or earlier leaves `branches` and `size` out, so it reads a document that holds
+-- either as a document it does not know (409 DOC_NEWER_CONTENT); no build creates either before
+-- version 17, this one included, so only a build of version 17 or later can introduce them.
 -- None of them creates `plan_role` or `ci_repo`, whose `creatable_since` is 17. The way back is the
 -- image alone, and the store stays at version 16: a build of version 12 to 15 leaves a version
 -- schema_migrations records and it has no file of as it is (pgmigrate.Reconcile) and installs the
@@ -96,7 +96,7 @@
 -- tuples by `at` first); the `source_event` sentinel 0, since the migration records no event; and a
 -- writer of its own, so a reader of the store can tell its rows from the seed's and from the
 -- earlier type migrations'. graph_tuples_once and graph_tuples_value_once leave out the rows of
--- source_event 0, and no other migration writes a node `check/branches`.
+-- source_event 0, and no other migration writes nodes `check/branches` or `plan_task/size`.
 
 -- The attribute. `check/branches` is a string, read from version 16 and created from version 17,
 -- placed after `ci_repo`, and its node's tuples state each value it carries.
@@ -115,6 +115,23 @@ values ('attribute', 'check/branches', 'state', 'value', 'live', now(), '{"kind"
        ('attribute', 'check/branches', 'position', 'value', '9', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
        ('attribute', 'check/branches', 'since', 'value', '16', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
        ('attribute', 'check/branches', 'store_name', 'value', 'branches', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true);
+
+-- The optional estimate follows `merges` in plan_task's attribute order.
+insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+values ('attribute', 'plan_task/size', 'attribute', 'project', 'live',
+        '{"kind": "string", "since": 16, "creatable_since": 17, "name": "size", "store_name": "size", "position": 6}'::jsonb,
+        now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0);
+
+insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+values ('attribute', 'plan_task/size', 'state', 'value', 'live', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
+       ('attribute', 'plan_task/size', 'visibility', 'value', 'project', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
+       ('attribute', 'plan_task/size', 'attribute_of', 'supertag', 'plan_task', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
+       ('attribute', 'plan_task/size', 'creatable_since', 'value', '17', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
+       ('attribute', 'plan_task/size', 'kind', 'value', 'string', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
+       ('attribute', 'plan_task/size', 'name', 'value', 'size', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
+       ('attribute', 'plan_task/size', 'position', 'value', '6', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
+       ('attribute', 'plan_task/size', 'since', 'value', '16', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
+       ('attribute', 'plan_task/size', 'store_name', 'value', 'size', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true);
 
 -- The version. A bounded write sets a column to a literal, so each node is set to its whole
 -- attributes: what 20261201193844 left on it, with the version at 16 in place of 15, on `ask` the

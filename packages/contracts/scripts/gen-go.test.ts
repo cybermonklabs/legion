@@ -33,6 +33,8 @@ const generated = [
   blockSchemaOutput,
   blockSchemaTypes,
   dashboardPagesCopy,
+  resolve(import.meta.dir, "../../envoy/internal/dispatch/pmdoc/testdata/task-size-values.json"),
+  resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
   ...dispatchFrameOutputs,
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");

@@ -112,6 +112,7 @@ import {
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
 } from "../src/dispatch-api-limits";
+import { DISPATCH_TASK_SIZE_VALUES, PLAN_TASK_SIZE_MAX_MINUTES } from "../src/dispatch-task-size";
 import {
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
@@ -702,6 +703,10 @@ const PriorityIDMax = ${PRIORITY_ID_MAX}
 // ask part may be, in UTF-16 units. Generated from DISPATCH_BLOCK_UNITS in packages/contracts;
 // the server enforces it, names it in its refusal, and publishes it through GET /api/v1/limits.
 const DispatchBlockUnits = ${DISPATCH_BLOCK_UNITS}
+
+// PlanTaskSizeMaxMinutes bounds the positive total of an authored task size.
+// Generated from PLAN_TASK_SIZE_MAX_MINUTES in packages/contracts.
+const PlanTaskSizeMaxMinutes = ${PLAN_TASK_SIZE_MAX_MINUTES}
 
 // DispatchItemBlocks is the most blocks one body may hold. Generated from DISPATCH_ITEM_BLOCKS in
 // packages/contracts; the server enforces it, names it in its refusal, and publishes it through
@@ -1786,6 +1791,14 @@ const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocum
 const dispatchFrameSchema = renderDispatchFrameSchema();
 
 const outputs = [
+  {
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/internal/dispatch/pmdoc/testdata/task-size-values.json"
+    ),
+    rendered: `${JSON.stringify(DISPATCH_TASK_SIZE_VALUES, null, 2)}\n`,
+    language: "json",
+  },
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
     rendered: renderContracts(envelope),

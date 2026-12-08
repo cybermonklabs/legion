@@ -1,0 +1,174 @@
+[
+  {
+    "value": "45m",
+    "ok": true
+  },
+  {
+    "value": "2h",
+    "ok": true
+  },
+  {
+    "value": "1h30m",
+    "ok": true
+  },
+  {
+    "value": "1m",
+    "ok": true
+  },
+  {
+    "value": "10000m",
+    "ok": true
+  },
+  {
+    "value": "166h40m",
+    "ok": true
+  },
+  {
+    "value": "0h1m",
+    "ok": true
+  },
+  {
+    "value": "1h0m",
+    "ok": true
+  },
+  {
+    "value": "1h60m",
+    "ok": true
+  },
+  {
+    "value": "00h001m",
+    "ok": true
+  },
+  {
+    "value": "00045m",
+    "ok": true
+  },
+  {
+    "value": "0002h",
+    "ok": true
+  },
+  {
+    "value": "0h10000m",
+    "ok": true
+  },
+  {
+    "value": "",
+    "ok": false
+  },
+  {
+    "value": "0m",
+    "ok": false
+  },
+  {
+    "value": "0h",
+    "ok": false
+  },
+  {
+    "value": "0h0m",
+    "ok": false
+  },
+  {
+    "value": "00h000m",
+    "ok": false
+  },
+  {
+    "value": "10001m",
+    "ok": false
+  },
+  {
+    "value": "166h41m",
+    "ok": false
+  },
+  {
+    "value": "167h",
+    "ok": false
+  },
+  {
+    "value": "1h10000m",
+    "ok": false
+  },
+  {
+    "value": "2d",
+    "ok": false
+  },
+  {
+    "value": "30s",
+    "ok": false
+  },
+  {
+    "value": "-1m",
+    "ok": false
+  },
+  {
+    "value": "+1m",
+    "ok": false
+  },
+  {
+    "value": "1.5h",
+    "ok": false
+  },
+  {
+    "value": "1m2h",
+    "ok": false
+  },
+  {
+    "value": "1h2h",
+    "ok": false
+  },
+  {
+    "value": "1h2m3m",
+    "ok": false
+  },
+  {
+    "value": "1h30",
+    "ok": false
+  },
+  {
+    "value": "h",
+    "ok": false
+  },
+  {
+    "value": "m",
+    "ok": false
+  },
+  {
+    "value": "1",
+    "ok": false
+  },
+  {
+    "value": " 1m",
+    "ok": false
+  },
+  {
+    "value": "1m ",
+    "ok": false
+  },
+  {
+    "value": "1h 30m",
+    "ok": false
+  },
+  {
+    "value": "1H",
+    "ok": false
+  },
+  {
+    "value": "1M",
+    "ok": false
+  },
+  {
+    "value": "١m",
+    "ok": false
+  },
+  {
+    "value": "1m\n",
+    "ok": false
+  },
+  {
+    "value": "999999999999999999999999999999999999999h",
+    "ok": false
+  },
+  {
+    "value": "999999999999999999999999999999999999999m",
+    "ok": false
+  }
+]

@@ -1,5 +1,7 @@
+import { DISPATCH_TASK_SIZE_VALUES } from "@legion/contracts/dispatch-task-size";
 import { history, undo } from "@milkdown/kit/prose/history";
 import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
+import { serverBlockSchema } from "../../tests/block-schema-fixture.js";
 import { blockIdOf, setBlockIdGenerator } from "../editor/schema/block-ids.js";
 import { createBlockIdsPlugin } from "../editor/schema/block-ids-plugin.js";
 import { createTypedBlockCommands } from "../lib.js";
@@ -181,4 +183,81 @@ await test("typed block menu entries require a block schema and offer paragraph 
       JSON.stringify(["Insert Ask", "Turn into Ask"]),
     `menu labels = ${JSON.stringify(commands.blockMenuItems().map(({ label }) => label))}`
   );
+});
+
+await test("task size commands preserve values and refuse invalid or staged writes without dispatch", async () => {
+  for (const version of [serverBlockSchema.version, serverBlockSchema.version + 1]) {
+    const schema = { ...serverBlockSchema, version };
+    const creatable = version > serverBlockSchema.version;
+    const proof = await createHeadlessProof({ blockSchema: schema, blockId: () => "body" });
+    let state = EditorState.create({
+      schema: proof.schema,
+      doc: proof.parseMarkdown(":::plan_task{#a}\nBody.\n:::\n"),
+    });
+    let dispatched = 0;
+    const commands = createTypedBlockCommands({
+      blockSchema: schema,
+      getState: () => state,
+      dispatch: (tr) => {
+        dispatched += 1;
+        state = state.apply(tr);
+      },
+    });
+    assert(state.doc.child(0).attrs.size === null, "size gained a default");
+    for (const { value, ok } of DISPATCH_TASK_SIZE_VALUES) {
+      const before = state.doc;
+      const count = dispatched;
+      let error: unknown;
+      try {
+        commands.setBlockAttributes("a", { size: value });
+      } catch (caught) {
+        error = caught;
+      }
+      if (ok && creatable) {
+        assert(error === undefined, `valid size ${value} refused: ${error}`);
+        assert(state.doc.child(0).attrs.size === value, `changed authored size ${value}`);
+        assert(
+          proof.parseMarkdown(proof.serializeMarkdown(state.doc)).child(0).attrs.size === value,
+          `lost size ${value}`
+        );
+      } else {
+        assert(
+          error instanceof Error,
+          `accepted refused size ${JSON.stringify(value)} at ${version}`
+        );
+        assert(dispatched === count && state.doc.eq(before), "refused size changed the document");
+      }
+    }
+    if (creatable) {
+      for (const value of [true, ["45m"]] as const) {
+        const before = state.doc;
+        const count = dispatched;
+        let error: unknown;
+        try {
+          commands.setBlockAttributes("a", { size: value });
+        } catch (caught) {
+          error = caught;
+        }
+        assert(
+          error instanceof Error && dispatched === count && state.doc.eq(before),
+          "non-string size changed the document"
+        );
+      }
+      for (const operation of ["insert", "retype"] as const) {
+        const before = state.doc;
+        const count = dispatched;
+        let refused = false;
+        try {
+          if (operation === "insert") commands.insertTypedBlock("plan_task", { size: "2d" });
+          else commands.retypeBlock("body", "plan_task", { size: "0m" });
+        } catch {
+          refused = true;
+        }
+        assert(
+          refused && dispatched === count && state.doc.eq(before),
+          `${operation} accepted invalid size`
+        );
+      }
+    }
+  }
 });

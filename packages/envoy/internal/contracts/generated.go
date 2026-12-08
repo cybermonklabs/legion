@@ -381,6 +381,10 @@ const PriorityIDMax = 200
 // the server enforces it, names it in its refusal, and publishes it through GET /api/v1/limits.
 const DispatchBlockUnits = 32000
 
+// PlanTaskSizeMaxMinutes bounds the positive total of an authored task size.
+// Generated from PLAN_TASK_SIZE_MAX_MINUTES in packages/contracts.
+const PlanTaskSizeMaxMinutes = 10000
+
 // DispatchItemBlocks is the most blocks one body may hold. Generated from DISPATCH_ITEM_BLOCKS in
 // packages/contracts; the server enforces it, names it in its refusal, and publishes it through
 // GET /api/v1/limits.

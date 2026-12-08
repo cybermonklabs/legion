@@ -22,6 +22,7 @@ import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./bl
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
+import { validateSizeSchema, validateSizeValue } from "./task-size.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -170,6 +171,7 @@ export function validateBlockSchema(schema: BlockSchema): void {
         `typed block ${JSON.stringify(type.name)} has unsupported render ${JSON.stringify(type.render)}`
       );
     for (const [name, attribute] of Object.entries(type.attributes)) {
+      validateSizeSchema(type.name, name, attribute);
       if (!directiveName(name))
         throw new Error(
           `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} is invalid`
@@ -234,6 +236,7 @@ function parseAttribute(
   attribute: BlockAttributeSchema,
   value: string
 ): string | boolean | string[] {
+  validateSizeValue(typeName, name, value);
   switch (attribute.kind) {
     case "string":
     case "actor":

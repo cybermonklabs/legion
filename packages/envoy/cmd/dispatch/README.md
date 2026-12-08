@@ -2762,7 +2762,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build reads the typed block `plan_role` from version 13 and creates it from version 17, so it refuses a write that adds `plan_role` to a document not already holding it, as a build of version 13, 14 or 15 does.
   It reads `check`'s `ci_repo` from version 14 and creates it from version 17, so it refuses a write that adds `ci_repo` to a document that does not already hold it, as a build of version 14 or 15 does.
   It reads `check`'s `branches` from version 16 and creates it from version 17, so it refuses a write that adds `branches` to a document that does not already hold it.
-  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16, and manifest version 16, which adds `branches`, moved that of `plan_role` and `ci_repo` from 16 to 17 (The type migrations of the block schema, below).
+  It reads optional `plan_task.size` at the same versions as `branches`, with no default.
+  A present size is an authored string of whole minutes, hours, or hours followed by minutes (`45m`, `2h`, `1h30m`), with a positive total of at most 10000 minutes.
+  Zero-valued components and leading zeroes are accepted when the total is positive; minute components may exceed 59.
+  Invalid forms, units, overflow, zero totals and totals above the bound are refused before a write; valid strings are preserved, not normalized.
+  Size is document metadata, not a daemon task field or scheduler input; registering a later plan whose only change is size preserves the running task and worker.
+  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16, and manifest version 16, which adds `branches` and `size`, moved that of `plan_role` and `ci_repo` from 16 to 17 (The type migrations of the block schema, below).
 
 - **Stored documents: what a build does not know.**
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
@@ -6453,6 +6458,7 @@ The server applies it before installing the store's block schema; the previous b
 `TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema` judges its bounded writes over the release before it and holds the migrated nodes and tuples to the file.
 Migration `20261207001559` requires `20261201193844` and `20261203111020` to be applied first, for the order of the versions and the waiting type: it moves every block type from 15 to 16, the version `pmdoc/schema/blocks.json` declares, writing on each type node the whole attributes those migrations left, including `ask`'s `waits_on_person: true`, but the values it moves, in the same bounded shape.
 It adds `check`'s `branches` attribute node, a string read from version 16 and created from version 17, after `ci_repo`.
+It also adds `plan_task`'s optional `size` string after `merges`, with no default, read from version 16 and created from version 17.
 It moves `creatable_since` from 16 to 17 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 16 creates none of them.
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201193844` left, so it writes none of their attribute nodes.
 Its release requires a release holding every existing migration through `20261206140100_refs_forms_store_relay_trigger` applied first, including the lower-numbered `20261130181700_artifact_reviews_carries_version`.

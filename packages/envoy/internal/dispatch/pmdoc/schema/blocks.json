@@ -152,6 +152,11 @@
           "choices": ["true", "false"],
           "since": 11,
           "creatable_since": 12
+        },
+        "size": {
+          "kind": "string",
+          "since": 16,
+          "creatable_since": 17
         }
       },
       "since": 3,

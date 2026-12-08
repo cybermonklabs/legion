@@ -26,6 +26,8 @@ Change the source and regenerate; never edit these by hand.
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`) and
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
   server embeds), and here `src/block-schema.generated.ts`.
+  It also writes `internal/dispatch/pmdoc/testdata/task-size-values.json` from `DISPATCH_TASK_SIZE_VALUES` in `src/dispatch-task-size.ts`.
+  That module exports the reserved `SIZE_ATTRIBUTE`, `planTaskSizeProblem` and the one shared `PLAN_TASK_SIZE_MAX_MINUTES` bound, emitted as Go's `contracts.PlanTaskSizeMaxMinutes`.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi.json` (`/api/v1`) and `schemas/dispatch-openapi-v2.json` (`/api/v2`)

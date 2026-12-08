@@ -440,6 +440,9 @@ test("a deferred check reads as not yet due, and a scoped check names its branch
   const [deferred, missingHead, noResult] = screen
     .getAllByTestId("verification-check")
     .map((card) => within(card));
+  if (deferred === undefined || missingHead === undefined || noResult === undefined) {
+    throw new Error("Expected all three verification checks to render");
+  }
   const deferredPill = deferred.getByTestId("verification-check-pass-stands");
   const controlPill = noResult.getByTestId("verification-check-pass-stands");
   expect(deferredPill.className).toContain(textMutedOnSurfaceMuted);

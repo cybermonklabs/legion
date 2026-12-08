@@ -13,6 +13,7 @@ export * from "./dispatch-mention-sign";
 export * from "./dispatch-mentions";
 export * from "./dispatch-reading-surfaces";
 export * from "./dispatch-snippet";
+export * from "./dispatch-task-size";
 export * from "./dispatch-text-references";
 export * from "./dispatch-text-rules";
 export * from "./dispatch-tools";

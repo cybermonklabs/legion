@@ -584,6 +584,10 @@
       "needs": "a deployed Dispatch and the operator's own credential: the dispatch command on PATH, run in the operator's own shell with its session (DISPATCH_HOST and DISPATCH_SESSION_ID) and the deployed Dispatch and token its envoy.json or DISPATCH_URL and DISPATCH_TOKEN name, a project key, and the key of one issue of that project a deployed Legion ran to done after the release that rates each plan; it reads the project's finished issues and starts nothing, and needs no checkout of this repository, only lib/dispatch-read.sh beside it"
     },
     {
+      "script": "plan-task-size.sh",
+      "needs": "caller-supplied ordinary reader and overlay-built candidate-writer Dispatch binaries (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or installs its pinned version. Whole-daemon boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the binary build commands"
+    },
+    {
       "script": "share-volumes-kind.sh",
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, an NFS server in that cluster, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },

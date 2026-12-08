@@ -133,6 +133,10 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		branches.Since != 16 || branches.CreatableSince != served.Version+1 {
 		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 16 and created from %d", branches, declared, served.Version+1)
 	}
+	if size, declared := served.Types[3].Attributes.Lookup("size"); !declared || size.Kind != pmdoc.BlockAttributeString ||
+		size.Since != 16 || size.CreatableSince != served.Version+1 || size.Default != nil {
+		t.Fatalf("plan_task attribute size = %+v (declared %v), want an optional string with no default, read from version 16 and created from %d", size, declared, served.Version+1)
+	}
 
 	types := map[string][]storeAttributeRead{}
 	for _, typ := range read.StoreTypes {

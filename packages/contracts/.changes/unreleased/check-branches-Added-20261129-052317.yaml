@@ -1,6 +1,10 @@
 kind: Added
 body: |-
-  Dispatch block schema version 16 reads `check.branches`. Version 17 can create it.
+  Dispatch block schema version 16 reads `check.branches` and optional `plan_task.size`.
+  Version 17 can create both. `dispatch-task-size` exports their size validation contract:
+  `SIZE_ATTRIBUTE`, `planTaskSizeProblem`, shared boundary cases and
+  `PLAN_TASK_SIZE_MAX_MINUTES`, emitted to Go as `contracts.PlanTaskSizeMaxMinutes`.
+  Accepted size strings keep their authored spelling.
   Version 16 keeps `plan_role` and `check.ci_repo` uncreatable until version 17 because their
   writers are not on `main`; `decision`, `reading`, the `decision` attributes and `ask.shaped`
   stay creatable from version 15.

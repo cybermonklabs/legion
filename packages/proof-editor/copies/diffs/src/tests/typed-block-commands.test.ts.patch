@@ -3,11 +3,13 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/tests/typed-block-commands.test.ts
 +++ b/src/tests/typed-block-commands.test.ts
-@@ -1,26 +1,10 @@
+@@ -1,26 +1,12 @@
++import { DISPATCH_TASK_SIZE_VALUES } from "@legion/contracts/dispatch-task-size";
  import { history, undo } from "@milkdown/kit/prose/history";
  import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
 -
 -import { createHeadlessProof } from "../lib-headless.js";
++import { serverBlockSchema } from "../../tests/block-schema-fixture.js";
 +import { blockIdOf, setBlockIdGenerator } from "../editor/schema/block-ids.js";
 +import { createBlockIdsPlugin } from "../editor/schema/block-ids-plugin.js";
  import { createTypedBlockCommands } from "../lib.js";
@@ -34,7 +36,7 @@
  
  function assert(condition: boolean, message: string): void {
    if (!condition) throw new Error(message);
-@@ -77,7 +61,7 @@ async function commandsFor(markdown: string, selection?: number) {
+@@ -77,7 +63,7 @@ async function commandsFor(markdown: string, selection?: number) {
  
  console.log("\n=== Typed block commands ===");
  
@@ -43,7 +45,7 @@
    let id = 0;
    setBlockIdGenerator(() => `local-${++id}`);
    try {
-@@ -93,7 +77,9 @@ await test("insertTypedBlock creates an empty typed block with schema defaults",
+@@ -93,7 +79,9 @@ await test("insertTypedBlock creates an empty typed block with schema defaults",
      assert(ask.child(0).content.size === 0, "ask body paragraph is not empty");
      assert(ask.attrs.urgency === "med", `urgency = ${ask.attrs.urgency}`);
      assert(ask.attrs.multiple === false, `multiple = ${ask.attrs.multiple}`);
@@ -54,7 +56,7 @@
      assert(ask.attrs.answered_by === undefined, `answered_by = ${ask.attrs.answered_by}`);
      assert(blockIdOf(ask) === "local-1", `ask blockId = ${blockIdOf(ask)}`);
      assert(blockIdOf(ask.child(0)) === "local-2", `body blockId = ${blockIdOf(ask.child(0))}`);
-@@ -127,6 +113,25 @@ await test("retypeBlock keeps the block id and moves a paragraph into the typed
+@@ -127,6 +115,25 @@ await test("retypeBlock keeps the block id and moves a paragraph into the typed
    }
  });
  
@@ -80,9 +82,84 @@
  await test("undoing a retypeBlock restores the original plain block and its id", async () => {
    const { commands, state, apply } = await commandsFor("Which transport?");
    const blockId = blockIdOf(state().doc.child(0));
-@@ -177,5 +182,3 @@ await test("typed block menu entries require a block schema and offer paragraph
-     `menu labels = ${JSON.stringify(commands.blockMenuItems().map(({ label }) => label))}`
+@@ -178,4 +185,79 @@ await test("typed block menu entries require a block schema and offer paragraph
    );
  });
--
+ 
 -if (failed > 0) process.exitCode = 1;
++await test("task size commands preserve values and refuse invalid or staged writes without dispatch", async () => {
++  for (const version of [serverBlockSchema.version, serverBlockSchema.version + 1]) {
++    const schema = { ...serverBlockSchema, version };
++    const creatable = version > serverBlockSchema.version;
++    const proof = await createHeadlessProof({ blockSchema: schema, blockId: () => "body" });
++    let state = EditorState.create({
++      schema: proof.schema,
++      doc: proof.parseMarkdown(":::plan_task{#a}\nBody.\n:::\n"),
++    });
++    let dispatched = 0;
++    const commands = createTypedBlockCommands({
++      blockSchema: schema,
++      getState: () => state,
++      dispatch: (tr) => {
++        dispatched += 1;
++        state = state.apply(tr);
++      },
++    });
++    assert(state.doc.child(0).attrs.size === null, "size gained a default");
++    for (const { value, ok } of DISPATCH_TASK_SIZE_VALUES) {
++      const before = state.doc;
++      const count = dispatched;
++      let error: unknown;
++      try {
++        commands.setBlockAttributes("a", { size: value });
++      } catch (caught) {
++        error = caught;
++      }
++      if (ok && creatable) {
++        assert(error === undefined, `valid size ${value} refused: ${error}`);
++        assert(state.doc.child(0).attrs.size === value, `changed authored size ${value}`);
++        assert(
++          proof.parseMarkdown(proof.serializeMarkdown(state.doc)).child(0).attrs.size === value,
++          `lost size ${value}`
++        );
++      } else {
++        assert(
++          error instanceof Error,
++          `accepted refused size ${JSON.stringify(value)} at ${version}`
++        );
++        assert(dispatched === count && state.doc.eq(before), "refused size changed the document");
++      }
++    }
++    if (creatable) {
++      for (const value of [true, ["45m"]] as const) {
++        const before = state.doc;
++        const count = dispatched;
++        let error: unknown;
++        try {
++          commands.setBlockAttributes("a", { size: value });
++        } catch (caught) {
++          error = caught;
++        }
++        assert(
++          error instanceof Error && dispatched === count && state.doc.eq(before),
++          "non-string size changed the document"
++        );
++      }
++      for (const operation of ["insert", "retype"] as const) {
++        const before = state.doc;
++        const count = dispatched;
++        let refused = false;
++        try {
++          if (operation === "insert") commands.insertTypedBlock("plan_task", { size: "2d" });
++          else commands.retypeBlock("body", "plan_task", { size: "0m" });
++        } catch {
++          refused = true;
++        }
++        assert(
++          refused && dispatched === count && state.doc.eq(before),
++          `${operation} accepted invalid size`
++        );
++      }
++    }
++  }
++});
