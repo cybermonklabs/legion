@@ -1869,12 +1869,12 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 
 // readIssueDetails is getIssue's second batch: what only the first batch's answers name, filled
 // into the artifacts and asks it read, by the one queue-and-apply each of them has
-// (queueArtifactDetails, queueAskDetails). An issue with no artifact and no open ask names
+// (queueArtifactDetails, queueAskReadDetails). An issue with no artifact and no open ask names
 // nothing, so it queues nothing and sends no batch.
 func (s *server) readIssueDetails(ctx context.Context, who model.Actor, artifacts []*model.Artifact, asks []*model.Ask) error {
 	batch := &pgx.Batch{}
 	applyArtifacts := queueArtifactDetails(ctx, batch, artifacts)
-	applyAsks := queueAskDetails(ctx, batch, who, asks)
+	applyAsks := queueAskReadDetails(ctx, batch, who, asks)
 	if batch.Len() == 0 {
 		return nil
 	}
