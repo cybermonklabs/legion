@@ -70,7 +70,7 @@ diff --git a/lib/handle/inline-code.js b/lib/handle/inline-code.js
    while (++index < state.unsafe.length) {
      const pattern = state.unsafe[index]
      const expression = state.compilePattern(pattern)
-@@ -74,3 +128,490 @@
+@@ -74,3 +128,525 @@
  function inlineCodePeek() {
    return '`'
  }
@@ -444,8 +444,9 @@ diff --git a/lib/handle/inline-code.js b/lib/handle/inline-code.js
 +  // next `\n`, and past the closing fence after the last line to the end of
 +  // the span's markdown line (`afterSpan`): its first three characters after
 +  // `trimStart`, up to the fence, past which no directive's opening reads,
-+  // whether it holds a `{`, and the whole of it, which only a line of three
-+  // colons reads.
++  // whether it holds a `{`, and a few code units that a line of three colons
++  // reads as it reads the whole of it (`directiveLineStandIn`), so that a run
++  // of joined lines is not copied and read again at each line ending.
 +  let followingLead = ''
 +  let followingBrace = false
 +  let followingLine = ''
@@ -519,7 +520,7 @@ diff --git a/lib/handle/inline-code.js b/lib/handle/inline-code.js
 +    written.push(joined ? ' ' : value.slice(start, position + 1))
 +    followingLead = lead
 +    followingBrace = brace
-+    followingLine = whole
++    followingLine = directiveLineStandIn(whole)
 +    followingJoined = joined
 +    following = start
 +    position = start
@@ -560,6 +561,40 @@ diff --git a/lib/handle/inline-code.js b/lib/handle/inline-code.js
 +
 +  if (/^::[A-Za-z\d_-]/.test(lead)) return true
 +  return brace && /^:[A-Za-z\d_-]/.test(lead)
++}
++
++/**
++ * legion: at most eight code units that `refusesDirective` reads as it reads
++ * `whole` after a line of three colons, and that any text and separator put in
++ * front of it read alike too. `lineEndings` puts in front of a following line
++ * only the text of a line, which holds no line ending, and then a space or a
++ * CR, neither of which a name or a `{` holds; so a typed block's opening that
++ * a line leads with is held whole in that line, and what the rest of the line
++ * decides is whether it holds a CR, a U+2028 or a U+2029 and whether it ends
++ * with `}`. A line that `trimStart` empties hands on what the line after it
++ * decides: past spaces and tabs alone where it is spaces and tabs before a
++ * space, which the first reading of `refusesDirective` takes too, and past any
++ * whitespace to its second reading.
++ *
++ * @param {string} whole
++ * @returns {string}
++ */
++function directiveLineStandIn(whole) {
++  const carriageReturn = whole.includes('\r')
++  const marks =
++    (carriageReturn ? '\r' : '') + (/[\u2028\u2029]/.test(whole) ? '\u2028' : '')
++
++  if (/^[\t ]*:::[A-Za-z\d_-]+\{[^\u2028\u2029]*\}$/.test(whole)) {
++    return carriageReturn ? ':::x{\r}' : ':::x{}'
++  }
++
++  const read = whole.trimStart()
++  if (read === ':::') return marks + ':::'
++  if (/^:::[A-Za-z\d_-]+\{[^\r\u2028\u2029]*\}$/.test(read)) {
++    return (marks || '\u00a0') + ':::x{}'
++  }
++
++  return 'x' + marks + (whole.endsWith('}') ? '}' : '')
 +}
 diff --git a/lib/handle/paragraph.js b/lib/handle/paragraph.js
 --- a/lib/handle/paragraph.js

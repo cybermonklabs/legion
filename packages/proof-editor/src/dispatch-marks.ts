@@ -566,7 +566,7 @@ function renderDispatchMarkNode(node: MdastNode & DispatchMarkNode): string {
   return `<span ${parts.join(" ")}>${content}</span>`;
 }
 
-/** Register on `remarkStringifyOptionsCtx.handlers.dispatchMark` alongside `proofMark: proofMarkHandler`. */
+/** The writer of a `dispatchMark` node, registered on the markdown writer's handlers through `annotationCodeSpanHandlers` (`./annotation-code-spans`). */
 export function dispatchMarkHandler(
   this: unknown,
   node: MdastNode & DispatchMarkNode,
