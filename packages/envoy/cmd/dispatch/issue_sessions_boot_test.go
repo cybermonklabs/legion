@@ -21,6 +21,16 @@ import (
 // issue_sessions_fill and exercises the boot fill against pre-trigger history.
 const issueSessionsTableVersion = 20261204124950
 
+// issueSessionsBootFixture is published by issueSessionsBootTemplate.Build. Callers read it only
+// after OpenBuilt has passed that template's sync.Once.
+var issueSessionsBootFixture legiontest.Fixture
+
+var issueSessionsBootTemplate = storetest.Built{
+	Key:       "issue sessions boot: seeded before 20261204124951 and migrated to head",
+	FromEmpty: true,
+	Build:     buildPreTriggerIssueSessionsDB,
+}
+
 const (
 	// issueSessionsBootWindow is the window during which the helper holds ACCESS EXCLUSIVE on
 	// issue_sessions after FillIssueSessions logs its first lock wait, and also the bound within
@@ -181,40 +191,48 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	})
 }
 
-// openAtIssueSessionsTable clones a database migrated through migration 1 of issue_sessions
-// (20261204124950), before the trigger migration (20261204124951).
-func openAtIssueSessionsTable(t *testing.T) *store.Store {
-	t.Helper()
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openAtIssueSessionsTable)", issueSessionsTableVersion), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return err
-		}
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, issueSessionsTableVersion)
-	})
+// buildPreTriggerIssueSessionsDB seeds one Legion tree before the issue_sessions triggers exist,
+// then migrates to head, leaving the boot fill's null cursor ready for each clone.
+func buildPreTriggerIssueSessionsDB(ctx context.Context, databaseURL string) error {
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("open the issue_sessions boot template: %w", err)
+	}
+	defer database.Pool.Close()
+	if err := database.MigrateThrough(ctx, issueSessionsTableVersion); err != nil {
+		return fmt.Errorf("migrate the issue_sessions boot template through %d: %w", issueSessionsTableVersion, err)
+	}
+	fixture, err := legiontest.Write(ctx, database.Pool, legiontest.Spec{Trees: 1})
+	if err != nil {
+		return fmt.Errorf("seed the Legion history: %w", err)
+	}
+	if len(fixture.PhaseWork) == 0 {
+		return fmt.Errorf("legiontest.Write with Trees: 1 wrote no issue with Legion phase work")
+	}
+	var n int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_sessions`).Scan(&n); err != nil {
+		return fmt.Errorf("count issue_sessions before the trigger migration: %w", err)
+	}
+	if n != 0 {
+		return fmt.Errorf("issue_sessions holds %d rows before the trigger migration, want 0", n)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate seeded database to head: %w", err)
+	}
+	issueSessionsBootFixture = fixture
+	return nil
 }
 
-// seedPreTriggerIssueSessionsDB opens a database at issueSessionsTableVersion, seeds one Legion
-// tree while the triggers are not yet installed (leaving issue_sessions empty), migrates to head
-// (seeding issue_sessions_fill and building the partial indexes before the server boots), and
-// verifies the pre-boot invariants.
+// seedPreTriggerIssueSessionsDB clones the seeded, migrated template and verifies the pre-boot
+// invariants on the clone.
 func seedPreTriggerIssueSessionsDB(t *testing.T) (*store.Store, legiontest.Fixture, map[issueSessionPair]time.Time) {
 	t.Helper()
 	ctx := t.Context()
-	database := openAtIssueSessionsTable(t)
-
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Trees: 1})
+	database := storetest.OpenBuilt(t, issueSessionsBootTemplate)
+	fixture := issueSessionsBootFixture
+	t.Log(fixture.Summary())
 	if len(fixture.PhaseWork) == 0 {
 		t.Fatal("legiontest.Seed with Trees: 1 wrote no issue with Legion phase work")
-	}
-	if n := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions`); n != 0 {
-		t.Fatalf("issue_sessions holds %d rows before the trigger migration, want 0", n)
-	}
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate seeded database to head: %v", err)
 	}
 
 	if n := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions`); n != 0 {

@@ -11,13 +11,15 @@ import (
 )
 
 // startDispatchEarlyBuilds starts the builds likely to be needed (selectedTopLevel): the overlay
-// for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped build for
-// TestAProcessStartedWhileNATSIsDownServesAndConnectsLater, so the builds can run beside the
-// serial tests but not beside each other. Each test takes its binary from cmdtest's memo,
-// waits there for a build still in flight, or builds it itself if it asks first.
+// for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped builds for
+// TestAProcessStartedWhileNATSIsDownServesAndConnectsLater and
+// TestMergeGroupCancelInTwoDispatchProcesses, so the builds can run beside the serial tests but
+// not beside each other. Each test takes its binary from cmdtest's memo, waits there for a build
+// still in flight, or builds it itself if it asks first.
 // The returned function waits until every started build has ended.
 func startDispatchEarlyBuilds() func() {
-	// Without a database URL, both tests skip at storetest.Open before they ask for a binary.
+	env := os.Environ()
+	// Without a database URL, these tests skip at storetest.Open before they ask for a binary.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		return func() {}
 	}
@@ -30,22 +32,39 @@ func startDispatchEarlyBuilds() func() {
 			waitNewer = cmdtest.StartBuild(command)
 		}
 	}
-	if !selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") {
+	var stamped []cmdtest.Command
+	if selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") {
+		stamped = append(stamped, cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit))
+	}
+	if selectedTopLevel("TestMergeGroupCancelInTwoDispatchProcesses") {
+		stamped = append(stamped, cmdtest.StampedCommand("envoy-dispatch-merge-group-cancel", groupCancelCommit))
+	}
+	if len(stamped) == 0 {
 		return waitNewer
 	}
-	stamped := cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit)
-	// The stamped build starts once the overlay build ends, which can be while a serial test has
-	// set a variable of the process's environment; the environment read here, before any test, is
-	// the one the parallel NATS test reads again once the serial tests have restored it, so both
-	// name the same build.
-	stamped.Env = os.Environ()
+	// A queued build can start while a serial test has changed the process's environment.
+	// Capture the environment before any test, so parallel callers name the same memoised build
+	// after the serial tests restore it.
+	for i := range stamped {
+		stamped[i].Env = env
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		waitNewer()
-		cmdtest.StartBuild(stamped)()
+		for _, command := range stamped {
+			cmdtest.StartBuild(command)()
+		}
 	}()
 	return func() { <-done }
+}
+
+// eagerDispatchBuiltTemplates names the templates to prepare before their selected tests run.
+func eagerDispatchBuiltTemplates() []storetest.Built {
+	if selectedTopLevel("TestDispatchBootFillsIssueSessionsBeforeItStartsAReader") {
+		return []storetest.Built{issueSessionsBootTemplate}
+	}
+	return nil
 }
 
 // selectedTopLevel decides whether to start an early build by matching the whole run and skip

@@ -170,13 +170,16 @@ type groupCancelHarness struct {
 // each.
 func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCancelHarness {
 	t.Helper()
+	var binary string
+	if enabled {
+		binary = cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
+	}
 	dispatchSlots.reserve(t, len(names))
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	primaryKey, primaryPEM := githubapptest.Key(t)
 	cancelKey, cancelPEM := githubapptest.Key(t)
 	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
 	run := &groupCancelHarness{github: github, database: database, names: names, processes: map[string]*dispatchProcess{}}
 	for _, name := range names {
 		env := map[string]string{
