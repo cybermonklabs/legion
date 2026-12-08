@@ -145,7 +145,10 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 		drift  func(*podUpdateRig)
 	}{
 		{"by claim", readyWorker(claim.RoleImplementer), func(r *podUpdateRig) { r.driftsBy(image) }},
-		{"by issue", suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon), func(r *podUpdateRig) {
+		// The operator's suspension holds the pod (roundPodEnds), so the sweep once the plan reads
+		// does not replace the pod by issue and end the round in the same tick after
+		// podlessBootReading writes the round's reasons again.
+		{"by issue", suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator), func(r *podUpdateRig) {
 			r.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			r.rt.ScriptIssuePodDrift(podUpdateIssue, image)
 		}},
