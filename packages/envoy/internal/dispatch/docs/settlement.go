@@ -315,24 +315,29 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 }
 
 // lockSettlementFence queues the take of the document's document_block_versions row `for no key
-// update`, the revision fence's row (R23 of this change), as the settlement's first write: right
-// after its owner lock, and ahead of every statement the settlement queues, so the write phase
-// takes the row before anything else it writes. Whether a settlement writes a version is decided
-// only in commitVersion, after reconcileAskBlocks has opened the asks of new ask blocks and
-// followed each one for a session author, which writes that session's node (asks.Follow); the
-// version's own fence - the version row's trigger (document_block_versions_owe, migration 0122)
-// and refs.BlockIndexing's own - comes after that node. The lock order written on
-// api/inbox_read.go's markInboxReadThreads has a writer under the fence take its row before any
-// node, tuple or projection row it writes, so every settlement takes it here, since any of them
-// may write a version. Those later takes of the same row in this transaction wait on nothing.
-// Every document holds the row from its first version on; a document with none has no row, and
-// the insert of its first version makes it. The take is queued rather than run, as every write of
-// the settlement is: a row lock assigns the transaction its id, which the read phase holds none
-// of.
+// update`, the revision fence's row, as the settlement's first write: right after its owner lock,
+// and ahead of every statement the settlement queues, so the write phase takes the row before
+// anything else it writes. Whether a settlement writes a version is decided only in
+// commitVersion, after reconcileAskBlocks has opened the asks of new ask blocks and followed each
+// one for a session author, which writes that session's node (asks.Follow); the version's own
+// fence - the version row's trigger (document_block_versions_owe, migration 0122) and
+// refs.BlockIndexing's own - comes after that node. The lock order written on api/inbox_read.go's
+// markInboxReadThreads has a writer under the fence take its row before any node, tuple or
+// projection row it writes, so every settlement takes it here, since any of them may write a
+// version. Those later takes of the same row in this transaction wait on nothing. Every document
+// holds the row from its first version on; a document with none has no row, and the insert of its
+// first version makes it. The take is queued rather than run, as every write of the settlement
+// is: a row lock assigns the transaction its id, which the read phase holds none of. Its wait
+// lifts the session's default statement_timeout and keeps any bound the transaction set of its
+// own (store.WriteBatch.QueueLockWait): a block-index pass over the document ahead holds the row
+// through its whole transaction.
 func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, fmt.Sprintf("take the revision fence of document %s", artifactID), `
+	return write(ctx, tx, func(b *store.WriteBatch) error {
+		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), `
 		select 1 from document_block_versions where artifact_id = $1 for no key update
 	`, artifactID)
+		return nil
+	})
 }
 
 // take is what the settlement takes of its room before it opens a transaction: the room warmed

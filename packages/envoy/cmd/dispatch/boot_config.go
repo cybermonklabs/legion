@@ -13,6 +13,11 @@ import (
 
 type bootConfig struct {
 	DatabaseURL string
+	// ConnectionBudget is DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as
+	// resolveConnectionBudget read them: a budget whose processes, at store.ConnectionsPerProcess
+	// each, fit it, for resolveBootConfig refuses one they pass before anything connects. The zero
+	// value is neither set: no budget. main logs it once (logConnectionBudget).
+	ConnectionBudget connectionBudget
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one. Nil when the setting is unset or empty: the API then
 	// accepts no shared agent token.

@@ -487,13 +487,20 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := lockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
 		return refusal, err
 	}
 	return nil, tx.Commit(ctx)
+}
+
+// lockRegistry takes registryLock in tx, a wait that lifts the session's default
+// statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): the
+// admission or the renewal of another process ahead holds it through its whole transaction.
+func lockRegistry(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock)
 }
 
 // admit is the registry's admission check, made in tx under registryLock, which its caller holds:
@@ -595,6 +602,15 @@ func (r *Registration) heartbeat(ctx context.Context, clk clock.Clock) {
 // live, and must stop serving, since each of the two would refuse the cookies the other mints.
 func (r *Registration) Lost() <-chan error { return r.lost }
 
+// PoolStat reports the connection counts of the registry's own one-connection pool, or nil on a
+// nil or zero Registration.
+func (r *Registration) PoolStat() *pgxpool.Stat {
+	if r == nil || r.pool == nil {
+		return nil
+	}
+	return r.pool.Stat()
+}
+
 // beat is one heartbeat, bounded by heartbeatTimeout. It returns the refusal renew reports, and
 // nil otherwise. A failure is logged and the next tick tries again; a process whose heartbeats
 // keep failing for LiveWindow drops out of Live while it still serves, which is the cost of a
@@ -638,7 +654,7 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := lockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
 	var live bool

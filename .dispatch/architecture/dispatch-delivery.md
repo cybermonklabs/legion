@@ -186,3 +186,6 @@ Each pass counts every GitHub request it makes for a repository, by endpoint, re
 A pass whose check-token mint fails logs its line too, with the requests the mint made.
 It stores each published verdict in `merge_window_verdicts`.
 With no repository in `DISPATCH_MERGE_WINDOW_REPOS`, neither `WindowReconcile` nor `Evaluator` runs, so the window reads nothing from GitHub and posts no check run.
+
+Its request writers' lock-only statements lift the session's default `statement_timeout` for that statement alone and keep any bound the transaction set of its own (`store.ExecLockWait`, `store.QueueLockWait`): a program's deploys (`lockDeployProgram`), the session groups (`lockSessionGroups`) and the change log's lock queued ahead of a group write (`queueLockChanges`), so a holder past the role's default of 30 s fails no write (`TestTheDeliveryWritersLocksWaitPastTheRolesDefault`).
+The head write's and the window park's link-read locks (`lockHeadLinkReadOf`, `lockParkableLinkReadsOf`) wait the same way (`TestTheDeliveryWritersLocksWaitPastTheRolesDefault`), and so does the merge window's post budget lock (`lockPostBudget`, `TestTheMergeWindowsPostBudgetLockWaitsPastTheRolesDefault`).

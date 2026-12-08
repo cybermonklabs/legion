@@ -44,6 +44,7 @@ go_test(
         "fill_test.go",
         "hold_test.go",
         "inventory_test.go",
+        "lock_waits_test.go",
         "main_test.go",
         "parallel_rule_test.go",
         "pause_test.go",

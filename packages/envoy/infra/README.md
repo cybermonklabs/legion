@@ -1670,6 +1670,71 @@ It refuses a `preStopSeconds` below 1, or one whose sum with 30 overflows, namin
 The listener's and the front door's pods keep their own, and `clusterOnly` refuses both inputs, as it refuses every input that configures Dispatch.
 With both unset the app pod renders as it did before they existed.
 
+`connectionBudget`, unset by default, renders the server's connection budget, `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on the app's `envoy-dispatch` container ("Running more than one process" in `packages/envoy/cmd/dispatch/README.md`), and checks at preview that every Dispatch process fits the database instance.
+Its fields:
+
+- `maxConnections`, at least 1: the instance's `max_connections`.
+
+- `otherDatabases`, 0 or more: the connections the instance keeps for its databases other than Dispatch's.
+
+- `roles`: each Dispatch role's budget, at least 1, the most connections all the role's processes may hold together.
+  `server`, the app Deployment's pods, is required, and is the `DISPATCH_CONNECTION_BUDGET` the app renders.
+  A role the component runs no Deployment for counts in the instance's check alone and renders nothing.
+
+- `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch, the census Job and a file backfill Job.
+
+`DISPATCH_CONNECTION_PROCESSES` is the most app pods that hold connections at one time under the update rule the app Deployment renders with ([The pods](#the-pods)).
+Rolled, above one replica, that is the `replicas` new pods, the `maxSurge` pods above them, and as many old pods as the replicas still in their grace period.
+Recreated, at one replica or under `replaceUnderHold`, it is the `replicas` pods alone.
+The component refuses two accounts, each refusal naming every term, its count and its connections:
+`connectionBudget.roles` when those pods, at `dispatchConnectionsPerPod` connections each (`store.ConnectionsPerProcess`, which `TestDispatchConnectionsPerPodIsTheServers` holds it to), pass `roles.server`, naming the least `roles.server` that fits;
+and `connectionBudget` when every role's budget and every other process's count times its connections pass the instance's budget, `maxConnections` less `otherDatabases` less the 3 connections PostgreSQL reserves for a superuser.
+It refuses a field out of its range, a `roles` with no `server`, and an empty role name, naming the field.
+Unset, neither variable renders and nothing is checked, and `clusterOnly` refuses it, as it refuses every input that configures Dispatch.
+
+Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
+the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
+The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`, 620 in this build: raise it with that constant.
+The other Dispatch processes in this baseline are the migration runner's lock watch (1), `census` (1), `versions` (1) and the operator's read login (2), which are 5 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
+Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 64 (`store.sharedPoolSize`), one detached migration connection and one lock watch total at most 66, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
+
+The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
+Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
+Use one conservative bound for each command's modes: 79 connections, the sum of shared 64, rooms 4, room-appends 8, compaction 2 and one dedicated room-sync sender.
+Reserve the sender even when a run sends no room notification.
+The migration phase ends before the document service starts; that phase's shared pool, one detached migration connection and one lock watch total at most 66, within the same 79 bound.
+The dry run's one census connection closes before the shared pool opens, so it adds no connection to that bound.
+The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
+For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 79 }`; keep the same bound when using `--dry-run`.
+`keyword-versions-restore` opens only the shared pool and the migration-phase connections, so declare it with `connections: 66`.
+It starts no document service or permanent listener.
+`lens-kind-add` and `premortem-convert` open only the shared pool and migrate nothing, so declare each with `connections: 64`, though each holds one connection for its one transaction.
+These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
+
+The instance's budget is 800 less 165 less 3, 632.
+With no backfill Job or restore/conversion operator declared the account holds 620 + 5 = 625 of it, and the component accepts:
+
+```yaml
+connectionBudget:
+  maxConnections: 800
+  otherDatabases: 165
+  roles:
+    server: 620
+  otherProcesses:
+    - { kind: migration-lock-watch, count: 1, connections: 1 }
+    - { kind: census, count: 1, connections: 1 }
+    - { kind: versions, count: 1, connections: 1 }
+    - { kind: dispatch-read, count: 1, connections: 2 }
+```
+
+With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 66 }` or `- { kind: backfill-graph-store, count: 1, connections: 66 }` takes the account to 691, 59 above the budget, and with both to 757, 125 above it; the preview refuses each such account, naming each kind with its count and connections, the total and the budget.
+The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which leaves a budget of 604 and puts even the 625 above it.
+So the deployment either raises the instance's `max_connections` to cover the account, 821 for 625 beside 193 and 3, 887 with one of the two Jobs and 953 with both;
+or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, since the load stack held at most 44 of the `requests` pool's 64 open and 12 of the `leases` pool's 32 (33 in this build);
+or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
+
+The app pods then render `DISPATCH_CONNECTION_BUDGET=620` and `DISPATCH_CONNECTION_PROCESSES=5`.
+
 `natsInCluster`, `false` by default, has the app's `envoy-dispatch` and the listener's
 `envoy-listener` dial `natsUrl` themselves, at an address their own cluster resolves, rather than
 through the front door's SOCKS5 proxy. Neither container then carries `ENVOY_NATS_SOCKS5_PROXY`,

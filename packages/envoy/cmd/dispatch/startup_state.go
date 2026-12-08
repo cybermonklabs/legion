@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -81,6 +82,9 @@ type startupState struct {
 	answersLatency  *sessionanswers.Latency
 	built           routes.AppContextOptions
 	met             *metrics.Registry
+	// shares is the process's ledger of each caller's database time (accesslog.Shares), which
+	// configureRuntime makes and prepareServer's share loop runs.
+	shares *accesslog.Shares
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
@@ -104,6 +108,7 @@ type startupState struct {
 	waitIntakes      func()
 	waitFill         func()
 	waitCounts       func()
+	waitShares       func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background

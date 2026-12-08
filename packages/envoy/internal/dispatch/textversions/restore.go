@@ -291,9 +291,11 @@ func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error 
 // database whose fill never wrote has no mark to restore, and a restore writes nothing there. A row
 // a reset emptied and wrote again while the lock waited is gone from the lock's snapshot, so it is
 // locked again once, as lockCursor reads it again.
+// The lock lifts only the session's default statement_timeout and restores it after the statement
+// (store.ExecLockWaitTag); restoreTx's own statement_timeout and lock_timeout stay in force.
 func lockCursorRow(ctx context.Context, tx pgx.Tx) error {
 	for attempt := 0; ; attempt++ {
-		tag, err := tx.Exec(ctx, lockCursorQuery)
+		tag, err := store.ExecLockWaitTag(ctx, tx, lockCursorQuery)
 		switch {
 		case err != nil:
 			return fmt.Errorf("keyword spec vector restore: lock the keyword fill's cursor: %w", err)

@@ -57,6 +57,13 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if err := pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL); err != nil {
 		return bootConfig{}, err
 	}
+	// Before anything connects: main opens no pool, listener or migration until resolveBootConfig
+	// has answered, so a budget the processes pass refuses the boot with no connection opened.
+	budget, err := resolveConnectionBudget(env)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.ConnectionBudget = budget
 	if boot.GitHubAPIBase != "" {
 		if err := gitHubAPIBaseRefusal(boot.GitHubAPIBase); err != nil {
 			return bootConfig{}, err
@@ -70,7 +77,6 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
-	var err error
 	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
 			return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)

@@ -64,13 +64,15 @@ const SessionOwnerLock = "dispatch-session-owner"
 //
 // It first takes each person's SessionOwnerLock, exclusive, in login order
 // (lockSessionOwnersSQL), so two changes that lock the same people never wait on each other in a
-// cycle; it is the last advisory lock its callers take. A pair is written only where no row holds
-// it, as session_projects' are.
+// cycle; it is the last advisory lock its callers take. That wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (ExecLockWait): another
+// change to one of those people's projects holds the lock through its whole transaction. A pair is
+// written only where no row holds it, as session_projects' are.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+	if err := ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`

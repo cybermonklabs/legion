@@ -1000,14 +1000,14 @@ func lockMarkThreads(
 		return nil, nil, err
 	}
 	if len(read.agentRoots) > 0 {
-		if _, err := tx.Exec(ctx, inboxDismissLockAgentRoots, read.agentRoots); err != nil {
-			return nil, nil, fmt.Errorf("lock the agent threads' roots: %w", err)
+		if err := lockInboxAgentRoots(ctx, tx, read.agentRoots); err != nil {
+			return nil, nil, err
 		}
 	}
 	var held markHeld
 	if len(read.threads) > 0 {
-		if _, err := tx.Exec(ctx, inboxReadLockThreads, login, read.threads); err != nil {
-			return nil, nil, fmt.Errorf("lock the caller's threads: %w", err)
+		if err := lockInboxThreads(ctx, tx, login, read.threads); err != nil {
+			return nil, nil, err
 		}
 		held = make(markHeld, len(read.threads))
 		for _, thread := range read.threads {

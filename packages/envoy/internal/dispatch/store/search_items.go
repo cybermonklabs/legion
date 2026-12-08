@@ -361,6 +361,16 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
+// lockSearchItems takes the search items lock (lockSearchItemsQuery) in tx, a wait that lifts the
+// session's default statement_timeout and keeps any bound the transaction set of its own
+// (ExecLockWait): a fill batch or a worker batch ahead holds it through its whole transaction.
+func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, lockSearchItemsQuery); err != nil {
+		return fmt.Errorf("take the search items lock: %w", err)
+	}
+	return nil
+}
+
 // SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
 //
 // The worker drains every second and drains again at once while a batch comes back full, so the
@@ -408,8 +418,8 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return 0, fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return 0, err
 	}
 	rows, err := tx.Query(ctx, drainSearchItemsQueueQuery, SearchItemsQueueBatch)
 	if err != nil {
@@ -673,8 +683,8 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 		return searchItemsFillBatchResult{}, fmt.Errorf("begin a search items fill batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchItemsFillBatchResult{}, err
 	}
 	locked := s.clk().Now()
 	var kind, id string
