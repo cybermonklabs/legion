@@ -226,7 +226,7 @@ func TestDispatchMakesAPrivateDatabase(t *testing.T) {
 }
 
 // Each child of an adopted component takes over the root-level resource of its own name and type,
-// which is what moves a deployment onto the component with no change in AWS.
+// which is what moves a deployment onto the component without replacing what it already runs.
 func TestDispatchAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
 	args := minimalDispatchArgs()
 	args.Adopt = true
