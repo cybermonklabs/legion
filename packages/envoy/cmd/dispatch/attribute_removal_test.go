@@ -773,7 +773,7 @@ func requireBlockInStepWithRow(t *testing.T, ctx context.Context, database *pgx.
 	block := storedAskBlock(t, markdown, blockID)
 	for _, name := range []string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"} {
 		wanted, isWanted := want[name]
-		got, held := block.Attrs[name]
+		got, held := block.Attrs.Block[name]
 		if held != isWanted || (isWanted && mustJSON(t, got) != mustJSON(t, wanted)) {
 			t.Errorf("while both builds serve the block %s holds %s=%s (held %t), want %s (held %t), as its asks row holds it",
 				blockID, name, mustJSON(t, got), held, mustJSON(t, wanted), isWanted)
@@ -842,7 +842,7 @@ func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what
 	differs := false
 	for _, name := range serverOwnedAskAttributes {
 		wanted, isWanted := want[name]
-		got, isHeld := block.Attrs[name]
+		got, isHeld := block.Attrs.Block[name]
 		value, _ := got.(string)
 		same := isHeld == isWanted && (!isWanted || value == wanted || name == "answered_at" && sameInstant(value, wanted))
 		if !same {
