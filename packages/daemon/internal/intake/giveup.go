@@ -184,7 +184,9 @@ func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consume
 // repositories GitHub intake hears now, the pool, how long the stream keeps a message (its
 // MaxAge, 0 for ever), the issue names the consumer read (issueNames), the open failures of the
 // consumers made again in this boot (remadeFailures), the checks settlements whose drop the
-// consumer logged (droppedSettlements), and the facts it applied (appliedEvents).
+// consumer logged (droppedSettlements), the facts it applied (appliedEvents), and its share of the
+// bounded stage-timing sample of live handlings (consumerSample), which replays and direct test
+// deliveries have none of.
 type consumerRun struct {
 	spec         ConsumerSpec
 	repositories []ghrepo.Repository
