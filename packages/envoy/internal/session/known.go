@@ -373,12 +373,12 @@ func (s *KnownSessions) keepUnknown(key string, unknown map[string]json.RawMessa
 //
 // A bucket that does not open - a listener whose NATS user may not open it, on a hub whose grant
 // does not carry the bucket - is no error and stops no start: the store is returned, logs the one
-// WARN below, naming the bucket, the error and the configured request budget (wait), answers no record
-// and writes nothing, and goes on attempting the bucket in the background until one succeeds
-// (repairUntilStopped), at once after each connection event (Rewatch). The error is the JetStream
-// context's alone, which leaves no store to open anything with; the caller then runs on a nil
-// *KnownSessions, which answers as this store does and never opens. ctx bounds the first attempt,
-// the one the start waits on (openKnownBucket).
+// WARN below, naming the bucket, the error and the configured request budget (wait), answers no
+// record and writes nothing, and goes on attempting the bucket in the background until one
+// succeeds (repairUntilStopped), at once after each connection event (Rewatch). The error is the
+// JetStream context's alone, which leaves no store to open anything with; the caller then runs
+// on a nil *KnownSessions, which answers as this store does and never opens. ctx bounds the first
+// attempt, the one the start waits on (openKnownBucket).
 func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSessionsOption) (*KnownSessions, error) {
 	opts := knownSessionsOpts{
 		replicas:   1,

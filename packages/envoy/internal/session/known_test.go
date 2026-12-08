@@ -371,12 +371,13 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 }
 
-// A store whose NATS user may not open the bucket opens all the same, within one attempt's wait:
-// it stops no start, waits for no cache, answers no record and writes nothing, and says so once.
-// When the grant arrives an attempt of its own opens the bucket, with no restart, and the store
-// writes and reads from then on. The denial is the server's own: the user's publish grant names
-// none of the bucket's subjects, so the request is dropped as a denied JetStream request is in
-// production, and the attempt costs the whole wait rather than ending on a refusal.
+// A store whose NATS user may not open the bucket is still returned: its cache gate answers nil,
+// it answers no record and writes nothing, and it says so once. When the grant arrives an attempt
+// of its own opens the bucket, with no restart, and the store writes and reads from then on.
+// TestAKnownBucketLookupEndsOnItsOpenBudget checks the effective attempt budget, and
+// TestAnUnopenedKnownSessionStoreWaitsForNoCache checks cache-gate immediacy. The denial is the
+// server's own: the user's publish grant names none of the bucket's subjects, so the server drops
+// the request rather than sending a refusal.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")

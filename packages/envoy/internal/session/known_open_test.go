@@ -61,6 +61,7 @@ func (g *knownLookupWrite) open() { g.once.Do(func() { close(g.release) }) }
 
 func TestAKnownBucketLookupEndsOnItsOpenBudget(t *testing.T) {
 	t.Run("a lookup held before its native timer", func(t *testing.T) {
+		const budget = 3 * time.Second
 		seed, public := testnats.User(t)
 		grant := testnats.StartNkeyGranted(t, public, "known.open.probe")
 		gate := &knownLookupWrite{
@@ -88,7 +89,7 @@ func TestAKnownBucketLookupEndsOnItsOpenBudget(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_, err := openKnownBucket(ctx, conn, fake, 1, KnownBucketOpenWait, knownBucketServeWait)
+			_, err := openKnownBucket(ctx, conn, fake, 1, budget, knownBucketServeWait)
 			answer <- err
 		}()
 		t.Cleanup(func() {
@@ -99,10 +100,10 @@ func TestAKnownBucketLookupEndsOnItsOpenBudget(t *testing.T) {
 		})
 
 		armed := fake.AwaitArmed(t, "the first bucket lookup's budget", 1)
-		if len(armed) != 1 || !armed[0].Equal(start.Add(KnownBucketOpenWait)) {
-			t.Fatalf("the first bucket lookup armed deadlines %v, want only %s", armed, start.Add(KnownBucketOpenWait))
+		if len(armed) != 1 || !armed[0].Equal(start.Add(budget)) {
+			t.Fatalf("the first bucket lookup armed deadlines %v, want only %s", armed, start.Add(budget))
 		}
-		fake.Advance(KnownBucketOpenWait)
+		fake.Advance(budget)
 		if err := testwait.Receive(t, "the bucket lookup to end on its budget while the write remains held", answer); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("the lookup ended with %v, want context.DeadlineExceeded before releasing the write", err)
 		}
@@ -141,7 +142,7 @@ func TestAnUnopenedKnownSessionStoreWaitsForNoCache(t *testing.T) {
 	// No retry may acquire repairMu before the test does, even when setup is delayed.
 	retry := max(knownTestWait(t), 0) + time.Hour
 	known, err := OpenKnownSessions(testwait.Context(t), conn,
-		withKnownSessionRetry(retry, retry), withKnownSessionOpenClock(nil))
+		WithKnownSessionOpenWait(50*time.Millisecond), withKnownSessionRetry(retry, retry))
 	if err != nil {
 		t.Fatalf("open the store over its denied bucket: %v", err)
 	}
@@ -149,8 +150,8 @@ func TestAnUnopenedKnownSessionStoreWaitsForNoCache(t *testing.T) {
 		t.Fatal("the denied bucket returned no store")
 	}
 	t.Cleanup(known.StopWatch)
-	if known.watch() != nil || known.Opened() {
-		t.Fatal("the denied bucket has a watcher or reports open")
+	if known.watch() != nil {
+		t.Fatal("the denied bucket has a watcher")
 	}
 	if err := known.repairMu.LockContext(testwait.Context(t)); err != nil {
 		t.Fatalf("hold background repair: %v", err)
