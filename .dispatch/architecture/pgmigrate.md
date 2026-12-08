@@ -17,4 +17,7 @@ Within the unreviewed-body fallback, every enabled BEFORE ROW INSERT trigger mus
 An admission's report keeps the neutral list of enabled triggers and, beside it, names each unreviewed row trigger the proof showed cannot run for every admitted statement, with its reason: by event for one whose events exclude INSERT, or by guard for one whose stored guard is FALSE or NULL for every row.
 A reviewed trigger, a preserving BEFORE ROW one included, is never named as non-firing.
 Unreviewed statement triggers, partition/inheritance routing and unsupported type, operator, cast or collation semantics remain refused under this fallback.
+The proof covers only the statements that write the judged table, and the census reads no function, trigger, default or rule body, so under this fallback every other statement of the migration must be a bounded write of an ordinary snapshot table or a `lock_timeout`/`statement_timeout` setting.
+No earlier pending migration may name a relation the migration names except in such a write, or create or replace a view, function, procedure or trigger, or enable or disable a trigger or rule.
+No table or trigger name grants admission beside an unreviewed trigger.
 `packages/envoy/cmd/dispatch/README.md`, “Pre-deploy census”, describes the admission and refusal rules.

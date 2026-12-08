@@ -1147,6 +1147,12 @@ func TestWriteSearchPathParsingAndOrdering(t *testing.T) {
 	})
 }
 
+// A write beside a safe insert into guarded whose target is not an ordinary table of the census's
+// snapshot refuses guarded as unread at its statement, naming the installed trigger: an insert
+// into and an update of a view, which runs the view's rules or writes the table under it; an
+// insert into a partitioned table, which hands its rows on to a partition; an insert into a table
+// no migration creates; and an insert into a table an earlier pending migration creates, which the
+// snapshot, taken before any pending migration applies, does not hold.
 func TestCensusRefusesNonTableWriteTargetsAsUnread(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1159,21 +1165,29 @@ func TestCensusRefusesNonTableWriteTargetsAsUnread(t *testing.T) {
 		t.Fatalf("install non-table targets: %v", err)
 	}
 	const first = "insert into guarded (id, kind, target) values (2, 'waits_on_person', 'value'); "
+	const notTable, missing = "not a plain table", "missing from the snapshot"
 	for _, row := range []struct {
-		name, target string
+		name, earlier, write, reason string
 	}{
-		{"view", "guarded_view"},
-		{"partitioned table", "guarded_part"},
+		{"view", "", "insert into guarded_view (id, kind, target) values (3, 'copied_from', 'ask')", notTable},
+		{"update of a view", "", "update guarded_view set kind = 'copied_from', target = 'ask' where id = 1", notTable},
+		{"partitioned table", "", "insert into guarded_part (id, kind, target) values (3, 'copied_from', 'ask')", notTable},
+		{"table no migration creates", "", "insert into guarded_absent (id) values (3)", missing},
+		{"table an earlier pending migration creates", "create table guarded_new (id integer)", "insert into guarded_new (id) values (3)", missing},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			sql := first + "insert into " + row.target + " (id, kind, target) values (3, 'copied_from', 'ask')"
-			entry := censusOf(t, ctx, conn, []string{sql})[0]
+			var migrations []string
+			if row.earlier != "" {
+				migrations = append(migrations, row.earlier)
+			}
+			pending := censusOf(t, ctx, conn, append(migrations, first+row.write))
+			entry := pending[len(pending)-1]
 			table, found := tableNamed(entry, "guarded")
 			if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 {
-				t.Fatalf("non-table target %s must refuse guarded: %+v, table %+v", row.target, entry, table)
+				t.Fatalf("a write of a non-table target must refuse guarded: %+v, table %+v", entry, table)
 			}
-			if !refusalSays(entry, "unread", "not a plain table", "statement 2", "installed_guard") {
-				t.Fatalf("non-table target %s must refuse as unread non-table at statement 2: %+v", row.target, entry)
+			if !refusalSays(entry, "unread", row.reason, "statement 2", "installed_guard") {
+				t.Fatalf("a write of a non-table target must refuse as unread at statement 2, saying %q: %+v", row.reason, entry)
 			}
 		})
 	}

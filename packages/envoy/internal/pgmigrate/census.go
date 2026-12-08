@@ -34,9 +34,13 @@ import (
 // whatever the table holds and fires no event trigger. Every enabled trigger must have a reviewed
 // bounded body (reviewedTriggers), or a proof from its guard must prevent its firing
 // (installedGuards), a guard the census reads as pg_trigger stores it (tgqual), with the guard
-// columns' stored defaults (pg_attrdef.adbin), in its own snapshot and with no deparser. An
-// earlier pending migration that can create or alter an event trigger unseen voids the admission
-// too, since such a statement can also change the table the census read.
+// columns' stored defaults (pg_attrdef.adbin), in its own snapshot and with no deparser. Such a
+// proof covers only the writes the census judges, so beside it every other statement of the
+// migration must be a bounded write of an ordinary table or a timeout setting, and no earlier
+// pending migration may name a relation the migration names but in such a write, or make code
+// (unjudgedRoutes). An earlier pending migration that can create or alter an event trigger
+// unseen voids the admission too, since such a statement can also change the table the census
+// read.
 // Sizes and lock holders are still reported, holders still refuse, and no table above the limit
 // is counted: an exact count that large during a deploy is load for nothing.
 const CensusTableLimit int64 = 1 << 30
@@ -358,13 +362,8 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// statement names is of pg_catalog or reads one, since that read resolves no name
 	// (catalogRelation). A recorded migration, which the loop skips, changes nothing.
 	catalogTrusted := true
-	// pendingMigration is a pending migration with its statements as parseStatements read them,
-	// parsed false where they do not parse, so the loop below classifies it without parsing again.
-	type pendingMigration struct {
-		migration  *Migration
-		statements []statement
-		parsed     bool
-	}
+	// pending holds each pending migration with its statements as parseStatements read them, so the
+	// loop below classifies it without parsing again.
 	var pending []pendingMigration
 	names := make(map[string]struct{})
 	for i := range migrations {
@@ -421,7 +420,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	changedBy := map[string]string{}
 	changedByOID := map[uint32]string{}
 	unreadChangedBy := ""
-	for _, p := range pending {
+	for at, p := range pending {
 		migration := p.migration
 		entry := MigrationCensus{Migration: *migration}
 		var catalog pgx.Tx
@@ -463,7 +462,8 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// table of it is admitted where a statement whose effect the census cannot read, of this
 		// migration or of an earlier pending one, can change the table before the writes run, or
 		// where a statement of the migration can make its names resolve to another table than the
-		// one the census read.
+		// one the census read. earlier are the pending migrations that apply before it, whose
+		// statements the proof beside an unread trigger reads (unjudgedRoutes).
 		writes := &writeReading{
 			c:               &classifier{ctx: ctx, census: tx, catalog: catalog},
 			statements:      classified.statements,
@@ -471,6 +471,8 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 			changedByOID:    changedByOID,
 			unreadChangedBy: unreadChangedBy,
 			reviewed:        options.reviewedTriggers,
+			migration:       migration.Name,
+			earlier:         pending[:at],
 		}
 		switch {
 		case classified.statements == nil:
@@ -586,6 +588,15 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		return nil, fmt.Errorf("census: read long transactions: %w", err)
 	}
 	return report, nil
+}
+
+// pendingMigration is a pending migration with its statements as parseStatements read them,
+// parsed false where they do not parse, so Census classifies it without parsing again, and the
+// proof beside an unread trigger reads an earlier one's statements (unjudgedRoutes).
+type pendingMigration struct {
+	migration  *Migration
+	statements []statement
+	parsed     bool
 }
 
 // lockBound is how long a pending migration waits for a lock: a lock_timeout it waits under, as

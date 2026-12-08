@@ -473,9 +473,13 @@ func installedGraphTuplesGuards(t *testing.T, ctx context.Context, store *Store)
 // census with a one-byte limit. The unread graph_tuples bodies must be excluded by their actual
 // installed guards, while graph_nodes keeps its existing reviewed-body admission: the report says
 // graph_tuples_question_revisions_inserted cannot run by guard and its changed and deleted
-// triggers by event, and says none of graph_nodes' reviewed triggers cannot run. The refusals
-// that change only the candidate's text run beside each other, before those that change the
-// database.
+// triggers by event, and says none of graph_nodes' reviewed triggers cannot run. A second insert
+// of two waits_on_person tuples, whose column list puts kind and to_kind in another place than the
+// migration does, is admitted the same way and runs, so the proof reads each row by its column
+// list. The refusals that change only the candidate's text run beside each other, before those
+// that change the database: a copied_from tuple to an ask, also with to_kind before kind, and as
+// the second row of an insert, each naming the inserted trigger and the firing row, and an update
+// of graph_tuples beside the insert, naming the update trigger and the update's statement.
 func TestCensusProvesThePendingAskMigrationBesideInstalledGraphTuplesGuards(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -556,31 +560,82 @@ func TestCensusProvesThePendingAskMigrationBesideInstalledGraphTuplesGuards(t *t
 	}
 
 	const inserted = "graph_tuples_question_revisions_inserted"
-	refusesNaming := func(t *testing.T, sql, trigger string) {
-		t.Helper()
+	candidate := func(sql string) pgmigrate.Migration {
 		changed := target
 		changed.SQL = sql
-		refused, err := censusOf(ctx, store.locking, url, []pgmigrate.Migration{changed}, pgmigrate.CensusOptions{TableLimit: 1})
+		return changed
+	}
+	refusesNaming := func(t *testing.T, sql string, says ...string) {
+		t.Helper()
+		refused, err := censusOf(ctx, store.locking, url, []pgmigrate.Migration{candidate(sql)}, pgmigrate.CensusOptions{TableLimit: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(refused.Pending) != 1 || len(refused.Pending[0].Refusals) == 0 ||
-			!strings.Contains(strings.Join(refused.Pending[0].Refusals, "\n"), trigger) {
-			t.Fatalf("want refusal naming %s:\n%s", trigger, reportText(refused))
+		if len(refused.Pending) != 1 || len(refused.Pending[0].Refusals) == 0 {
+			t.Fatalf("want a refusal naming %q:\n%s", says, reportText(refused))
+		}
+		refusals := strings.Join(refused.Pending[0].Refusals, "\n")
+		for _, want := range says {
+			if !strings.Contains(refusals, want) {
+				t.Fatalf("want a refusal naming %q:\n%s", want, reportText(refused))
+			}
 		}
 	}
+	t.Run("reordered columns admitted", func(t *testing.T) {
+		const reordered = `insert into graph_tuples (kind, to_kind, to_id, from_kind, from_id, asserted, legacy_source_seq, source_event, who, at)
+values ('waits_on_person', 'value', 'true', 'supertag', 'callout', true, null, 0, '{"kind": "system", "id": "census-proof"}'::jsonb, now()),
+       ('waits_on_person', 'value', 'false', 'supertag', 'check', true, null, 0, '{"kind": "system", "id": "census-proof"}'::jsonb, now())`
+		admitted, err := censusOf(ctx, store.locking, url, []pgmigrate.Migration{candidate(reordered)}, pgmigrate.CensusOptions{TableLimit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(admitted.Pending) != 1 || len(admitted.Pending[0].Refusals) != 0 {
+			t.Fatalf("want the reordered insert admitted:\n%s", reportText(admitted))
+		}
+		tuplesAdmitted := false
+		for _, table := range admitted.Pending[0].Tables {
+			if table.Name == "graph_tuples" && table.Through == "" {
+				tuplesAdmitted = table.Exists && table.Bytes > 1 && table.BoundedWrites == 1
+			}
+		}
+		if !tuplesAdmitted {
+			t.Fatalf("want graph_tuples above the limit and admitted for one bounded write:\n%s", reportText(admitted))
+		}
+		want := map[string]string{
+			"graph_tuples_question_revisions_changed":  "by event",
+			"graph_tuples_question_revisions_deleted":  "by event",
+			"graph_tuples_question_revisions_inserted": "by guard",
+		}
+		if got := nonFiringAttributed(t, reportText(admitted), "graph_tuples"); !maps.Equal(got, want) {
+			t.Fatalf("the report says of graph_tuples' triggers that %v cannot run, want exactly %v:\n%s", got, want, reportText(admitted))
+		}
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, reordered); err != nil {
+			t.Fatalf("the admitted reordered insert failed on the store: %v", err)
+		}
+	})
+	const copiedFromAskRow = `('block', 'b1', 'copied_from', 'ask', '5eed0000-0000-4000-8000-000000000001', now(), '{"kind": "system", "id": "census-proof"}'::jsonb, 1, null, true)`
 	t.Run("read-only refusals", func(t *testing.T) {
 		for _, row := range []struct {
 			name, sql string
+			says      []string
 		}{
-			{"copied_from ask", strings.ReplaceAll(target.SQL, "'waits_on_person', 'value'", "'copied_from', 'ask'")},
-			{"nonliteral value", strings.ReplaceAll(target.SQL, "now()", "clock_timestamp() + interval '1 second'")},
-			{"update same table", target.SQL + "\nupdate graph_tuples set asserted = false where seq = 1;"},
-			{"on conflict do update", strings.TrimSuffix(strings.TrimSpace(target.SQL), ";") + " on conflict (seq) do update set asserted = false;"},
+			{"copied_from ask", strings.ReplaceAll(target.SQL, "'waits_on_person', 'value'", "'copied_from', 'ask'"), []string{inserted, "statement 2", "VALUES row 1"}},
+			{"copied_from ask with to_kind before kind",
+				strings.ReplaceAll(strings.ReplaceAll(target.SQL, "from_id, kind, to_kind", "from_id, to_kind, kind"), "'waits_on_person', 'value'", "'ask', 'copied_from'"),
+				[]string{inserted, "statement 2", "VALUES row 1"}},
+			{"copied_from ask as the second row", strings.TrimSuffix(strings.TrimSpace(target.SQL), ";") + ",\n" + copiedFromAskRow + ";", []string{inserted, "statement 2", "VALUES row 2"}},
+			{"nonliteral value", strings.ReplaceAll(target.SQL, "now()", "clock_timestamp() + interval '1 second'"), []string{inserted}},
+			{"update same table", target.SQL + "\nupdate graph_tuples set asserted = false where seq = 1;", []string{"graph_tuples_question_revisions_changed", "statement 3", "update"}},
+			{"on conflict do update", strings.TrimSuffix(strings.TrimSpace(target.SQL), ";") + " on conflict (seq) do update set asserted = false;", []string{inserted}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				refusesNaming(t, row.sql, inserted)
+				refusesNaming(t, row.sql, row.says...)
 			})
 		}
 	})
