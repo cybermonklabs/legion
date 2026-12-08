@@ -330,6 +330,23 @@ run = [
 description = "Generate the Dispatch API TypeScript modules once for the typechecks that read them"
 run = "bun packages/contracts/scripts/gen-api.ts"
 
+# This task writes .cache/ci-filters/ci-filters.yaml once per run for check:image-trigger-paths
+# and check:ts-filters, in the checkout or --at worktree. CI's lint job supplies CI_FILTERS_FILE
+# from the changes job, so this task generates nothing when that variable names a file.
+# Remove old output first: with --continue-on-error, consumers run even if generation fails.
+[tasks."gen:ci-filters"]
+description = "Generate the CI filters once for the local checks that read them"
+env = { GOFLAGS = "-trimpath", GOPROXY = "off", GOTOOLCHAIN = "local" }
+run = '''
+if [ -n "${CI_FILTERS_FILE:-}" ]; then
+  echo "gen:ci-filters: CI_FILTERS_FILE=$CI_FILTERS_FILE; generating nothing"
+  exit 0
+fi
+rm -f .cache/ci-filters/ci-filters.yaml .cache/ci-filters/ci-filters.yaml.inputs
+mkdir -p .cache/ci-filters
+.github/scripts/check-ci-filters.sh generate .cache/ci-filters/ci-filters.yaml
+'''
+
 # The lint job's non-linter checks, which ci:lint and check:fast depend on.
 
 # A frozen install does not refuse a workspace `version` the lockfile does not hold.
@@ -347,9 +364,11 @@ fi
 ''',
 ]
 
+# CI_FILTERS_FILE names gen:ci-filters' file locally, or the changes job's file in CI.
 [tasks."check:image-trigger-paths"]
 description = "Every image trigger covers every image input"
-env = { GOFLAGS = "-trimpath", GOPROXY = "off", GOTOOLCHAIN = "local" }
+depends = ["gen:ci-filters"]
+env = { GOFLAGS = "-trimpath", GOPROXY = "off", GOTOOLCHAIN = "local", CI_FILTERS_FILE = "{{ get_env(name='CI_FILTERS_FILE', default='') | default(value=config_root ~ '/.cache/ci-filters/ci-filters.yaml', boolean=true) }}" }
 run = ".github/scripts/check-image-trigger-paths.sh"
 
 # A comparison has no whole-tree equivalent. CI must supply the base on the events
@@ -378,12 +397,13 @@ DAEMON_API_CONTRACT_BASE="$base" .github/scripts/check-daemon-api-contract.sh
 
 # It lists each Bun gate's tsc program with `bunx tsc --listFilesOnly`, and the modules each entry
 # a gate's job runs loads with `bun build --metafile`, and holds every such file to that gate's
-# filter in the filters CI_FILTERS_FILE names (in CI, those this run's changes job computed; with
-# none, the script computes them), so the TypeScript half of what those filters must select is
-# derived rather than hand-kept.
+# filter in the filters CI_FILTERS_FILE names (gen:ci-filters' file locally, or the changes job's
+# file in CI), so the TypeScript half of what those filters must select is derived rather than
+# hand-kept.
 [tasks."check:ts-filters"]
 description = "Every Bun gate selects the files its TypeScript programs compile"
-env = { GOFLAGS = "-trimpath", GOPROXY = "off", GOTOOLCHAIN = "local" }
+depends = ["gen:ci-filters"]
+env = { GOFLAGS = "-trimpath", GOPROXY = "off", GOTOOLCHAIN = "local", CI_FILTERS_FILE = "{{ get_env(name='CI_FILTERS_FILE', default='') | default(value=config_root ~ '/.cache/ci-filters/ci-filters.yaml', boolean=true) }}" }
 run = ".github/scripts/check-ts-filters.sh"
 
 # It builds every Bun build an image stage runs, with `bun build --metafile` or the build script's

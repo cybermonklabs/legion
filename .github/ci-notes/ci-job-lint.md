@@ -52,6 +52,10 @@ The group task ci:lint depends on those eight and the moved checks above, and th
 The group task check:fast depends directly on every check task of every CI group, and a checkout runs it as `mise run check:fast` after the preparation in the root README.md's Development part.
 No workflow step holds a copy of a task's command.
 
+Locally, check:image-trigger-paths and check:ts-filters share gen:ci-filters, which writes `.cache/ci-filters/ci-filters.yaml` once per mise run when CI_FILTERS_FILE is unset or empty.
+Both checks read that file through CI_FILTERS_FILE; a nonempty supplied value takes precedence, so CI keeps the changes job's artifact and gen:ci-filters generates nothing.
+check:ci-filters keeps its own fresh computation because its check mode judges the filters themselves and reads no filters file.
+
 mise.toml pins four tools once, each through mise's `aqua:` backend: golangci-lint 2.15.0, ShellCheck 0.11.0, actionlint 1.7.12 and Conftest 0.71.1.
 mise.lock holds the release tarball of each, with its URL and checksum, for linux-x64, linux-arm64, macos-x64 and macos-arm64, so no tool is built from its Go module and the install needs no Go.
 Go stays pinned by packages/daemon/go.mod, for gofmt and the boundary check's package loads, Bun by .bun-version, and Biome by package.json and bun.lock (.github/ci-notes/ci.md#why-biome-is-pinned).
