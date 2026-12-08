@@ -244,14 +244,14 @@ func TestAPremiseIsJudgedAtTheEndOfEachTransactionThatBeganBeforeItsRead(t *test
 	if len(span) != 2 || span[0].Conn != 1 || span[1].Conn != 2 {
 		t.Fatalf("the span from after to the read = %+v, want the ended transaction and the one begun 16 ms before the read", span)
 	}
-	if premiseSettled(span, read) {
+	if premiseSettled(span, nil, nil, nil, read) {
 		t.Error("a transaction begun 16 ms before the read and not ended is judged before its end")
 	}
-	if !premiseSettled(span, read.Add(10*time.Second)) {
+	if !premiseSettled(span, nil, nil, nil, read.Add(10*time.Second)) {
 		t.Error("a transaction still open more than ten seconds after its BEGIN keeps the judgment waiting")
 	}
 	justBegun.End = read.Add(time.Second)
-	if !premiseSettled([]pgrelay.Transaction{ended, justBegun}, read.Add(time.Second)) {
+	if !premiseSettled([]pgrelay.Transaction{ended, justBegun}, nil, nil, nil, read.Add(time.Second)) {
 		t.Error("transactions that have all ended keep the judgment waiting")
 	}
 }
