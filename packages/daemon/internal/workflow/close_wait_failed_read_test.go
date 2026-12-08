@@ -24,11 +24,12 @@ func readTermsAnswer() record.CheckReadAnswer {
 	return answer
 }
 
-// failRead applies a failed read begun a minute after the clock stood. Its fact can be judged
-// again under a new fact id without changing when the read began.
+// failRead applies a failed read begun a minute and 500 ns after the clock stood, beyond the
+// store's microsecond precision. Its fact can be judged again under a new fact id without changing
+// when the read began.
 func (r *waitRig) failRead() intake.CloseChecksRead {
 	r.t.Helper()
-	r.now = r.now.Add(time.Minute)
+	r.now = r.now.Add(time.Minute + 500*time.Nanosecond)
 	fact := intake.CloseChecksRead{Issue: waitRoot, Generation: waitGeneration, ReadAt: r.now,
 		Failure: "call Dispatch GET /api/v1/issues/LEGION-208/results: context deadline exceeded"}
 	r.fact(fact)
@@ -74,6 +75,41 @@ func TestOneFailedCloseReadWritesNoVersion(t *testing.T) {
 	if after := rig.issue(waitRoot).CloseWait; !bytes.Equal(after, before) {
 		t.Fatalf("the recovered wait = %s, want the full wait before the failure %s", after, before)
 	}
+}
+
+// A refused older failed read changes no stored wait and captures nothing. The next real failure
+// still keeps all counted read terms without publishing a version.
+func TestAnOlderFailedCloseReadKeepsTheStoredWait(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	answer := readTermsAnswer()
+	rig.read(waitRoot, answer)
+	counted := rig.stored(waitRoot)
+	if len(counted.Checks) != 1 || len(counted.OpenChildren) != 1 || counted.Unapproved == nil {
+		t.Fatalf("the counted wait = %+v, want a check, an open child and an unapproved set", counted)
+	}
+	before := rig.issue(waitRoot).CloseWait
+	rig.ranOut(waitRoot, "close_wait_publish")
+
+	rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: waitGeneration,
+		ReadAt: rig.now.Add(-2 * time.Second), Failure: "the older read failed"})
+	if after := rig.issue(waitRoot).CloseWait; !bytes.Equal(after, before) {
+		t.Fatalf("the wait after an older failed read = %s, want the full counted wait %s", after, before)
+	}
+	if failed := rig.stored(waitRoot).Failed; failed != nil {
+		t.Fatalf("the capture after an older failed read = %+v, want none", failed)
+	}
+	if got := rig.rows(waitRoot, "close_wait_publish"); got != 0 {
+		t.Fatalf("close_wait_publish rows after an older failed read = %d, want none", got)
+	}
+
+	rig.failRead()
+	if got := rig.rows(waitRoot, "close_wait_publish"); got != 0 {
+		t.Fatalf("close_wait_publish rows after the first real failure = %d, want none", got)
+	}
+	keptReadTerms(t, rig.stored(waitRoot), counted)
 }
 
 // A counted read whose one read term is its Unread, its check's basis naming no merge commit of

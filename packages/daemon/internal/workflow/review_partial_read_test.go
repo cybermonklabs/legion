@@ -25,9 +25,6 @@ func TestReviewerOneFailureAfterCountedPartialRead(t *testing.T) {
 	if got := rig.rows(waitRoot, "close_wait_publish"); got != 0 {
 		t.Errorf("one failed read queued %d close_wait_publish rows, want zero", got)
 	}
-	failed := rig.stored(waitRoot)
-	t.Logf("counted unread=%+v checks=%d children=%d unapproved=%t", counted.Unread, len(counted.Checks), len(counted.OpenChildren), counted.Unapproved != nil)
-	t.Logf("failed unread=%+v checks=%d children=%d unapproved=%t", failed.Unread, len(failed.Checks), len(failed.OpenChildren), failed.Unapproved != nil)
 	rig.ranOut(waitRoot, "close_wait_publish")
 	rig.read(waitRoot, answer)
 	if got := rig.rows(waitRoot, "close_wait_publish"); got != 0 {

@@ -149,11 +149,10 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // checks, open children, unapproved set and Unread) stand whole through the one failed read after
 // a counted read (failedRead), and take their since from those kept terms after failed reads. The
 // second failed read in a row shows its own Unread. A recovered wait is built from view like any
-// other, each of those terms with its since from the kept terms (readTermsOf), so recovery needs
-// no marker of the read the failures replaced. Every other item is built from view and stands
-// from now unless old held it in the same state. Entered is old's: only an entry into verifying
-// sets it (enterVerifying, endChange). Ended and Closed are set by the change's end and the close
-// alone, so each is said in one version.
+// other, each of those terms with its since from the kept terms (readTermsOf). Every other item is
+// built from view and stands from now unless old held it in the same state. Entered is old's: only
+// an entry into verifying sets it (enterVerifying, endChange). Ended and Closed are set by the
+// change's end and the close alone, so each is said in one version.
 //
 // Withdrawn is old's, whole: a withdrawal stays in the wait until a version of close-wait.md
 // holding it is uploaded, which is what says it once (daemon's closeWaitPublish clears exactly
@@ -589,9 +588,11 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 // whole in place of its Unread, and each later read takes each term's since from them. A wait
 // that holds Failed already keeps the first failure's capture, and a wait never stored or a read
 // that began no later than the entry keeps nothing. A wait no counted read gave keeps its terms,
-// for their since, only where it shows a check, an open child or an unapproved set. The capture
-// changes no term close-wait.md renders, so it is written to the issue's row here and queues no
-// row of the document; issue's copy changes with it for the judge that follows.
+// for their since, only where it shows a check, an open child or an unapproved set.
+// putStoredWait updates issue's copy, and waitOf carries Failed unchanged, so writeWait compares
+// against that updated copy and sees no capture-only difference. The explicit e.WriteIssue here
+// persists the capture the judge would not write. No document publish is queued because the
+// rendered terms are unchanged.
 func (e *Engine) keepFailedRead(ctx context.Context, tx pgx.Tx, issue *record.Issue, replaced *record.CheckRead, readAt time.Time) error {
 	if len(issue.CloseWait) == 0 {
 		return nil
@@ -600,8 +601,9 @@ func (e *Engine) keepFailedRead(ctx context.Context, tx pgx.Tx, issue *record.Is
 	if err != nil || stored.Failed != nil || !readAt.After(stored.Entered) {
 		return err
 	}
-	failed := record.WaitFailed{ReadAt: readAt, Checks: stored.Checks, OpenChildren: stored.OpenChildren,
-		Unapproved: stored.Unapproved, Unread: stored.Unread, Counted: readCounted(replaced, stored.Entered)}
+	failed := readTermsOf(stored)
+	failed.ReadAt = readAt
+	failed.Counted = readCounted(replaced, stored.Entered)
 	if !failed.Counted && len(failed.Checks) == 0 && len(failed.OpenChildren) == 0 && failed.Unapproved == nil {
 		return nil
 	}
