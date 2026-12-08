@@ -221,9 +221,6 @@ var (
 	keyRowFields          = &fieldList{use: "key row", kind: "RowExpr", fields: []string{"args", "row_format", "location"}}
 	columnReferenceFields = &fieldList{use: "column reference", kind: "ColumnRef", fields: []string{"fields", "location"}}
 	keyCastFields         = &fieldList{use: "key cast", kind: "TypeCast", fields: []string{"arg", "typeName", "location"}}
-	insertTriggerFields   = &fieldList{use: "installed insert trigger", kind: "CreateTrigStmt", fields: []string{"trigname", "relation", "funcname", "row", "timing", "events", "whenClause"}}
-	guardNullFields       = &fieldList{use: "insert guard null test", kind: "NullTest", fields: []string{"arg", "nulltesttype", "location"}}
-	guardArrayFields      = &fieldList{use: "insert guard array", kind: "A_ArrayExpr", fields: []string{"elements", "location"}}
 	guardTypeFields       = &fieldList{use: "insert guard type", kind: "TypeName", fields: []string{"names", "typemod", "location"}}
 )
 
@@ -233,8 +230,7 @@ var fieldLists = []*fieldList{
 	addedColumnFields, defaultCallFields, constantFields, typeNameFields, writtenTableFields,
 	tableAliasFields, insertFields, insertColumnFields, onConflictFields, conflictTargetFields,
 	valuesQueryFields, listItemsFields, updateFields, setColumnFields, keyConjunctionFields,
-	keyComparisonFields, keyRowFields, columnReferenceFields, keyCastFields,
-	insertTriggerFields, guardNullFields, guardArrayFields, guardTypeFields,
+	keyComparisonFields, keyRowFields, columnReferenceFields, keyCastFields, guardTypeFields,
 }
 
 // names is a qualified name in the parse tree, as a list of String parts gives it: each part's

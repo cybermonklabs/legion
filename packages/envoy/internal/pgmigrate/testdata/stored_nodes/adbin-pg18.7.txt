@@ -1,0 +1,22 @@
+BEGIN
+            version            | db_encoding 
+-------------------------------+-------------
+ 18.7 (Debian 18.7-1.pgdg13+5) | UTF8
+(1 row)
+
+CREATE FUNCTION
+CREATE TABLE
+Output format is unaligned.
+Field separator is " ||| ".
+attname ||| atttypid ||| atttypmod ||| attcollation ||| adbin
+a ||| 25 ||| -1 ||| 100 ||| {CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 :constbyval false :constisnull false :location -1 :constvalue 19 [ 76 0 0 0 119 97 105 116 115 95 111 110 95 112 101 114 115 111 110 ]}
+b ||| 25 ||| -1 ||| 100 ||| {CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 :constbyval false :constisnull false :location -1 :constvalue 5 [ 20 0 0 0 120 ]}
+c ||| 25 ||| -1 ||| 100 ||| {CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 :constbyval false :constisnull false :location -1 :constvalue 4 [ 16 0 0 0 ]}
+d ||| 25 ||| -1 ||| 100 ||| 
+e ||| 25 ||| -1 ||| 100 ||| {FUNCEXPR :funcid 406 :funcresulttype 25 :funcretset false :funcvariadic false :funcformat 2 :funccollid 950 :inputcollid 950 :args ({SQLVALUEFUNCTION :op 10 :type 19 :typmod -1 :location -1}) :location -1}
+f ||| 25 ||| -1 ||| 100 ||| {FUNCEXPR :funcid 86863 :funcresulttype 25 :funcretset false :funcvariadic false :funcformat 0 :funccollid 100 :inputcollid 0 :args <> :location -1}
+g ||| 25 ||| -1 ||| 100 ||| {RELABELTYPE :arg {CONST :consttype 1043 :consttypmod -1 :constcollid 100 :constlen -1 :constbyval false :constisnull false :location -1 :constvalue 7 [ 28 0 0 0 97 98 99 ]} :resulttype 25 :resulttypmod -1 :resultcollid 100 :relabelformat 2 :location -1}
+h ||| 25 ||| -1 ||| 100 ||| {FUNCEXPR :funcid 2311 :funcresulttype 25 :funcretset false :funcvariadic false :funcformat 0 :funccollid 100 :inputcollid 100 :args ({CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 :constbyval false :constisnull false :location -1 :constvalue 5 [ 20 0 0 0 97 ]}) :location -1}
+i ||| 25 ||| -1 ||| 950 ||| {CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 :constbyval false :constisnull false :location -1 :constvalue 5 [ 20 0 0 0 121 ]}
+(9 rows)
+ROLLBACK

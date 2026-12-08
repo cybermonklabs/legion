@@ -41,36 +41,6 @@ type allowListFixture struct {
 // JSONNames) paired with the real SQL statements and exact paths recorded from the pinned parser.
 var allowListFixtures = []allowListFixture{
 	{
-		use:    "installed insert trigger",
-		kind:   "CreateTrigStmt",
-		fields: []string{"trigname", "relation", "funcname", "row", "timing", "events", "whenClause"},
-		probes: []allowListFixtureProbe{{
-			label: "installed guarded row trigger",
-			sql:   `create trigger guarded after insert on t for each row when (new.kind = 'x') execute function changed()`,
-			path:  `.stmt/CreateTrigStmt`,
-		}},
-	},
-	{
-		use:    "insert guard null test",
-		kind:   "NullTest",
-		fields: []string{"arg", "nulltesttype", "location"},
-		probes: []allowListFixtureProbe{{
-			label: "guard null test",
-			sql:   `create trigger guarded after insert on t for each row when (new.kind is null) execute function changed()`,
-			path:  `.stmt/CreateTrigStmt.whenClause/NullTest`,
-		}},
-	},
-	{
-		use:    "insert guard array",
-		kind:   "A_ArrayExpr",
-		fields: []string{"elements", "location"},
-		probes: []allowListFixtureProbe{{
-			label: "deparsed guard in list",
-			sql:   `create trigger guarded after insert on t for each row when (new.kind = any (array['x'::text, null::text])) execute function changed()`,
-			path:  `.stmt/CreateTrigStmt.whenClause/A_Expr.rexpr/A_ArrayExpr`,
-		}},
-	},
-	{
 		use:    "insert guard type",
 		kind:   "TypeName",
 		fields: []string{"names", "typemod", "location"},

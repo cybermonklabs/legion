@@ -107,9 +107,12 @@ type boundedVerdict struct {
 //     rules, row-level security, child tables and enabled triggers) in a way that moves it.
 //
 // An enabled trigger can read any table, while the census reads no trigger body. The existing
-// reviewedTriggers entries admit bounded bodies. Otherwise an INSERT must prove, from installed
-// events and guards, that no unread body can run (nonFiringInsert). This proof also excludes every
-// BEFORE ROW trigger that could change NEW before another guard sees it.
+// reviewedTriggers entries admit bounded bodies. Otherwise an INSERT must prove, from each
+// trigger's event mask and WHEN condition and each guard column's type and default, as the
+// catalog stores them (pg_trigger.tgtype and tgqual, pg_attrdef.adbin) and read in the census's
+// own snapshot, with no deparser (readInstalledGuards), that no unread body can run
+// (nonFiringInsert). This proof also excludes every BEFORE ROW trigger that could change NEW
+// before another guard sees it.
 // A foreign key of the table checks each written row against the table it references, by that
 // table's key, and the census reads that table as one the key reaches. A statement that only reads
 // the table, a select of it or an insert into another table from it, is no touch (TouchedTables),
@@ -206,7 +209,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 			}
 			var why string
 			if guards == nil {
-				guards, why, err = w.readInstalledGuards(table, oid)
+				guards, why, err = w.readInstalledGuards(table, oid, facts.triggers)
 				if err != nil || why != "" {
 					return boundedVerdict{why: fmt.Sprintf("%s; statement %d of the migration: %s", unreviewed, number+1, why)}, err
 				}

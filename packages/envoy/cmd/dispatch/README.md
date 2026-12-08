@@ -5558,10 +5558,12 @@ It refuses:
 
   - An enabled trigger can read any table, so its body must be on the census's reviewed list (`reviewedTriggers`), or an `insert … values` must prove from installed trigger metadata that the body cannot run for any supplied row.
     Once a table is being judged, the census resolves every parsed write target by identity, including data-modifying CTEs, and keeps its existing checks of non-DML table touches.
-    The proof reads INSERT event masks and row timing, then evaluates only bare `new` text columns against constant text or SQL `null`, using `=`, `<>`, `in`, `is null`, `is not null`, `and`, `or` and `not`.
-    It reads each guard column's installed type and omitted default, allowing only plain `pg_catalog.text`, deterministic collations, identity text casts and constant defaults.
+    The proof reads INSERT event masks and row timing together with the stored guard (`pg_trigger.tgqual`), then evaluates only bare `new` text columns against constant text or SQL `null`, using `=`, `<>`, `in`, `not in`, `is null`, `is not null`, `and`, `or` and `not`.
+    It reads each guard column's installed type, collation and stored omitted default (`pg_attrdef.adbin`) in that same census repeatable-read snapshot, allowing only plain `pg_catalog.text`, deterministic collations, identity text casts and constant defaults.
+    A strict reader decodes the supported stored-node forms and text Datum bytes on UTF8 databases; an unsupported node, field, field order, value representation or encoding refuses with the trigger and reason.
+    No deparser supplies either a guard or a default: a trigger replacement can keep its OID while a deparser reads its newer guard outside the census's snapshot.
     SQL FALSE and SQL NULL prevent firing; unsupported expressions and unknown values refuse, including a function in a branch that boolean short-circuiting might otherwise skip.
-    Every enabled BEFORE ROW INSERT trigger must itself be proven non-firing, even when its body has a bounded-body review, because that review promises nothing about changes to `new`.
+    Within the unreviewed-body fallback, every enabled BEFORE ROW INSERT trigger must itself be proven non-firing, even when its body has a bounded-body review, because that review promises nothing about changes to `new`; a table whose enabled triggers are all on the reviewed list keeps its reviewed-body admission.
     The fallback refuses unreviewed statement triggers of every event, partition or inheritance routing, generated and domain inputs, custom operators, unsupported casts and nondeterministic collations.
     It never executes a guard, default or trigger body.
     `now()` and `current_timestamp` remain ordinary bounded-insert literals outside guard inputs.

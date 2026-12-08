@@ -7,40 +7,39 @@ import (
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 )
 
-// installedInsertTriggersQuery reads actual trigger definitions and event/timing masks, not
-// migration text. Dependency OIDs matter: a custom = can deparse exactly like the built-in one.
-// Pinned built-in dependencies may be absent from pg_depend; every non-built-in text operator
-// dependency is refused. A user type's constant can call its output function even during
-// deparsing, so only expressions with no user-type dependency are deparsed. Functions in the
-// expression itself are refused by the typed reader below.
+// installedInsertTriggersQuery reads each enabled trigger of the table that boundedTableQuery
+// names, by name, from the values pg_trigger stores, with an ordinary select in the census's own
+// repeatable-read snapshot: its event/timing mask (tgtype), whether it is a constraint trigger,
+// and its WHEN condition as PostgreSQL stores it (tgqual, the analyzed expression's pg_node_tree,
+// NULL where the trigger has none), beside the database's encoding, which a stored text
+// constant's bytes are in. No deparser runs: a trigger-definition deparser can read pg_trigger
+// under a catalog snapshot of its own, and CREATE OR REPLACE TRIGGER keeps the trigger's oid, so
+// its text can be a later guard than the mask read beside it. The stored expression names each
+// operator, type and collation by oid, and storedGuardOf checks every one.
 const installedInsertTriggersQuery = `
 	select coalesce(array_agg(t.tgname::text order by t.tgname), '{}'),
-		coalesce(array_agg(case when t.tgtype & 4 <> 0 and not exists (
-			select from pg_depend d where d.classid = 'pg_trigger'::regclass and d.objid = t.oid
-			and d.refclassid = 'pg_type'::regclass and d.refobjid not in (16, 25, 1009)
-		) then pg_get_triggerdef(t.oid) else '' end order by t.tgname), '{}'),
 		coalesce(array_agg(t.tgtype::int order by t.tgname), '{}'),
-		coalesce(array_agg(not exists (
-			select from pg_depend d where d.classid = 'pg_trigger'::regclass and d.objid = t.oid
-			and d.refclassid = 'pg_operator'::regclass and d.refobjid not in (98, 531)
-		) order by t.tgname), '{}')
+		coalesce(array_agg(t.tgconstraint <> 0 order by t.tgname), '{}'),
+		coalesce(array_agg(t.tgqual::text order by t.tgname), '{}'),
+		(select pg_encoding_to_char(d.encoding)::text from pg_database d where d.datname = current_database())
 	from pg_trigger t
 	where t.tgrelid = $1::oid and not t.tgisinternal and t.tgenabled <> 'D'`
 
-// guardColumnsQuery reads columns in INSERT's positional order, including omitted defaults.
-// Only unmodified pg_catalog.text with deterministic equality is modeled. Domains, generated
-// columns, user types and every other coercion are unknown, even when their value looks textual.
-// Partition/inheritance routing needs a proof of the destination's triggers too, so is refused.
+// guardColumnsQuery reads the table's columns in INSERT's positional order, in the same snapshot:
+// each one's name, attnum, type, type modifier and collation, whether that collation is
+// deterministic, its generation kind, and its default as PostgreSQL stores it (adbin, the
+// pg_node_tree of the analyzed expression, NULL where pg_attrdef holds none), which
+// storedDefaultOf reads only for an omitted column a guard reads. Partition/inheritance routing
+// needs a proof of the destination's triggers too, so is refused.
 const guardColumnsQuery = `
 	select array_agg(a.attname::text order by a.attnum),
-		array_agg(a.atttypid = 25 and a.atttypmod = -1 and a.attgenerated = ''
-			and coalesce(c.collisdeterministic, false) order by a.attnum),
-		array_agg(case when d.oid is null then ''
-			when a.atttypid = 25 and a.attgenerated = '' and not exists (
-				select from pg_depend dependency
-				where dependency.classid = 'pg_attrdef'::regclass and dependency.objid = d.oid
-				and dependency.refclassid = 'pg_type'::regclass and dependency.refobjid not in (16, 25, 1009)
-			) then pg_get_expr(d.adbin, d.adrelid) else '<unsupported>' end order by a.attnum),
+		array_agg(a.attnum::int order by a.attnum),
+		array_agg(a.atttypid order by a.attnum),
+		array_agg(a.atttypmod order by a.attnum),
+		array_agg(a.attcollation order by a.attnum),
+		array_agg(coalesce(c.collisdeterministic, false) order by a.attnum),
+		array_agg(a.attgenerated::text order by a.attnum),
+		array_agg(d.adbin::text order by a.attnum),
 		bool_and(r.relkind = 'r' and not r.relispartition
 			and not exists (select from pg_inherits i where i.inhparent = r.oid or i.inhrelid = r.oid))
 	from pg_attribute a join pg_class r on r.oid = a.attrelid
@@ -95,6 +94,7 @@ type guardReading struct {
 	value guardValue
 	known bool
 	err   error
+	why   string
 }
 
 type installedGuard struct {
@@ -102,47 +102,82 @@ type installedGuard struct {
 	guard  insertGuard
 	inputs []string
 	why    string
-	err    error
+}
+
+// guardColumn is one column of the table as guardColumnsQuery reads it in the census's snapshot:
+// what storedGuardOf resolves a guard's VAR against, and stored, its default as pg_attrdef holds
+// it, nil where it holds none, which defaultOf reads.
+type guardColumn struct {
+	name          string
+	attnum        int32
+	typ           uint32
+	typmod        int32
+	collation     uint32
+	deterministic bool
+	generated     string
+	stored        *string
 }
 
 // installedGuards keeps one table's catalog metadata and compiled guards for a boundedWrites
-// call. Defaults are parsed only when omitted, and strict text-cast names are resolved once.
+// call. Defaults are read only when omitted, and strict text-cast names are resolved once.
 type installedGuards struct {
 	c             *classifier
 	triggers      []installedGuard
-	columns       []string
-	safeColumns   []bool
-	defaults      []string
+	columns       []guardColumn
 	columnIndex   map[string]int
 	defaultValues map[int]guardReading
 	textTypes     map[string]bool
 }
 
-func (w *writeReading) readInstalledGuards(table string, oid uint32) (*installedGuards, string, error) {
-	var namesHeld, definitions []string
+// readInstalledGuards reads, in the census's snapshot, the triggers of table, whose enabled
+// triggers boundedTableQuery read in that snapshot as enabled, and compiles each row INSERT
+// trigger the proof must show non-firing: every BEFORE one, and every AFTER one that is not on the
+// reviewed list. It refuses an unreviewed statement trigger of any event, a database whose
+// encoding is not UTF8, and a table that routes rows to others.
+func (w *writeReading) readInstalledGuards(table string, oid uint32, enabled []string) (*installedGuards, string, error) {
+	var names []string
 	var masks []int32
-	var operatorsSafe []bool
-	found, err := w.c.read(w.c.census, installedInsertTriggersQuery, oid, &namesHeld, &definitions, &masks, &operatorsSafe)
+	var constraints []bool
+	var quals []*string
+	var encoding string
+	found, err := w.c.read(w.c.census, installedInsertTriggersQuery, oid, &names, &masks, &constraints, &quals, &encoding)
 	if err != nil || !found {
 		return nil, "the census could not read installed trigger guards", err
 	}
-	if len(definitions) != len(namesHeld) || len(masks) != len(namesHeld) || len(operatorsSafe) != len(namesHeld) {
+	if !slices.Equal(names, enabled) || len(masks) != len(names) || len(constraints) != len(names) || len(quals) != len(names) {
 		return nil, "the census could not read every installed trigger", nil
 	}
-	g := &installedGuards{c: w.c, defaultValues: make(map[int]guardReading), textTypes: make(map[string]bool)}
-	var plainTable bool
-	found, err = w.c.read(w.c.census, guardColumnsQuery, oid, &g.columns, &g.safeColumns, &g.defaults, &plainTable)
+	if encoding != "UTF8" {
+		return nil, "the database's encoding is " + encoding + ", and the census reads a stored text constant's bytes only as UTF8", nil
+	}
+	var (
+		columns, generated []string
+		attnums, typmods   []int32
+		types, collations  []uint32
+		deterministic      []bool
+		defaults           []*string
+		plainTable         bool
+	)
+	found, err = w.c.read(w.c.census, guardColumnsQuery, oid, &columns, &attnums, &types, &typmods, &collations, &deterministic, &generated, &defaults, &plainTable)
 	if err != nil || !found {
 		return nil, "the census could not read guard column types and defaults", err
 	}
-	if !plainTable || len(g.columns) == 0 || len(g.safeColumns) != len(g.columns) || len(g.defaults) != len(g.columns) {
+	if !plainTable || len(columns) == 0 {
 		return nil, "the census cannot prove guards across partition or inheritance routing", nil
 	}
-	g.columnIndex = make(map[string]int, len(g.columns))
-	for i, column := range g.columns {
-		g.columnIndex[column] = i
+	for _, read := range []int{len(attnums), len(types), len(typmods), len(collations), len(deterministic), len(generated), len(defaults)} {
+		if read != len(columns) {
+			return nil, "the census could not read every column of the table", nil
+		}
 	}
-	for i, name := range namesHeld {
+	g := &installedGuards{c: w.c, columns: make([]guardColumn, len(columns)), columnIndex: make(map[string]int, len(columns)),
+		defaultValues: make(map[int]guardReading), textTypes: make(map[string]bool)}
+	for i, name := range columns {
+		g.columns[i] = guardColumn{name: name, attnum: attnums[i], typ: types[i], typmod: typmods[i], collation: collations[i],
+			deterministic: deterministic[i], generated: generated[i], stored: defaults[i]}
+		g.columnIndex[name] = i
+	}
+	for i, name := range names {
 		mask := masks[i]
 		reviewed := isReviewed(w.reviewed, table, name)
 		switch {
@@ -153,43 +188,46 @@ func (w *writeReading) readInstalledGuards(table string, oid uint32) (*installed
 		case mask&1 == 0, mask&4 == 0, mask&2 == 0 && reviewed:
 			continue // Reviewed statement trigger, non-INSERT row trigger, or reviewed AFTER row trigger.
 		}
-		trigger := g.compileTrigger(name, definitions[i], mask, operatorsSafe[i])
+		trigger := g.compileTrigger(name, mask, constraints[i], quals[i])
 		g.triggers = append(g.triggers, trigger)
-		if trigger.why != "" || trigger.err != nil {
+		if trigger.why != "" {
 			break
 		}
 	}
 	return g, "", nil
 }
 
-// Compilation failures are kept in trigger order, not returned ahead of an earlier trigger's
-// firing row or unknown input. No trigger after a failed compilation can affect the verdict.
-func (g *installedGuards) compileTrigger(name, definition string, mask int32, operatorsSafe bool) installedGuard {
+// compileTrigger reads one row INSERT trigger the proof must show non-firing, of mask (tgtype),
+// a constraint trigger where constraint is set, and whose stored WHEN condition is qual, nil where
+// it has none: an INSTEAD OF trigger, an unreviewed constraint trigger and a trigger with no WHEN
+// condition are refused, and the guard is read by storedGuardOf. Compilation failures are kept in
+// trigger order, not returned ahead of an earlier trigger's firing row or unknown input. No
+// trigger after a failed compilation can affect the verdict.
+func (g *installedGuards) compileTrigger(name string, mask int32, constraint bool, qual *string) installedGuard {
 	entry := installedGuard{name: name}
-	statements, ok := parseStatements(definition)
-	if !ok || len(statements) != 1 {
-		entry.why = "trigger " + name + " has an unreadable installed definition"
-		return entry
+	switch {
+	case mask&64 != 0:
+		entry.why = "trigger " + name + " is an INSTEAD OF trigger, which the census does not prove non-firing"
+	case constraint:
+		entry.why = "trigger " + name + " is a constraint trigger that is not on the reviewed list"
+	case qual == nil:
+		entry.why = "trigger " + name + " has no WHEN condition, so it runs for every row"
+	default:
+		guard, refused := storedGuardOf(*qual, g.columns)
+		if refused != nil {
+			entry.why = "trigger " + name + " has a stored WHEN condition the census does not read: " + refused.detail
+			return entry
+		}
+		entry.guard, entry.inputs = guard, guard.columns(nil)
 	}
-	trigger := statements[0].tree.GetCreateTrigStmt()
-	if !insertTriggerFields.admits(trigger.ProtoReflect()) || !trigger.GetRow() ||
-		trigger.GetTrigname() != name || trigger.GetEvents() != mask&60 ||
-		trigger.GetTiming() != mask&66 || mask&64 != 0 || !operatorsSafe {
-		entry.why = "trigger " + name + " has unsupported events, timing or operator semantics"
-		return entry
-	}
-	entry.guard, ok, entry.err = g.insertGuardOf(trigger.GetWhenClause())
-	if entry.err != nil || !ok {
-		entry.why = "trigger " + name + " has an unsupported or unguarded WHEN expression"
-		return entry
-	}
-	entry.inputs = entry.guard.columns(nil)
 	return entry
 }
 
 // nonFiringInsert is a fallback only after boundedInsert admitted the entire statement. Every
-// guard input of every VALUES row must be a strict constant. A bounded reviewed BEFORE trigger
-// has no column-preservation promise, so it too must be non-firing, regardless of name or order.
+// guard input of every VALUES row must be a strict constant, and every omitted one a stored text
+// constant default. A bounded reviewed BEFORE trigger has no column-preservation promise, so it
+// too must be non-firing, regardless of name or order. storedGuardOf has already held each guard
+// input to a plain, non-generated text column of a deterministic collation.
 func (g *installedGuards) nonFiringInsert(insert *pg_query.InsertStmt) (string, error) {
 	positions := g.columnIndex
 	if len(insert.GetCols()) != 0 {
@@ -213,23 +251,20 @@ func (g *installedGuards) nonFiringInsert(insert *pg_query.InsertStmt) (string, 
 	}
 	cells := make(map[guardCell]guardReading)
 	for _, trigger := range g.triggers {
-		if trigger.why != "" || trigger.err != nil {
-			return trigger.why, trigger.err
+		if trigger.why != "" {
+			return trigger.why, nil
 		}
 		supplied := make([]guardInput, 0, len(trigger.inputs))
 		values := make(map[string]guardValue, len(trigger.inputs))
 		for _, column := range trigger.inputs {
-			index, exists := g.columnIndex[column]
-			if !exists || !g.safeColumns[index] {
-				return "trigger " + trigger.name + " reads an unsupported, generated or domain column " + column, nil
-			}
+			index := g.columnIndex[column]
 			if position, present := positions[column]; present && position < width {
 				supplied = append(supplied, guardInput{column: column, position: position, index: index})
 				continue
 			}
 			reading := g.defaultOf(index)
-			if reading.err != nil || !reading.known {
-				return "trigger " + trigger.name + " reads a nonconstant default of " + column, reading.err
+			if !reading.known {
+				return "trigger " + trigger.name + " reads a nonconstant default of " + column + ": " + reading.why, nil
 			}
 			values[column] = reading.value
 		}
@@ -255,35 +290,29 @@ func (g *installedGuards) nonFiringInsert(insert *pg_query.InsertStmt) (string, 
 	return "", nil
 }
 
+// defaultOf reads, once a call, the default an insert that leaves out the column at index gives
+// it: an absent pg_attrdef row supplies SQL NULL, and a stored default a value only where it is a
+// text constant (storedDefaultOf); a present but unsupported default never supplies one.
 func (g *installedGuards) defaultOf(index int) guardReading {
 	if reading, read := g.defaultValues[index]; read {
 		return reading
 	}
-	var reading guardReading
-	reading.value, reading.known, reading.err = g.guardDefaultOf(g.defaults[index])
+	reading := guardReading{value: guardValue{null: true}, known: true}
+	if stored := g.columns[index].stored; stored != nil {
+		value, refused := storedDefaultOf(*stored)
+		reading = guardReading{value: value, known: refused == nil}
+		if refused != nil {
+			reading.why = refused.detail
+		}
+	}
 	g.defaultValues[index] = reading
 	return reading
 }
 
-// An absent catalog default supplies SQL NULL; a present but unsupported default never does.
-func (g *installedGuards) guardDefaultOf(text string) (guardValue, bool, error) {
-	if text == "" {
-		return guardValue{null: true}, true, nil
-	}
-	parsed, ok := parseStatements("select " + text)
-	if !ok || len(parsed) != 1 {
-		return guardValue{}, false, nil
-	}
-	query := parsed[0].tree.GetSelectStmt()
-	if query == nil || len(query.GetTargetList()) != 1 {
-		return guardValue{}, false, nil
-	}
-	return g.guardValueOf(query.GetTargetList()[0].GetResTarget().GetVal())
-}
-
-// guardValueOf models only NULL and text constants, optionally cast to text itself. It never
-// evaluates SQL or invokes a type's input/cast function. now() remains an ordinary boundedInsert
-// literal outside guard inputs, but cannot supply a known value here.
+// guardValueOf reads a value a VALUES row supplies for a guard input, modelling only NULL and
+// text constants, optionally cast to text itself. It never evaluates SQL or invokes a type's
+// input/cast function. now() remains an ordinary boundedInsert literal outside guard inputs, but
+// cannot supply a known value here.
 func (g *installedGuards) guardValueOf(raw *pg_query.Node) (guardValue, bool, error) {
 	if cast := raw.GetTypeCast(); cast != nil {
 		if !keyCastFields.admits(cast.ProtoReflect()) || !guardTypeFields.admits(cast.GetTypeName().ProtoReflect()) ||
@@ -320,112 +349,6 @@ func (g *installedGuards) guardValueOf(raw *pg_query.Node) (guardValue, bool, er
 		return guardValue{}, false, nil
 	}
 	return guardValue{text: c.GetSval().GetSval()}, true, nil
-}
-
-// insertGuardOf validates the entire expression before any row is evaluated. Only bare NEW
-// columns compared to strict text constants are supported. In particular, no function-bearing
-// branch can disappear through boolean short-circuiting.
-func (g *installedGuards) insertGuardOf(raw *pg_query.Node) (insertGuard, bool, error) {
-	var guard insertGuard
-	if boolean := raw.GetBoolExpr(); boolean != nil {
-		if !keyConjunctionFields.admits(boolean.ProtoReflect()) {
-			return guard, false, nil
-		}
-		switch boolean.GetBoolop() {
-		case pg_query.BoolExprType_AND_EXPR:
-			guard.op = "and"
-		case pg_query.BoolExprType_OR_EXPR:
-			guard.op = "or"
-		case pg_query.BoolExprType_NOT_EXPR:
-			guard.op = "not"
-		default:
-			return guard, false, nil
-		}
-		if len(boolean.GetArgs()) == 0 || guard.op == "not" && len(boolean.GetArgs()) != 1 {
-			return guard, false, nil
-		}
-		for _, arg := range boolean.GetArgs() {
-			child, ok, err := g.insertGuardOf(arg)
-			if err != nil || !ok {
-				return guard, false, err
-			}
-			guard.args = append(guard.args, child)
-		}
-		return guard, true, nil
-	}
-	var column *pg_query.Node
-	var constants []*pg_query.Node
-	switch {
-	case raw.GetNullTest() != nil:
-		test := raw.GetNullTest()
-		if !guardNullFields.admits(test.ProtoReflect()) {
-			return guard, false, nil
-		}
-		switch test.GetNulltesttype() {
-		case pg_query.NullTestType_IS_NULL:
-			guard.op = "null"
-		case pg_query.NullTestType_IS_NOT_NULL:
-			guard.op = "not null"
-		default:
-			return guard, false, nil
-		}
-		column = test.GetArg()
-	case raw.GetAExpr() != nil:
-		expr := raw.GetAExpr()
-		operator, ok := comparisonOperator(expr)
-		if !ok || operator != "=" && operator != "<>" {
-			return guard, false, nil
-		}
-		column, guard.op = expr.GetLexpr(), operator
-		switch expr.GetKind() {
-		case pg_query.A_Expr_Kind_AEXPR_OP:
-			constants = []*pg_query.Node{expr.GetRexpr()}
-		case pg_query.A_Expr_Kind_AEXPR_IN:
-			if guard.op == "<>" {
-				guard.op = "not in"
-			}
-			var ok bool
-			constants, ok = nodeFields(expr.GetRexpr(), listItemsFields)
-			if !ok {
-				return guard, false, nil
-			}
-		case pg_query.A_Expr_Kind_AEXPR_OP_ANY, pg_query.A_Expr_Kind_AEXPR_OP_ALL:
-			if expr.GetKind() == pg_query.A_Expr_Kind_AEXPR_OP_ALL {
-				if guard.op != "<>" {
-					return guard, false, nil
-				}
-				guard.op = "not in"
-			} else if guard.op != "=" {
-				return guard, false, nil
-			}
-			array := expr.GetRexpr().GetAArrayExpr()
-			if !guardArrayFields.admits(array.ProtoReflect()) || len(array.GetElements()) == 0 {
-				return guard, false, nil
-			}
-			constants = array.GetElements()
-		default:
-			return guard, false, nil
-		}
-	default:
-		return guard, false, nil
-	}
-	ref := column.GetColumnRef()
-	if !columnReferenceFields.admits(ref.ProtoReflect()) {
-		return guard, false, nil
-	}
-	parts := names(ref.GetFields())
-	if len(parts) != 2 || parts[0] != "new" || parts[1] == "" {
-		return guard, false, nil
-	}
-	guard.column = parts[1]
-	for _, raw := range constants {
-		value, ok, err := g.guardValueOf(raw)
-		if err != nil || !ok {
-			return guard, false, err
-		}
-		guard.values = append(guard.values, value)
-	}
-	return guard, true, nil
 }
 
 func (g *insertGuard) columns(into []string) []string {

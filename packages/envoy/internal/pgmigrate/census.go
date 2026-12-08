@@ -32,9 +32,11 @@ import (
 // that touches it is a bounded write of it (boundedWrites): an insert of at most BoundedWriteRows
 // literal rows, or an update of at most that many rows by their primary key, which costs the same
 // whatever the table holds and fires no event trigger. Every enabled trigger must have a reviewed
-// bounded body (reviewedTriggers), or an installed-guard proof must prevent its firing
-// (installedGuards). An earlier pending migration that can create or alter an event trigger unseen
-// voids the admission too, since such a statement can also change the table the census read.
+// bounded body (reviewedTriggers), or a proof from its guard must prevent its firing
+// (installedGuards), a guard the census reads as pg_trigger stores it (tgqual), with the guard
+// columns' stored defaults (pg_attrdef.adbin), in its own snapshot and with no deparser. An
+// earlier pending migration that can create or alter an event trigger unseen voids the admission
+// too, since such a statement can also change the table the census read.
 // Sizes and lock holders are still reported, holders still refuse, and no table above the limit
 // is counted: an exact count that large during a deploy is load for nothing.
 const CensusTableLimit int64 = 1 << 30
