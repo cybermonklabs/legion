@@ -80,7 +80,10 @@ gh api graphql -f query='{ repository(owner: "<owner>", name: "<name>") { pullRe
 
 - Step 14's query: at most twice a change, its read and its reread just before a submission, and one each turn for each owner-approved head that waits.
 
-- One approval for each held run, and at most 3 comments or reviews a change: a closed-state comment, the technical verdict (a `COMMENT` review on an open pull request, a plain comment on a closed one), and the coverage or run-state comment.
+- One approval for each held run.
+
+- At most 3 comment or review POSTs a change, one head in one context, across every unit and every recovery: a closed-state comment, the technical verdict (a `COMMENT` review on an open pull request, a plain comment on a closed one), and the coverage or run-state comment.
+  Every purpose counts, the time notice and each repeated POST among them: each `pending` line is one, as `skill://legion-controller/references/fork-contributions-posts.md#the-cap` says.
 
 - Merge-path actions: at most 2 for each approved head, an enqueue and a dequeue when the owner's approval of the queued head ends.
   The owner's approval after a dequeue is a new change.

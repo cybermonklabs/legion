@@ -42,7 +42,8 @@ A fork pull request inside the activation record's scope stays due while it has 
 
 - Its current head, open or closed, has a first decision of any kind and no technical verdict, or one whose public object step 14 found missing or not matching, until the verdict is on the pull request and on its fork record.
   Or it is open and accepted, with a verdict and no owner ask.
-  The next turn commissions a fresh review at the current head, or asks the owner.
+  The next turn retries an open `pending` verdict line that still applies, as `skill://legion-controller/references/fork-contributions-posts.md` says, with no new reviewer task.
+  Else it commissions a fresh review at the current head, or asks the owner.
   A closed pull request keeps its technical review, and its closed-state comment stays its first decision.
 
 - The owner approved its current head, and that head waits for its technical verdict, its required checks, the code-owner approval or the merge path.

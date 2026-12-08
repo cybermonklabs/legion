@@ -27,7 +27,7 @@ Send each finding to the brief's destination.
 5. Reconcile the due population, as the lists file says, with step 9's page rule.
 
 6. Keep one fork record for each fork pull request (lists file, "The fork record").
-   Post each comment and each review as `skill://legion-controller/references/fork-contributions-record.md` says.
+   Post each comment and each review as `skill://legion-controller/references/fork-contributions-posts.md` says.
 
 ## Decide
 
@@ -71,15 +71,13 @@ Send each finding to the brief's destination.
     A refused call is no decision: record it word for word as a finding.
     When none is held and one is in flight or ran `ci`, by step 9's jobs, call no approval, and read both journals, published and local, for the route's own `approve` of each run:
 
-    - A run the route approved is the first decision, with no finding.
+    - When it approved some, those approvals are the first decision, with no comment, and each other run gets the note and the finding.
 
-    - When it approved none, the no-hold comment is the first decision, its middle sentence only when a run started before the fork record's diff read.
-
-    - When it approved some, those approvals are the first decision, and each other run gets the note and the finding.
+    - When it approved none, the no-hold comment is the first decision.
 
     - With the local journal gone and an unclosed published unit of this `--subject`, post the not-held comment: that unit may have approved runs.
 
-    - Note each such run's id on the fork record, with a finding: the route approved none of them, and the diff read came after a run started, first, or in unknown order.
+    - Note on the fork record the id of each run it did not approve, with a finding on those runs alone: it approved none of them, and the diff read came after a run started, first, or in unknown order.
 
     - When step 9 refuses the head or step 7 finds a drill, that comment is the first decision, with no second one, and the finding still goes.
 
@@ -88,10 +86,10 @@ Send each finding to the brief's destination.
 
 ## Review and merge
 
-12. Commission `task(agent="reviewer")` with the task of the steps file, then `wait`.
-    Handle a delivery during the wait after it.
+12. Retry an open `pending` verdict line that still applies, as the posts file says, with no new reviewer task.
+    Else commission `task(agent="reviewer")` with the task of the steps file, then `wait`, and handle a delivery during the wait after it.
     Read the head again: when it moved, discard the verdict, and start at the new head.
-    Else post the verdict as the record file says: a `COMMENT` review with `commit_id` that SHA, never `APPROVE`, on a pull request open when you post it.
+    Else post the verdict: a `COMMENT` review with `commit_id` that SHA, never `APPROVE`, on a pull request open when you post it.
     On a closed pull request, post a plain comment that names the SHA and the verdict.
     The fork record's `verdict` line holds that object's kind and node id, which step 14 reads.
 

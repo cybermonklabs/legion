@@ -5,8 +5,10 @@ body: |-
   the commands of each journal unit in `references/fork-contributions-journal.md`, its activation
   proof, due population, fork record and list reads in `references/fork-contributions-lists.md`,
   its request bounds, journal units and spacing in `references/fork-contributions-bounds.md`, its
-  run read with its time rules in `references/fork-contributions-runs.md`, and the fork record's
-  comment protocol in `references/fork-contributions-record.md`).
+  run read with its time rules in `references/fork-contributions-runs.md`, the forms of the fork
+  record's comment lines and the first decision in `references/fork-contributions-record.md`, and
+  how it posts each comment or review, recovers an interrupted one and caps them in
+  `references/fork-contributions-posts.md`).
   For a repository its deployment instructions name as active, the controller subscribes to the
   fork lane at every launch, a resumed session included, before triage, and reconciles the
   repository's fork pull requests at its start and on each tick, spaced by the journal it publishes
@@ -16,8 +18,13 @@ body: |-
   approve that head, sends an owner-approved head whose required checks passed to the merge path
   the instructions name, and takes a queued head out of the queue when the owner's approval of it
   ends. Before each comment or review, it writes a `pending` line with the whole text on the pull
-  request's fork record, and after GitHub's answer an outcome line, so after a turn that stops
-  between the two it posts the same text again, or none of it when the pull request changed. It
+  request's fork record, and after GitHub's answer an outcome line. Each `pending` line, a repeated
+  one included, counts toward the cap of three comment or review POSTs for one head in one
+  context, across every unit and every recovery. Under that cap, after a turn that stops between a
+  `pending` line and its outcome line, it writes the same `pending` line again and posts the same
+  text, or none of it when the pull request changed. An open `pending` line of purpose `verdict`
+  posts its stored text with no new reviewer task. At the cap it posts nothing more, sends a
+  finding to the brief's destination, and leaves the decision or the review owed. It
   records each GitHub request with `legion gh-journal` and reads a head's runs with
   `legion fork-runs`. These writes, and `legion gh-journal` and `legion fork-runs` from bash, are
   the one exception to the controller's rules against GitHub writes, merges and `legion` from

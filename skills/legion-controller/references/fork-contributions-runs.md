@@ -51,7 +51,7 @@ D less 2 minutes starts the reserve for the decision's write.
   An approval's upper bound at or before D proves on time.
   An upper bound after D leaves timeliness unknown, never late.
   Never post again a first decision that the fork record holds.
-  For a `pending` line with no outcome line, do as `skill://legion-controller/references/fork-contributions-record.md` says.
+  For a `pending` line with no outcome line, do as `skill://legion-controller/references/fork-contributions-posts.md` says.
 
 ## Follow-up work
 
@@ -66,7 +66,7 @@ This is a later head, or a new run at a decided head.
   When the total reaches 30 minutes with no `complete`, post the head's time notice once, with the finding, and go on reading the head at each turn, under the spacing rule.
 
 - Post the time notice at most once on a head.
-  A `pending` line of purpose `notice` counts as that once, and only the record protocol's retry of that line posts it again.
+  A `pending` line of purpose `notice` counts as that once, and only the posts file's retry of that line posts it again.
   A head that got the notice while its first decision was owed gets no second one.
   The reads made while its first decision was owed do not count toward that total.
 
@@ -110,6 +110,7 @@ A comment keeps its fixed words as written:
 - no hold (step 10): "The CI runs at `<sha>` started without a hold, so this route approved none of them: <link to each run>.
   The route read the diff after they started.
   A technical review of this head follows."
+  Its middle sentence stands only when a run started before the fork record's diff read.
 
 - not held (step 10): "The CI runs at `<sha>` are not held: <link to each run>.
   A technical review of this head follows."

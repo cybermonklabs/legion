@@ -1,7 +1,7 @@
 # Fork contributions: the fork record's comment protocol
 
-Read this before the route posts a comment or a review on a pull request.
-Read it also when a fork record holds an open `pending` line.
+Read this for the purposes and the forms of the fork record's comment lines, and for the first decision.
+Read `skill://legion-controller/references/fork-contributions-posts.md` before the route posts a comment or a review on a pull request, and when a fork record holds an open `pending` line: it says when the route writes each line.
 The steps are those of `skill://legion-controller/references/fork-contributions.md`, and the fork record is the one of `skill://legion-controller/references/fork-contributions-lists.md#the-fork-record`.
 
 ## The purposes
@@ -40,7 +40,8 @@ superseded <sha> pending=<uuid> changed=<field,…>
 - `<sha>`: the head that the line is about.
   An outcome line and a `superseded` line carry the SHA of their `pending` line.
 
-- `id`: a new UUID, which names the `pending` line.
+- `id`: a new UUID for each new write, which names its `pending` line.
+  A retry of that write repeats the line with the same `id`.
 
 - `state`: the pull request's state and whether it is a draft, such as `open-ready` or `closed-draft`.
 
@@ -88,37 +89,7 @@ superseded <sha> pending=<uuid> changed=<field,…>
 | `ceiling` | the coverage comment |
 | `time-reserve` | the time notice when the reserve of an owed first decision is spent |
 | `time-total` | the time notice when the run-read total of a head reaches 30 minutes |
-| `verdict-owed` | a verdict that the head still waits for, whose retry commissions no new reviewer task |
-
-## One write
-
-1. Write the `pending` line on the fork record.
-
-2. Send the POST with `legion gh-journal curl` under `GITHUB_WRITE`, as `skill://legion-controller/references/fork-contributions-steps.md` says.
-   A turn that stops after the POST and before step 3 can leave one more copy of the body on the pull request.
-   Each such stop can add one copy, and no more.
-
-3. When GitHub answers with the comment or the review that it made, write the outcome line of the purpose: `decision`, `notice` or `verdict`.
-
-A `pending` line is open until an outcome line or a `superseded` line names its `id`.
-
-## An open pending line
-
-An open `pending` line is no decision, and the pull request stays due.
-At the next turn past the spacing, decide the pull request again from GitHub's current state, by the same steps.
-Do this before you use a stored body.
-That decision gives the purpose, the conditions and the drill key that apply now, at the current head, base, state and runs.
-Compare it with the `pending` line:
-
-- **All the same:** post the stored body again, unchanged, by step 2 of "One write", then write the outcome line of that answer.
-  The first POST can have landed, so two copies of the same approved text can stand.
-  Delete neither.
-
-- **A field changed, or the write no longer applies:** write `superseded`, and post nothing of the stored body.
-  Then decide the current state as a new write.
-
-Read no comment list to find a copy that landed.
-This protocol adds no request class, no cap and no tolerance.
+| `verdict-owed` | the technical verdict that the head still waits for: the one condition of each `pending` line of purpose `verdict` |
 
 ## The first decision
 
@@ -137,4 +108,4 @@ A bound after D proves neither on-time nor late approval: record unknown timelin
 Never put a bound in `at`, infer a local time, or add a request or journal column for it.
 The production check reads the comments of the `GITHUB_WRITE` App on the pull request, for a copy whose answer the fork record does not hold.
 
-The due rule (lists file, "Due"), step 14's verdict read and the production check read these lines.
+The due rule (lists file, "Due"), step 14's verdict read, the posts file's cap and the production check read these lines.
