@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
@@ -18,16 +18,11 @@ import { useReadScopeHold } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { IssueLoadError } from "../../components/IssueLoadError";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
@@ -482,32 +477,14 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (issueFailed || stateFailed) {
     const notFound = issueRetry.error instanceof ApiError && issueRetry.error.status === 404;
     return (
-      <section>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError
-              message="Couldn't load this issue."
-              onRetry={() => {
-                if (issueFailed) void issueRetry.retry();
-                if (stateFailed) void stateRetry.retry();
-              }}
-            />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueLoadError
+        issueKey={route.key}
+        notFound={notFound}
+        onRetry={() => {
+          if (issueFailed) void issueRetry.retry();
+          if (stateFailed) void stateRetry.retry();
+        }}
+      />
     );
   }
   // An item read that failed holding no answer keeps its line while it is read again: its

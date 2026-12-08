@@ -1,20 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { drawsFailure } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
-import { QueryError } from "../../components/QueryError";
+import { IssueLoadError } from "../../components/IssueLoadError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -51,10 +45,6 @@ export function IssueOutlinePage(): ReactNode {
  * The page of one issue. A failed read draws the failed state whether or not an issue is held,
  * then, while no issue is held, the loading line, and only a loaded issue mounts the slots. A
  * background refetch keeps the issue, so the slots stay mounted through it.
- *
- * The words of the failed, missing and loading states are copied from today's `IssueDetail` in
- * `features/issue/IssuePage.tsx`, because R33 of INFRA-1196 changes no file today's page uses
- * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const issue = useQuery(issueQuery(route.key));
@@ -76,26 +66,12 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   if (drawsFailure(issue)) {
     const notFound = retry.error instanceof ApiError && retry.error.status === 404;
     return (
-      <section className={`pt-2 ${PAGE_INSET}`}>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError message="Couldn't load this issue." onRetry={() => void retry.retry()} />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueLoadError
+        className={`pt-2 ${PAGE_INSET}`}
+        issueKey={route.key}
+        notFound={notFound}
+        onRetry={() => void retry.retry()}
+      />
     );
   }
   if (issue.data === undefined) {

@@ -203,6 +203,24 @@ function historyReader(
   });
 }
 
+/** Publish the control before its read. Cleanup or a newer revision discards the queued read;
+ *  a ref argument is read only when the microtask runs. */
+function deferHistoryRead<Target, Argument>(
+  current: { readonly revision: number },
+  read: (target: Target, argument?: Argument) => Promise<void>,
+  target: Target,
+  argument?: { readonly current: Argument | undefined }
+): () => void {
+  const revision = current.revision;
+  let cancelled = false;
+  queueMicrotask(() => {
+    if (!cancelled && current.revision === revision) void read(target, argument?.current);
+  });
+  return () => {
+    cancelled = true;
+  };
+}
+
 /** The relay and query cache keep no transcript. This mount merges replays and pages for its
  * active chain, but leaves the abandoned turns behind when the session moves to another. */
 export function useAgentStream(sessionID: string): AgentStreamState {
@@ -598,15 +616,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     // A read of the view's own that waits for its start leaves the slot to a read this makes on a
     // press's run (`readPage`); any other read out keeps it.
     if (current.request !== undefined && !held) return;
-    const revision = current.revision;
-    let cancelled = false;
-    // Publish the control first. A press and this automatic read share one request slot.
-    queueMicrotask(() => {
-      if (!cancelled && current.revision === revision) void loadGap(automatic);
-    });
-    return () => {
-      cancelled = true;
-    };
+    return deferHistoryRead(current, loadGap, automatic);
   }, [automatic, held, loadGap, scope]);
 
   // The press issues the read it still owes by itself.
@@ -615,15 +625,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     if (due === undefined || current?.scope !== scope) return;
     // A read of the view's own that waits for its start leaves the slot to the press (`readPage`).
     if (current.request !== undefined && !held) return;
-    const revision = current.revision;
-    let cancelled = false;
-    // Publish the loading top first, as the automatic gap read does: both use one request slot.
-    queueMicrotask(() => {
-      if (!cancelled && current.revision === revision) void readPage(due, pressPrepend.current);
-    });
-    return () => {
-      cancelled = true;
-    };
+    return deferHistoryRead(current, readPage, due, pressPrepend);
   }, [due, held, readPage, scope]);
 
   const gaps = useMemo<readonly GapControl[]>(() => {
