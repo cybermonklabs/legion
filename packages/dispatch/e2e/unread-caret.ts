@@ -28,6 +28,14 @@ interface KeptTransaction {
   getMeta(key: string): unknown;
 }
 
+/** The press ProseMirror follows, as far as these rows read it: whether a drag of the press has
+ *  put off ProseMirror's write of its selection to the page, and the press's end, which asks for
+ *  that write in a timer. */
+interface KeptMouseDown {
+  readonly delayedSelectionSync: boolean;
+  done: () => void;
+}
+
 /** The editor's ProseMirror view, as far as these rows read it. */
 interface KeptView {
   readonly state: {
@@ -39,6 +47,8 @@ interface KeptView {
     };
   };
   dispatch: (transaction: KeptTransaction) => void;
+  /** What ProseMirror keeps of the input it handles: the press it follows, or null. */
+  readonly input: { readonly mouseDown: KeptMouseDown | null };
   posAtCoords(coords: { left: number; top: number }): { pos: number } | null;
   posAtDOM(node: Node, offset: number): number;
 }

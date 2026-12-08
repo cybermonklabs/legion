@@ -19,7 +19,7 @@ import { inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openMarginThread, referenceSession } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
-import { keepDocumentView } from "./unread-caret";
+import { endSelectionHold, holdSelectionReads, keepDocumentView } from "./unread-caret";
 
 // Define opens on the words selected when its key is pressed, in each place a document is drawn:
 // the live document a reader edits, the Inbox reading pane's document, a closed issue's document,
@@ -190,6 +190,8 @@ declare global {
     __definePressWords?: (root: Node, words: string) => Range;
     /** When the page first drew a Define popover, by its own clock (`recordPopoverOpening`). */
     __definePressOpenedAt?: number;
+    /** The callbacks a drag's end asked for in zero-delay timers, held (`holdDragSync`). */
+    __definePressDragSync?: HeldDragSync;
   }
 }
 
@@ -466,9 +468,9 @@ for (const place of PLACES) {
     await page.keyboard.press(place.key.press);
     await expectDefinedSelection(page, ARROWED);
 
-    // The drag comes last of the mouse's gestures: in a view only read, a double-click right
-    // after a drag, with Define and Escape between the two or without, at times keeps the dragged
-    // words selected. The matched double-click rows below hold that sequence on their own.
+    // The drag comes last of the mouse's gestures: a double-click right after a drag, with Define
+    // and Escape between the two or without, is the sequence the matched double-click rows below
+    // hold on their own.
     const dragged = await wordsBox(editor, DRAGGED);
     await page.mouse.move(dragged.start.x, dragged.start.y);
     await page.mouse.down();
@@ -668,25 +670,31 @@ for (const place of READ_PLACES) {
   });
 }
 
-// The matched double-click rows. In a view only read, a double-click right after a drag at times
-// keeps the dragged words selected, with Define and Escape between the two gestures or without.
-// Each place has two rows, each on a view of its own opened fresh and pressed at the same points
-// over the same words from the same focus. The row with Define drags over `DRAGGED`, defines
-// those words, closes Define with Escape and double-clicks `DOUBLE_CLICKED` as its first gesture
-// after Escape, and holds the double-click to selecting that word and Define to naming it. The
-// row without Define drags and double-clicks alone: a comparator, held only to selecting the
-// words of one of its gestures, whose selection the run records beside the other row's. No
+// The matched double-click rows. While a native drag selects text in a view only read,
+// ProseMirror puts off writing its own selection to the page, and the press's end
+// (`LeftMouseDown.done` in prosemirror-view) asks for that write in a zero-delay timer. The
+// browser runs input events before such a timer, so a double-click right after the drag can
+// select its word before the timer runs and before ProseMirror reads the move, whose
+// `selectionchange` is a later task: a timer that wrote ProseMirror's selection then would put
+// the dragged words back. Each place has two rows, each on a view of its own opened fresh and
+// pressed at the same points over the same words from the same focus. The row with Define drags
+// over `DRAGGED`, defines those words and closes Define with Escape; the row without Define
+// drags alone. Each then double-clicks `DOUBLE_CLICKED` as its first gesture after, holds the
+// page's selection to that word before the final key, and Define, at that key, to naming it. No
 // click, wait for the selection bar or second try stands between the gestures. The rows read the
-// browser's and ProseMirror's selections after the double-click, and the row with Define after
-// its last key too, by plain reads at those points alone: a wrapper round the editor's or the
-// selection's functions slows the page's handling of the gestures, which can hide what the
-// sequence does.
+// browser's and ProseMirror's selections after the double-click and after the final key, by plain
+// reads at those points alone: a wrapper round the editor's or the selection's functions slows
+// the page's handling of the gestures, which can hide what the sequence does.
 
-/** Which of a place's two matched rows a reading of the selections is from. */
+/** What stands between a row's drag and its double-click: Define and Escape, or nothing. */
 type Trial = "with Define" | "without Define";
 
-/** Where a matched row reads the selections. */
-type ReadPoint = "after the double-click" | "after the final key";
+/** Where a row reads the selections. */
+type ReadPoint =
+  | "after the double-click"
+  | "after the double-click, the sync held"
+  | "after the final key"
+  | "after the sync ran";
 
 /** A stretch of ProseMirror's positions. */
 interface Span {
@@ -738,11 +746,17 @@ async function openMatchedView(page: Page, place: Place): Promise<MatchedView> {
 }
 
 /** Drags over the words between `words.start` and `words.end` as the row of real gestures does:
- *  down at the start, eight steps to the end, and up. */
-async function dragOver(page: Page, words: MatchedView["dragged"]): Promise<void> {
+ *  down at the start, eight steps to the end, and up; `whileDown`, where a row gives it, runs
+ *  before the button goes up. */
+async function dragOver(
+  page: Page,
+  words: MatchedView["dragged"],
+  whileDown?: () => Promise<void>
+): Promise<void> {
   await page.mouse.move(words.start.x, words.start.y);
   await page.mouse.down();
   await page.mouse.move(words.end.x, words.end.y, { steps: 8 });
+  if (whileDown !== undefined) await whileDown();
   await page.mouse.up();
 }
 
@@ -777,9 +791,16 @@ function readSelections(page: Page): Promise<Selections> {
 }
 
 /** Records `selections` on the row's report, and on one line of the run's log that starts
- *  `MATCHED`, so the run shows the comparator's selection, which no assertion holds. */
-function recordSelections(trial: Trial, place: Place, point: ReadPoint, selections: Selections) {
-  const description = JSON.stringify({ place: place.name, point, selections, trial });
+ *  `MATCHED`, with the counts of the drag's sync where a held-sync row has them, so the run shows
+ *  each row's selections beside the other rows'. */
+function recordSelections(
+  trial: Trial,
+  place: Place,
+  point: ReadPoint,
+  selections: Selections,
+  sync?: DragSyncCounts
+) {
+  const description = JSON.stringify({ place: place.name, point, selections, sync, trial });
   test.info().annotations.push({ description, type: "selection" });
   console.log(`MATCHED ${description}`);
 }
@@ -797,10 +818,10 @@ for (const place of READ_PLACES) {
     await page.mouse.dblclick(opened.clicked.x, opened.clicked.y);
     const doubleClicked = await readSelections(page);
     recordSelections("with Define", place, "after the double-click", doubleClicked);
+    expect(doubleClicked.browser, "the words the double-click selected").toBe(DOUBLE_CLICKED);
     await page.keyboard.press(D_KEY.press);
     await expect(popover(page)).toBeVisible();
     recordSelections("with Define", place, "after the final key", await readSelections(page));
-    expect(doubleClicked.browser, "the words the double-click selected").toBe(DOUBLE_CLICKED);
     await expect(popover(page)).toHaveAttribute("aria-label", named(DOUBLE_CLICKED));
     const after = await getArtifactText(opened.artifactId);
     expect({ markdown: after.markdown, version: after.version }).toEqual({
@@ -809,7 +830,7 @@ for (const place of READ_PLACES) {
     });
   });
 
-  test(`a double-click after a drag with no Define, in ${place.name}, recorded beside it`, async ({
+  test(`a double-click after a drag selects the double-clicked word in ${place.name}`, async ({
     page,
   }) => {
     const opened = await openMatchedView(page, place);
@@ -817,13 +838,189 @@ for (const place of READ_PLACES) {
     await page.mouse.dblclick(opened.clicked.x, opened.clicked.y);
     const doubleClicked = await readSelections(page);
     recordSelections("without Define", place, "after the double-click", doubleClicked);
-    // The comparator holds the double-click only to leaving the words of one of the gestures
-    // selected, which tells a gesture that missed from either outcome the run records.
-    expect([DRAGGED, DOUBLE_CLICKED], "a gesture's words").toContain(doubleClicked.browser);
+    expect(doubleClicked.browser, "the words the double-click selected").toBe(DOUBLE_CLICKED);
+    await page.keyboard.press(D_KEY.press);
+    await expect(popover(page)).toBeVisible();
+    recordSelections("without Define", place, "after the final key", await readSelections(page));
+    await expect(popover(page)).toHaveAttribute("aria-label", named(DOUBLE_CLICKED));
     const after = await getArtifactText(opened.artifactId);
     expect({ markdown: after.markdown, version: after.version }).toEqual({
       markdown: opened.before.markdown,
       version: opened.before.version,
     });
   });
+}
+
+// The held-sync rows. Whether the drag's timer runs before the double-click or after it is the
+// browser's own choice, so a matched row meets the later order only at times. These rows fix the
+// order on the same gestures: while the drag's button is down they keep ProseMirror's press for
+// it and hold that its write is put off, and they keep the callback ProseMirror gives that
+// press's zero-delay timer until the double-click has selected its word, with `selectionchange`
+// held from before the double-click, so ProseMirror has not read the double-click's move when
+// the callback runs. What runs then is ProseMirror's own callback, in a task of its own, as the
+// timer runs it. The page's timers and its `selectionchange` are its own again before the final
+// key, and the row holds both selections to the double-clicked word before that key, and Define,
+// at it, to naming that word.
+
+/** How many zero-delay timers a drag's end asked for while a held-sync row held them, how many of
+ *  those `clearTimeout` cancelled, and how many the release ran. */
+interface DragSyncCounts {
+  readonly cancelled: number;
+  readonly released: number;
+  readonly scheduled: number;
+}
+
+/** What `holdDragSync` keeps on the page: its counts, each held callback by the id of the timer
+ *  the page was handed for it, and the step that gives the page back its `clearTimeout` and the
+ *  press its `done`. */
+interface HeldDragSync {
+  cancelled: number;
+  readonly held: Map<number, () => void>;
+  released: number;
+  readonly restore: () => void;
+  scheduled: number;
+}
+
+/** Whether the press ProseMirror follows has put off its write of the selection to the page, or
+ *  null while it follows none. */
+function syncPutOff(page: Page): Promise<boolean | null> {
+  return page.evaluate(() => {
+    const mouseDown = window.__unreadCaretView?.input.mouseDown ?? null;
+    return mouseDown === null ? null : mouseDown.delayedSelectionSync;
+  });
+}
+
+/** With the drag's button still down, holds that ProseMirror's press has put off its write of the
+ *  dragged selection, then wraps the press's `done`, so the zero-delay timer it asks for runs
+ *  nothing and ProseMirror's callback for it waits on the page until `releaseDragSync`. The id
+ *  ProseMirror is handed is that of a timer of the page's own, which `clearTimeout` knows, and
+ *  until the release `clearTimeout` of it cancels the held callback as it would cancel the timer.
+ *  Every other timer passes straight through. */
+async function holdDragSync(page: Page): Promise<void> {
+  await expect
+    .poll(() => syncPutOff(page), { message: "ProseMirror puts off its sync for the drag" })
+    .toBe(true);
+  await page.evaluate(() => {
+    const mouseDown = window.__unreadCaretView?.input.mouseDown ?? null;
+    if (mouseDown === null) throw new Error("ProseMirror follows no press");
+    const pageSetTimeout = window.setTimeout;
+    const pageClearTimeout = window.clearTimeout;
+    const schedule = window.setTimeout.bind(window);
+    const clear = window.clearTimeout.bind(window);
+    const done = mouseDown.done;
+    const sync: HeldDragSync = {
+      cancelled: 0,
+      held: new Map(),
+      released: 0,
+      restore: () => {
+        window.clearTimeout = pageClearTimeout;
+        mouseDown.done = done;
+      },
+      scheduled: 0,
+    };
+    window.__definePressDragSync = sync;
+    window.clearTimeout = ((id?: number): void => {
+      if (id !== undefined && sync.held.delete(id)) sync.cancelled++;
+      clear(id);
+    }) as typeof window.clearTimeout;
+    mouseDown.done = () => {
+      window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]): number => {
+        if (typeof handler !== "function" || (delay ?? 0) !== 0) {
+          return schedule(handler, delay, ...args);
+        }
+        const id = schedule(() => undefined, 0);
+        sync.scheduled++;
+        sync.held.set(id, () => {
+          (handler as (...rest: unknown[]) => void)(...args);
+        });
+        return id;
+      }) as typeof window.setTimeout;
+      try {
+        done.call(mouseDown);
+      } finally {
+        window.setTimeout = pageSetTimeout;
+      }
+    };
+  });
+}
+
+/** Gives the page back its `clearTimeout` and the press its `done`, then runs, in one task of the
+ *  page, each callback `holdDragSync` holds that no `clearTimeout` cancelled, and answers the
+ *  counts. */
+function releaseDragSync(page: Page): Promise<DragSyncCounts> {
+  return page.evaluate(() => {
+    const sync = window.__definePressDragSync;
+    if (sync === undefined) throw new Error("no drag's selection sync is held");
+    window.__definePressDragSync = undefined;
+    sync.restore();
+    for (const run of sync.held.values()) {
+      sync.released++;
+      run();
+    }
+    sync.held.clear();
+    return { cancelled: sync.cancelled, released: sync.released, scheduled: sync.scheduled };
+  });
+}
+
+/** Ends what a held-sync row still holds where it failed part way: the drag's sync, released as
+ *  `releaseDragSync` releases it, and the hold on `selectionchange`. */
+async function endHeldSync(page: Page): Promise<void> {
+  if (page.isClosed()) return;
+  const holding = await page.evaluate(() => ({
+    selection: window.__unreadCaretHold !== undefined,
+    sync: window.__definePressDragSync !== undefined,
+  }));
+  if (holding.sync) await releaseDragSync(page);
+  if (holding.selection) await endSelectionHold(page);
+}
+
+for (const place of READ_PLACES) {
+  for (const trial of ["without Define", "with Define"] as const) {
+    // SLOW(>=2s): a seeded issue opened in its place, a drag held until ProseMirror puts off its
+    // sync, a double-click and a definition.
+    test(`a double-click after a drag ${trial} keeps the double-clicked word in ${place.name} when the drag's selection sync runs after it`, async ({
+      page,
+    }) => {
+      const opened = await openMatchedView(page, place);
+      try {
+        await dragOver(page, opened.dragged, () => holdDragSync(page));
+        if (trial === "with Define") {
+          await page.keyboard.press(D_KEY.press);
+          await expect(popover(page)).toHaveAttribute("aria-label", named(DRAGGED));
+          await page.keyboard.press("Escape");
+          await expect(popover(page)).toHaveCount(0);
+        }
+        await holdSelectionReads(page);
+        await page.mouse.dblclick(opened.clicked.x, opened.clicked.y);
+        const held = await readSelections(page);
+        recordSelections(trial, place, "after the double-click, the sync held", held);
+        expect(
+          { browser: held.browser, proseMirror: held.proseMirror },
+          "the double-click's word, which ProseMirror has not read"
+        ).toEqual({ browser: DOUBLE_CLICKED, proseMirror: held.dragged });
+        const sync = await releaseDragSync(page);
+        await endSelectionHold(page);
+        const ran = await readSelections(page);
+        recordSelections(trial, place, "after the sync ran", ran, sync);
+        expect(sync, "the drag's zero-delay timers: scheduled, cancelled and run").toEqual({
+          cancelled: 0,
+          released: 1,
+          scheduled: 1,
+        });
+        expect(
+          { browser: ran.browser, proseMirror: ran.proseMirror },
+          "the selections once the drag's sync ran and ProseMirror read the page"
+        ).toEqual({ browser: DOUBLE_CLICKED, proseMirror: ran.doubleClicked });
+      } finally {
+        await endHeldSync(page);
+      }
+      await page.keyboard.press(D_KEY.press);
+      await expect(popover(page)).toHaveAttribute("aria-label", named(DOUBLE_CLICKED));
+      const after = await getArtifactText(opened.artifactId);
+      expect({ markdown: after.markdown, version: after.version }).toEqual({
+        markdown: opened.before.markdown,
+        version: opened.before.version,
+      });
+    });
+  }
 }
