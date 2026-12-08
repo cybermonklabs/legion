@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,14 +26,19 @@ import (
 // which the daemon recorded at admitted and held there while C stood in retro or merging
 // (record.HeldUnderAccepted). A person closes R by hand, and the tree lingers.
 //
-// An ancestor below the root does not keep its phase through that linger: C's pull request still
-// merges, a person still moves C to done or to backlog, and record.OpenBeneath leaves G out of
-// the wait any of them read, so nothing stops them. Decided from the hold, the expiry then read
-// G as held by nobody and left it todo at admitted in a closed tree for ever. Decided from G's
-// own state — in the workflow and never started — the hand-over is the same in all four.
+// An ancestor below the root need not keep its phase through the linger: C's pull request can
+// merge, or a person can move C to done or backlog. The hand-over reads G's own state — in the
+// workflow and never started — rather than whether an accepted ancestor still holds it.
+//
+// When C merges, its close counts G: C is entering verifying and is no longer accepted. The
+// successful read has no checks and began a second after the engine's fixed now, so it counts at
+// that entry even though it was stored before the merge fact. With production checks off, only G
+// holds the close. Previewing C still in merging would hide G and queue done instead of testing,
+// even though the wait stored after the move counts G.
 func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *testing.T) {
 	t.Parallel()
 	root, child, held := "LEGION-208", "LEGION-209", "LEGION-210"
+	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	for _, during := range []struct {
 		name  string
 		close func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result)
@@ -45,9 +51,17 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 			name: "the-parents-pull-request-merges",
 			close: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result) {
 				t.Helper()
+				apply("child-read", intake.CloseChecksRead{Issue: child, Generation: 7, ReadAt: now.Add(time.Second),
+					Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}}})
 				apply("child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge"})
 				if at := issueAt(t, pool, child); at != phase.Verifying {
 					t.Fatalf("%s stands at %s after its merge inside the linger, want verifying: a member of a lingering tree still takes its merge", child, at)
+				}
+				if wait, err := storedWaitOf(*issueRecord(t, pool, child)); err != nil || len(wait.Beneath) != 1 || wait.Beneath[0].Key != held {
+					t.Fatalf("%s's stored wait = %+v, %v; want it to wait for %s beneath it alone", child, wait, err, held)
+				}
+				if writes := statusWrites(t, pool, child); slices.ContainsFunc(writes, func(write record.StatusWrite) bool { return write.Status == "done" }) {
+					t.Fatalf("%s's status writes = %+v, want no done: its close waits for %s", child, writes, held)
 				}
 			},
 		},
@@ -72,7 +86,6 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 	} {
 		t.Run(during.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
 				Clock: func() time.Time { return now }}, nil)
 			rootKey, childKey := root, child

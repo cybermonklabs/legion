@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +221,317 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 			pool := migratedPool(t)
 			own, numbered := twoReviewerSteps(t, pool, tc.second, tc.by, tc.uncounted)
 			tc.repair(t, pool, own, numbered)
+		})
+	}
+}
+
+// mixedPhaseSteps moves a's actual task and run from twoReviewerSteps back to its implementer.
+// WriteIssue derives implementing from those rows while b keeps its reviewing step and run.
+// The implementer holds its own pending task but is idle, so only b's ready claim can keep the
+// tree at work. a's delivery must neither cover b's missing work nor change which phase b works.
+func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
+	t.Helper()
+	_, reviewer := twoReviewerSteps(t, pool, supervise.StateReady, "", false)
+	implementer := putWorkerClaim(t, pool, twoStepsRoot, twoStepsKey, claim.RoleImplementer, 1, supervise.StateIdle, "")
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		runs, err := records.OpenRuns(ctx, tx, []string{twoStepsKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range runs {
+			if run.Ref.Place().Task == "a" {
+				if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		task := storedTaskID(t, tx, records, twoStepsKey, 1, "a")
+		at := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		if err := records.MoveTask(ctx, tx, task, at, record.TaskRunning); err != nil {
+			t.Fatal(err)
+		}
+		started := fixedNow.Add(-2 * time.Hour)
+		if _, err := records.StartRun(ctx, tx, task, at, record.RunStart{Claim: implementer, StartedAt: started,
+			Entry: record.RunEntry{Entry: 3, Task: "Implement a."}, Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: "a", Step: at.Position, Kind: at.Kind, Agent: string(implementer), Generation: 1, StartedAt: &started}
+			}}); err != nil {
+			t.Fatal(err)
+		}
+		issue, err := records.Issue(ctx, tx, twoStepsKey)
+		if err != nil || issue == nil {
+			t.Fatalf("read the mixed-phase member: %v, recorded %t", err, issue != nil)
+		}
+		if err := twoStepsEngine().WriteIssue(ctx, tx, *issue); err != nil {
+			t.Fatal(err)
+		}
+	})
+	markGivenEntry(t, pool, implementer, 3)
+	putWorkerTask(t, pool, implementer, 1, phase.Implementing, false)
+	steppedAt(t, pool, reviewer, fixedNow.Add(-6*time.Hour))
+	return reviewer
+}
+
+// Pending and queued work are judged at the selected task's phase, never the issue's aggregate
+// phase. The store holds task a implementing and task b reviewing, so its issue reads implementing.
+// Admission, the silence handler, the tick list and the stalled-tree measure must agree about b.
+// Own reviewing work covers b; another phase, generation or claim does not. A's pending task covers
+// none of b's missing work. Background stalls only notify, and a level silent worker gets its resume.
+//
+// Negative control: in workflow's unpromptedPhaseWorker, assign current = issue.Phase immediately
+// before Pending.StillWorked. The own-pending case then fails the silent-list assertion below.
+func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		pending    bool
+		queued     bool
+		at         phase.Phase
+		generation uint64
+		confirmed  bool
+		otherClaim bool
+		background bool
+		level      bool
+		covered    bool
+	}{
+		{name: "its own pending reviewing task", pending: true, at: phase.Reviewing, generation: 1, covered: true},
+		{name: "its own queued reviewing start", queued: true, at: phase.Reviewing, generation: 1, covered: true},
+		{name: "a pending task of the other phase", pending: true, at: phase.Implementing, generation: 1},
+		{name: "a pending task of an earlier generation", pending: true, at: phase.Reviewing},
+		{name: "a pending task whose turn already ended", pending: true, at: phase.Reviewing, generation: 1, confirmed: true},
+		{name: "a queued start of the other phase", queued: true, at: phase.Implementing, generation: 1},
+		{name: "a queued start of an earlier generation", queued: true, at: phase.Reviewing},
+		{name: "a queued start of another claim", queued: true, at: phase.Reviewing, generation: 1, otherClaim: true},
+		{name: "no work despite the other tasks pending delivery"},
+		{name: "a level worker with no work", level: true},
+		{name: "background work with its own pending task", pending: true, at: phase.Reviewing, generation: 1, background: true, covered: true},
+		{name: "background work with its own queued start", queued: true, at: phase.Reviewing, generation: 1, background: true, covered: true},
+		{name: "background work with a different-phase task", pending: true, at: phase.Implementing, generation: 1, background: true},
+		{name: "background work with no task", background: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, repair := range []string{"admission", "silence"} {
+				t.Run(repair, func(t *testing.T) {
+					pool := migratedPool(t)
+					token := mixedPhaseSteps(t, pool)
+					if tc.level || tc.background {
+						markGivenEntry(t, pool, token, 5)
+					}
+					if tc.pending {
+						putWorkerTask(t, pool, token, tc.generation, tc.at, tc.confirmed)
+					}
+					if tc.queued {
+						inTx(t, pool, func(tx pgx.Tx) {
+							named := token
+							if tc.otherClaim {
+								named = ""
+							}
+							entry := int64(5)
+							if tc.at != phase.Reviewing {
+								entry = 0
+							}
+							if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), twoStepsKey, record.SuperviseRequest{
+								Op: "start", Tree: twoStepsRoot, Role: claim.RoleReviewer, Claim: named, PlanTask: "b",
+								Generation: tc.generation, Phase: tc.at, Entry: entry, Task: "Review b.", RoundNamed: true}, fixedNow); err != nil {
+								t.Fatal(err)
+							}
+						})
+					}
+					reported := fixedNow.Add(-5 * time.Hour)
+					if tc.background {
+						reportedBackground(t, pool, twoStepsKey, reported)
+					}
+					admission := quiet(t, 2)
+					admission.UseWorkerSilence(silenceBound, backgroundBound)
+					inTx(t, pool, func(tx pgx.Tx) {
+						ctx, records := context.Background(), record.NewStore()
+						issues, err := records.LiveIssues(ctx, tx, testProject)
+						if err != nil {
+							t.Fatal(err)
+						}
+						issue, err := records.Issue(ctx, tx, twoStepsKey)
+						if err != nil || issue == nil {
+							t.Fatalf("read the mixed-phase member: %v, recorded %t", err, issue != nil)
+						}
+						if issue.Phase != phase.Implementing || len(issue.Running) != 2 ||
+							issue.Running[0].Task != "a" || issue.Running[0].Phase != phase.Implementing ||
+							issue.Running[1].Task != "b" || issue.Running[1].Phase != phase.Reviewing {
+							t.Fatalf("premise: the member reads phase %s with steps %+v, want a implementing beside b reviewing", issue.Phase, issue.Running)
+						}
+						facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
+						if err != nil {
+							t.Fatal(err)
+						}
+						silent, err := admission.silentWorkers(ctx, tx, issues, facts)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if tc.covered && len(silent) != 0 || !tc.covered && (len(silent) != 1 || silent[0].Issue != twoStepsKey || silent[0].Role != claim.RoleReviewer) {
+							t.Fatalf("the silent list names %+v with b covered %t; want b's reviewer only when its own reviewing work is missing", silent, tc.covered)
+						}
+						wantReport := time.Time{}
+						if tc.background {
+							wantReport = reported
+						}
+						if !tc.covered && !silent[0].BackgroundSince.Equal(wantReport) {
+							t.Fatalf("the silent list records background report %s, want %s", silent[0].BackgroundSince, wantReport)
+						}
+						_, claims, err := admission.quietTrees(ctx, tx, issues, fixedNow)
+						if err != nil {
+							t.Fatal(err)
+						}
+						working, err := admission.workingTrees(ctx, tx, issues, facts, claims, fixedNow)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, atWork := working[twoStepsRoot]; atWork != (tc.covered || tc.background) {
+							t.Fatalf("the tree is at work %t, want %t: only b's ready claim can keep it working", atWork, tc.covered || tc.background)
+						}
+					})
+					before := roleStarts(t, pool, twoStepsKey, claim.RoleReviewer)
+					if repair == "admission" {
+						tick(t, pool, admission, "mixed-phase-tick")
+					} else {
+						fact := intake.WorkerSilent{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token, Generation: 1,
+							LastStep: fixedNow.Add(-6 * time.Hour), Bound: silenceBound}
+						result, err := intake.ApplyFact(context.Background(), pool, "supervise", "mixed-phase-silence", fact, twoStepsEngine())
+						if err != nil || result.Unspent != (tc.background && !tc.covered) {
+							t.Fatalf("apply the silence: %v, unspent %t; want unspent %t", err, result.Unspent, tc.background && !tc.covered)
+						}
+						background := intake.WorkerBackgroundStalled{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token, Generation: 1,
+							ReportedAt: reported, Kinds: []string{"async-job"}, Bound: backgroundBound}
+						if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "mixed-phase-background", background, twoStepsEngine()); err != nil {
+							t.Fatal(err)
+						}
+						for _, kind := range []record.NoticeKind{"worker-silent", record.WorkerBackgroundStalledNotice} {
+							notices := gateNotices(t, pool, twoStepsKey, kind)
+							want := !tc.covered && !tc.background
+							if kind == record.WorkerBackgroundStalledNotice {
+								want = !tc.covered && tc.background
+							}
+							if want && (len(notices) != 1 || notices[0].Phase != phase.Reviewing || !strings.Contains(notices[0].Reason, "reviewing")) ||
+								!want && len(notices) != 0 {
+								t.Fatalf("the %s notices are %+v, want one at b's reviewing phase %t", kind, notices, want)
+							}
+						}
+					}
+					starts := roleStarts(t, pool, twoStepsKey, claim.RoleReviewer)
+					wantRepair := !tc.covered && !tc.background && (repair == "silence" || !tc.level)
+					if !wantRepair && !reflect.DeepEqual(starts, before) {
+						t.Fatalf("%s changed the reviewer starts from %+v to %+v while b needs no repair", repair, before, starts)
+					}
+					if wantRepair {
+						// EnqueueStart may replace a stale start of this same task instead of
+						// adding a row. The surviving start must carry b's own current work.
+						if len(starts) != 1 {
+							t.Fatalf("%s left reviewer starts %+v, want b's one current start", repair, starts)
+						}
+						start := starts[0]
+						worker, err := start.ClaimOf("legion", twoStepsKey)
+						entry := int64(5)
+						if tc.level {
+							entry = 0
+						}
+						if err != nil || worker != token || start.PlanTask != "b" || start.Phase != phase.Reviewing ||
+							start.Entry != entry || start.ResumeTask != tc.level || !tc.level && !strings.Contains(start.Task, "Review b.") {
+							t.Fatalf("%s queued %+v on %s (%v), want b's reviewing work on %s at entry %d", repair, start, worker, err, token, entry)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// The actual controller tick must keep b's current queued start, not finish and recreate it
+// because a keeps the issue in implementing. Stale task/run/generation identities are finished;
+// a replacement run is repaired on its actual claim and entry, and a held task is not restarted.
+func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []string{"current", "another task", "an ended run", "an earlier generation", "a held task"} {
+		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			original := mixedPhaseSteps(t, pool)
+			worker, entry := original, int64(5)
+			if tc == "an ended run" {
+				worker, entry = agentToken(t, twoStepsKey, "reviewer-3"), 6
+				project, err := claim.ProjectToken(testProject)
+				if err != nil {
+					t.Fatal(err)
+				}
+				putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, worker, claim.RoleReviewer, 1, supervise.StateReady, "")
+			}
+			var queued record.OwedStart
+			inTx(t, pool, func(tx pgx.Tx) {
+				ctx, records := context.Background(), record.NewStore()
+				task := storedTaskID(t, tx, records, twoStepsKey, 1, "b")
+				if tc == "an ended run" {
+					run, found, err := records.LatestRun(ctx, tx, twoStepsKey, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2})
+					if err != nil || !found {
+						t.Fatalf("read b's old run: %v, found %t", err, found)
+					}
+					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+						t.Fatal(err)
+					}
+					at := fixedNow.Add(-time.Hour)
+					replacement, err := records.StartRun(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+						record.RunStart{Claim: worker, StartedAt: at, Entry: record.RunEntry{Entry: entry, Task: "Review b again."},
+							Record: func(record.StepRef) record.StepRecord {
+								return record.StepRecord{Task: "b", Step: 2, Kind: record.PlaceStep, Agent: string(worker), Generation: 1, StartedAt: &at}
+							}})
+					if err != nil || replacement.Ref.Starts() <= run.Ref.Starts() {
+						t.Fatalf("replace b's ended run: %+v, %v; want a later attempt", replacement, err)
+					}
+				}
+				if tc == "a held task" {
+					if err := records.HoldTask(ctx, tx, task, record.HoldEscalated); err != nil {
+						t.Fatal(err)
+					}
+				}
+				start := record.SuperviseRequest{Op: "start", Tree: twoStepsRoot, Role: claim.RoleReviewer, Claim: original,
+					Generation: 1, Phase: phase.Reviewing, PlanTask: "b", Task: "Review b.", Entry: 5, RoundNamed: true}
+				if tc == "another task" {
+					start.PlanTask = "a"
+				}
+				if tc == "an earlier generation" {
+					start.Generation = 0
+				}
+				if err := workflow.StartOrOwe(ctx, tx, records, twoStepsKey, start, fixedNow); err != nil {
+					t.Fatal(err)
+				}
+				owed, err := records.OwedStarts(ctx, tx, testProject)
+				if err != nil || len(owed) != 1 {
+					t.Fatalf("read the queued start: %+v, %v; want its one row", owed, err)
+				}
+				queued = owed[0]
+				if queued.Stands != (tc == "current") || queued.Claim != original {
+					t.Fatalf("the queued start projects %+v, want its actual claim %s and a standing run only for current", queued, original)
+				}
+			})
+			tick(t, pool, quiet(t, 2), "tick-with-queued-task-start")
+			var kept bool
+			if err := pool.QueryRow(context.Background(), `select exists (select 1 from outbox where id = $1)`, queued.ID).Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			if kept != (tc == "current") {
+				t.Fatalf("the tick kept original queued row %d = %t, want %t: task/run identity, not aggregate phase, decides", queued.ID, kept, tc == "current")
+			}
+			starts := roleStarts(t, pool, twoStepsKey, claim.RoleReviewer)
+			if tc == "a held task" {
+				if len(starts) != 0 {
+					t.Fatalf("the tick restarted held task b: %+v", starts)
+				}
+				return
+			}
+			if len(starts) != 1 {
+				t.Fatalf("the tick left starts %+v, want b's one current start", starts)
+			}
+			got, err := starts[0].ClaimOf("legion", twoStepsKey)
+			if err != nil || got != worker || starts[0].PlanTask != "b" || starts[0].Phase != phase.Reviewing || starts[0].Entry != entry {
+				t.Fatalf("the tick left %+v on %s (%v), want b's reviewing start on %s at entry %d", starts[0], got, err, worker, entry)
+			}
 		})
 	}
 }

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -554,7 +553,7 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 
 // RunPhase is the phase of the run of issue that token runs, or last ran, at generation
 // (RunOfClaim), and true: the phase of that run's place on its task's line, read from the role the
-// run stores (Run.Role, runPlacePhase): retro at a retro, merging at a merge, and at a step the
+// run stores (Run.Role, pods.RunPhase): retro at a retro, merging at a merge, and at a step the
 // phase its role runs as (plan.RunsAs, as PhaseAt reads it on the task's Line): planning,
 // implementing, testing, reviewing, accepting at the key owner's acceptance, and step at a step of a
 // role the deployment defines. A run keeps the role it started as, so a run whose place a later
@@ -573,10 +572,10 @@ func (s *Postgres) RunPhase(ctx context.Context, tx pgx.Tx, issue string, genera
 }
 
 // Phase is the phase of the run's stored role and place, independent of later plan changes.
-func (r Run) Phase() (phase.Phase, bool) { return runPlacePhase(r.Ref.kind, r.Role) }
+func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
 // StepStands says whether token runs an open run of issue at generation whose place's phase is at
-// (runPlacePhase, the phase RunPhase reads of a run, from the role it stores) and whose task is not
+// (pods.RunPhase, the phase RunPhase reads of a run, from the role it stores) and whose task is not
 // held: its task row is neither held nor stopped (plan_tasks.state; a held task's run stays open
 // while its hold stands, and a stop ends its task's run), and a run with no plan rows has no task
 // row to hold. It is the one check of whether a delivery or a start queued for the phase at, on run
@@ -585,61 +584,16 @@ func (r Run) Phase() (phase.Phase, bool) { return runPlacePhase(r.Ref.kind, r.Ro
 // workflowRuntime.stepStands), and the outbox finishes a start row it answers false for without
 // acting. It reads the runs and the task rows, never the copy of the issue's phase.
 func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
-	failed := func(err error) error {
-		return fmt.Errorf("read whether %s runs a step of %s at %s at generation %d: %w", token, issue, at, generation, err)
+	var stands bool
+	if err := tx.QueryRow(ctx, stepStandsSQL, issue, int64(generation), string(token), string(at)).Scan(&stands); err != nil {
+		return false, fmt.Errorf("read whether %s runs a step of %s at %s at generation %d: %w", token, issue, at, generation, err)
 	}
-	rows, err := tx.Query(ctx, stepStandsSQL, issue, int64(generation), string(token))
-	if err != nil {
-		return false, failed(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var kind string
-		var role claim.Role
-		if err := rows.Scan(&kind, &role); err != nil {
-			return false, failed(err)
-		}
-		if runs, ok := runPlacePhase(kind, role); ok && runs == at {
-			return true, nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, failed(err)
-	}
-	return false, nil
+	return stands, nil
 }
 
-// stepStandsSQL is StepStands' read: each open run of the issue $1 at the generation $2 that the
-// claim $3 runs, whose task row is neither held nor stopped, with its kind and the role it stores
-// (pods.RunRoleSQL), which its place's phase is read from.
-var stepStandsSQL = `select r.kind, ` + pods.RunRoleSQL("r") + ` from step_starts r
-	where r.issue = $1 and r.generation = $2 and r.claim = $3 and r.run = 'open'
-	and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation and t.task = r.task
-		and t.state in ('held', 'stopped'))`
-
-// runPlacePhase is the phase of a run's place on its task's line, kind being the run's kind
-// (StepRef.Kind) and role the role it stores (Run.Role): retro at a retro, merging at a merge, and
-// at a step accepting for the architect, who works a step only as the key owner's acceptance
-// (plan.Supported takes the key owner on acceptance alone), and the phase any other role runs as
-// (plan.RunsAs). ok is false for a step of no role, one no plan step named when the store's upgrade
-// filled its run. It is the one reading of a run's phase, RunPhase's and StepStands'.
-func runPlacePhase(kind string, role claim.Role) (phase.Phase, bool) {
-	switch kind {
-	case PlaceRetro:
-		return phase.Retro, true
-	case PlaceMerge:
-		return phase.Merging, true
-	case PlaceStep:
-		switch role {
-		case "":
-			return "", false
-		case claim.RoleArchitect:
-			return phase.Accepting, true
-		}
-		return plan.RunsAs(string(role)), true
-	}
-	return "", false
-}
+// stepStandsSQL reads the same task/run fence that admission and the slot-wait reader apply to
+// queued starts, without a selected plan task for a claim's delivery.
+var stepStandsSQL = `select ` + pods.StepStandsSQL("$1", "$2", "$3", "$4", "")
 
 // queryRuns is every run query answers on args, each read by scanRun; describe names the read in
 // an error.
