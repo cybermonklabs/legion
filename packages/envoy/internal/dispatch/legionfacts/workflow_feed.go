@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pglisten"
 )
 
 // WorkflowSignals is the workflow feed of one process (Deps.Workflow): the issues whose plans or

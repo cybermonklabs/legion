@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func TestGetDeliverySettingsWithoutAnyIsNull(t *testing.T) {

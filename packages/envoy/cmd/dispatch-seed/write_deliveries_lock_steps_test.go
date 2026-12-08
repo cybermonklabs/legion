@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 // TestTheSeedsDeliveryWriteTakesTheStoreLockOrder holds one batch of the seed's delivery write

@@ -3,8 +3,8 @@ package record
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // dispatch://INFRA-2746 R1's merge-forward term (record.MergeForwardHolds): an ask holds a role

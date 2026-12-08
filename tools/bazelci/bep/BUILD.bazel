@@ -7,7 +7,7 @@ go_library(
         "bep.go",
         "bundle.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/bep",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/bep",
     visibility = ["//visibility:public"],
     deps = [
         "//tools/bazelci/bucket",

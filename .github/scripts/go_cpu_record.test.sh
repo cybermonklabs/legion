@@ -350,7 +350,7 @@ run1_fixture "$work/run1"
 # Each of these five Postgres packages reaches storetest through a local bridge.
 # The factors ratios therefore check that indirect imports count as well as direct imports.
 module="$work/module"
-modpath=github.com/sjawhar/envoy
+modpath=github.com/cybermonklabs/legion/packages/envoy
 postgres=(internal/pgmigrate loadtest internal/pglisten internal/dispatch/asof internal/testpg/testdb)
 mkdir -p "$module"
 printf 'module %s\n\ngo 1.27.3\n' "$modpath" > "$module/go.mod"
@@ -359,10 +359,10 @@ for package in "${postgres[@]}" internal/testnats internal/cistore clitest inter
   printf 'package p\n\nimport "testing"\n\nfunc TestP(t *testing.T) {}\n' > "$module/$package/p_test.go"
 done
 for package in "${postgres[@]}"; do
-  printf 'package p\n\nimport _ "github.com/sjawhar/envoy/internal/pgbridge"\n' > "$module/$package/db_test.go"
+  printf 'package p\n\nimport _ "github.com/cybermonklabs/legion/packages/envoy/internal/pgbridge"\n' > "$module/$package/db_test.go"
 done
 mkdir -p "$module/internal/pgbridge"
-printf 'package pgbridge\n\nimport _ "github.com/sjawhar/envoy/internal/dispatch/store/storetest"\n' > "$module/internal/pgbridge/pgbridge.go"
+printf 'package pgbridge\n\nimport _ "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"\n' > "$module/internal/pgbridge/pgbridge.go"
 
 # The five runs of F3 and the applied F5, as the header says: run 46131638614 with its whole jobs
 # page, its logs and its artifacts, and four made-up copies of it, each with leg 5's artifact.
@@ -784,8 +784,8 @@ echo "case P1: cpu sums each package's test rows, its own CPU and its children's
 read_with "$work/run1" cpu --run "$run1" --root "$module"
 p1_out=$out
 check "it exits 0, and prints nothing on stderr" "$(is "$status:$err" 0:)"
-check "the skip counter's ./internal/cipher/api: its two test rows' user_s + sys_s, self, children and wall_s added up" "$(is "$(pick "packages: $skips" package=./internal/cipher/api import_path cpu_s self_s children_s wall_s binaries)" $'github.com/sjawhar/envoy/internal/cipher/api\t0.23\t0.21\t0.00\t0.44\t2')"
-check "leg 5's ./clitest, whose CPU is nearly all its children's" "$(is "$(pick "packages: $leg5" package=./clitest import_path cpu_s self_s children_s wall_s binaries)" $'github.com/sjawhar/envoy/clitest\t3.06\t0.08\t2.95\t15.20\t1')"
+check "the skip counter's ./internal/cipher/api: its two test rows' user_s + sys_s, self, children and wall_s added up" "$(is "$(pick "packages: $skips" package=./internal/cipher/api import_path cpu_s self_s children_s wall_s binaries)" $'github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api\t0.23\t0.21\t0.00\t0.44\t2')"
+check "leg 5's ./clitest, whose CPU is nearly all its children's" "$(is "$(pick "packages: $leg5" package=./clitest import_path cpu_s self_s children_s wall_s binaries)" $'github.com/cybermonklabs/legion/packages/envoy/clitest\t3.06\t0.08\t2.95\t15.20\t1')"
 check "leg 2's ./cmd/cipher: its test row's numbers alone, without the two nested rows under it" "$(is "$(pick "packages: $leg2" package=./cmd/cipher cpu_s self_s children_s wall_s binaries)" $'45.43\t14.27\t31.14\t421.49\t1')"
 check "which are counted apart" "$(is "$(pick 'cpu: run' "job=$leg2" test nested)" $'2\t2')"
 check "the skip counter's run row is listed apart and out of the total, its list and outside rows apart and in it" "$(is "$(pick "rows apart: $skips" class=run cwd binary cpu_s in_total)|$(pick "rows apart: $skips" class=list binary cpu_s in_total)|$(pick "rows apart: $skips" class=outside cwd cpu_s in_total)" $'packages/envoy\tconnections\t0.01\tno|api.test\t0.06\tyes|/tmp/tmp.gFUlrwAyhK/tree/packages/envoy/internal/dispatch/api\t0.06\tyes')"
@@ -847,9 +847,9 @@ c1_out=$out
 check "it exits 0, and prints nothing on stderr" "$(is "$status:$err" 0:)"
 check "each of the four jobs is covered" "$(is "$(for job in "${kept[@]}"; do pick 'coverage: run' "id=$job" verdict; done | sort -u)" covered)"
 check "leg 5: two events files, nine packages that ran a test binary, nine covered" "$(is "$(pick 'coverage: run' "job=$leg5" events_files bad_lines ran covered missing)" $'2\t0\t9\t9\t0')"
-check "its internal/pgmigrate, with its one row" "$(is "$(pick "coverage: $leg5" package=github.com/sjawhar/envoy/internal/pgmigrate events rows verdict)" $'ran a test binary\t1\tcovered')"
-check "the skip counter's internal/cipher/api, with its two" "$(is "$(pick "coverage: $skips" package=github.com/sjawhar/envoy/internal/cipher/api events rows verdict)" $'ran a test binary\t2\tcovered')"
-check "alone's internal/dispatch/docs, whose test binary's build printed a line, ran one all the same" "$(is "$(pick "coverage: $alone" package=github.com/sjawhar/envoy/internal/dispatch/docs events rows verdict)" $'ran a test binary\t1\tcovered')"
+check "its internal/pgmigrate, with its one row" "$(is "$(pick "coverage: $leg5" package=github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate events rows verdict)" $'ran a test binary\t1\tcovered')"
+check "the skip counter's internal/cipher/api, with its two" "$(is "$(pick "coverage: $skips" package=github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api events rows verdict)" $'ran a test binary\t2\tcovered')"
+check "alone's internal/dispatch/docs, whose test binary's build printed a line, ran one all the same" "$(is "$(pick "coverage: $alone" package=github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs events rows verdict)" $'ran a test binary\t1\tcovered')"
 check "and it leaves no download behind" "$(is "$left" "")"
 
 echo "case C2: the same with one package's rows removed exits 1 naming that job and package (the negative control of check c-cpu-record)"
@@ -857,14 +857,14 @@ cp -R "$work/run1" "$work/c2"
 rm "$work/c2/artifacts/go-test-events-$leg5_job"/cpu/*-5951.json
 read_with "$work/c2" coverage --run "$run1" --root "$module"
 check "without leg 5's row of clitest, coverage exits 1" "$(is "$status" 1)"
-check "naming leg 5 and github.com/sjawhar/envoy/clitest, and nothing else" "$(is "$err" "go_cpu_record.py coverage: $leg5 ($leg5_job): github.com/sjawhar/envoy/clitest ran a test binary, and no test or outside row is of it")"
-check "whose line in leg 5's table is MISSING" "$(is "$(pick "coverage: $leg5" package=github.com/sjawhar/envoy/clitest events rows verdict)" $'ran a test binary\t0\tMISSING')"
+check "naming leg 5 and github.com/cybermonklabs/legion/packages/envoy/clitest, and nothing else" "$(is "$err" "go_cpu_record.py coverage: $leg5 ($leg5_job): github.com/cybermonklabs/legion/packages/envoy/clitest ran a test binary, and no test or outside row is of it")"
+check "whose line in leg 5's table is MISSING" "$(is "$(pick "coverage: $leg5" package=github.com/cybermonklabs/legion/packages/envoy/clitest events rows verdict)" $'ran a test binary\t0\tMISSING')"
 check "and the other jobs are covered still" "$(is "$(pick 'coverage: run' "job=$skips" verdict)" covered)"
 
 echo "case C3: a package with no test files and one that failed to build need no row"
 out=$c1_out
-check "leg 5's internal/testpg, which has no test files" "$(is "$(pick "coverage: $leg5" package=github.com/sjawhar/envoy/internal/testpg events rows verdict)" $'no test files\t0\tneeds no row')"
-check "the hand-made internal/webhook, which failed to build" "$(is "$(pick "coverage: $leg5" package=github.com/sjawhar/envoy/internal/webhook events rows verdict)" $'failed to build\t0\tneeds no row')"
+check "leg 5's internal/testpg, which has no test files" "$(is "$(pick "coverage: $leg5" package=github.com/cybermonklabs/legion/packages/envoy/internal/testpg events rows verdict)" $'no test files\t0\tneeds no row')"
+check "the hand-made internal/webhook, which failed to build" "$(is "$(pick "coverage: $leg5" package=github.com/cybermonklabs/legion/packages/envoy/internal/webhook events rows verdict)" $'failed to build\t0\tneeds no row')"
 # events_as <dir> <file> <jq filter>: a copy of run 46131638614's fixture in <dir> whose leg 5
 # events file <file> is rewritten by <jq filter>, one event a line.
 events_as() {
@@ -873,18 +873,18 @@ events_as() {
 }
 events_as "$work/c3-built" hand-made-build-failed.jsonl 'del(.FailedBuild) | if has("Output") then .Output |= sub(" \\[build failed\\]"; "") else . end'
 read_with "$work/c3-built" coverage --run "$run1" --root "$module"
-check "the control: without FailedBuild and [build failed], its fail says it ran one, and coverage exits 1 naming it" "$(is "$status:$(contains "$err" "github.com/sjawhar/envoy/internal/webhook ran a test binary")" 1:true)"
+check "the control: without FailedBuild and [build failed], its fail says it ran one, and coverage exits 1 naming it" "$(is "$status:$(contains "$err" "github.com/cybermonklabs/legion/packages/envoy/internal/webhook ran a test binary")" 1:true)"
 events_as "$work/c3-setup" hand-made-build-failed.jsonl 'del(.FailedBuild) | if has("Output") then .Output |= sub("build failed"; "setup failed") else . end'
 read_with "$work/c3-setup" coverage --run "$run1" --root "$module"
-check "with [setup failed] in their place it needs no row again" "$(is "$status:$(pick "coverage: $leg5" package=github.com/sjawhar/envoy/internal/webhook events verdict)" $'0:failed to build\tneeds no row')"
-events_as "$work/c3-pass" database-skips-3q1NYF.jsonl 'if .Package == "github.com/sjawhar/envoy/internal/testpg" and .Action == "skip" then .Action = "pass" else . end'
+check "with [setup failed] in their place it needs no row again" "$(is "$status:$(pick "coverage: $leg5" package=github.com/cybermonklabs/legion/packages/envoy/internal/webhook events verdict)" $'0:failed to build\tneeds no row')"
+events_as "$work/c3-pass" database-skips-3q1NYF.jsonl 'if .Package == "github.com/cybermonklabs/legion/packages/envoy/internal/testpg" and .Action == "skip" then .Action = "pass" else . end'
 read_with "$work/c3-pass" coverage --run "$run1" --root "$module"
-check "and a package-level pass whose output says [no test files] needs none either" "$(is "$status:$(pick "coverage: $leg5" package=github.com/sjawhar/envoy/internal/testpg events verdict)" $'0:no test files\tneeds no row')"
+check "and a package-level pass whose output says [no test files] needs none either" "$(is "$status:$(pick "coverage: $leg5" package=github.com/cybermonklabs/legion/packages/envoy/internal/testpg events verdict)" $'0:no test files\tneeds no row')"
 
 echo "case C4: list, run, nested and outside rows need no event, and a job with rows and no events is UNKNOWN"
 out=$c1_out
-check "the skip counter's list and outside rows of internal/dispatch/api, and its test row of a control run, have no events, and need none" "$(is "$(pick "coverage: $skips" package=github.com/sjawhar/envoy/internal/dispatch/api verdict):$(pick 'coverage: run' "job=$skips" verdict)" :covered)"
-check "nor do leg 2's nested rows, or any job's run row, of the module's root" "$(is "$(pick "coverage: $leg2" package=github.com/sjawhar/envoy verdict):$(pick 'coverage: run' "job=$leg2" verdict)" :covered)"
+check "the skip counter's list and outside rows of internal/dispatch/api, and its test row of a control run, have no events, and need none" "$(is "$(pick "coverage: $skips" package=github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api verdict):$(pick 'coverage: run' "job=$skips" verdict)" :covered)"
+check "nor do leg 2's nested rows, or any job's run row, of the module's root" "$(is "$(pick "coverage: $leg2" package=github.com/cybermonklabs/legion/packages/envoy verdict):$(pick 'coverage: run' "job=$leg2" verdict)" :covered)"
 cp -R "$work/run1" "$work/c4"
 rm "$work/c4/artifacts/go-test-events-$alone_job"/*.jsonl
 read_with "$work/c4" coverage --run "$run1" --root "$module"
@@ -949,7 +949,7 @@ bazel_row() { # bazel_row <id> <start> <wall> <cwd> [-test.run regex]
       user_s:1, sys_s:0.5, self_user_s:0, self_sys_s:0, children_user_s:0, children_sys_s:0, exit:0}' \
     > "$bazel_art/cpu/$1.json"
 }
-api_pkg=github.com/sjawhar/envoy/internal/dispatch/api
+api_pkg=github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api
 bazel_event bazel-legs-1-packages-envoy-internal-dispatch-api-api_test "$api_pkg" TestA TestB
 bazel_event bazel-legs-1-packages-envoy-internal-dispatch-api-api_part_test "$api_pkg" TestSlow
 bazel_row whole 1796427000.5 30 packages/envoy/internal/dispatch/api
@@ -967,7 +967,7 @@ for inv in invs:
     print("window", inv.name, inv.first_ns, inv.last_ns, ",".join(sorted(inv.rows)), sep="\t")
 rows = [("test", json.loads(p.read_text())) for p in sorted((art / "cpu").glob("*.json"))]
 entry = {"name": r.GO_JOBS[0], "job": {"steps": []}}
-for row in r.invocation_rows(entry, rows, invs, "github.com/sjawhar/envoy", None):
+for row in r.invocation_rows(entry, rows, invs, "github.com/cybermonklabs/legion/packages/envoy", None):
     print("row", row.row_id, row.invocation, sep="\t")
 ' "$bazel_art" 2>&1)
 check "the whole-package file's window is its unfiltered row's start and end" \
@@ -2276,7 +2276,7 @@ kept_expect "the proxy package moves out of the leg while cmd/cipher stays in it
 k_change "$art" 'select(.Test!="TestGitTakesTheRunsProxyOverAConfiguredOne")'
 kept_read "$kept_variant" "$kept_base" --changes "$kept_variant/changes.tsv"
 kept_expect "an unmoved package's missing test still fails in the leg after the proxy move" 1 \
-  'database-skips#1, github.com/sjawhar/envoy/cmd/cipher:TestGitTakesTheRunsProxyOverAConfiguredOne #1: absent'
+  'database-skips#1, github.com/cybermonklabs/legion/packages/envoy/cmd/cipher:TestGitTakesTheRunsProxyOverAConfiguredOne #1: absent'
 
 kept_variant="$work/kept-proxy-pass-turned-fail"
 cp -R "$kept_go" "$kept_variant"
@@ -2382,7 +2382,7 @@ for file in "$head_control_dir"/*.jsonl; do
   k_change "$file" 'select(.Test!="TestPlantedQuick")'
 done
 kept_read "$kept_variant" "$kept_changed_go"
-kept_expect "a missing TestPlantedQuick under no-timeout fails while its shell verdict stays green" 1 'controls/database-skips.test.sh/no-timeout, github.com/sjawhar/envoy/internal/cipher/api:TestPlantedQuick #1: absent'
+kept_expect "a missing TestPlantedQuick under no-timeout fails while its shell verdict stays green" 1 'controls/database-skips.test.sh/no-timeout, github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api:TestPlantedQuick #1: absent'
 check "the comparison labels the captured control side Bk" "$(contains "$err" 'base Bk run 93001')"
 check "fixture precondition: the captured no-timeout verdict records database_skips=0 and go_test_exit=0" \
   "$(contains "$(< "$fixtures/log-143658820420.kept.excerpt.txt")" 'same run without --timeout passes — exit 0, printed database_skips=0|go_test_exit=0|')"

@@ -23,7 +23,7 @@ go_library(
         "sys_unix.go",
         "tree.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/spec-check",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/spec-check",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",

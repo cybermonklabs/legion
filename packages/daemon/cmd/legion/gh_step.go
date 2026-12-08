@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
 )
 
 // ghStepFileVar names the file a caller of `legion gh` asks it to write the step it is in to: the

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
 )
 
 func run(t *testing.T, dir string, env []string, args ...string) (string, int) {

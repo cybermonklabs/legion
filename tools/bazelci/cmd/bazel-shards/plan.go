@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/configurations"
+	"github.com/cybermonklabs/legion/tools/bazelci/configurations"
 )
 
 // shardPlan is the file plan writes: the package doc says what each field is.

@@ -14,12 +14,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/internal/testcheckout"
-	"github.com/sjawhar/legion/tools/moves/internal/check"
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/cybermonklabs/legion/tools/internal/testcheckout"
+	"github.com/cybermonklabs/legion/tools/moves/internal/check"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
 )
 
 // main is the branch every move is checked against: main as the remote has it.

@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 // TestMain gives every go these tests start a build cache it can write. The ci configuration

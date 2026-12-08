@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/cybermonklabs/legion/tools/quality/internal/census"
 )
 
 // TestAllIsEveryCensusToolInItsOrder: All returns one adapter for each name of census.ToolNames,

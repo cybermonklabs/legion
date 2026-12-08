@@ -23,9 +23,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket/bucketfake"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 // The stand-in's bucket, region and credentials: no bucket or account of any deployment.

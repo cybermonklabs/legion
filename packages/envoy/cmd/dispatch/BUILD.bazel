@@ -112,7 +112,7 @@ go_library(
         "storedorder.go",
         "subcommands.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/dispatch",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/fileerr",

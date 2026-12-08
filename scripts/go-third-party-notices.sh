@@ -150,8 +150,8 @@ embedded_license_dir() {
   fi
   printf '%s\n' "$dir"
 }
-ste_dir="$(embedded_license_dir github.com/sjawhar/envoy/internal/dispatch/specform/ste 'the ste-lint rules')"
-chart_dir="$(embedded_license_dir github.com/sjawhar/envoy/infra/internal/natschart 'the bundled NATS Helm chart')"
+ste_dir="$(embedded_license_dir github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specform/ste 'the ste-lint rules')"
+chart_dir="$(embedded_license_dir github.com/cybermonklabs/legion/packages/envoy/infra/internal/natschart 'the bundled NATS Helm chart')"
 
 {
   echo "Third-party software compiled into the Go programs these notices ship with, with each module's license."

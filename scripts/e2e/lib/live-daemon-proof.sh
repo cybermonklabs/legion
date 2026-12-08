@@ -175,7 +175,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 # daemon with the plugin of another commit, whose number names the entries of main's order.
 build_daemon_driver() {
   local ldflags=()
-  [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
+  [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder=$2")
   go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 

@@ -7,7 +7,7 @@ go_library(
         "inventory.go",
         "rows.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/pins",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/pins",
     visibility = ["//visibility:public"],
 )
 

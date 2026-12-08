@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/bazelci/fetch"
+	"github.com/cybermonklabs/legion/tools/bazelci/fetch"
 )
 
 // inventoryPath is bazel/fetch/targets.json from this package's directory: the source tree under
