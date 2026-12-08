@@ -29,24 +29,23 @@ import (
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
 //
-// This number is free below MathRendererVersion: a change that alters what the renderer writes and
-// creates no math raises it by one. A build of this release reads the math nodes and does not
-// create them, and it reads a stored rendering with its formulas as math nodes only where that
-// rendering is stamped at or above MathRendererVersion (ParseStoredRendering), trusting that such a
-// renderer wrote every text dollar that would read as a formula escaped. Only a renderer that
-// creates math does that, so this number stands at or above MathRendererVersion exactly on a build
-// that creates both math nodes, one whose block schema version reaches their creatable_since in the
-// manifest: the change that makes them creatable raises it there, and no other change does.
-// TestRendererVersionReachesMathRendererVersionExactlyWhereTheBuildCreatesMath holds this build to
-// that rule.
+// This number is free below MathRendererVersion for changes that create no math. This release
+// reads math but does not create it. Its stored renderings use this number for the base grammar
+// and MathRendererVersion for the math grammar (WritesMath, docs' renderStampOf). Both a build
+// that creates math and this read-only build rendering an existing formula write the math grammar:
+// each text dollar that would read as a formula is escaped. A build that makes both math nodes
+// creatable raises this number above MathRendererVersion, to 101 or more, so it renders this
+// release's 100-stamped versions again rather than serving them as its own. A read-only build
+// keeps this number below MathRendererVersion.
+// TestRendererVersionPassesMathRendererVersionExactlyWhereTheBuildCreatesMath holds that rule.
 const RendererVersion = 4
 
-// MathRendererVersion is the first renderer version whose build creates both math nodes: a stored
-// rendering stamped at or above it is read with its formulas as math nodes, and one stamped below
-// it with every dollar as text, on every build (ParseStoredRendering). The number is fixed and
-// never moves: a build already deployed keeps serving beside later ones and reads their stamps
-// against the number it was built with. It stands far above RendererVersion so that the renderer
-// changes that create no math, each a raise of one (RendererVersion's rule), stay below it.
+// MathRendererVersion is the fixed first stamp for the math grammar: a stored rendering stamped
+// at or above it reads with its formulas as math nodes, and one stamped below it with every dollar
+// as text, on every build (ParseStoredRendering). This release uses 100 when WritesMath chooses the
+// math grammar, including when a read-only build renders existing math. The number never moves:
+// deployed builds read later stamps against their embedded boundary. An actual build that creates
+// both math nodes raises RendererVersion above 100; staged test hooks do not change that constant.
 const MathRendererVersion = 100
 
 type renderer struct {
@@ -60,6 +59,20 @@ type renderer struct {
 	labelBrackets labelBrackets
 	// heldLineStart is the current line's first text character, held until the line is written.
 	heldLineStart *lineCandidate
+	// htmlLineAt is where the line inline HTML opens after a hard break starts, past the
+	// textblock's prefix, until that line ends (indentHTMLLine), and 0 otherwise: the break is
+	// written before any such line, so none starts at the markdown's first byte.
+	htmlLineAt int
+	// htmlLine is where the last line of inline HTML the inline run being written wrote starts
+	// where the line after it reads only after it: a line indentHTMLLine indented four columns in, or
+	// the last line of a value holding a line feed on the line a hard break opens (writeInlineHTML);
+	// 0 before any such line.
+	htmlLine int
+	// breakLineHTML is each html node of the tree being written that stands on the line a hard
+	// break node opens, in a paragraph outside a table cell, in the tree as the caller gave it
+	// (htmlOnBreakLines): indentHTMLLine judges the line of those alone, and writeInlineHTML
+	// their later lines.
+	breakLineHTML map[*Node]bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
@@ -124,18 +137,14 @@ func Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-// renderSpanless is Render writing no cell for a table's spans: each cell once, and the header as
-// wide as the widest row as it holds cells (tableGrid). The read-back of one document-level block
-// at a time (ReadBackBlock) reads it so. It runs once for each block a write changed, where a
-// budget for each render would let a write across many tables add maxSpanCells cells for every one
-// of them; a render of the whole document, the one a write stores or reads back (NewMisread),
-// spends one budget in all.
-func renderSpanless(doc *Node) (string, error) {
-	r, err := render(doc, 0)
-	if err != nil {
-		return "", err
-	}
-	return r.b.String(), nil
+// renderSpanless is the renderer of Render writing no cell for a table's spans: each cell once,
+// and the header as wide as the widest row as it holds cells (tableGrid). The read-back of one
+// document-level block at a time (ReadBackBlock) reads it so. It runs once for each block a write
+// changed, where a budget for each render would let a write across many tables add maxSpanCells
+// cells for every one of them; a render of the whole document, the one a write stores or reads
+// back (NewMisread), spends one budget in all.
+func renderSpanless(doc *Node) (*renderer, error) {
+	return render(doc, 0)
 }
 
 // SpanBudget is one budget of the empty cells tables' spans add (maxSpanCells) that several renders
@@ -201,7 +210,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// runs, and an escape is decided within one run: rendering the document without them merges
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
-	doc = asWritten(doc)
+	written := asWritten(doc)
+	breakLineHTML := htmlOnBreakLines(doc, written)
+	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
 		r = &renderer{spanBudget: spanCells}
 		if recordLayout {
@@ -210,14 +221,14 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -228,8 +239,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: writesMath(holdsMath(doc))}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: writesMath(holdsMath(doc))}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}

@@ -819,11 +819,11 @@ type BlockReadBack struct {
 // refusal as both verdicts: its markdown reads back as nothing to compare.
 func ReadBackBlock(block *Node) BlockReadBack {
 	doc := readAlone(block)
-	markdown, err := renderSpanless(doc)
+	r, err := renderSpanless(doc)
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
-	back, err := parseMathRendering(markdown, writesMath(holdsMath(doc)))
+	back, err := parseMathRendering(r.b.String(), r.math)
 	if err != nil {
 		refusal := renderedNesting(block, err)
 		return BlockReadBack{Read: refusal, Shape: refusal}

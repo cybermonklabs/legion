@@ -297,7 +297,11 @@ func TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsTupleTriggers
 	if len(entry.Refusals) != 0 {
 		t.Errorf("the census refused %d for %q; want its bounded writes admitted after the question map", mathTypeMigration, entry.Refusals)
 	}
-	for _, name := range []string{"graph_nodes", "graph_tuples"} {
+	for _, row := range []struct {
+		name   string
+		listed bool
+	}{{"graph_nodes", true}, {"graph_tuples", false}} {
+		name := row.name
 		table, ok := namedTable(entry, name)
 		if !ok || !table.Exists || table.Bytes <= censusLimit {
 			t.Fatalf("the census of %d read %s as %+v (found %t); want it above the %d-byte limit", mathTypeMigration, name, table, ok, censusLimit)
@@ -318,12 +322,9 @@ func TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsTupleTriggers
 			if !slices.Contains(enabled, trigger) {
 				t.Errorf("%s has the enabled triggers %q; want the question map's %s present during the census", name, enabled, trigger)
 			}
-			listed := slices.Contains(table.Triggers, trigger)
-			if name == "graph_nodes" && !listed {
-				t.Errorf("the census admitted graph_nodes beside %q; want its reviewed trigger %s named", table.Triggers, trigger)
-			}
-			if name == "graph_tuples" && listed {
-				t.Errorf("the census named %s beside the admitted graph_tuples writes; want the unfired question triggers left out", trigger)
+			if listed := slices.Contains(table.Triggers, trigger); listed != row.listed {
+				t.Errorf("the census of %s lists trigger %s = %t, want %t (reviewed node triggers listed, unfired tuple triggers omitted); listed triggers: %q",
+					name, trigger, listed, row.listed, table.Triggers)
 			}
 		}
 	}

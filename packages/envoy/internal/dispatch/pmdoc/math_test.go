@@ -127,12 +127,12 @@ func TestMathNodesAreReadAtNAndCreatedAtNPlusOne(t *testing.T) {
 	}
 }
 
-// A build that may only read math reads a stored rendering stamped at or above MathRendererVersion,
-// which only a renderer that creates math writes, with its formulas as math nodes, and writes them
-// back as that renderer wrote them. A rendering this renderer wrote, one an older renderer wrote,
-// one a newer renderer that creates no math wrote, from the next stamp after this renderer's to
-// the last one below MathRendererVersion, and one no renderer stamped may spell a text dollar
-// bare, so each reads `$x$` as text, as ParseRendering reads it.
+// A stored rendering stamped at or above MathRendererVersion reads with its formulas as math
+// nodes, and writes them back as that renderer wrote them. A base-grammar rendering this release
+// wrote, one an older renderer wrote, one a newer renderer that creates no math wrote, from the
+// next stamp after this renderer's to the last one below MathRendererVersion, and one no renderer
+// stamped may spell a text dollar bare, so each reads `$x$` as text, as this build's ParseRendering
+// reads it.
 func TestMathStoredRenderingReadsFormulasOnlyFromMathRendererVersion(t *testing.T) {
 	const markdown = "Costs $x$ here.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n"
 	formulasOf := func(tree *Node) []string {
@@ -146,15 +146,15 @@ func TestMathStoredRenderingReadsFormulasOnlyFromMathRendererVersion(t *testing.
 		return formulas
 	}
 	if createsMath() {
-		t.Fatal("this build creates math, so a stored rendering's stamp decides nothing it reads")
+		t.Fatal("this test needs a read-only build: its ParseRendering baseline would read math on a creating build; the stored stamp matters on every build")
 	}
 	first, later := MathRendererVersion, MathRendererVersion+1
 	for _, row := range []struct {
 		name  string
 		stamp *int
 	}{
-		{"the first renderer that creates math", &first},
-		{"a later renderer that creates math", &later},
+		{"the first math-grammar stamp", &first},
+		{"a later math renderer", &later},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tree, err := ParseStoredRendering(markdown, row.stamp)
@@ -243,13 +243,11 @@ func writeOnMathBuild(t *testing.T, creating bool, markdown string, formula bool
 }
 
 // A stored rendering reads back as the tree its writer wrote, whether or not the build that wrote
-// it and the build that reads it create math. The writer stamps the rendering as its build does in
-// production (RendererVersion's rule): RendererVersion where the build creates no math, and
-// MathRendererVersion where it creates math. The stamp alone decides whether the dollars read as
-// formulas; the reader's build does not. A build that creates no math writes the text `Pay $b$
-// now.` with bare dollars, so a build that creates math must read it as text too. Each document
-// is a new document's write on the writer's build (writeOnMathBuild). A build that creates no
-// math writes no formula, so in its rows the formula's dollars are text.
+// it and the build that reads it create math. These inputs are new documents (writeOnMathBuild),
+// so only a creating writer writes them in the math grammar. Their stamps select that grammar:
+// the reader's build does not. A build that creates no math writes the text `Pay $b$ now.` with
+// bare dollars, so a build that creates math must read it as text too. docs' stamp and rebuild
+// tests also cover the real stamp constructor and a read-only writer re-saving existing math.
 func TestMathStoredRenderingReadsBackTheTreeItsWriterWroteWhetherOrNotEitherBuildCreatesMath(t *testing.T) {
 	// Not parallel: a build that creates math is CreateStagedForTest's, which is process-wide.
 	for _, writer := range mathBuilds {

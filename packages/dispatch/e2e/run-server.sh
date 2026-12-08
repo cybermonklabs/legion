@@ -248,18 +248,34 @@ if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
   )
 fi
 
-# The stand-in model, read before the sweep below: FAKE_MODEL_PORT names e2e/fake-model.ts, which
-# the harness starts beside the fake Envoy (e2e/harness-listeners.ts), and the server takes it as
-# DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so every model group a run sets
-# calls it, over plain HTTP and with no credential. The one group set here is Rewrite and
-# Define's, which a person chooses to use and which answers 503 with no group:
+# Rewrite and Define's model group, read before the sweep below. A caller that sets
+# DISPATCH_REWRITE_DEFINE_MODEL_KIND gives the server its own group: every
+# DISPATCH_REWRITE_DEFINE_MODEL_* variable it set reaches the server as it set it (a relative
+# DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE made absolute against the caller's directory, since this
+# script changes directory below), and the server gets no stand-in, so Rewrite and Define call the
+# caller's model. That holds for an anthropic group, whose key file is its credential; an azure
+# group also needs the keyless Azure sign-in (DISPATCH_AZURE_*), which the sweep removes, so the
+# server refuses it at boot. Otherwise the group is the stand-in's: FAKE_MODEL_PORT names
+# e2e/fake-model.ts, which the harness starts beside the fake Envoy (e2e/harness-listeners.ts),
+# and the server takes it as DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so
+# every model group a run sets calls it, over plain HTTP and with no credential. The one group set
+# then is Rewrite and Define's, which a person chooses to use and which answers 503 with no group:
 # its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
 # script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
-# Define. A caller that starts no stand-in (an acceptance script, the skill-scenarios rig) sets no
-# FAKE_MODEL_PORT, and its server has neither the stand-in nor the group, so it calls no model. A run
-# with DISPATCH_E2E_TEST_HOOKS=0 takes no test setting, so it drops these settings too (below).
+# Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its
+# server no group, so it calls no model. A run with DISPATCH_E2E_TEST_HOOKS=0 takes no test
+# setting, so it drops the stand-in's settings too (below), and keeps a caller's own group.
 model_env=()
-if [ -n "${FAKE_MODEL_PORT:-}" ]; then
+if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
+  mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
+  for name in "${model_names[@]}"; do
+    value="${!name}"
+    if [ "$name" = DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE ] && [ -n "$value" ] && [[ "$value" != /* ]]; then
+      value="$PWD/$value"
+    fi
+    model_env+=("$name=$value")
+  done
+elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
   model_env=(
     DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
@@ -443,10 +459,15 @@ fi
 # The ordinary release-compatibility run must use no test settings at all, so it also takes none
 # of the stand-in model's settings: DISPATCH_TEST_MODEL_URL is a test setting the server refuses
 # without DISPATCH_TEST_HOOKS=1, and without it the Rewrite and Define group needs a real endpoint.
+# A caller's own group names its real endpoint and needs no test setting, so it stays.
 # Other runs keep the suite's timing hooks and may opt in to staged creation.
 test_env=()
 case "${DISPATCH_E2E_TEST_HOOKS:-1}" in
-  0) model_env=() ;;
+  0)
+    if [ -z "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
+      model_env=()
+    fi
+    ;;
   1)
     test_env=(
       DISPATCH_TEST_HOOKS=1

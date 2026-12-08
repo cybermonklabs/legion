@@ -17,7 +17,7 @@ import {
   getArtifactText,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
-import { connectedDot, documentEditor, selectTextIn } from "./editor";
+import { actionBar, connectedDot, documentEditor, placeCaret, selectTextIn } from "./editor";
 import { sql } from "./psql";
 import { asUser } from "./users";
 
@@ -29,8 +29,8 @@ test.skip(
   "requires an ordinary server without test hooks"
 );
 
-/** The renderer version of this build (`pmdoc.RendererVersion`), which the server stamps on each
- *  version it writes; pmdoc's renderer_version_test.go holds the file to that constant. */
+/** This build's base-grammar stamp (`pmdoc.RendererVersion`); pmdoc's renderer_version_test.go
+ *  holds the file to that constant. A rendering of existing math uses mathRendererVersion. */
 const rendererVersion = z
   .object({ renderer_version: z.number() })
   .parse(
@@ -45,33 +45,31 @@ const rendererVersion = z
     )
   ).renderer_version;
 
-/** The first renderer version whose build creates math (`pmdoc.MathRendererVersion`): a rebuild
- *  reads a latest version stamped at or above it with its formulas as math nodes, and any other
- *  version as the base reads it. The number is fixed for every build, so this row takes it as the
- *  boundary input it is, written here rather than read from the Go source. */
+/** The fixed math-grammar boundary (`pmdoc.MathRendererVersion`): a rebuild reads a latest
+ *  version stamped at or above it with its formulas as math nodes, and any other version as text.
+ *  This release uses it whenever the writer chooses the math grammar; a future creating build's
+ *  actual renderer version is higher. The value stays fixed across deployed readers. */
 const mathRendererVersion = 100;
 
-/** The latest version the first renderer that creates math writes, holding an inline and a display
- *  formula, as the Go route test of the same step stores it. These stay strings: every corpus
- *  document holding both formulas also holds a fenced `math` block, which a creating build writes
- *  as a display formula, or text dollars it escapes, so none is a creating build's own writing. */
+/** A version written in the math grammar, holding an inline and a display formula, as the Go
+ *  route test of the same step stores it. These stay strings: every corpus document holding both
+ *  formulas also holds a fenced `math` block or text dollars, so none spells this exact tree. */
 const newer = "Before $x_1$ after.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nBeside the sum.\n";
 const edited = "Earlier $x_1$ after.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nUnder the sum.\n";
 /** The corpus document whose `$x$` pairs a creating build reads as formulas and the base reads as
  *  text; the version this build writes of it is its `/markdown/round-trip` answer. */
 const dollars = fixture("math-marks").markdown;
 
-// On a server with no test setting, each document's latest version is stored with its renderer
-// version: the math version at mathRendererVersion, and the dollars both at this build's renderer
-// version and at the next one, as a newer build that creates no math writes them. Each stored
-// update of the document's history becomes the one byte 0xff, so the history does not decode and
-// the room rebuilds from its latest version. The dashboard's editor changes the words beside the
-// formulas in that rebuilt room, then the CLI reads the saved text.
-// SLOW(>=2s): three rebuilds, a document drawn with math, edited and reloaded, two more documents
-// drawn, and three runs of the actual CLI, each a Bun process of its own.
+// Each stored version is read by its own stamp: 4/5/99 keep dollars as text, while 100 and a future
+// math renderer preserve formulas. The ordinary head saves words beside existing formulas, then
+// rebuilds its own real saved version. A second document replaces its last formula with literal
+// dollars and must store a new version whose rebuild holds no formula.
+// SLOW(>=2s): real browser edits, durable version saves, room departures and stored-history rebuilds,
+// plus real CLI reads; a room's ordinary idle sweep can take up to two minutes after departure.
 test("a rebuild keeps the formulas of a math renderer's version and reads the dollars of this build's and a newer ordinary renderer's versions as text", async ({
   browser,
 }, testInfo) => {
+  test.setTimeout(300_000);
   const home = mkdtempSync(join(tmpdir(), "math-rebuild-cli-"));
   const transcript: string[] = [];
   const run = async (args: string[]) => {
@@ -114,9 +112,19 @@ test("a rebuild keeps the formulas of a math renderer's version and reads the do
       expect(Number(broken)).toBeGreaterThan(0);
       return artifact;
     };
+    const storedVersion = async (artifactId: string) =>
+      z
+        .object({ number: z.number(), markdown: z.string(), renderer: z.number() })
+        .parse(
+          JSON.parse(
+            await sql(
+              `select json_build_object('number', number, 'markdown', markdown, 'renderer', renderer_version)::text from artifact_versions where artifact_id = '${artifactId}' order by number desc limit 1`
+            )
+          )
+        );
     // The person-scoped route: a history that loads is refused 409 DOCUMENT_LOADS, so a 200 from
     // the latest version is also the server's word that this history did not load.
-    const rebuild = async (artifactId: string) => {
+    const rebuild = async (artifactId: string, sourceVersion = 1) => {
       const path = `/api/v1/artifacts/${artifactId}/rebuild`;
       const answer = await alice.request.post(`${baseUrl}${path}`, {
         data: {},
@@ -126,7 +134,7 @@ test("a rebuild keeps the formulas of a math renderer's version and reads the do
       transcript.push(`POST ${path}\n${answer.status()} ${body}\n`);
       expect(answer.status(), body).toBe(200);
       expect(z.object({ source_version: z.number() }).parse(JSON.parse(body)).source_version).toBe(
-        1
+        sourceVersion
       );
     };
 
@@ -143,11 +151,19 @@ test("a rebuild keeps the formulas of a math renderer's version and reads the do
     const dollarsDocuments = [
       await storeVersion("head-dollars.md", written, rendererVersion),
       await storeVersion("newer-dollars.md", written, rendererVersion + 1),
+      await storeVersion("last-base-dollars.md", written, mathRendererVersion - 1),
     ];
+    const futureDocument = await storeVersion("future-math.md", newer, mathRendererVersion + 1);
+    const literalDocument = await storeVersion(
+      "formula-to-text.md",
+      "Literal \\$x\\$ beside $y$.\n",
+      mathRendererVersion
+    );
     await rebuild(newerDocument.id);
     const page = await alice.newPage();
     const editor = documentEditor(page);
     const formulas = async () => {
+      await expect(editor.locator("[data-math]")).toHaveCount(2);
       await expect(editor.locator('[data-math="inline"] annotation')).toHaveText("x_1");
       await expect(editor.locator('[data-math="block"] annotation')).toHaveText(
         "\\sum_{i=1}^{n} a_i"
@@ -168,6 +184,96 @@ test("a rebuild keeps the formulas of a math renderer's version and reads the do
     await formulas();
     const read = await run(["doc-read", "--issue", issue.key, "--artifact", newerDocument.slug]);
     expect(read.stdout.startsWith(edited)).toBe(true);
+
+    await expect
+      .poll(async () => (await storedVersion(newerDocument.id)).markdown)
+      .toBe(edited);
+    const savedMath = await storedVersion(newerDocument.id);
+    expect(savedMath.number).toBeGreaterThan(1);
+    expect(savedMath.renderer).toBe(mathRendererVersion);
+
+    // A rebuild refuses a resident room. Leave its editor and wait for the ordinary server to
+    // report a loadable, nonresident history before damaging it; no test-only eviction route runs.
+    const rebuildSaved = async (artifactId: string, version: number) => {
+      await page.goto("about:blank");
+      await expect
+        .poll(
+          async () => {
+            const answer = await alice.request.post(
+              `${baseUrl}/api/v1/artifacts/${artifactId}/rebuild`,
+              { data: {}, headers: { Origin: dashboardOrigin } }
+            );
+            const body = await answer.text();
+            transcript.push(`waiting for room departure: ${answer.status()} ${body}\n`);
+            expect(answer.status(), body).toBe(409);
+            const code = z.object({ code: z.string() }).parse(JSON.parse(body)).code;
+            expect(["DOCUMENT_LIVE", "DOCUMENT_LOADS"]).toContain(code);
+            return code;
+          },
+          { timeout: 120_000 }
+        )
+        .toBe("DOCUMENT_LOADS");
+      expect((await storedVersion(artifactId)).number).toBe(version);
+      const broken = await sql(
+        `with broken as (update doc_updates set update = decode('ff', 'hex') where artifact_id = '${artifactId}' returning 1) select count(*) from broken`
+      );
+      expect(Number(broken)).toBeGreaterThan(0);
+      await rebuild(artifactId, version);
+    };
+    await rebuildSaved(newerDocument.id, savedMath.number);
+    await page.goto(`/issues/${issue.key}/artifact/${newerDocument.slug}`);
+    await expect(editor).toContainText("Under the sum.");
+    await formulas();
+    const rebuiltRead = await run([
+      "doc-read",
+      "--issue",
+      issue.key,
+      "--artifact",
+      newerDocument.slug,
+    ]);
+    expect(rebuiltRead.stdout.startsWith(edited)).toBe(true);
+
+    await rebuild(futureDocument.id);
+    await page.goto(`/issues/${issue.key}/artifact/${futureDocument.slug}`);
+    await formulas();
+
+    await rebuild(literalDocument.id);
+    await page.goto(`/issues/${issue.key}/artifact/${literalDocument.slug}`);
+    await expect(editor.locator('[data-math="inline"] annotation')).toHaveText("y");
+    await selectTextIn(page, editor, "Literal");
+    await page.keyboard.type("Saved literal");
+    const holdingFormula = "Saved literal \\$x\\$ beside $y$.\n";
+    await expect
+      .poll(async () => (await storedVersion(literalDocument.id)).markdown)
+      .toBe(holdingFormula);
+    const beforeLiteral = await storedVersion(literalDocument.id);
+    expect(beforeLiteral.renderer).toBe(mathRendererVersion);
+    await placeCaret(page, "after", "Saved literal $x$ beside ", editor);
+    await page.keyboard.press("Shift+End");
+    await actionBar(page).waitFor({ state: "visible" });
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("$y$.");
+    await expect(editor.locator("[data-math]")).toHaveCount(0);
+    const literal = "Saved literal $x$ beside $y$.\n";
+    await expect.poll(async () => (await getArtifactText(literalDocument.id)).markdown).toBe(literal);
+    await expect
+      .poll(async () => (await storedVersion(literalDocument.id)).markdown)
+      .toBe(literal);
+    const savedLiteral = await storedVersion(literalDocument.id);
+    expect(savedLiteral.number).toBeGreaterThan(beforeLiteral.number);
+    expect(savedLiteral.renderer).toBe(rendererVersion);
+    await rebuildSaved(literalDocument.id, savedLiteral.number);
+    await page.goto(`/issues/${issue.key}/artifact/${literalDocument.slug}`);
+    await expect(editor).toContainText("Saved literal $x$ beside $y$.");
+    await expect(editor.locator("[data-math]")).toHaveCount(0);
+    const literalRead = await run([
+      "doc-read",
+      "--issue",
+      issue.key,
+      "--artifact",
+      literalDocument.slug,
+    ]);
+    expect(literalRead.stdout.startsWith(literal)).toBe(true);
 
     for (const dollarsDocument of dollarsDocuments) {
       await rebuild(dollarsDocument.id);

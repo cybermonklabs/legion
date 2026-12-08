@@ -10,11 +10,11 @@ import (
 
 // RenderStamp is the half of a version row's render stamp its writer holds in Go: the document
 // token of the tree the version's markdown was rendered from, which a read answers beside that
-// markdown, and the renderer version of the build that rendered it (pmdoc.RendererVersion), which
-// a later build compares with its own before it serves the markdown. The other half - the head
-// the tree stood at and the transaction that wrote the update row standing there - is read in the
-// insert itself (RenderStampHead, RenderStampValues), so it is the head that insert's own appends
-// left.
+// markdown, and the renderer version of that rendering, which a later build compares with its
+// own before it serves the markdown. It is pmdoc.RendererVersion, or pmdoc.MathRendererVersion
+// when this release writes the math grammar. The other half - the head the tree stood at and
+// the transaction that wrote the update row standing there - is read in the insert itself
+// (RenderStampHead, RenderStampValues), so it is the head that insert's own appends left.
 //
 // Both are nil together: for a write holding no tree of the markdown it stores - an upload whose
 // replacement changed nothing writes no tree - and for a tree holding a value no token encodes.
@@ -46,10 +46,11 @@ const RenderStampValues = `(select version from head),
 		(select u.xmin::text from doc_updates u
 			where u.artifact_id = $1 and u.version = (select version from head))`
 
-// renderStampOf is the stamp a version write of tree stores: the tree's document token and this
-// build's renderer version. A nil tree, or one holding a value no token encodes (nodeToken), is
-// the empty stamp, which stores neither and reads as an unstamped version does; the warning of
-// such a tree goes to logger, the writing service's (logTo).
+// renderStampOf is the stamp a version write of tree stores: the tree's document token and the
+// renderer version of its writing grammar. This release stamps the math grammar MathRendererVersion
+// and the base grammar RendererVersion; a later build's newer RendererVersion stays its own.
+// A nil tree, or one holding a value no token encodes (nodeToken), is the empty stamp, which stores
+// neither and reads as an unstamped version does; the warning goes to logger (logTo).
 func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
@@ -61,6 +62,9 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 		return RenderStamp{}
 	}
 	renderer := pmdoc.RendererVersion
+	if renderer < pmdoc.MathRendererVersion && pmdoc.WritesMath(tree) {
+		renderer = pmdoc.MathRendererVersion
+	}
 	return RenderStamp{Token: &token, Renderer: &renderer}
 }
 

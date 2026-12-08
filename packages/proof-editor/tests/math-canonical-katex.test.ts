@@ -6,8 +6,8 @@ import { type DrawingException, drawingException, drawn } from "./math-canonical
 import { mathCanonicalData, mathLargeCanonicalRows, mathPropertyRows } from "./math-testdata";
 
 // Shared rows that must still draw otherwise, in a cell and out of one, each with the exceptions
-// whose rules alone explain it: each of the first three, the first two in each argument KaTeX
-// reads in text mode beside `\text`'s, and the first and the third together.
+// whose rules alone explain it: each of the first three; commentSpaces in each named text-mode
+// argument beside `\text`'s; commentControlWords in `\fbox`; and the first and third together.
 const namedExceptions: [string, DrawingException[]][] = [
   ["\\text{a %c\n b}", ["commentSpaces"]],
   ["\\text{\\LaTeX%c\n b}", ["commentControlWords"]],
@@ -202,7 +202,7 @@ test("the classifier refuses each wrong canonical form beside the difference an 
 // A new verb delimiter can expose a brace that closes the written form's held group before a
 // dollar. That dollar gains a backslash under the verb-dollar exception, unlike a dollar that
 // remains inside a held group.
-test("the classifier reads a source's held groups on it and a written form's on that form", async () => {
+test("the classifier uses the written form's held groups when a new verb delimiter moves a boundary", async () => {
   const source = "\\text{\\text{b}\\verb\\}$b;b+=\\b}";
   const written = "\\text{\\text{b}\\verb|}\\$b;b+=|b}";
   expect(canonicalInlineSource(source)).toBe(written);

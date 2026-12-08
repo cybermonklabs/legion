@@ -272,9 +272,14 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		// against the labels its document defines, so a call of one of them is written as a call
 		// and text shaped like one is escaped, and with the whole document's math, so a text
 		// dollar that would pair is escaped in a block holding no formula too. block writes it
-		// without the line feed that ends a rendering.
-		r := &renderer{footnoteLabels: w.labels, math: w.math}
-		r.block(&Node{Type: "paragraph", Children: block.Children}, "")
+		// without the line feed that ends a rendering. Every inline body, a heading's included,
+		// is written as a paragraph and read back as one (ParseExchange), so the HTML after a
+		// hard break is written as a paragraph's is (htmlOnBreakLines). The body holds the
+		// written tree's nodes (RenderExchange), where a line feed in text is a hard break, so
+		// the HTML after it is written so too.
+		paragraph := &Node{Type: "paragraph", Children: block.Children}
+		r := &renderer{footnoteLabels: w.labels, math: w.math, breakLineHTML: htmlOnBreakLines(paragraph, paragraph)}
+		r.block(paragraph, "")
 		if r.err != nil {
 			return "", r.err
 		}

@@ -210,6 +210,11 @@ interface CanonicalVerb {
   content: string;
 }
 
+interface CanonicalVerbs {
+  text: string;
+  verbs: CanonicalVerb[];
+}
+
 /**
  * `canonical` with only the dollars that gained a backslash inside a verb taken back, and its
  * verbs as they then stand: each dollar of a verb that the source leaves bare and that no held
@@ -217,15 +222,11 @@ interface CanonicalVerb {
  * since it is what is stored and read back: where a verb's new delimiter leaves a bare brace that
  * closes a group the source held, the dollars after that brace stand outside it.
  */
-function withBareVerbDollars(
-  canonical: string,
-  canonicalTokens: KatexToken[],
-  sourceTokens: KatexToken[]
-): { text: string; verbs: CanonicalVerb[] } {
+function withBareVerbDollars(canonical: string, sourceVerbs: KatexToken[]): CanonicalVerbs {
+  const canonicalTokens = katexTokens(canonical);
   // Whether each dollar of the source's verbs, in order, is bare there.
   const bare: boolean[] = [];
-  for (const verb of sourceTokens) {
-    if (verb.kind !== "verb") continue;
+  for (const verb of sourceVerbs) {
     for (const dollar of verb.text.matchAll(/(\\*)\$/g)) bare.push(dollar[1].length % 2 === 0);
   }
   const held = heldTextGroups(canonical);
@@ -270,7 +271,7 @@ function withBareVerbDollars(
 function withJoinedVerbs(
   source: string,
   sourceVerbs: KatexToken[],
-  bare: { text: string; verbs: CanonicalVerb[] }
+  bare: CanonicalVerbs
 ): string | undefined {
   let joined = "";
   let written = 0;
@@ -356,9 +357,9 @@ export function drawingException(
   const exceptions = new Set<DrawingException>();
   const sourceTokens = katexTokens(source);
   const read = withTexComments(source, sourceTokens, exceptions);
-  const bare = withBareVerbDollars(canonical, katexTokens(canonical), sourceTokens);
-  if (bare.text !== canonical) exceptions.add("verbDollars");
   const sourceVerbs = sourceTokens.filter(({ kind }) => kind === "verb");
+  const bare = withBareVerbDollars(canonical, sourceVerbs);
+  if (bare.text !== canonical) exceptions.add("verbDollars");
   const splits = bare.verbs.length - sourceVerbs.length;
   if (splits > 0) exceptions.add("splits");
   if (exceptions.size === 0) return null;

@@ -42,18 +42,16 @@ type RebuildReport struct {
 // (refuseReadingsWithoutAnswers), each against the latest version. Supplied markdown is caller
 // text: it is parsed as an upload is, and its rendering is weighed as a new document's is
 // (SeedText). The latest version is the server's own rendering of the document, read back as
-// every stored rendering is (pmdoc.ParseRendering), so a document whose version is past what one
-// write may make - stored before that bound, or grown past it by browser edits - still rebuilds,
-// and so does one holding an element this build reads but may not create yet, which the seed puts
-// back rather than creates (encodeDocumentTreeHolding). A version a renderer that creates math
-// wrote (renderer_version at or above pmdoc.MathRendererVersion) is read with its formulas as math
-// nodes whether or not this build creates them (pmdoc.ParseStoredRendering), which the seed puts
-// back in the same way; every other version, one a newer renderer that creates no math wrote among
-// them, is read with every dollar as text whether or not this build creates math. Supplied
-// markdown that differs from the latest version is a document change, so the same transaction
-// writes its version, which moves the open approval request to it (writeVersionTx,
-// MoveApprovalAsk); the VersionResult is what
-// the caller's artifact.version event names. A rebuild of a closed issue's document from its
+// every stored rendering is (pmdoc.ParseStoredRendering), so a document whose version is past what
+// one write may make - stored before that bound, or grown past it by browser edits - still
+// rebuilds, and so does one holding an element this build reads but may not create yet, which the
+// seed puts back rather than creates (encodeDocumentTreeHolding). A version written in the math
+// grammar (renderer_version at or above pmdoc.MathRendererVersion) is read with its formulas as
+// math nodes whether or not this build creates them; every other version may spell a text dollar
+// bare, so it is read with every dollar as text on every build. Supplied markdown that differs
+// from the latest version is a document change, so the same transaction writes its version,
+// which moves the open approval request to it (writeVersionTx, MoveApprovalAsk); the VersionResult
+// is what the caller's artifact.version event names. A rebuild of a closed issue's document from its
 // latest version writes the close's ask states into the tree it seeds, as the close's final sweep
 // writes them into the issue's other documents (closedIssueAskState), and marks the document
 // owing the settlement those writes leave owed, so no ask block the close withdrew reads open

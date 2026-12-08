@@ -90,10 +90,20 @@ func readsMath(pc parser.Context) bool {
 // each formula between dollars or in a dollar fence and each text dollar that would read as one
 // escaped, where holds says whether the document holds math (holdsMath): where it holds math or
 // this build creates both math nodes. The rendering (renderBlocks) and an exchange's inline bodies
-// (RenderExchange) are written by it, and a read-back of the rendering (readBackWritten,
-// ReadBackBlock) reads by it, so each reads the grammar its writer wrote.
+// (RenderExchange) are written by it, a read-back of the rendering (readBackWritten,
+// ReadBackBlock) reads by it, so each reads the grammar its writer wrote, and a stored rendering's
+// stamp follows it (WritesMath).
 func writesMath(holds bool) bool {
 	return holds || createsMath()
+}
+
+// WritesMath reports whether this build's rendering of doc is written in the math grammar
+// (writesMath), so that a stored rendering of doc is stamped by the grammar its writer chose (docs'
+// renderStampOf): a read of a rendering written in the math grammar reads its formulas as math
+// nodes, and one written in the base grammar may spell a text dollar bare. An inline formula whose
+// canonical source is empty counts for nothing, as the renderer writes no formula for it.
+func WritesMath(doc *Node) bool {
+	return writesMath(holdsMath(doc))
 }
 
 func holdsMath(node *Node) bool {
@@ -126,18 +136,17 @@ func parseMathRendering(markdown string, readMath bool) (*Node, error) {
 // ParseStoredRendering is ParseRendering of a stored rendering whose version's renderer_version is
 // rendererVersion, nil where no renderer stamped it, read by its stamp alone and never by what this
 // build creates. A rendering stamped at or above MathRendererVersion is read with both math nodes,
-// as the read-back of a tree holding math reads them (parseMathRendering): only a renderer that
-// creates math stands there (RendererVersion's rule), so it wrote each text dollar that would read
-// as a formula escaped, and each formula the rendering spells is one its tree held. Read as
-// ParseRendering reads it on a build that does not create math, each formula would become text,
-// which a creating build then writes escaped. Every other rendering may spell text dollars bare,
-// which the math read would turn into formulas its tree never held, so it is read with every dollar
-// as text, as a build that creates no math reads it, on a build that creates math too: one this
-// renderer or an older one wrote, one a newer renderer that creates no math wrote (a stamp above
-// RendererVersion and below MathRendererVersion), and one no renderer stamped. It reads and makes
-// no creation legal: a write of the tree it answers is held to what this build creates as any
-// write is, and keeps a formula only where the document already holds it (refuseUncreatable,
-// UpdateHolding).
+// as the read-back of a tree holding math reads them (parseMathRendering): its writer used the
+// math grammar (WritesMath), so it escaped each text dollar that would read as a formula, and
+// every formula the rendering spells is one its tree held. Read as ParseRendering reads it on a
+// build that does not create math, each formula would become text, which a creating build then
+// writes escaped. Every other rendering may spell text dollars bare, which the math read would
+// turn into formulas its tree never held, so it is read with every dollar as text on every build:
+// a base-grammar rendering of this release, one an older renderer wrote, one a newer renderer that
+// creates no math wrote (a stamp above RendererVersion and below MathRendererVersion), and one no
+// renderer stamped. Reading makes no creation legal: a write of the tree it answers is held to
+// what this build creates as any write is, and keeps a formula only where the document already
+// holds it (refuseUncreatable, UpdateHolding).
 func ParseStoredRendering(markdown string, rendererVersion *int) (*Node, error) {
 	return parseMathRendering(markdown, rendererVersion != nil && *rendererVersion >= MathRendererVersion)
 }
@@ -410,12 +419,13 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // where a letter or `@` follows. A cell escapes each remaining `|` and reads that backslash off
 // again (unescapeTablePipes); `\\|` would end the cell in both parsers.
 //
-// KaTeX draws a valid source and its canonical form alike, with four exceptions: inside
-// `\text{…}`, a space or a control word before a comment whose next line starts with whitespace
-// can lose a space; a dollar inside `\verb` gains a visible backslash; and a split verb, in a
-// table cell or where its content leaves no delimiter free, draws the same text in one more
-// `texttt` span per split. The rule is its own fixed point. A source whose canonical form is empty
-// is an empty formula (emptyInlineSource).
+// KaTeX draws a valid source and its canonical form alike, with four exceptions: inside text-mode
+// arguments (`\text{…}`, `\fbox{…}`, `\colorbox` and others), a space or a control word before a
+// comment whose next line starts with whitespace can lose a space; a dollar inside `\verb` outside
+// a held group of the written form gains a visible backslash; and a split verb, in a table cell or
+// where its content leaves no delimiter free, draws the same text in one more `texttt` span per
+// split. The rule is its own fixed point. A source whose canonical form is empty is an empty
+// formula (emptyInlineSource).
 func CanonicalInlineSource(source string, cell bool) string {
 	canonical, closed := canonicalInlinePass(source, cell)
 	if closed {

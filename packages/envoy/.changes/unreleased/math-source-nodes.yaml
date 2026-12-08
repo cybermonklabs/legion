@@ -5,8 +5,10 @@ body: |-
   Creation remains staged until schema 17; ordinary Markdown keeps the previous grammar and drawing.
   Existing native math nodes use a lazy KaTeX renderer, and formula errors leave their source visible.
   Native display fences keep stored math distinct from legacy math-language code blocks.
-  Rebuilds keep formulas only in versions stamped at or above renderer version 100, the first math-creating renderer version.
+  Rebuilds keep formulas only in versions stamped at or above renderer version 100, the fixed math-grammar boundary.
+  Stored versions use the writer's grammar: this release stamps existing math and staged writes 100, and ordinary text 4; an empty inline formula does not select math.
   Every other version reads its dollars as text, whether or not the reading build creates math.
+  An actual math-creating release must raise its renderer version above 100.
   Formula source stays literal through CLI display-math edits and reference decoration; streaming prose retains unchanged previews.
   Both parsers avoid repeated scans after an unclosed inline-math opener, keeping failed lookahead linear in the source length.
   Surrounding inline formula marks survive collaborative saves, including link updates and removal.

@@ -44,13 +44,14 @@
  * surfaces' drawn paragraphs and code, and proves that neither dashboard fetches KaTeX.
  * On this change's server alone it then rebuilds documents with no test setting
  * (`e2e/math-rebuild.e2e.ts`): one whose latest version holds both math nodes and carries
- * `renderer_version` 100, the fixed first version of a renderer that creates math
- * (`pmdoc.MathRendererVersion`), and whose stored history does not load, comes back through
- * `POST /api/v1/artifacts/{id}/rebuild` with both formulas as math nodes in the editor; a word
- * changed beside each formula there saves, and `dispatch doc-read` reads the changed words and each
- * formula byte for byte; one whose latest version this change wrote holding `$x$`, and one holding
- * it with a `renderer_version` above this change's and below 100, as a newer build that creates no
- * math writes it, each come back with `$x$` as text.
+ * `renderer_version` 100, the fixed math-grammar boundary (`pmdoc.MathRendererVersion`), and
+ * whose stored history does not load, comes back through `POST /api/v1/artifacts/{id}/rebuild`
+ * with both formulas as math nodes in the editor. A word changed beside each formula saves,
+ * and `dispatch doc-read` reads the changed words and each formula byte for byte.
+ * The head's actual saved version is stamped 100 and rebuilds again with both formulas intact.
+ * Replacing the last formula beside literal `$x$` with literal `$y$` stores a new version whose
+ * rebuild holds no formula. Versions stamped 4, 5 or 99 rebuild dollars as text, while 100 and a
+ * future math-grammar stamp preserve formulas.
  * The source check uses both ordinary and staged dashboards against a staged server, edits
  * existing math, checks a second browser and reads the saved document through `dispatch doc-read`.
  * It also replaces text inside an inline formula's source and inside a display formula's source

@@ -290,13 +290,13 @@ func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T
 }
 
 // On a Dispatch that may only read math, a rebuild from a latest version stamped
-// pmdoc.MathRendererVersion, as the first build that creates math writes it, keeps that version's
-// formulas: the rebuilt room holds the inline and the display formula as math nodes. A change of a
+// pmdoc.MathRendererVersion, written in the math grammar, keeps that version's formulas: the
+// rebuilt room holds the inline and the display formula as math nodes. A change of a
 // word beside each formula in that room, saved through the edit route on the same Dispatch, is
 // taken, and the text `dispatch doc-read` reads holds the changed words and each formula byte for
 // byte; a creating build that then saves the room writes each formula byte for byte. A latest
-// version this Dispatch's renderer wrote, one an older renderer wrote, one a newer renderer that
-// creates no math wrote (stamped above pmdoc.RendererVersion, and the last stamp below
+// version this Dispatch wrote in the base grammar, one an older renderer wrote, one a newer renderer
+// that creates no math wrote (stamped above pmdoc.RendererVersion, and the last stamp below
 // pmdoc.MathRendererVersion) and one no renderer stamped may spell a text dollar bare, so a
 // rebuild from one holding `$x$` holds `$x$` as text, as this build reads it.
 func TestARebuildKeepsTheFormulasOfAVersionAMathRendererWroteAndReadsTheDollarsOfEveryOtherVersionAsText(t *testing.T) {

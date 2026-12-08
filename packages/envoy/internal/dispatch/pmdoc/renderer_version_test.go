@@ -110,16 +110,12 @@ func TestRendererVersionGoldenHoldsTheCorpus(t *testing.T) {
 	}
 }
 
-// A build of this release reads a stored rendering with its formulas as math nodes only where it is
-// stamped at or above MathRendererVersion (ParseStoredRendering), since only a renderer that creates
-// math stands there, and it writes every text dollar that would read as a formula escaped. So a
-// build's RendererVersion is at or above MathRendererVersion exactly where it creates both math
-// nodes: where its block schema version reaches each one's creatable_since. A build that stood
-// there and did not create them would stamp the bare dollars of text as a version that a build of
-// this release reads as formulas; a build that created them and stood below it would stamp its
-// formulas as a version that a build of this release reads as text. Both numbers are the ones the
-// manifest this build embeds holds.
-func TestRendererVersionReachesMathRendererVersionExactlyWhereTheBuildCreatesMath(t *testing.T) {
+// This release reserves MathRendererVersion for its math-grammar renderings, including those of
+// existing formulas on the read-only build. A build that makes both math nodes creatable must
+// use a newer RendererVersion, so it renders this release's 100-stamped versions again. The guard
+// uses the embedded manifest, not staged test hooks: an actual creating build stands above 100,
+// and a read-only build below it.
+func TestRendererVersionPassesMathRendererVersionExactlyWhereTheBuildCreatesMath(t *testing.T) {
 	t.Parallel()
 	built := BuiltSchemaVersion()
 	stamped := RendererVersion >= MathRendererVersion
@@ -139,9 +135,9 @@ func TestRendererVersionReachesMathRendererVersionExactlyWhereTheBuildCreatesMat
 				RendererVersion, MathRendererVersion, built, name, versions.CreatableSince, MathRendererVersion)
 		}
 	}
-	if creates && !stamped {
-		t.Errorf("RendererVersion is %d, below MathRendererVersion %d, on a build whose block schema version %d reaches both math nodes' creatable_since: "+
-			"a build of this release reads this build's formulas as text; raise RendererVersion to %d or above in the change that makes them creatable",
+	if creates && RendererVersion <= MathRendererVersion {
+		t.Errorf("RendererVersion is %d, at or below MathRendererVersion %d, on a build whose block schema version %d reaches both math nodes' creatable_since: "+
+			"raise RendererVersion above %d in the change that makes them creatable, so this release's math-grammar stamp is not served as this build's own",
 			RendererVersion, MathRendererVersion, built, MathRendererVersion)
 	}
 }
