@@ -2,8 +2,7 @@ kind: Added
 body: |-
   The controller's `legion` tool has the operation `confirm_pod_release` (`issue`, `pod_uid`, `reason`, `confirmed_by`, `source`).
   An older daemon answers the operation's route 404, and the tool says so.
-  The `legion-controller` skill says how the controller handles the new `workspace-no-reader` notice, when it confirms and when it confirms again (`skill://legion-controller/references/workspace-notices.md#workspace-no-reader`).
-  The `legion-architect` skill gives the architect's own steps on that notice, and links there for every fact of the notice, the hold and the confirmation.
+  The tool's description states the operation's conditions: when to run it, what it records, each refusal of the daemon's and what ends a confirmation.
 time: 2026-12-07T04:37:25Z
 custom:
     Issue: pr7700

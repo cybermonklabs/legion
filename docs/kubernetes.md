@@ -12393,8 +12393,15 @@ The notice names the issue, the pod's uid, the act and the evidence of each read
 Where the decline on record for the same pod names work that an earlier read found, the notice names that work.
 An update round's notice also says what the round was opened for, and names each launch that waits for the round.
 These notices replace the round's `workspace-kept` notice and the controller's `update-stalled` notice for the same read.
-The notice gives the read's facts and links to the procedures, not their rules or steps.
-Its last sentences name where the steps are: `skill://legion-controller/references/workspace-notices.md#workspace-no-reader` for the controller, this section for an operator, and, where the notice names work, [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod).
+After those facts, each copy ends with its reader's steps for the case that the evidence shows, so the architect's copy and the controller's copy differ.
+The architect's copy says when the architect asks no person, and when it asks the project's controller, in a Dispatch comment on the issue, to resume a role other than the reviewer.
+Where a role's shim refused the read and the notice names no work, the architect's copy gives the steps of one Dispatch ask on the tree's root whose question starts `Pod release of <KEY>`, with the options `Done` and `Can't`.
+It also gives the comment that the architect posts on the issue after a `Done`, whose first line is `Pod release answered`, for the controller.
+The controller's copy says when the controller resumes a role with `resume_agent`, when it asks the person itself, in the two cases below, and when it runs `confirm_pod_release`, with which arguments.
+Each copy tells its reader never to delete the pod or its Sandbox.
+The architect's copy also tells the architect never to confirm the release.
+The controller's copy names this section for the full rules.
+The architect's copy names [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) where the notice names work, and in the text of the ask.
 The daemon sends no role a message for such a pod, since no reader can show what a role would have to push.
 The architect's copy waits while that architect is absent.
 Where the architect's copy ends with no delivery, the `outcome` of its record begins `not delivered: ` and names one of these causes:
@@ -12461,7 +12468,7 @@ Two callers confirm, and each names the issue and the pod's uid:
   It posts `POST /legion/v1/issues/pod-release-confirmation` with a controller grant, and the daemon refuses every other grant with 403 `CONTROLLER_REQUIRED`.
   The controller first reads a person's affirmative answer in Dispatch that names the pod's uid.
   It gives that person as `confirmed_by` and the answer's reference as `source`.
-  Both fields are required (`skills/legion-controller/references/workspace-notices.md`).
+  Both fields are required.
 
 - the operator, from an operator's shell, through `POST /legion/v1/operator/issues/pod-release-confirmation` with the operator's bearer:
 

@@ -719,7 +719,7 @@ function toolSchema(pi: PiApi): unknown {
     confirmed_by: z
       .string()
       .describe(
-        "confirm_pod_release's person: who gave the affirmative answer in Dispatch that lets the pod's workspace go"
+        "confirm_pod_release's person: who answered Done in Dispatch on the ask that names the pod's uid"
       )
       .optional(),
     source: z
@@ -1187,17 +1187,31 @@ export function createLegionTool(deps: {
         "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
         "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
         "that round, you get an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
-        "For workspace-no-reader, read skill://legion-controller/references/workspace-notices.md#workspace-no-reader. " +
+        "Where no reader can read the pod, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
         "The end of a later pause can also permit another round. " +
         "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
         "through the same read of it. " +
-        "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation of a pod's release. " +
-        "All five arguments are required. pod_uid is the exact pod UID. confirmed_by names the person. " +
-        "source references the person's answer, such as dispatch://<KEY>/ask/<id>. " +
-        "Before this operation, read skill://legion-controller/references/workspace-notices.md#workspace-no-reader. " +
-        "That reference gives the confirmation rules, record fields and recovery steps. " +
-        "Refusal codes include POD_UID_MISMATCH, POD_NOT_NO_READER, POD_IN_TURN, MISSING_FIELD, " +
-        "ISSUE_OF_ANOTHER_PROJECT and POD_UNREAD. An older daemon has no route for this operation. " +
+        "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
+        "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
+        "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
+        "Give that person as confirmed_by. Give the reference to that answer as source, such as dispatch://<KEY>/ask/<id>. " +
+        "All five arguments are required. The tool refuses a missing or blank argument before it asks the daemon. " +
+        "Each refusal of the daemon's records nothing. " +
+        "The daemon refuses a pod that is not the issue's pod now, or not the pod of the decline on record (POD_UID_MISMATCH). " +
+        "It refuses a pod unless the daemon keeps that pod because no reader can read it (POD_NOT_NO_READER). " +
+        "It also refuses with POD_NOT_NO_READER while the decline keeps work that an earlier read of that pod found. " +
+        "A role must push that work, and a later read must find it gone. " +
+        "It refuses a request while a role of the issue is in a turn (POD_IN_TURN). Confirm once no role of the issue is in a turn. " +
+        "It refuses a request that lacks a field the record needs (MISSING_FIELD). " +
+        "It refuses an issue of another project (ISSUE_OF_ANOTHER_PROJECT) and a key that is no issue key (INVALID_ISSUE). " +
+        "It refuses a request while the runtime cannot say which pod the issue has now (POD_UNREAD). Ask again later. " +
+        "The answer is the issue's records: each read that found no reader, with its notices, and each confirmation. " +
+        "The same request again, before a later start or turn of a role of the issue, answers the same record. " +
+        "A later start or turn of a role of the issue ends the confirmation. " +
+        "After that, confirm again only on a person's Done that covers the work written since. " +
+        "The operation stops no role and ends no turn. " +
+        "Its answer does not show that the pod went: read locator.sandbox.podUid on the issue's claims for that. " +
+        "A daemon older than this operation has no route for it, and the tool says so. " +
         "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
         "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
