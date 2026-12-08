@@ -289,9 +289,9 @@ const (
 // readFailedCause is the cause of a stored read that failed, with what the read said of why.
 func readFailedCause(failure string) string { return "the read failed: " + failure }
 
-// unreadCause is why the newest read does not count: none since the entry, a failed one, one in
-// flight across the entry, an answer that does not decode, or checks whose bases name no merge
-// commit of the newest merge, with what Dispatch said of each where it said anything.
+// unreadCause is why the newest read does not count: none since the entry, a failed one,
+// one in flight across the entry, an undecodable answer, or a check without a basis that
+// counts for the recorded merge. It includes Dispatch's diagnostics where available.
 func unreadCause(issue record.Issue, view closeView) string {
 	read := view.facts.Read
 	switch {
@@ -310,7 +310,7 @@ func unreadCause(issue record.Issue, view closeView) string {
 			said = append(said, fmt.Sprintf("%s: %s", check.BlockID, check.ComparedNothing))
 		}
 	}
-	cause := fmt.Sprintf("no basis of the read names the merge commit %s", issue.Merge.SHA)
+	cause := fmt.Sprintf("the read has a check whose basis does not count for recorded merge commit %s", issue.Merge.SHA)
 	if len(said) > 0 {
 		cause += ". Dispatch said:" + bulleted(said)
 	}

@@ -126,13 +126,23 @@ type CheckWait struct {
 // head: the close takes only its before_merge checks' answers. Children is each child of the
 // issue as Dispatch's read of its children lists it (dispatch.Client.IssueChildren). Approval is
 // the Verification document's newest approval and what it approved, nil where the issue has no
-// Verification document. Every field is in Dispatch's own names (the dispatch package's types),
-// so a stored read decodes as the read did.
+// Verification document. MergeAncestry is positive directed evidence collected by the daemon,
+// bound to the recorded merge and the selected after_merge basis.
 type CheckReadAnswer struct {
 	Results     dispatch.IssueResults  `json:"results"`
 	AtMergeHead *dispatch.IssueResults `json:"at_merge_head,omitempty"`
 	Children    []dispatch.IssueChild  `json:"children,omitempty"`
 	Approval    *CheckApproval         `json:"approval,omitempty"`
+	MergeAncestry []MergeAncestry `json:"merge_ancestry,omitempty"`
+}
+
+// MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.
+// An incomplete or differently bound tuple grants no authority.
+type MergeAncestry struct {
+	Repo          string `json:"repo"`
+	Base          string `json:"base"`
+	RecordedMerge string `json:"recorded_merge"`
+	BasisMerge    string `json:"basis_merge"`
 }
 
 // CheckApproval is the Verification document's newest approval as the close read takes it: the
@@ -197,7 +207,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		return wait
 	}
 	for _, check := range answer.Results.Checks {
-		state, fresh := f.checkAtNewestMerge(check, answer.AtMergeHead)
+		state, fresh := f.checkAtNewestMerge(check, answer)
 		switch {
 		case !fresh:
 			wait.Unread = true
@@ -280,9 +290,9 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 // checkAtNewestMerge is check as the close reads it, and whether the read holds the issue's newest
 // merge for it, by the check's class:
 //
-//   - An after_merge check: its branch basis of the merge's repository on the merge's base branch
-//     names merge_commit equal to the merge commit. A basis that names no merge_commit, which
-//     Dispatch gives where it cannot learn or order that merge now, is not fresh yet.
+//   - An after_merge check: its first matching branch basis names the recorded merge, or
+//     daemon-collected ancestry binds that merge to the selected containing basis. A basis
+//     with no merge_commit is not fresh.
 //   - A default_branch check, which Dispatch compares with the default branch of each repository
 //     alone: where that entry of the merge's repository is the merge's base branch, the same test.
 //     Where it is another branch, the issue merged into an integration branch, and the entry names
@@ -293,13 +303,13 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //     the check in the read at that head (atMergeHead), which names that head as its one basis.
 //
 // A check of another class is not fresh.
-func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
+func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
 	switch check.When {
 	case dispatch.CheckAfterMerge:
-		basis, named := f.mergeBranchBasis(check, true)
-		return CloseCheckOf(check), named && sameCommit(basis.MergeCommit, f.Merge.SHA)
+		_, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
+		return CloseCheckOf(check), counts
 	case dispatch.CheckDefaultBranch:
-		basis, named := f.mergeBranchBasis(check, false)
+		basis, named := f.MergeBranchBasis(check, false)
 		if !named {
 			return CheckWait{}, false
 		}
@@ -308,18 +318,18 @@ func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, atMergeHead *d
 		}
 		return CloseCheckOf(check), true
 	case dispatch.CheckBeforeMerge:
-		return f.checkAtMergeHead(check, atMergeHead)
+		return f.checkAtMergeHead(check, answer.AtMergeHead)
 	}
 	return CheckWait{}, false
 }
 
-// mergeBranchBasis is the branch basis of check in the repository of the issue's newest merge: on
+// MergeBranchBasis is the branch basis of check in the repository of the issue's newest merge: on
 // the merge's base branch where onBase is set, and otherwise the first, which for a default_branch
 // check is the repository's default branch, the one branch Dispatch compares such a check with. A
 // basis that names no repository is of the issue's own. It answers false where no such basis is
 // named, and where the merge's repository, base branch or commit is not known: no reader invents
 // one.
-func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (dispatch.CheckBasis, bool) {
+func (f CloseFacts) MergeBranchBasis(check dispatch.CheckBlock, onBase bool) (dispatch.CheckBasis, bool) {
 	if f.Merge.Repo == "" || f.Merge.Base == "" || f.Merge.SHA == "" {
 		return dispatch.CheckBasis{}, false
 	}
@@ -334,6 +344,48 @@ func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (di
 		return basis, true
 	}
 	return dispatch.CheckBasis{}, false
+}
+
+// AfterMergeBasis selects an after_merge basis with the same policy as the close and checks
+// its equality or bound ancestry. No other check class can use this evidence.
+func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeAncestry) (dispatch.CheckBasis, bool) {
+	if check.When != dispatch.CheckAfterMerge {
+		return dispatch.CheckBasis{}, false
+	}
+	basis, named := f.MergeBranchBasis(check, true)
+	if !named || basis.MergeCommit == "" {
+		return basis, false
+	}
+	if sameCommit(basis.MergeCommit, f.Merge.SHA) {
+		return basis, true
+	}
+	for _, proof := range ancestry {
+		if strings.EqualFold(proof.Repo, f.Merge.Repo) && proof.Base == f.Merge.Base &&
+			sameCommit(proof.RecordedMerge, f.Merge.SHA) && sameCommit(proof.BasisMerge, basis.MergeCommit) {
+			return basis, true
+		}
+	}
+	return basis, false
+}
+
+// LookTarget is the first accepted after_merge basis of a counted answer, or the recorded merge.
+// It changes only the normal look's target, never the merge or production check's identity.
+// The caller checks the read's time before passing its already-decoded answer.
+func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
+	target := f.Merge.SHA
+	selected := false
+	for _, check := range answer.Results.Checks {
+		if _, fresh := f.checkAtNewestMerge(check, answer); !fresh {
+			return f.Merge.SHA
+		}
+		if !selected && check.When == dispatch.CheckAfterMerge {
+			basis, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
+			if counts {
+				target, selected = basis.MergeCommit, true
+			}
+		}
+	}
+	return target
 }
 
 // checkAtMergeHead is a before_merge check as the close reads it: its state at the final head of

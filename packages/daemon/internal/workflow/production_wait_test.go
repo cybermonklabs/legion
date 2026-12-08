@@ -133,6 +133,69 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 	if got := len(rig.lookStarts(waitRoot)); got != 1 {
 		t.Fatalf("look starts after a second read = %d, want the one: one check for each generation and merge", got)
 	}
+
+	for _, ciBasisOnly := range []bool{false, true} {
+		name := "a proved later basis"
+		if ciBasisOnly {
+			name = "a proved later basis supplied only by CI"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			recorded := rig.issue(waitRoot).Merge
+			after := noResult("c-later", waitLaterMerge)
+			branch := noResult("c-default", waitRootMerge)
+			branch.When = dispatch.CheckDefaultBranch
+			if ciBasisOnly {
+				after.CICheck = "deployment"
+			}
+			answer := answerOf(waitRoot, nil, after, branch)
+			answer.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}
+			rig.read(waitRoot, answer)
+			check := rig.check(waitRoot)
+			if check.MergeSHA != waitRootMerge || check.Number != recorded.Number || check.Repo != recorded.Repo ||
+				check.Generation != waitGeneration || check.Looks != 1 || !check.LookOpen || !check.Open() ||
+				rig.issue(waitRoot).Merge != recorded {
+				t.Fatalf("descendant opening changed the recorded merge/check identity: merge %+v, check %+v", rig.issue(waitRoot).Merge, check)
+			}
+			assertTarget := func(start record.SuperviseRequest) {
+				t.Helper()
+				if !strings.Contains(start.Task, "merge commit "+waitLaterMerge+". Look 1") ||
+					!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+waitRootMerge+".") ||
+					start.CheckLook != 1 || !start.CheckOpenedAt.Equal(check.OpenedAt) || start.LookID == "" {
+					t.Fatalf("normal look task/fence = %+v, want later production target, unchanged default_branch basis and recorded check identity", start)
+				}
+				if ciBasisOnly {
+					if strings.Contains(start.Task, "c-later") {
+						t.Fatalf("normal look lists CI's check: %s", start.Task)
+					}
+				} else if !strings.Contains(start.Task, "Check c-later, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+waitLaterMerge+".") {
+					t.Fatalf("normal look after_merge target is not the counted later basis: %s", start.Task)
+				}
+			}
+			starts := rig.lookStarts(waitRoot)
+			if len(starts) != 1 {
+				t.Fatalf("descendant opening starts = %+v, want one normal look", starts)
+			}
+			assertTarget(starts[0])
+			rig.read(waitRoot, answer)
+			if got := rig.check(waitRoot); !got.OpenedAt.Equal(check.OpenedAt) || got.Looks != 1 || len(rig.lookStarts(waitRoot)) != 1 {
+				t.Fatalf("a later read reopened the check or look: %+v", got)
+			}
+			// A normal boot reissues this same open look, with a new look id but no new check.
+			check.LookID, check.LookIDLook, check.LookIDOpenedAt = "", 0, time.Time{}
+			putProductionCheck(t, rig.pool, check)
+			looks, _ := repairOpenChecks(t, rig.pool, rig.engine)
+			starts = rig.lookStarts(waitRoot)
+			if looks != 1 || len(starts) != 2 || !starts[1].LookReissue {
+				t.Fatalf("boot reissue = %d, starts %+v, want the same look reissued once", looks, starts)
+			}
+			assertTarget(starts[1])
+			if got := rig.check(waitRoot); got.MergeSHA != waitRootMerge || !got.OpenedAt.Equal(check.OpenedAt) || got.Looks != 1 {
+				t.Fatalf("boot changed the recorded production identity: %+v", got)
+			}
+		})
+	}
 }
 
 // The check's look starts the tester's claim, the role the project names, and no implementer's.
@@ -476,6 +539,39 @@ func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
 			t.Fatalf("the check where a computed fail waits = %+v, want none", check)
 		}
 	})
+	for _, tc := range []struct {
+		name   string
+		proof  []record.MergeAncestry
+		answer string
+		reason string
+		opens  bool
+	}{
+		{name: "a later basis without ancestry", answer: dispatch.PassStandsYes},
+		{name: "a later basis with the wrong bound pair", answer: dispatch.PassStandsYes,
+			proof: []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitLaterMerge, BasisMerge: waitRootMerge}}},
+		{name: "a proved later fail", answer: dispatch.PassStandsNo, reason: dispatch.PassStandsReasonFail,
+			proof: []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}},
+		{name: "a proved later Dispatch unknown", answer: dispatch.PassStandsUnknown, reason: dispatch.PassStandsReasonNotPlaced, opens: true,
+			proof: []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			answer := answerOf(waitRoot, nil, check("c-after", waitLaterMerge, tc.answer, tc.reason))
+			answer.MergeAncestry = tc.proof
+			rig.read(waitRoot, answer)
+			check := productionCheck(t, rig.pool, waitRoot)
+			if (check != nil) != tc.opens {
+				t.Fatalf("production check = %+v, want opens %t", check, tc.opens)
+			}
+			if tc.opens {
+				wait := rig.stored(waitRoot)
+				if wait.Unread != nil || len(wait.Checks) != 1 || wait.Checks[0].State != record.CheckStateUnknown {
+					t.Fatalf("proved later Dispatch unknown became unknown ancestry: %+v", wait)
+				}
+			}
+		})
+	}
 }
 
 // A merged root whose child still runs opens no check at the reads while the child runs. The

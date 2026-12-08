@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -54,7 +56,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload re
 		return nil
 	}
 	readAt := r.now().UTC()
-	answer, readErr := r.readCloseChecks(ctx, row.Issue, issue.Merge.Head)
+	answer, readErr := r.readCloseChecks(ctx, *issue)
 	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: payload.Generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
@@ -96,34 +98,84 @@ func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.Outb
 	return true
 }
 
-// readCloseChecks makes the Dispatch reads of one close read of issue, whose newest merge's final
-// head is mergeHead ("" before its first merge), and answers them in the close's stored layout.
-func (r *outbox) readCloseChecks(ctx context.Context, issue, mergeHead string) (record.CheckReadAnswer, error) {
-	results, err := r.dispatch.IssueResults(ctx, issue)
+// readCloseChecks reads Dispatch and directed ancestry for the captured issue snapshot.
+// Its primary-head supplement always uses the recorded merge's head.
+func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (record.CheckReadAnswer, error) {
+	results, err := r.dispatch.IssueResults(ctx, issue.Key)
 	if err != nil {
-		return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s: %w", issue, err)
+		return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s: %w", issue.Key, err)
 	}
 	answer := record.CheckReadAnswer{Results: results}
-	if needsReadAtHead(results, mergeHead) {
-		atHead, err := r.dispatch.IssueResultsAt(ctx, issue, mergeHead)
+	if needsReadAtHead(results, issue.Merge.Head) {
+		atHead, err := r.dispatch.IssueResultsAt(ctx, issue.Key, issue.Merge.Head)
 		if err != nil {
-			return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s at its merge head %s: %w", issue, mergeHead, err)
+			return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s at its merge head %s: %w", issue.Key, issue.Merge.Head, err)
 		}
 		answer.AtMergeHead = &atHead
 	}
-	children, err := r.dispatch.IssueChildren(ctx, issue)
+	children, err := r.dispatch.IssueChildren(ctx, issue.Key)
 	if err != nil {
-		return record.CheckReadAnswer{}, fmt.Errorf("read the children of %s: %w", issue, err)
+		return record.CheckReadAnswer{}, fmt.Errorf("read the children of %s: %w", issue.Key, err)
 	}
 	answer.Children = children
 	if results.VerificationArtifactID != "" {
 		approval, err := r.readCheckApproval(ctx, results.VerificationArtifactID)
 		if err != nil {
-			return record.CheckReadAnswer{}, fmt.Errorf("read the approval of %s's Verification document: %w", issue, err)
+			return record.CheckReadAnswer{}, fmt.Errorf("read the approval of %s's Verification document: %w", issue.Key, err)
 		}
 		answer.Approval = &approval
 	}
+	ancestry, err := r.readMergeAncestry(ctx, issue, results)
+	if err != nil {
+		return record.CheckReadAnswer{}, err
+	}
+	answer.MergeAncestry = ancestry
 	return answer, nil
+}
+
+// readMergeAncestry compares only each check's first selected after_merge basis.
+// Identical comparisons share one answer within this read, with no retained cache.
+func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, results dispatch.IssueResults) ([]record.MergeAncestry, error) {
+	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
+	var ancestry []record.MergeAncestry
+	compared := make(map[string]bool)
+	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	defer cancel()
+	for _, check := range results.Checks {
+		if check.When != dispatch.CheckAfterMerge {
+			continue
+		}
+		basis, named := facts.MergeBranchBasis(check, true)
+		if !named || basis.MergeCommit == "" || strings.EqualFold(basis.MergeCommit, issue.Merge.SHA) {
+			continue
+		}
+		key := strings.ToLower(basis.MergeCommit)
+		if _, seen := compared[key]; seen {
+			continue
+		}
+		if r.tokens == nil {
+			return nil, errors.New("the outbox has no GitHub App token manager")
+		}
+		recorded, err := ghrepo.Parse("the recorded merge's repository", issue.Merge.Repo)
+		if err != nil {
+			return nil, err
+		}
+		repository := r.repositories.serving(recorded)
+		github, err := implementClient(reading, r.tokens, r.githubAPI, repository)
+		if err != nil {
+			return nil, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+		}
+		holds, err := ghbranch.Holds(reading, github, repository, basis.MergeCommit, issue.Merge.SHA)
+		if err != nil {
+			return nil, err
+		}
+		compared[key] = holds
+		if holds {
+			ancestry = append(ancestry, record.MergeAncestry{Repo: issue.Merge.Repo, Base: issue.Merge.Base,
+				RecordedMerge: issue.Merge.SHA, BasisMerge: basis.MergeCommit})
+		}
+	}
+	return ancestry, nil
 }
 
 // needsReadAtHead says whether a before_merge check of results has subjects and none of them at

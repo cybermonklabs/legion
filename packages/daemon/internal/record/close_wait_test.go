@@ -539,6 +539,14 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			)}),
 			want: CloseWait{Checks: []CheckWait{{Check: "c-after", State: CheckStateUnknown, Answer: dispatch.PassStandsUnknown,
 				Reason: dispatch.PassStandsReasonNotPlaced}}, Unread: true}},
+		{name: "proved later basis preserves repository and SHA case folding",
+			facts: proved(oneCheck(cwCheck("c-after", dispatch.CheckAfterMerge, cwPass,
+				cwLinkedBranch(strings.ToUpper(cwRepo), "main", strings.ToUpper(cwLaterSHA)))),
+				ancestry(strings.ToUpper(cwRepo), "main", strings.ToUpper(cwMergeSHA), cwLaterSHA))},
+		{name: "proved later basis retains Dispatch unknown",
+			facts: proved(oneCheck(afterLater("c-after", cwStands(dispatch.PassStandsUnknown, dispatch.PassStandsReasonNotPlaced))), bound),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-after", State: CheckStateUnknown, Answer: dispatch.PassStandsUnknown,
+				Reason: dispatch.PassStandsReasonNotPlaced}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := CloseWaitOf(tc.facts)

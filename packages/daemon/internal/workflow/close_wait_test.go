@@ -800,6 +800,24 @@ func (r *waitRig) laterMerge() {
 // close stays unread and is read again. A read that names the newest merge decides it.
 func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 	t.Parallel()
+	t.Run("C23_recorded_merge_changes_during_collection", func(t *testing.T) {
+		rig := newWaitRig(t, claim.RoleTester)
+		mergedRoot(t, rig)
+		inFlight := answerOf(waitRoot, nil, noResult("c-after", waitChildMerge))
+		inFlight.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitChildMerge}}
+		readAt := rig.now.Add(time.Minute)
+		rig.laterMerge()
+		rig.now = readAt.Add(time.Second)
+		rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: waitGeneration, ReadAt: readAt, Answer: &inFlight})
+		if wait := rig.stored(waitRoot); wait.Unread == nil || productionCheck(t, rig.pool, waitRoot) != nil {
+			t.Fatalf("an in-flight proof for %s authorized the new recorded merge %s: %+v", waitRootMerge, waitLaterMerge, wait)
+		}
+		inFlight.MergeAncestry[0].RecordedMerge = waitLaterMerge
+		rig.read(waitRoot, inFlight)
+		if check := rig.check(waitRoot); check.MergeSHA != waitLaterMerge || !check.Open() {
+			t.Fatalf("fresh proof for the new recorded merge opened %+v, want its normal check", check)
+		}
+	})
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
