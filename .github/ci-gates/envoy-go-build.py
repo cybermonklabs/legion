@@ -96,8 +96,8 @@ GATE = gate("envoy_go_build", "envoy-go-build", exact=[
         pooled(PMDOC, "pmdoc-differential",
                'bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported',
                minutes=3), [
-        (PMDOC, ["."], "differential.sh's GOWORK=off go test -c . at the base and head",
-         {"env": {"GOWORK": "off"}}),
+        (PMDOC, ["."], "differential.sh's GOWORK=off go test -tags testhooks -c . at the base and head",
+         {"env": {"GOWORK": "off"}, "tags": "testhooks"}),
     ]),
     # The display-tree fixture check: one test of pmdoc, which compiles that package.
     pinned_step("envoy-go-build", FIXTURE_STEP, ENVOY,
