@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -24,7 +25,7 @@ import (
 // (Deps.Logger).
 func newEditNoticeSweeper(t *testing.T, database *store.Store, fake *clocktest.Fake, logger *slog.Logger) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Clock: fake, Logger: logger})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Clock: fake, Logger: logger, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	return service
 }

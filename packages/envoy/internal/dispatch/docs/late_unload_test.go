@@ -894,12 +894,13 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: headerIdentity(database),
-		Origins:  testOrigins,
-		Settle:   time.Hour,
-		Clock:    serviceClock,
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Identity:              headerIdentity(database),
+		Origins:               testOrigins,
+		Settle:                time.Hour,
+		Clock:                 serviceClock,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	holdRoomsResident(t, service)
 	stop := testwait.Context(t)

@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -88,7 +88,7 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
+	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	var loads atomic.Int32
 	service.bootstrapping = func(room string, _ []byte) {
@@ -104,6 +104,7 @@ func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 		if _, err := joinedReplaceText(service, artifactID, fmt.Sprintf("Write %d of an agent, with no browser open.\n", i), model.Actor{Kind: "user", ID: "alice"}); err != nil {
 			t.Fatalf("write %d: %v", i, err)
 		}
+		runSettlementNow(t, service, artifactID)
 		testwait.Until(t, fmt.Sprintf("write %d to settle and its settlement to end", i), func() (string, bool) {
 			owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
 			underway := settlementUnderway(service, artifactID)
@@ -159,6 +160,7 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 			store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID}
 			deps := testServiceDeps(database)
 			deps.Persistence, deps.Settle = store, stagedAhead
+			deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 			service := New(deps)
 			testcleanup.Add(t, func() {
 				if err := docstest.Shutdown(t, context.Background(), service); err != nil {

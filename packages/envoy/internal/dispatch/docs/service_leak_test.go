@@ -12,6 +12,7 @@ import (
 	"weak"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -243,9 +244,7 @@ func TestTheLeakCheckNamesAServiceSomethingHoldsAfterItsShutdown(t *testing.T) {
 func shutdownLeakCheckService(t *testing.T, service *Service) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	testwait.Returns(t, "document service Shutdown", func() {
-		if err := service.Shutdown(ctx); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	if err := docstest.Shutdown(t, ctx, service); err != nil {
+		t.Errorf("shutdown document service: %v", err)
+	}
 }

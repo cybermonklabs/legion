@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -107,14 +108,15 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 	}
 	fake := clocktest.New(time.Now())
 	service := New(Deps{
-		Store:       database,
-		Persistence: held,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Clock:       fake,
-		TestHooks:   true,
-		Logger:      logger,
+		Store:                 database,
+		Persistence:           held,
+		Events:                events.NewBroker(),
+		Identity:              headerIdentity(database),
+		Origins:               testOrigins,
+		Clock:                 fake,
+		TestHooks:             true,
+		Logger:                logger,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {

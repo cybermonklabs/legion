@@ -417,15 +417,16 @@ func cappedService(t *testing.T, rooms, connections int) (*Service, *httptest.Se
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
-		Store:             database,
-		Events:            events.NewBroker(),
-		Identity:          headerIdentity(database),
-		Origins:           testOrigins,
-		Settle:            time.Hour,
-		MaxLiveRooms:      rooms,
-		MaxDocConnections: connections,
-		RoomIdleTimeout:   heldRoomIdleTimeout,
-		PeerWriteDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Identity:              headerIdentity(database),
+		Origins:               testOrigins,
+		Settle:                time.Hour,
+		MaxLiveRooms:          rooms,
+		MaxDocConnections:     connections,
+		RoomIdleTimeout:       heldRoomIdleTimeout,
+		PeerWriteDeadline:     clock.DeadlineAt(testwait.GiveUpAt(t)),
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	shutDownAtTheEnd(t, service)
 	return service, newTestServer(t, service)
@@ -699,13 +700,14 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	}}
 	store.armed.Store(true)
 	service := New(Deps{
-		Store:             database,
-		Persistence:       store,
-		Events:            events.NewBroker(),
-		Identity:          headerIdentity(database),
-		Origins:           testOrigins,
-		Settle:            time.Hour,
-		PeerWriteDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+		Store:                 database,
+		Persistence:           store,
+		Events:                events.NewBroker(),
+		Identity:              headerIdentity(database),
+		Origins:               testOrigins,
+		Settle:                time.Hour,
+		PeerWriteDeadline:     clock.DeadlineAt(testwait.GiveUpAt(t)),
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	shutDownAtTheEnd(t, service)
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))

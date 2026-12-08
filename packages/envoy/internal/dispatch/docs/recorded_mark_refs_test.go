@@ -9,10 +9,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // recordedMarkRefs reads the marks the rows anchored on one document record: its anchored
@@ -23,8 +26,8 @@ func TestRecordedMarkRefsListsOnlyTheDocumentsAnchoredRows(t *testing.T) {
 	database := storetest.Open(t)
 	documentA := createDocument(t, database, "")
 	documentB := createDocument(t, database, "")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, documentA, "The quick brown fox")
 	seedServiceText(t, service, documentB, "The quick brown fox")
 
@@ -74,8 +77,8 @@ func TestRecordedMarkRefsSkipsAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	database := storetest.Open(t)
 	documentA := createDocument(t, database, "")
 	documentB := createDocument(t, database, "")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, documentA, "The quick brown fox")
 
 	askID := insertAnchoredAsk(t, service, documentA, "brown")

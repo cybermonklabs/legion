@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -385,7 +386,7 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -555,7 +556,11 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 		t.Run(closer.name, func(t *testing.T) {
 			start := time.Now()
 			drainClock := clocktest.New(start)
-			service, artifactID := newTestServiceOnClock(t, nil, drainClock)
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "# First")
+			deps := testServiceDeps(database)
+			deps.Clock = drainClock
+			service := newTestServiceWith(t, deps)
 			holdRoomsResident(t, service)
 			// On failure let an armed drain expire before the service cleanup runs.
 			testcleanup.Add(t, func() {

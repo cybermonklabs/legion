@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -329,6 +330,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
 	deps := testServiceDeps(traced)
 	deps.Settle = time.Hour
+	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := newSeamService(t, deps)
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")

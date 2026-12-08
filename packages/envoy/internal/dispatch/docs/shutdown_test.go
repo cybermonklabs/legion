@@ -708,13 +708,19 @@ func newShutdownTestService(t *testing.T, database *store.Store, appends Version
 // (Deps.Logger), or where the default logger points when nil.
 func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger) *Service {
 	t.Helper()
-	service := New(Deps{
+	deps := Deps{
 		Store: database, Persistence: appends, Events: events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   stagedAhead,
 		Clock:    serviceClock,
 		Logger:   logger,
-	})
+	}
+	// Budget-expiration tests pass a fake and drive the production drain themselves. A service
+	// left on the real clock drains until the test's give-up instead of a product timeout.
+	if serviceClock == nil {
+		deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
+	}
+	service := New(deps)
 	// A test that already called Shutdown runs this one a second time; it logs its own
 	// "left to resume" line but does no second settlement attempt (settleRoomWithin's
 	// s.stopping guard returns it almost instantly), so it is a harmless no-op, not a race.

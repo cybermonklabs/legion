@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -140,7 +141,7 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 		room:           artifactID,
 		failed:         make(chan struct{}),
 	}
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	persist.service.Store(service)
 	seedServiceText(t, service, artifactID, "before")
@@ -191,7 +192,7 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 		room:           artifactID,
 		failed:         make(chan struct{}),
 	}
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	persist.service.Store(service)
 	seedServiceText(t, service, artifactID, "before")
@@ -828,7 +829,7 @@ func TestAWriteWhoseRoomFailsBeforeItsFirstAppendFailsFast(t *testing.T) {
 		entered:        make(chan struct{}),
 		release:        make(chan struct{}),
 	}
-	service := New(Deps{Store: database, Persistence: store, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Persistence: store, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	release := sync.OnceFunc(func() { close(store.release) })
 	testcleanup.Add(t, release)

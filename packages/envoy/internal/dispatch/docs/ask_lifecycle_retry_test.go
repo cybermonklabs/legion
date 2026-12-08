@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -45,6 +46,7 @@ func newSettleRetryService(t *testing.T, fake *clocktest.Fake) (*Service, string
 	artifactID := createDocument(t, database, "# First")
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Clock = time.Hour, fake
+	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
 	service.compactions.pause(context.Background())

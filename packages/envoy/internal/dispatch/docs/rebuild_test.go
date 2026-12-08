@@ -165,7 +165,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 		}
 	}
 
-	service := coldFoldService(database)
+	service := coldFoldService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown rebuilt service: %v", err)
@@ -268,7 +268,7 @@ func TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad(t *testing.T) {
 		t.Fatalf("store the update an earlier release took: %v", err)
 	}
 
-	service := drainsToTheGiveUp(t, newSchemaRepairService(database))
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown service: %v", err)
@@ -309,7 +309,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 		t.Fatalf("store the update an earlier release took: %v", err)
 	}
 
-	service := drainsToTheGiveUp(t, newSchemaRepairService(database))
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown service: %v", err)
@@ -400,7 +400,7 @@ func TestRebuildDocumentWritesThroughItsInjectedPersistence(t *testing.T) {
 		VersionedStore: NewPgVersioned(database),
 		invalid:        true,
 	}
-	service := New(Deps{Store: database, Persistence: persist})
+	service := New(Deps{Store: database, Persistence: persist, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	replacement := "replacement\n"
 	if _, _, err := rebuildDocument(t, service, artifactID, &replacement); err != nil {
@@ -426,7 +426,7 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`, artifactID, heavy); err != nil {
 		t.Fatalf("store a version past the element limit: %v", err)
 	}
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
 		t.Fatalf("rebuild from a version past the element limit: %v", err)
@@ -444,7 +444,7 @@ func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdow
 	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`, artifactID, markdown); err != nil {
 		t.Fatalf("store the latest version: %v", err)
 	}
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	return service
 }
@@ -519,7 +519,7 @@ func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	}
 	before := history(t)
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
-	service := New(Deps{Store: database, Persistence: persist})
+	service := New(Deps{Store: database, Persistence: persist, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	_, _, err := rebuildDocument(t, service, artifactID, nil)
 	if !errors.Is(err, ErrDocumentTooLarge) || !strings.HasPrefix(err.Error(), "document too large to store: ") || !strings.Contains(err.Error(), fmt.Sprintf("exceed the %d", maxUpdateItems)) {
@@ -547,7 +547,7 @@ func TestARebuildFromSuppliedMarkdownIsWeighedAsANewDocument(t *testing.T) {
 		database := storetest.Open(t)
 		artifactID := createDocument(t, database, "before\n")
 		persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
-		service := New(Deps{Store: database, Persistence: persist})
+		service := New(Deps{Store: database, Persistence: persist, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		return service, persist, artifactID
 	}
@@ -589,7 +589,7 @@ func TestARebuildFromMarkdownTheLatestVersionHoldsInAnotherSpellingWritesNoVersi
 	changed := createDocument(t, database, looseList)
 	stored := respellLatestVersion(t, database, changed, respelledLooseList)
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
-	service := New(Deps{Store: database, Persistence: persist})
+	service := New(Deps{Store: database, Persistence: persist, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 
 	markdown := looseList
@@ -628,7 +628,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
-	service := drainsToTheGiveUp(t, newSchemaRepairService(database))
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown: %v", err)
@@ -679,7 +679,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	// The same bytes as a caller's markdown, into a document where that ask is new.
 	var invalid *ErrInvalidAskBlock
 	third := createDocument(t, database, "")
-	fresh := drainsToTheGiveUp(t, newSchemaRepairService(database))
+	fresh := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), fresh); err != nil {
 			t.Errorf("shutdown fresh service: %v", err)
@@ -791,9 +791,8 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 // (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span
 // on the wall clock that a loaded machine can outlast, and returns service. A drain that budget
 // cuts short fails a cleanup that checks Shutdown's error, and leaves alive for the leak check a
-// service whose cleanup does not. Each test calls it on its own services and on those that helpers
-// other files share build for it (newTestService, newPeeredService, newTestServiceInstance,
-// newProcessPair, newSchemaRepairService), whose budget settlement_repair_test.go depends on.
+// service whose cleanup does not. The shared builders already set this deadline; this helper
+// also bounds a service built directly with caller-supplied dependencies.
 func drainsToTheGiveUp(t *testing.T, service *Service) *Service {
 	t.Helper()
 	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))

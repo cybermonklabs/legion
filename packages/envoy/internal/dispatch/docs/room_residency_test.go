@@ -795,11 +795,12 @@ func newRetiringRoomService(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: headerIdentity(database),
-		Origins:  testOrigins,
-		Settle:   stagedAhead,
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Identity:              headerIdentity(database),
+		Origins:               testOrigins,
+		Settle:                stagedAhead,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {

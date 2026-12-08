@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -681,7 +682,7 @@ func browserMarkWithAttrs(t *testing.T, service *Service, artifactID, markType, 
 // newSettleClockService is newTestService with its timers on a fake clock the test moves
 // (Deps.Clock): a write arms the room's settlement settle ahead of the fake, and that settlement
 // runs only once the test moves the fake there (settleOnClock). Its shutdown runs through the
-// shared wait (docstest.Shutdown), since the drain budget runs on the fake too.
+// shared wait (docstest.Shutdown), with its drain ending at the test's give-up on the wall clock.
 func newSettleClockService(t *testing.T, settle time.Duration) (*Service, string, *clocktest.Fake) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -689,6 +690,7 @@ func newSettleClockService(t *testing.T, settle time.Duration) (*Service, string
 	fake := clocktest.New(time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC))
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Clock = settle, fake
+	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
@@ -756,12 +758,12 @@ func newUnrecordedMarkService(t *testing.T) (*Service, string, func(age time.Dur
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
-		Store:             database,
-		Events:            events.NewBroker(),
-		Settle:            time.Hour,
-		UnrecordedMarkTTL: markSweepTTL,
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Settle:                time.Hour,
+		UnrecordedMarkTTL:     markSweepTTL,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
-	drainsToTheGiveUp(t, service)
 	started := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 	var aged atomic.Int64
 	service.now = func() time.Time { return started.Add(time.Duration(aged.Load())) }

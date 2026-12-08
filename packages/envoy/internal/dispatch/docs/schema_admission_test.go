@@ -258,8 +258,9 @@ func newAdmissionService(t *testing.T, database *store.Store) *Service {
 	deps := testServiceDeps(database)
 	giveUp := clock.DeadlineAt(testwait.GiveUpAt(t))
 	deps.PeerWriteDeadline, deps.CloseFrameDeadline = giveUp, giveUp
-	// The service runs on a fake clock that nothing moves, so Shutdown's drain budget never ends
-	// a run a loaded machine runs slowly.
+	deps.ShutdownDrainDeadline = giveUp
+	// The service's sends run on a fake nothing moves; its shutdown drain ends at the give-up
+	// on the wall clock instead of spending a product timer.
 	deps.Clock = clocktest.New(time.Now())
 	service := New(deps)
 	service.SetFormGate(formKept)

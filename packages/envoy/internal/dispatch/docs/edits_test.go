@@ -28,7 +28,6 @@ func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 	service, artifactID := newTestServiceOnClock(t, nil, fake)
-	service.settle = DefaultSettle
 	seedServiceText(t, service, artifactID, "one two one")
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	first := 0
@@ -259,7 +258,6 @@ func TestConditionalEditAdmissionBoundsQueuedRequests(t *testing.T) {
 	t.Parallel()
 	// Nothing moves the fake, so the write bound in releaseConditionalEdit does not expire.
 	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
-	service.settle = DefaultSettle
 	waitCtx := testwait.Context(t)
 	release, err := service.AcquireConditionalEdit(waitCtx, artifactID)
 	if err != nil {

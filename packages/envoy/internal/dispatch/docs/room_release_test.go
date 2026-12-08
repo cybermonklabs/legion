@@ -238,7 +238,7 @@ func newRoomReleaseServiceWith(t *testing.T, roomCap int) (*Service, *store.Stor
 		Events:                events.NewBroker(),
 		Identity:              identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Origins:               testOrigins,
-		Settle:                20 * time.Millisecond,
+		Settle:                stagedAhead,
 		MaxLiveRooms:          roomCap,
 		RoomIdleTimeout:       heldRoomIdleTimeout,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),

@@ -490,14 +490,15 @@ const heldAppendsCloseMargin = 2 * time.Hour
 func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
 	service := New(Deps{
-		Store:             database,
-		Events:            events.NewBroker(),
-		Identity:          headerIdentity(database),
-		Origins:           testOrigins,
-		Settle:            time.Hour,
-		TestHooks:         true,
-		CloseMargin:       heldAppendsCloseMargin,
-		PeerWriteDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Identity:              headerIdentity(database),
+		Origins:               testOrigins,
+		Settle:                time.Hour,
+		TestHooks:             true,
+		CloseMargin:           heldAppendsCloseMargin,
+		PeerWriteDeadline:     clock.DeadlineAt(testwait.GiveUpAt(t)),
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	shutDownAtTheEnd(t, service)
 	return service, newTestServer(t, service)

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,7 +85,7 @@ func newRoomLoadFixture(tb testing.TB, versions, young int) *roomLoadFixture {
 	tb.Helper()
 	database := storetest.Open(tb)
 	ctx := context.Background()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(tb))})
 	testcleanup.Add(tb, func() {
 		if err := docstest.Shutdown(tb, context.Background(), service); err != nil {
 			tb.Errorf("shutdown room load benchmark service: %v", err)

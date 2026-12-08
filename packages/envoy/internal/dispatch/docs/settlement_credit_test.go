@@ -177,7 +177,6 @@ func TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastAct
 	t.Parallel()
 	fake := clocktest.Held()
 	service, artifactID := newTestServiceOnClock(t, nil, fake)
-	service.settle = DefaultSettle
 	actor := model.Actor{Kind: "session", ID: "settled-before-close-session"}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 
@@ -871,13 +870,13 @@ func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.
 // newTestServiceInstanceOnClock is newTestServiceInstance writing its lines to logger
 // (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
 // default logger points as each is written, and a nil clock is the real clock. Every bound and
-// timer that runs on the service's clock runs on serviceClock. It shuts down through
-// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
-// moves, Shutdown's drain budget never ends.
+// timer that runs on the service's clock runs on serviceClock. Its shutdown drain ends at the
+// test's give-up on the wall clock, and docstest.Shutdown bounds the entire shutdown join.
 func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {

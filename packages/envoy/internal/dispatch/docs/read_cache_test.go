@@ -290,7 +290,7 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	if _, err := versioned.LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("load an over-cap history: %v, want ErrDocumentUnloadable", err)
 	}
-	service := coldFoldService(database)
+	service := coldFoldService(t, database)
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
 		t.Fatalf("read an over-cap history: %v, want ErrDocumentUnloadable and not ErrServiceUnavailable", err)
@@ -307,15 +307,17 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 // (envoy-go-race-docs at 12 busy loops), where the read then answered a timeout instead of the
 // refusal it is asked for. A test that reads such a history waits on that fold's end, which is its
 // subject, and not on how fast the machine is. The service's settlement timers run on the same
-// clock and never fire either; its Shutdown settles what a room owes itself, under a drain budget
-// on that clock that never ends.
-func coldFoldService(database *store.Store) *Service {
+// clock and never fire either; its Shutdown settles what a room owes itself, with its drain
+// ending at the test's give-up on the wall clock.
+func coldFoldService(t *testing.T, database *store.Store) *Service {
+	t.Helper()
 	return New(Deps{
-		Store:   database,
-		Events:  events.NewBroker(),
-		Origins: testOrigins,
-		Settle:  time.Hour,
-		Clock:   clocktest.Held(),
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Origins:               testOrigins,
+		Settle:                time.Hour,
+		Clock:                 clocktest.Held(),
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 }
 

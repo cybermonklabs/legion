@@ -294,6 +294,7 @@ func newExcerptServiceOn(t *testing.T, database *store.Store, persistence Versio
 func newExcerptServiceWith(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	deps.Events, deps.Origins, deps.Settle = events.NewBroker(), testOrigins, time.Hour
+	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {

@@ -7,11 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheDocsReconciliationsReadServedAndFormerLinks: the document service's own readers of a
@@ -60,12 +63,11 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 		Store: database, Events: events.NewBroker(), Identity: headerIdentity(database),
 		Origins: text.ServerOrigins(links[0].origin, []string{links[1].origin}, []string{links[2].origin}),
 		// No timer settles a document while a row reads what its reader wrote.
-		Settle: time.Hour,
+		Settle:                time.Hour,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		_ = docstest.Shutdown(t, testwait.Context(t), service)
 	})
 
 	for _, reader := range []struct {

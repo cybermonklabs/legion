@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -521,6 +522,7 @@ func TestAStoreWritesToTheLoggerOfItsBuilder(t *testing.T) {
 		versioned.logger = storeLogger
 		deps := testServiceDeps(database)
 		deps.Persistence, deps.Logger = versioned, serviceLogger
+		deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 		service := New(deps)
 		testcleanup.Add(t, func() {
 			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {

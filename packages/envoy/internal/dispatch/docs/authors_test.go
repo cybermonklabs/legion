@@ -805,7 +805,6 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 	service, original := newTestServiceOnClock(t, nil, fake)
-	service.settle = DefaultSettle
 	holdRoomsResident(t, service)
 	shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	seedServiceText(t, service, original, "Context\n\n"+shared)

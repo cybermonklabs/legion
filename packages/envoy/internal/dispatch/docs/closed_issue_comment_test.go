@@ -524,9 +524,10 @@ func closedIssueRoomServiceOnClock(t *testing.T, database *store.Store, artifact
 	}
 	service := New(Deps{
 		Store: database, Persistence: held, Events: events.NewBroker(),
-		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
-		Settle:   time.Hour,
-		Clock:    c,
+		Identity:              identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Settle:                time.Hour,
+		Clock:                 c,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	closedIssueRoomShutdown(t, service)
 	testcleanup.Add(t, held.let)

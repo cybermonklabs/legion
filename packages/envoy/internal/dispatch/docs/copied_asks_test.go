@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -395,8 +396,8 @@ func openAsksUnder(t *testing.T, service *Service, blockID string) []string {
 // settle delay (DefaultSettle). The fake stands at the moment the service started until the test
 // moves it, so a settlement armed on the settle timer runs only once the test moves the fake a
 // settle delay past its arming, on the timer's goroutine, and the move returns once it has. The
-// service is shut down through the shared wait (docstest.Shutdown), since its drain budget runs on
-// the fake too.
+// service is shut down through the shared wait (docstest.Shutdown), with its drain ending at the
+// test's give-up on the wall clock.
 func newTestServiceOnFakeClock(t *testing.T) (*Service, *clocktest.Fake, string) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -404,6 +405,7 @@ func newTestServiceOnFakeClock(t *testing.T) (*Service, *clocktest.Fake, string)
 	fake := clocktest.New(time.Now())
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Clock = DefaultSettle, fake
+	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {

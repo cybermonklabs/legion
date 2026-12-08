@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -142,7 +143,7 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 
 	tx, err := database.Pool.Begin(context.Background())
@@ -893,7 +894,7 @@ func TestColdSnapshotCapturesFirstEditAfterWarm(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, "before")
 	if err := service.srv.Apply(context.Background(), artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
@@ -1042,14 +1043,15 @@ func liveWritesOf(t *testing.T, service *Service, artifactID string) liveWrites 
 
 // newTestServiceOnFake is newTestService on fake (Deps.Clock): the room's settlement timer fires
 // only once the test moves fake to the moment it was armed for, and the product's own callback then
-// settles the room at the generation it saved. The shutdown's drain budget runs on fake too, which
-// nothing moves by the test's end, so the shutdown ends on the shared wait's context.
+// settles the room at the generation it saved. Its shutdown drain ends at the test's give-up
+// on the wall clock, and the whole join runs through the shared wait.
 func newTestServiceOnFake(t *testing.T, fake *clocktest.Fake) (*Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	deps := testServiceDeps(database)
 	deps.Clock = fake
+	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {

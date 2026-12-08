@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A transaction renders its document once. The edit's own rendering is what the version
@@ -125,19 +127,19 @@ func (c *anchorQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trace
 // countedService is newTestService on a pool whose anchor reads are counted: a store of its own
 // on the test's database (storetest.TracedStore), closed through the shared wait once the service
 // has shut down. The service's shutdown runs through the shared wait too (docstest.Shutdown). The
-// service runs on a fake clock that nothing moves (Deps.Clock), so Shutdown's drain budget
-// (ShutdownDrainBudget), which runs on that clock, never cuts short the drain of the appends a
-// test leaves: a drain cut short is the error the shutdown's check reads.
+// service's sends run on a fake clock nothing moves. Its shutdown drain ends at the test's
+// give-up on the wall clock, so a slow append is not cut short by a product timer.
 func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	counter := &anchorQueryCounter{}
 	service := New(Deps{
-		Store:  storetest.TracedStore(t, database, counter),
-		Events: events.NewBroker(),
-		Settle: stagedAhead,
-		Clock:  clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)),
+		Store:                 storetest.TracedStore(t, database, counter),
+		Events:                events.NewBroker(),
+		Settle:                stagedAhead,
+		Clock:                 clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)),
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
