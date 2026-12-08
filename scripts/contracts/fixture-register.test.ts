@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { captureEnvironment, type EnvironmentRestore } from "@legion/test-fixtures/environment";
 import {
   type Entry,
@@ -8,7 +8,6 @@ import {
   FIXTURE_ROOTS,
   fileId,
   loadRegister,
-  REGISTER_DIR,
 } from "../../packages/contracts/scripts/contracts-register";
 import { fixtureSuite, write } from "./fixture";
 import { resolveInputs } from "./inputs";
@@ -16,25 +15,15 @@ import { checkRegister } from "./register-check";
 import { checkContracts } from "./run";
 import { collectSteps, runSteps } from "./steps";
 
-// The fixture register of the repository itself: the production register's eight entries, apart,
-// and each entry of the fixture roots beside them, read by the same reader and held by the same
-// checks. The fixture contract, contracts-fixture, is a document its own emitter step writes with
-// the swaggest openapi-go the Dispatch server's emitter uses.
+// The fixture roots use the production register's reader and checks. The positive check runs on
+// fixtureSuite's miniature repository with the actual fixture entries and their source files,
+// not on the production checkout. contracts-fixture's registered emitter still
+// builds its document with the swaggest openapi-go the Dispatch server's emitter uses.
 
 const root = resolve(import.meta.dir, "../..");
 const FIXTURE = "contracts-fixture";
 const DOCUMENT = `packages/contracts/generated/${FIXTURE}/openapi.json`;
 const VALUES = `packages/contracts/generated/${FIXTURE}/values.json`;
-const PRODUCTION = [
-  "block-schema",
-  "capability-redaction",
-  "dashboard-pages",
-  "dispatch-api-v1",
-  "dispatch-api-v2",
-  "dispatch-frame",
-  "dispatch-tools",
-  "envelope",
-];
 
 // The fixture register is read by no command: these rows run the check code in this process, and
 // it starts git, go and bun with this process's environment. So each row puts the environment the
@@ -56,22 +45,71 @@ function fixtureEntry(entries: Entry[]): Entry {
   return entry;
 }
 
-describe("the fixture register", () => {
-  test("holds the production register's eight entries apart from the fixture roots' entries", () => {
-    const production = loadRegister(root);
-    expect(production.map(fileId)).toEqual(PRODUCTION);
-    expect(production.every((entry) => entry.file.startsWith(`${REGISTER_DIR}/`))).toBe(true);
-    const fixtures = loadRegister(root, FIXTURE_REGISTER);
-    expect(fixtures.slice(0, production.length)).toEqual(production);
-    const added = fixtures.slice(production.length);
-    expect(added.map(fileId)).toContain(FIXTURE);
-    expect(
-      added.every((entry) => FIXTURE_ROOTS.some((dir) => entry.file.startsWith(`${dir}/`)))
-    ).toBe(true);
-  });
+/** The miniature production tree with the real fixture register, sources, pins and recordings. */
+function fixtureRepository(): string {
+  const tree = suite.copy();
+  const copy = (path: string, target = path) => {
+    mkdirSync(dirname(join(tree, target)), { recursive: true });
+    cpSync(join(root, path), join(tree, target), { recursive: true });
+  };
+  for (const path of [
+    ".github/workflows/release-envoy-listener.yaml",
+    "packages/contracts/package.json",
+    ...FIXTURE_ROOTS,
+    "packages/contracts/scripts/testdata/gotypes",
+    "packages/contracts/scripts/contracts-ajv.test.ts",
+    "packages/envoy/go.mod",
+    "packages/envoy/go.sum",
+    "packages/envoy/go.work",
+    "packages/envoy/go.work.sum",
+    "packages/envoy/contracttest/internal/fixturedoc",
+    "packages/envoy/contracttest/internal/replayfixture",
+    "packages/envoy/contracttest/answer_test.go",
+    "packages/envoy/contracttest/replay_test.go",
+    "packages/test-fixtures/src/contracts.test.ts",
+    "scripts/contracts/fixture-register.test.ts",
+    "contracts/replay/contracts-test-replay",
+    "tools/go.mod",
+    "tools/go.sum",
+  ]) {
+    copy(path);
+  }
 
+  // gen-reader imports gen-api as a library. Keep its unchanged source closure together without
+  // replacing the miniature gen-api generator, whose own output list belongs to fixture-doc.
+  // The registered path links only to this row's copied source, never to the checkout.
+  const scripts = "packages/contracts/scripts";
+  const readerSource = `${scripts}/fixture-reader`;
+  for (const file of ["gen-reader.ts", "gen-api.ts", "contracts-ajv.ts", "contracts-register.ts"]) {
+    copy(`${scripts}/${file}`, `${readerSource}/${file}`);
+  }
+  symlinkSync("fixture-reader/gen-reader.ts", join(tree, scripts, "gen-reader.ts"));
+
+  // Commit the actual Go output and replay recordings, not a freshly generated replacement, so
+  // drift compares the committed output and replay compares the recordings against origin/main.
+  suite.git(tree, "add", "-A");
+  suite.git(tree, "commit", "-qm", "fixture register");
+  suite.git(tree, "update-ref", "refs/remotes/origin/main", "HEAD");
+
+  // Only installed packages are shared. Every repository source the generator reads is copied.
+  const modules = "packages/contracts/node_modules";
+  mkdirSync(join(tree, modules), { recursive: true });
+  for (const name of [
+    "ajv",
+    "ajv-formats",
+    "json-schema-to-typescript",
+    "openapi-typescript",
+    "yaml",
+    "zod",
+  ]) {
+    symlinkSync(realpathSync(join(root, modules, name)), join(tree, modules, name), "dir");
+  }
+  return tree;
+}
+
+describe("the fixture register", () => {
   test("passes every check of contracts:check, through the same check code", async () => {
-    expect(await checkContracts(root, { register: FIXTURE_REGISTER })).toEqual([]);
+    expect(await checkContracts(fixtureRepository(), { register: FIXTURE_REGISTER })).toEqual([]);
   }, 600_000);
 
   // A fixture entry planted in a fixture root of a tree is held by the check code over the

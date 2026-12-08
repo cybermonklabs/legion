@@ -27,6 +27,11 @@ body: |-
   `DispatchTargetedMessagePayload` and `DispatchTargetedCommentPayload`, and so are the types
   `@legion/contracts/generated/dispatch-frame` exports for them. The frame's wire members and the
   edge listener's verdict on each payload do not change.
+
+  The fixture-register test runs the full contract check on the existing miniature repository
+  with the real fixture entries, emitter and reader generator sources, pins, committed Go output
+  and replay recordings. It no longer repeats production generation and scanning across the
+  checkout. The root contract command still checks the whole repository.
 time: 2026-12-08T12:50:28Z
 custom:
   Issue: pr7716
