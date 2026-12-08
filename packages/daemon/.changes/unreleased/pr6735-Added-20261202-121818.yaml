@@ -23,7 +23,8 @@ body: |-
     reconciliation, with readiness as the fallback where no marker was logged. Children waits
     recognize a parked child's daemon leave without an admission entry, follow explicit tree
     ownership in wait notices, and end at the root's authoritative exit even if its admitted
-    visit remains open.
+    visit remains open. A waiting parent's own exit uses the same authoritative lifecycle records:
+    a Dispatch-only park reversed by active work in the same generation does not split its wait.
     Runs carry pre-window link waits through accepting, keep historical arrivals when an issue is
     reparented, and ignore a Dispatch-only park reversed by active work in the same generation.
     Recorded occupancy resets its phase at reopened work. A conflict send-back's read decides its

@@ -97,7 +97,7 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 		awaiting := v != nil && v.phase == PhaseAwaitingChildren
 		root := b.t.issues[treeOf(iss, at)]
 		live := root != nil && root.visitAt(at) != nil && !root.leftAt(at)
-		if shown := b.dispatchStateAt(iss, at); shown != nil && OutOfWorkflow(shown.Status) {
+		if live && iss != root && iss.leftAt(at) {
 			live = false
 		}
 		var proof time.Time
