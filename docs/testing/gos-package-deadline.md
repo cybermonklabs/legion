@@ -83,22 +83,26 @@ go test -timeout 20m ./internal/dispatch/legion/
 
 A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
 
-Every package of `packages/daemon` and of `packages/envoy` runs in CI in exactly one leg that `.github/go-legs.yaml` names for it, or, as `internal/daemon` and `cmd/listener` do, in a group of its tests in each of several legs of one job (or under `elsewhere`, with the job that runs it).
-A package the module's `twice` names, as envoy's `internal/cipher/natscallout` is, runs once in a leg of each of two jobs, a plain one and a race one, each in a mode of its own.
-When you add, remove, rename or move a package of either module, change its line there in the same change.
-A package `go list ./...` prints and the file does not name still runs, in exactly one leg:
-the last leg of the job the module's `unlisted` names (daemon-go, envoy-go), and every leg of the module warns, naming it, until the file does.
-A package under one of envoy's race trees (`internal/dispatch/delivery`, `internal/dispatch/store`, `internal/kvwatch`) must be listed in the race leg of its tree:
-the import of `.github/scripts/ci_job_reads.py` refuses it unlisted, so the ci-filters job fails naming it, and the changes job's filter generation falls open and selects every job, which the lint job then fails on (its checks refuse the fall-open filters file, without naming the package), since the last plain leg would run it without the race detector.
-A line that names a directory that is no package, or a package in two places (but the two legs of a package `twice` names), fails every leg of the module.
-Put a new package in the leg its measured time fits, longest first;
-`.github/ci-notes/ci-job-daemon-go.md` and `.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", say how the legs are balanced.
+Every package of `packages/daemon` and of `packages/envoy` runs in CI as the `go_test` target Gazelle writes into its `BUILD.bazel` (`<dir>_test`), in each unit whose `BAZEL_TARGETS` patterns hold that target (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
+When you add, remove, rename or move a package of either module, run `bazel run //:gazelle` in the same change.
+A new package needs no other edit:
+`daemon-go/legs` holds `//packages/daemon/...` and `envoy-go/legs` holds `//packages/envoy/...`, less what each subtracts with a `-` pattern, and `bazel/bazel-select.sh` spreads a unit's reached targets over its legs, so no list names a package's leg.
+A package that runs in two units is in the patterns of each, as envoy's `internal/cipher/natscallout` is in `envoy-go/legs` and, under the race detector, in `envoy-go-race/packages`.
+A new package under envoy's `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone:
+`envoy-go-race/packages` holds both trees with `/...`, and `envoy-go/legs` subtracts both.
+A package you rename or move changes, in the same change, each pattern that names it by its label (such as a `-//...:all` line of `envoy-go/legs`).
+The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) fails on a test target that no unit holds, and `bazel/bazel-select.sh units` prints each unit with its patterns and the sub-job that runs it.
+`.github/ci-notes/ci-job-daemon-go.md` and `.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", say why each unit has the legs it has.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
-CI runs it only under the race detector, once per run, split by test name over the three race legs `.github/go-legs.yaml` gives it, a group of `.github/go-legs/packages/daemon/internal/daemon.yaml` each, whose step is "Test the concurrent packages under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`), beside the plain legs;
-the plain step ("Test the Go daemon") leaves it out, and `go vet -tags e2e ./...` in the `typecheck` job still compiles it without the detector.
-A test you add, rename or delete needs no edit of that file to keep CI green:
-a test no group names runs in the group `.github/scripts/go_legs.py` places it in, the same in every leg, and a name the package no longer declares matches nothing, each with a warning on the legs' logs for the next rebalance.
+CI runs it only under the race detector, once per run, over the three legs of the `daemon-go/race-daemon` unit, whose step is "Test internal/daemon under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`).
+The plain unit `daemon-go/legs` ("Test the Go daemon") subtracts the package, and `go vet -tags e2e ./...` in the `typecheck` job (`//packages/daemon:go_vet_e2e`) still compiles it without the detector.
+The unit's three targets split the package's tests by name:
+`daemon_group1_test` and `daemon_group2_test` each run one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those two groups, so it runs the last group and every test no group names.
+A test you add needs no edit of that file, since `daemon_test` runs it.
+A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
+rule 1 of `.github/scripts/go_name_lists.py`, which the `lint` job runs, fails on a name the package does not declare.
+`.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced.
 The figures below were measured while these steps were the `test` job's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).
 Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; the race step gives it 30 minutes.

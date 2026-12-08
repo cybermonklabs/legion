@@ -91,6 +91,8 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 - Guides keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a guide and fixes it.
   Add an item next to the one it belongs with, so two pull requests that edit one guide do not conflict.
 
+- After you add, move or delete a Go file or package, or change a Go file's imports, run `bazel run //:gazelle` from the repository root and commit the `BUILD.bazel` files it writes: the `lint` job refuses a `BUILD.bazel` that is not the one Gazelle writes (`docs/testing.md`).
+
 - Version control is jj (Jujutsu).
 
 ## Documentation

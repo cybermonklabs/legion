@@ -28,27 +28,6 @@
 // late-completion and busy-relaunch proofs make (streamAnthropicToolUse).
 package daemon
 
-// The harness main's #2780 added under the e2e tag for the two agent proofs it brought
-// (claim_compaction_live_test.go and provider_error_retry_live_test.go): it builds the
-// `legion` their panes run and packs both Oh My Pi plugins into the run's own profile. No job
-// of ci.yaml applies this row today - the daemon's e2e tag is vetted (ci-job-typecheck.yaml's
-// `go vet -tags e2e ./...`) and never tested, and a vet run compiles a test file without
-// applying its rules - so it is what a `go test -tags e2e ./internal/daemon/` reads the day a
-// job runs one.
-//ci:builds packages/daemon ./cmd/legion buildProofLegion runs go build ./cmd/legion in packages/daemon
-//ci:reads scripts/e2e/lib/pack-plugin.sh installProofPlugins runs it in bash, once per plugin
-//ci:reads packages/pi-envoy/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/pi-legion/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/pi-shared/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/envoy-client/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/contracts/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads scripts/pi-plugin-prepack.sh installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads scripts/third-party-notices.ts installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads skills/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads package.json installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads bun.lock installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads patches/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-
 import (
 	"context"
 	"encoding/json"
@@ -73,6 +52,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // ---- the constants every proof reads -------------------------------------------------------------
@@ -237,16 +218,19 @@ func indentOutput(text string) string {
 
 // proofCheckoutRoot is the repository this driver was built from, found from this file's own
 // compiled path: the driver runs from a temporary directory, so nothing about its working
-// directory names the checkout.
+// directory names the checkout. Under Bazel the compiled path is relative to the workspace
+// (rules_go trims it), so it names no directory, and the root is four directories above the
+// checkout's directory of this package (testcheckout), which the test's runfiles link to.
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	_, source, _, ok := goruntime.Caller(0)
 	if !ok {
 		t.Fatal("locate this driver's source")
 	}
-	root, err := filepath.Abs(filepath.Join(filepath.Dir(source), "..", "..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
+	up := filepath.Join("..", "..", "..", "..")
+	root := filepath.Join(filepath.Dir(source), up)
+	if !filepath.IsAbs(root) {
+		root = testcheckout.In(t, up)
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
 		t.Fatalf("%s is not the checkout root: %v", root, err)

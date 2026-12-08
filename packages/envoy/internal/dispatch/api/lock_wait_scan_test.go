@@ -8,8 +8,6 @@
 
 package api
 
-//ci:reads packages/envoy/**/*_test.go `packages/envoy/internal/dispatch/api/lock_wait_scan_test.go#lockWaitTestsIn`, which `packages/envoy/internal/dispatch/api/lock_wait_guard_test.go#TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers` calls, reads as text every _test.go file of each package directory of packages/envoy that holds a site of lockWaitHelperSites, for its tests whose names end in PastTheRolesDefault
-
 import (
 	"fmt"
 	"go/ast"
