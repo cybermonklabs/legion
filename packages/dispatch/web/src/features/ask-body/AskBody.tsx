@@ -203,9 +203,10 @@ export interface AskBodyProps {
  * An open ask starts with a bullet in the question's colour, as `NodeRow.tsx` draws a question's
  * bullet, beside the body's header (`AskHeader`): the kind's tag, who asked (whose popover holds
  * the session's copy handles and every session the answer reaches, `AskAsker`), time and rewrite
- * badge, then the state label and copy control. Below 32rem of body, and below 512 px of it
- * where the touch floor applies (`AskHeader`'s `LED`), provenance takes its own line below the
- * kind/state/copy line in every badge state. The question follows across the row's whole width,
+ * badge, then the state label and copy control. Below 32rem of body, and from 32rem wherever the
+ * line cannot hold its parts with the widest state of the rewrite badge (`AskHeader`'s
+ * `CardAskHeader`), provenance takes its own line below the kind/state/copy line in every badge
+ * state. The question follows across the row's whole width,
  * then everything else the body draws. A document's ask block already draws the question and
  * kind, so the body draws neither and no bullet; its narrow header puts state/copy above
  * provenance. The answer box always stands in place under the options, in the
@@ -673,10 +674,11 @@ export function AskBody({
   const rest = (
     <>
       {/* The shared header keeps the kind, provenance and state/copy groups above the question.
-          Below 32rem of body, and below 512 px of it under the touch floor, provenance always
-          takes its own line, with the rewrite badge immediately after the time. The question
-          follows across the row's whole width. In a decision block the original wording
-          replaces the document's text while the reader views it (`data-ask-original`). */}
+          Below 32rem of body, and from 32rem where the line cannot hold its parts with the
+          widest badge state, provenance always takes its own line, with the rewrite badge
+          immediately after the time. The question follows across the row's whole width. In a
+          decision block the original wording replaces the document's text while the reader
+          views it (`data-ask-original`). */}
       <AskHeader
         agentNames={agentNames}
         ask={displayedAsk}

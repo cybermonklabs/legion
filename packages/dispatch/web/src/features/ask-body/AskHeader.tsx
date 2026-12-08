@@ -23,6 +23,7 @@ import {
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askUrgency } from "../inbox/ask-urgency";
+import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
@@ -33,6 +34,7 @@ import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
 import { ASK_LINE_WORDS, ASK_RECORD_WORDS, ASK_SHARED_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, ownPart, ownWords, type TextMarks } from "./ask-text";
+import { useCardLineFit } from "./card-line-fit";
 
 /**
  * Where a header is drawn. Each place keeps its own layout, and every one of them reads the same
@@ -60,7 +62,9 @@ export interface AskHeaderProps {
    *  document, has none and shows only the fields its own attributes hold. */
   ask?: Ask;
   /** Optional badge drawn on the card's first line, after the time, in the part that holds who
-   *  asked and when (`RewriteBadge`), excluded from Quote reply selections. */
+   *  asked and when (`RewriteBadge`), excluded from Quote reply selections. Where one is passed,
+   *  the line keeps room in its choice of layout for every state the rewrite badge draws
+   *  (`RewriteBadgeSizes`), whatever this one draws now. */
   badge?: ReactNode;
   /** What the hosting decision block's own attributes say, where the header is a block's. */
   block?: AskHeaderBlock;
@@ -515,46 +519,109 @@ const LINE_WORDS = "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]";
 /** The kind's first text line, centred on the copy control's height. */
 const LEADING_WORDS = "leading-6 mt-[calc((var(--copy-box)_-_1.5rem)/2)]";
 
-/** A header led by the kind. The header is narrow below 32rem of ask body, and also below 512 px
- *  of it where the touch floor applies (`touch-floor`, `styles.css`): there the host control, the
- *  live link and the copy control are 44 px boxes at every default font, and under 512 px the
- *  first line cannot hold them beside the kind, the long time and a badge. Narrow, the kind and
- *  the label/copy group take the grid's first row and provenance takes its full second row, in
- *  every badge state. Wide, the kind and label/copy room float beside provenance, which shares
- *  their line where it fits. CSS joins a media and a container condition only with "and", so
- *  each narrow class is written once for each bound, and a class of the wide layout alone is
- *  undone under the touch bound by its narrow value: Tailwind orders a variant `styles.css`
- *  declares (`touch-floor`) after every built-in one, so each `touch-floor:` class follows the
- *  `@min-[32rem]` class it undoes in the sheet. The time's form switches at 32rem alone
- *  (`Timestamp`'s `shortUnder`), so a narrow touch header from 32rem says the long form. */
-const LED = {
-  asked: "@min-[32rem]/ask-body:min-w-min touch-floor:@max-[512px]/ask-body:min-w-0",
-  asker: "grow basis-[min-content]",
-  end: "relative block basis-full @max-[32rem]/ask-body:grid @max-[32rem]/ask-body:grid-cols-[minmax(0,1fr)_auto] touch-floor:@max-[512px]/ask-body:grid touch-floor:@max-[512px]/ask-body:grid-cols-[minmax(0,1fr)_auto]",
-  kind: "@max-[32rem]/ask-body:col-start-1 @max-[32rem]/ask-body:row-start-1 @max-[32rem]/ask-body:self-start @min-[32rem]/ask-body:float-left @min-[32rem]/ask-body:mr-3 @min-[32rem]/ask-body:mb-[calc((var(--copy-box)_-_1.5rem)/2)] touch-floor:@max-[512px]/ask-body:col-start-1 touch-floor:@max-[512px]/ask-body:row-start-1 touch-floor:@max-[512px]/ask-body:self-start touch-floor:@max-[512px]/ask-body:float-none touch-floor:@max-[512px]/ask-body:mr-0 touch-floor:@max-[512px]/ask-body:mb-0",
-  label:
-    "absolute top-0 right-0 @max-[32rem]/ask-body:static @max-[32rem]/ask-body:col-start-2 @max-[32rem]/ask-body:row-start-1 @max-[32rem]/ask-body:min-h-(--copy-box) touch-floor:@max-[512px]/ask-body:static touch-floor:@max-[512px]/ask-body:col-start-2 touch-floor:@max-[512px]/ask-body:row-start-1 touch-floor:@max-[512px]/ask-body:min-h-(--copy-box)",
-  left: "flow-root @max-[32rem]/ask-body:contents touch-floor:@max-[512px]/ask-body:contents",
-  row: "flex flex-wrap",
-} as const;
+/** The gap between the kind and who asked on the wide line: the kind's own margin there (`LED`),
+ *  which the line's sizes read off a box of their own that wears this class too
+ *  (`useCardLineFit`), so both stay one length whichever layout the line has. */
+const KIND_GAP = "@min-[32rem]/ask-body:mr-3";
 
-/** A decision block's card has no kind. Narrow (`LED`), it uses the same two rows, with only the
- *  state label and copy control on the first. Wide, provenance stays at the left and the
- *  label/copy group at the right of their shared line. */
-const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
-  asker:
-    "@max-[32rem]/ask-body:grow @max-[32rem]/ask-body:basis-[min-content] touch-floor:@max-[512px]/ask-body:grow touch-floor:@max-[512px]/ask-body:basis-[min-content]",
-  end: "flex basis-full items-start gap-x-1 @max-[32rem]/ask-body:grid @max-[32rem]/ask-body:grid-cols-[minmax(0,1fr)_auto] touch-floor:@max-[512px]/ask-body:grid touch-floor:@max-[512px]/ask-body:grid-cols-[minmax(0,1fr)_auto]",
+/** The badge's wrapper after the time, which every state's size stands in too
+ *  (`RewriteBadgeSizes`): a box of the copy control's height, the badge centred in it. */
+const BADGE_BOX = "ml-1 flex h-(--copy-box) shrink-0 items-center";
+
+/** The line's sizes (`useCardLineFit`): drawn nowhere, out of the line's flow, as wide as the
+ *  line's end and of no height, and laid out only from 32rem of ask body, where the line has a
+ *  layout to choose. */
+const LINE_SIZES =
+  "pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden @max-[32rem]/ask-body:hidden";
+
+/** The classes of each part of the card's line (`CardAskHeader`) in one of its layouts. */
+interface LineLayout {
+  /** Who asked and when (`[data-ask-card-asked]`), and the classes it adds where tooltips are
+   *  drawn (`askedTips`). */
+  readonly asked: string;
+  readonly askedTips: string;
+  /** The asker's name, or a session's control, which gives up its width first. */
+  readonly asker: string;
+  /** The line's end (`[data-ask-card-end]`). */
+  readonly end: string;
+  /** Provenance's leading dot, which the narrow rows take out. */
+  readonly hidden: string;
+  /** The kind, where it leads the line. */
+  readonly kind: string;
+  /** The state label and the copy control. */
+  readonly label: string;
+  /** The state label's dot where no kind precedes it, which the narrow rows take out. */
+  readonly labelDot: string;
+  /** What holds the kind and who asked: a box clipped at its start on the wide line, and no box
+   *  of its own in the rows, so both groups take the grid's whole width. */
+  readonly left: string;
+  /** The room the label and the copy control are drawn over on the wide line, which the narrow
+   *  rows take out. */
+  readonly room: string;
+}
+
+/** Who asked and when below 32rem of ask body: the grid's whole second row, one copy control
+ *  high. */
+const NARROW_ASKED =
+  "@max-[32rem]/ask-body:col-span-full @max-[32rem]/ask-body:row-start-2 @max-[32rem]/ask-body:h-(--copy-box) @max-[32rem]/ask-body:w-full @max-[32rem]/ask-body:max-w-none";
+
+/** A header led by the kind, as the ask body's width lays it out. Below 32rem of ask body, the
+ *  kind and the label/copy group take the grid's first row and provenance takes its full second
+ *  row. From 32rem the kind and the label/copy room float beside provenance, the wide layout. */
+const LED: LineLayout = {
+  asked: `${NARROW_ASKED} @min-[32rem]/ask-body:min-w-min`,
+  askedTips: "max-w-max grow basis-[min-content]",
+  asker: "grow basis-[min-content]",
+  end: "relative block basis-full @max-[32rem]/ask-body:grid @max-[32rem]/ask-body:grid-cols-[minmax(0,1fr)_auto]",
+  hidden: "@max-[32rem]/ask-body:hidden",
+  kind: `@max-[32rem]/ask-body:col-start-1 @max-[32rem]/ask-body:row-start-1 @max-[32rem]/ask-body:self-start @min-[32rem]/ask-body:float-left ${KIND_GAP} @min-[32rem]/ask-body:mb-[calc((var(--copy-box)_-_1.5rem)/2)]`,
   label:
-    "ml-auto @max-[32rem]/ask-body:col-start-2 @max-[32rem]/ask-body:row-start-1 @max-[32rem]/ask-body:min-h-(--copy-box) touch-floor:@max-[512px]/ask-body:col-start-2 touch-floor:@max-[512px]/ask-body:row-start-1 touch-floor:@max-[512px]/ask-body:min-h-(--copy-box)",
-  left: "flex min-w-0 flex-wrap items-start gap-x-3 @max-[32rem]/ask-body:contents touch-floor:@max-[512px]/ask-body:contents",
-  row: "flex flex-wrap",
+    "absolute top-0 right-0 @max-[32rem]/ask-body:static @max-[32rem]/ask-body:col-start-2 @max-[32rem]/ask-body:row-start-1 @max-[32rem]/ask-body:min-h-(--copy-box)",
+  labelDot: "contents @max-[32rem]/ask-body:hidden",
+  left: `${CLIPPED_START} flow-root @max-[32rem]/ask-body:contents @max-[32rem]/ask-body:[clip-path:none]`,
+  room: "flex @max-[32rem]/ask-body:hidden",
 };
 
-/** Takes a part out of the narrow header's layout (`LED`): the label/copy room that floats on the
- *  wide first line, provenance's leading dot, and the state label's dot where no kind precedes
- *  it. */
-const NARROW_HIDDEN = "@max-[32rem]/ask-body:hidden touch-floor:@max-[512px]/ask-body:hidden";
+/** A decision block's card has no kind. Below 32rem it uses the same two rows, with only the
+ *  state label and copy control on the first. From 32rem provenance stays at the left and the
+ *  label/copy group at the right of their shared line. */
+const UNLED: LineLayout = {
+  asked: NARROW_ASKED,
+  askedTips: LED.askedTips,
+  asker: "@max-[32rem]/ask-body:grow @max-[32rem]/ask-body:basis-[min-content]",
+  end: "relative flex basis-full items-start gap-x-1 @max-[32rem]/ask-body:grid @max-[32rem]/ask-body:grid-cols-[minmax(0,1fr)_auto]",
+  hidden: LED.hidden,
+  kind: "",
+  label:
+    "ml-auto @max-[32rem]/ask-body:col-start-2 @max-[32rem]/ask-body:row-start-1 @max-[32rem]/ask-body:min-h-(--copy-box)",
+  labelDot: LED.labelDot,
+  left: `${CLIPPED_START} flex min-w-0 flex-wrap items-start gap-x-3 @max-[32rem]/ask-body:contents @max-[32rem]/ask-body:[clip-path:none]`,
+  room: LED.room,
+};
+
+/** The two rows `LED` draws below 32rem, at every width: its narrow classes without their
+ *  condition and none of its wide ones. From 32rem the line takes them where its wide line
+ *  cannot hold all its parts with the widest state of the rewrite badge (`useCardLineFit`). */
+const LED_STACKED: LineLayout = {
+  asked: "col-span-full row-start-2 h-(--copy-box) w-full max-w-none",
+  askedTips: "",
+  asker: LED.asker,
+  end: "relative grid basis-full grid-cols-[minmax(0,1fr)_auto]",
+  hidden: "hidden",
+  kind: "col-start-1 row-start-1 self-start",
+  label: "col-start-2 row-start-1 min-h-(--copy-box)",
+  labelDot: "hidden",
+  left: "contents",
+  room: "hidden",
+};
+
+/** The two rows `UNLED` draws below 32rem, at every width, as `LED_STACKED` draws `LED`'s. */
+const UNLED_STACKED: LineLayout = {
+  ...LED_STACKED,
+  end: "relative grid basis-full items-start gap-x-1 grid-cols-[minmax(0,1fr)_auto]",
+  kind: "",
+  label: "ml-auto col-start-2 row-start-1 min-h-(--copy-box)",
+};
 
 /**
  * The ask body's header groups, in reading order: the host's kind and optional approval/urgency
@@ -562,29 +629,37 @@ const NARROW_HIDDEN = "@max-[32rem]/ask-body:hidden touch-floor:@max-[512px]/ask
  * and copy control. The question (`children`) follows across the row's whole width. A decision
  * block's frame already draws the kind and question, so its card omits them here.
  *
- * The header is narrow below 32rem of the ask body's container (`@container/ask-body`), and
- * also below 512 px of it where the touch floor applies (`LED`). Narrow, the kind and
- * state/copy group occupy the first line; provenance always occupies its own full-width second
- * line, including before Rewrite. Both lines use the copy control's height (`--copy-box`).
+ * Below 32rem of the ask body's container (`@container/ask-body`), the kind and state/copy group
+ * occupy the first line; provenance always occupies its own full-width second line, including
+ * before Rewrite. Both lines use the copy control's height (`--copy-box`).
  *
- * Wide - from 32rem, and under the touch floor from 512 px too - the kind, provenance and
- * state/copy group share the first line where they fit. Provenance moves below the floats where
- * its least width does not fit beside them.
+ * From 32rem, a line its host hands the rewrite badge (`badge`), which draws nothing before
+ * Rewrite, is wide where it holds every part at once: the kind, who asked at its least width -
+ * the name's floor, a session's state mark, host control, attribution and live link - the time,
+ * the widest state of the rewrite badge with its margin (`RewriteBadgeSizes`), and the
+ * label/copy group, each at the size the page draws it, touch floor included. The kind,
+ * provenance and state/copy group then share the first line, and a badge that comes takes its
+ * width from the name. Where the line cannot hold them all, the header keeps the two narrow lines
+ * at that width too (`LED_STACKED`, `UNLED_STACKED`), from before any badge and through every
+ * state of it: which badge shows, if any, never chooses the layout (`useCardLineFit`). A line
+ * handed no badge - an approval request's - keeps the wide layout from 32rem, where provenance
+ * moves below the floats if its least width does not fit beside them.
  *
  * At every width, provenance is one line of the copy control's height. The asker's name and a
  * session's attribution truncate on that line before the time or badge gives up width, so a
  * badge state cannot add a line or move the question. The time and badge never wrap or shrink.
  * Provenance keeps its top and left; the time may move horizontally. Outside `NoTooltips`, names
  * keep their full tooltip and the time uses its short form below 32rem, its long form above,
- * whichever layout the touch floor gives the header.
+ * whichever layout the line takes there.
  * Inside `NoTooltips`, no title is added and the time keeps its full long form at every width.
  * Truncated names and attribution keep their full accessible text in both modes.
  *
  * A session's host control, state mark and separate live link keep their own minimum widths.
- * The badge follows the time in a `--copy-box`-high wrapper,
- * centred in every state and absent from layout while empty. Nothing reserves badge width
- * before it appears. Dots belong to the part after them (`SEPARATOR`); provenance's leading
- * dot is hidden on its own narrow line, as is the state label's dot where no kind precedes it.
+ * The badge follows the time in a `--copy-box`-high wrapper (`BADGE_BOX`),
+ * centred in every state and absent from layout while empty. No room is held for a badge before
+ * it appears: only the choice of layout counts it. Dots belong to the part after them
+ * (`SEPARATOR`); provenance's leading dot is hidden on its own narrow line, as is the state
+ * label's dot where no kind precedes it.
  * Each word and dot keeps the host's text marks, and `data-quote-skip` excludes the header from
  * Quote reply selections.
  */
@@ -607,11 +682,12 @@ function CardAskHeader({
   const separator = <span className={SEPARATOR}>{dot}</span>;
   // A decision block's frame supplies the kind; its card still keeps the narrow provenance row.
   const leads = leading !== null && leading !== undefined;
-  const layout = (part: keyof typeof LED) => (leads ? LED[part] : (UNLED[part] ?? ""));
+  const fit = useCardLineFit({ badged: badge != null, led: leads });
+  const lines = fit.stacked ? (leads ? LED_STACKED : UNLED_STACKED) : leads ? LED : UNLED;
   // Keep the name's full text in the DOM and its title only where tooltips are allowed. A
   // one-line clamp gives the flex control a small text floor without making the whole name its
   // minimum width.
-  const askerPart = `max-w-max ${layout("asker")}`;
+  const askerPart = `max-w-max ${lines.asker}`;
   const askerName = (name: ReactNode, part = "") => (
     // The clamp's min-content width is its text floor; `truncate` would ask for the whole name.
     <span
@@ -674,19 +750,18 @@ function CardAskHeader({
   // without them.
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1 basis-full");
   return (
-    <div className={layout("row")} data-ask-card-row="" {...facts.attributes}>
+    <div className="flex flex-wrap" data-ask-card-row="" {...facts.attributes}>
       {/* Narrow grid rows keep kind/state/copy above provenance in every badge state. The left
           wrapper becomes `contents` without clipping so both groups use the full grid width;
-          its clipping, wide floats and hidden label/copy room remain the wide layout's (`LED`).
+          its clipping, wide floats and hidden label/copy room are the wide layout's (`LED`).
           DOM order stays kind, provenance, state/copy, then the question. */}
       <div
-        className={`min-w-0 text-xs leading-(--copy-box) ${layout("end")} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
+        className={`min-w-0 text-xs leading-(--copy-box) ${lines.end} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
         data-ask-card-end=""
         data-quote-skip=""
+        ref={fit.parts.end}
       >
-        <span
-          className={`${CLIPPED_START} @max-[32rem]/ask-body:[clip-path:none] touch-floor:@max-[512px]/ask-body:[clip-path:none] ${layout("left")}`}
-        >
+        <span className={lines.left}>
           {leads && labelled ? (
             // The room the label and the copy control take at the right of the end's first line:
             // the same dot, the label's words in the label's own type and padding, and a box of
@@ -695,7 +770,8 @@ function CardAskHeader({
             // CSS's, so it holds no text of its own to read or to find.
             <span
               aria-hidden="true"
-              className={`invisible float-right ml-1 flex h-(--copy-box) items-center gap-x-1 ${NARROW_HIDDEN}`}
+              className={`invisible float-right ml-1 h-(--copy-box) items-center gap-x-1 ${lines.room}`}
+              ref={fit.parts.room}
             >
               {label === null ? null : (
                 <>
@@ -710,16 +786,20 @@ function CardAskHeader({
             </span>
           ) : null}
           {leads ? (
-            <span className={`flex flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${LED.kind}`}>
+            <span
+              className={`flex flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${lines.kind}`}
+              ref={fit.parts.kind}
+            >
               {leading}
             </span>
           ) : null}
           {!facts.provenance || ask === undefined ? null : (
             <span
-              className={`flex min-w-0 items-start @max-[32rem]/ask-body:col-span-full @max-[32rem]/ask-body:row-start-2 @max-[32rem]/ask-body:h-(--copy-box) @max-[32rem]/ask-body:w-full @max-[32rem]/ask-body:max-w-none touch-floor:@max-[512px]/ask-body:col-span-full touch-floor:@max-[512px]/ask-body:row-start-2 touch-floor:@max-[512px]/ask-body:h-(--copy-box) touch-floor:@max-[512px]/ask-body:w-full touch-floor:@max-[512px]/ask-body:max-w-none ${tooltips ? "max-w-max grow basis-[min-content]" : ""} ${layout("asked")}`}
+              className={`flex min-w-0 items-start ${lines.asked} ${tooltips ? lines.askedTips : ""}`}
               data-ask-card-asked=""
+              ref={fit.parts.asked}
             >
-              {leads ? <span className={`${SEPARATOR} ${NARROW_HIDDEN}`}>{dot}</span> : null}
+              {leads ? <span className={`${SEPARATOR} ${lines.hidden}`}>{dot}</span> : null}
               {/* One-line names and times are centred on each other, so their tops stay fixed. */}
               <span className={`flex min-w-0 grow items-center gap-x-3 ${CLIPPED_START}`}>
                 {named}
@@ -740,7 +820,7 @@ function CardAskHeader({
                     // draws (`RewriteBadge` draws nothing with no rewrite), so the box takes
                     // itself out of the layout while it holds nothing (`empty:hidden`) and a card
                     // with no badge keeps no room for one.
-                    <span className="ml-1 flex h-(--copy-box) shrink-0 items-center empty:hidden">
+                    <span className={`${BADGE_BOX} empty:hidden`} ref={fit.parts.badge}>
                       {badge}
                     </span>
                   )}
@@ -750,10 +830,19 @@ function CardAskHeader({
           )}
         </span>
         {!labelled ? null : (
-          <span className={`flex shrink-0 items-center gap-x-1 ${layout("label")}`}>
+          <span
+            className={`flex shrink-0 items-center gap-x-1 ${lines.label}`}
+            ref={fit.parts.label}
+          >
             {label === null ? null : (
               <>
-                {leads ? dot : <span className={`contents ${NARROW_HIDDEN}`}>{dot}</span>}
+                {leads ? (
+                  dot
+                ) : (
+                  <span className={lines.labelDot} ref={fit.parts.dot}>
+                    {dot}
+                  </span>
+                )}
                 <span
                   className={`inline-block shrink-0 rounded-full px-1 text-xs leading-5 font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
                   {...label.attributes}
@@ -763,6 +852,16 @@ function CardAskHeader({
               </>
             )}
             {copy}
+          </span>
+        )}
+        {!facts.provenance || ask === undefined || badge == null ? null : (
+          // What the line's layout is chosen by (`useCardLineFit`), outside the badge's wrapper
+          // so that whether a badge shows never chooses it: the line's end's width, the gap
+          // after the kind, and every state of the badge in the wrapper it shows in. Nothing
+          // here draws, holds text or takes a press.
+          <span aria-hidden="true" className={LINE_SIZES} ref={fit.parts.strip}>
+            {leads ? <span className={KIND_GAP} ref={fit.parts.gap} /> : null}
+            <RewriteBadgeSizes box={BADGE_BOX} ref={fit.parts.sizes} />
           </span>
         )}
       </div>

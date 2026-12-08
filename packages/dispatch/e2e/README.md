@@ -178,8 +178,9 @@ Each sizes the ask body to exactly 32rem and asks through a session that acts fo
 Each checks native touch queries, the 44 px control floors, the long timestamp, and the attribution.
 The rewrite badge follows who asked and when, on the timestamp's line, with the same header height and stable card content in every state.
 Below 32rem of ask body, provenance occupies its own second line even without a badge.
-Where the touch floor applies, provenance takes that second line below 512 px of ask body too, since the floor's 44 px boxes do not grow with the font.
-So the 12 px row's 384 px body draws two lines in every state, while the 16 px row's 512 px body and the 20 px row's 640 px body draw the wide layout.
+From 32rem, the header draws that second line too wherever one line cannot hold the kind, who asked and when at its least width, the widest state of the badge with its margin, and the label/copy group, each at the size the page draws it.
+The touch floor's 44 px boxes do not grow with the font, so they take more of a 32rem body at a small default font than at a large one.
+The header chooses its lines before Rewrite, from sizes that no badge state changes, so the choice holds in every state and with the badge's wrapper hidden.
 The timestamp's long and short forms still switch at 32rem.
 At every body width, provenance stays on one line.
 The time and badge do not wrap or shrink.

@@ -1,6 +1,7 @@
-import { type ReactNode, useId } from "react";
+import { type ReactNode, type Ref, useId } from "react";
 
 import type { TextRewrite } from "../../api/types";
+import { StripMeasure } from "../../components/strip-text";
 import { useTooltips, withoutEllipsis } from "../../components/tooltips";
 import {
   badgeBlockingHoverBg,
@@ -25,6 +26,11 @@ const PILL =
 const HIT = "group inline-flex shrink-0 items-center justify-center outline-none";
 /** The words of the badge while a rewrite runs. */
 const REWRITING = "Rewriting…";
+/** The words of each state a reader presses: a rewrite Dispatch did not apply, a rewrite in
+ *  place, and the original wording shown in its place. */
+const FAILED = "Rewrite failed";
+const REWRITTEN = "Rewritten";
+const ORIGINAL = "Original";
 
 /**
  * Each colour the badge draws inside `NoTooltips`, the new issue page's, by the role its colour
@@ -114,7 +120,7 @@ export function RewriteBadge({
           <span
             className={`${PILL} ${groupFocusVisibleRing} ${tooltips ? `${borderTransparent} ${badgeBlocking.bg} ${badgeBlocking.text} ${badgeBlockingHoverBg}` : ON_PAGE.failed}`}
           >
-            Rewrite failed
+            {FAILED}
           </span>
         </button>
         {tip.description}
@@ -144,10 +150,49 @@ export function RewriteBadge({
         type="button"
       >
         <span className={`${PILL} ${groupFocusVisibleRing} ${tone}`}>
-          {showingOriginal ? "Original" : "Rewritten"}
+          {showingOriginal ? ORIGINAL : REWRITTEN}
         </span>
       </button>
       {tip.description}
     </>
+  );
+}
+
+/**
+ * Every state of the badge at once, as the box each draws, for a line that holds one layout
+ * whichever state comes, or none (`AskHeader`'s card line): Rewriting…'s pill, and Rewrite
+ * failed's, Rewritten's and Original's pills each in its button, which the touch floor sizes as
+ * it sizes the badge's own (`styles.css`). Each stands in the host's wrapper of the badge
+ * (`box`), and all of them in one grid cell, so the grid is as wide as the widest state with its
+ * wrapper's margins. A state's colours change no size and are left out; every state draws the
+ * same 1 px border (`PILL`). The words are generated content (`StripMeasure`), and the grid is
+ * hidden, inert and out of the accessibility tree: it adds no text, name, description or id, and
+ * none of its buttons takes the focus, a place in the Tab order or a press.
+ */
+export function RewriteBadgeSizes({
+  box,
+  ref,
+}: {
+  box: string;
+  ref?: Ref<HTMLSpanElement>;
+}): ReactNode {
+  return (
+    <span
+      aria-hidden="true"
+      className="invisible grid w-max *:col-start-1 *:row-start-1"
+      inert
+      ref={ref}
+    >
+      <span className={box}>
+        <StripMeasure className={PILL} text={REWRITING} />
+      </span>
+      {[FAILED, REWRITTEN, ORIGINAL].map((words) => (
+        <span className={box} key={words}>
+          <button className={HIT} disabled tabIndex={-1} type="button">
+            <StripMeasure className={PILL} text={words} />
+          </button>
+        </span>
+      ))}
+    </span>
   );
 }
