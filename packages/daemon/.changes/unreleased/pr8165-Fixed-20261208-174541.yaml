@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    `legion worker-shim` reads `unix://` worker-stream addresses as literal socket paths instead of
+    URLs, so a directory path holding `?`, `#`, or `%` no longer fails worker-pane startup with a
+    malformed `--connect` error.
+time: 2026-12-08T17:45:41Z
+custom:
+    Issue: pr8165
