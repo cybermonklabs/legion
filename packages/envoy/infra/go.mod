@@ -157,7 +157,7 @@ require (
 	github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 // indirect
 	github.com/pulumi/appdash v0.0.0-20231130102222-75f619a67231 // indirect
 	github.com/pulumi/pulumi-cloud-sdk/go v1.20261125.0 // indirect
-	github.com/pulumi/pulumi/pkg/v3 v3.265.0 // indirect
+	github.com/pulumi/pulumi/pkg/v3 v3.279.0 // indirect
 	github.com/reearth/ygo v1.49.5 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/rogpeppe/go-internal v1.16.0 // indirect
