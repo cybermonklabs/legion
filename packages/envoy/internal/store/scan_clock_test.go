@@ -30,14 +30,16 @@ import (
 //
 //   - The watch of every run that has begun has been made or refused (scanPace). A poll is then
 //     what the scan waits for, or a move before the run's idle timer is armed, which is harmless:
-//     the run takes that reading as it goes, and drainScan arms its idle timer at the moment the
-//     move reached. Without this, a run whose consumer the server is slow to make would see the
-//     helper move one poll after another while it waits, toward the scan's deadline.
-//   - No idle timer of a run's scan is pending (kvwatch.ScanIdleTimeout, drainScan), so no move of
-//     the helper's ends a run on its idle bound. SetWhen hands the helper deadlines alone, so it
-//     tells the idle timer by its deadline: the fake's present plus the idle bound Open gives the
-//     scan, since drainScan arms it, and resets it at each entry, at the present, and nothing but
-//     the helper moves the fake, which it does not while a run reads.
+//     the run takes that reading as it goes, and kvwatch.scanFirstDelivery, through drainScan, arms
+//     its idle timer at the moment the move reached. Without this, a run whose consumer the server
+//     is slow to make would see the helper move one poll after another while it waits, toward the
+//     scan's deadline.
+//   - No idle timer of a run's scan is pending (kvwatch.ScanIdleTimeout, kvwatch.scanFirstDelivery
+//     through drainScan), so no move of the helper's ends a run on its idle bound. SetWhen hands
+//     the helper deadlines alone, so it tells the idle timer by its deadline: the fake's present
+//     plus the idle bound Open gives the scan, since kvwatch.scanFirstDelivery, through drainScan,
+//     arms it, and resets it at each entry, at the present, and nothing but the helper moves the
+//     fake, which it does not while a run reads.
 //   - The poll comes before the scan's deadline (roleClaimScanDeadline): the helper never moves
 //     the fake to the deadline, so no Open of the helper's ends on it.
 //
@@ -206,12 +208,12 @@ func (k watchCountedKV) Watch(ctx context.Context, keys string, opts ...jetstrea
 // deadlines earliest first, as SetWhen hands them: to the poll of the connection readConn has
 // armed, when one is armed, no idle timer of a run's scan is and the poll comes before limit (the
 // zero limit sets none). The idle timer is the one due kvwatch.ScanIdleTimeout after the present,
-// the bound Open gives the scan: drainScan arms it, and resets it at each entry, at the present, and
-// a driver of the fake moves it while a run reads only to end the run. readConn arms each poll
-// roleClaimScanPoll after the present it reads, so the poll is the earliest deadline after the
-// present and no further from it than that, other than deadline, the scan's, where its runs, the
-// wait after a run and the wait for the connection arm theirs. It reads the deadlines alone, so it
-// calls nothing of the fake's, as SetWhen asks.
+// the bound Open gives the scan: kvwatch.scanFirstDelivery, through drainScan, arms it, and resets
+// it at each entry, at the present, and a driver of the fake moves it while a run reads only to end
+// the run. readConn arms each poll roleClaimScanPoll after the present it reads, so the poll is the
+// earliest deadline after the present and no further from it than that, other than deadline, the
+// scan's, where its runs, the wait after a run and the wait for the connection arm theirs. It reads
+// the deadlines alone, so it calls nothing of the fake's, as SetWhen asks.
 func scanPollDue(now time.Time, armed []time.Time, deadline, limit time.Time) (time.Time, bool) {
 	if idle := now.Add(kvwatch.ScanIdleTimeout); slices.ContainsFunc(armed, idle.Equal) {
 		return now, false

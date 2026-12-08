@@ -767,7 +767,7 @@ func TestTheRoleClaimReaperAnswersAtItsContextsEndWhileItsDeleteOfAKeyItCannotRe
 // ERROR, because nothing else tells an operator the backstop has stopped working. The listing is
 // what fails here, since a failed read under a live loop is logged per role and never ends the
 // pass: earlyEndKV hands the scan a watch that closes before it has delivered the bucket, which
-// drainScan reports as a scan short of it.
+// kvwatch.scanFirstDelivery, through drainScan, reports as a scan short of it.
 //
 // The loop is left running while this reads its line, and it has run exactly one pass: its ticks
 // are on the registry's fake clock, which the case moves to the first of them alone, and the tick

@@ -112,19 +112,19 @@ func (k watchMadeKV) Watch(ctx context.Context, keys string, opts ...jetstream.W
 // is still owed is the one the route reports.
 //
 // The watch here delivers no entry at all, which is what makes this case about bus.Bounded and
-// nothing else: the scan sits inside drainScan with an empty channel, so roleClaimsUntil's visit
-// function never runs and the scan's own stop cannot fire. Nor does its idle bound end it during
-// the case: that bound runs on the registry's timer clock, which smallRoleBucketRegistry's
-// registry (coldRegistry) holds still. So the only thing that can answer this deregistration is
-// the bound its caller holds, on the request's deadline, which is on the case's own fake. Run the
-// listing as r.roleClaimsUntil(ctx) with no bus.Bounded around it and Remove does not answer at
-// all, so the case's wait for its answer gives up (testwait.Receive); in production it would
-// answer after the scan's 10 s, with the scan's timeout rather than the request's deadline, and
-// only once the scan had ended, which stops its watch. So the case moves its fake clock past the
-// request's deadline once the listing has made its watch, and the answer must come with that
-// watch still running. The stalled scan does not outlive the test: the registry's connection
-// closes at cleanup (smallRoleBucketRegistry), which closes the real watcher's updates, so the
-// stalled watcher closes its own (earlyEndKV) and the scan ends on that.
+// nothing else: the scan sits inside kvwatch.scanFirstDelivery, through drainScan, with an empty
+// channel, so roleClaimsUntil's visit function never runs and the scan's own stop cannot fire. Nor
+// does its idle bound end it during the case: that bound runs on the registry's timer clock, which
+// smallRoleBucketRegistry's registry (coldRegistry) holds still. So the only thing that can answer
+// this deregistration is the bound its caller holds, on the request's deadline, which is on the
+// case's own fake. Run the listing as r.roleClaimsUntil(ctx) with no bus.Bounded around it and
+// Remove does not answer at all, so the case's wait for its answer gives up (testwait.Receive); in
+// production it would answer after the scan's 10 s, with the scan's timeout rather than the
+// request's deadline, and only once the scan had ended, which stops its watch. So the case moves
+// its fake clock past the request's deadline once the listing has made its watch, and the answer
+// must come with that watch still running. The stalled scan does not outlive the test: the
+// registry's connection closes at cleanup (smallRoleBucketRegistry), which closes the real
+// watcher's updates, so the stalled watcher closes its own (earlyEndKV) and the scan ends on that.
 func TestTheDeregistrationFallbackAnswersItsRequestWhileItsListingIsStillStalled(t *testing.T) {
 	t.Parallel()
 	const session = "ses_stalled_listing"
@@ -188,12 +188,13 @@ func TestTheDeregistrationFallbackAnswersItsRequestWhileItsListingIsStillStalled
 // to stop itself.
 //
 // The forwarding stops the moment the watcher is stopped, which is what a scan that ends does
-// (kvwatch.drainScan's done: Stop, then a drain of what is left), and the stop is read before each
-// step of an entry's forwarding, so only the entry already on its way when the stop lands can be
-// forwarded after it. Entries nats.go has already buffered are then read off the real watcher
-// without forwarding them - leaving them unread would park nats.go's delivery goroutine for good
-// on a full buffer - and ended closes once the forwarding has returned, after which the count
-// stands still: a count that climbed until then is a listing that went on reading the bucket.
+// (kvwatch.scanFirstDelivery's done, through drainScan: Stop, then a drain of what is left), and
+// the stop is read before each step of an entry's forwarding, so only the entry already on its way
+// when the stop lands can be forwarded after it. Entries nats.go has already buffered are then
+// read off the real watcher without forwarding them - leaving them unread would park nats.go's
+// delivery goroutine for good on a full buffer - and ended closes once the forwarding has
+// returned, after which the count stands still: a count that climbed until then is a listing that
+// went on reading the bucket.
 type pacedWatchKV struct {
 	jetstream.KeyValue
 

@@ -838,9 +838,10 @@ func (c *scanCase) deadline(t *testing.T) time.Time {
 }
 
 // awaitIdleArmed waits until the run in progress has its idle bound armed ScanIdleTimeout after
-// the clock's present, and returns that deadline: drainScan arms it as its scan begins, and again
-// at each entry, at the present, so this holds once the run's scan has begun, or has taken the
-// entry the case let through last, while the case has not moved the clock since.
+// the clock's present, and returns that deadline: kvwatch.scanFirstDelivery, through drainScan,
+// arms it as its scan begins, and again at each entry, at the present, so this holds once the run's
+// scan has begun, or has taken the entry the case let through last, while the case has not moved
+// the clock since.
 func (c *scanCase) awaitIdleArmed(t *testing.T) time.Time {
 	t.Helper()
 	idle := c.clock.Now().Add(kvwatch.ScanIdleTimeout)

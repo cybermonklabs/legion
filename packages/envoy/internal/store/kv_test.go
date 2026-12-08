@@ -4179,8 +4179,8 @@ func TestOpenFailsWhenTheRoleRevisionScanStalls(t *testing.T) {
 }
 
 // stopSignalledKV hands out the bucket's watches with each Stop signalled on stopped before the
-// stop itself: drainScan stops its watch as its scan ends, complete, timed out or ended by its
-// context.
+// stop itself: kvwatch.scanFirstDelivery, through drainScan, stops its watch as its scan ends,
+// complete, timed out or ended by its context.
 type stopSignalledKV struct {
 	jetstream.KeyValue
 

@@ -26,6 +26,7 @@ var backoff = kvwatch.Backoff{First: 3 * time.Second, Max: 12 * time.Second}
 // end is recorded (Err), no re-read is armed again, and a Rewatch on another connection reads the
 // bucket.
 func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	conn, kv := bucket(t, uri)
 	putKeys(t, kv, "one")
@@ -70,6 +71,7 @@ func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 // what the bucket takes meanwhile must reach it. Only a copy that does not follow its bucket has
 // its watcher retired while a re-read waits.
 func TestABackoffWatchersFailedScheduledReadKeepsItsFollowingWatcher(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	putKeys(t, kv, "one")
@@ -102,6 +104,7 @@ func TestABackoffWatchersFailedScheduledReadKeepsItsFollowingWatcher(t *testing.
 // first wait, doubled at each re-read up to the cap, and the first wait again once a read has
 // completed. A watcher without one waits the fixed 5 s (TestATimedOutReadIsReadAgainByTheWatcher).
 func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	if _, err := kv.Put("one", []byte("1")); err != nil {
