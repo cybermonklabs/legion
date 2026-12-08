@@ -8,6 +8,9 @@ body: |-
   the room cannot splice into its rendering, such as an edit of a footnote definition, renders the
   whole document before the room's other browsers receive it. A browser connection whose prepared
   document a room's load did not use no longer keeps that document until the connection closes.
+  An edit or an upload made through the API no longer keeps the document as it stood before that
+  write once its request has ended, committed or not: an idle database connection kept that copy
+  until it served another query.
 time: 2026-12-03T05:28:34Z
 custom:
     Issue: INFRA-7452

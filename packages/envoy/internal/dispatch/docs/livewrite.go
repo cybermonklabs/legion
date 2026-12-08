@@ -136,7 +136,9 @@ type liveWrite struct {
 	// operation started from (applyLiveOperation), nil until one ran: the tree a version of the
 	// write compares with the block index for the room's removals no settlement holds
 	// (roomReadTree, holdRoomRemovals), since what the transaction's own operations took out is
-	// theirs to hold or refuse (answerDroppedAnsweredAsks).
+	// theirs to hold or refuse (answerDroppedAnsweredAsks). It outlives a fork an operation
+	// abandons (releaseFork), since the transaction's later versions still compare against it, and
+	// goes when the write ends (finishLiveWrite).
 	readTree *pmdoc.Node
 	// credits are the authors of the transaction's content changes no version the transaction
 	// wrote lists (Ledger.recordVersion takes out each author a version lists), and creditedBy the
@@ -1035,7 +1037,12 @@ func (s *Service) publishLiveUpdate(room string, update []byte, version persiste
 // finishLiveWrite releases write's room: its writer slot, and the settlement it suppressed, which
 // is armed again when opening the write took one over (takeOverSettlementLocked) or a settlement
 // was asked for while it was open. It drops what the write held for its transaction's operations,
-// its fork, their updates and the renderings beside them, keeping the verdict LostOps reads.
+// its fork, their updates and the renderings beside them, and the tree the transaction's read of
+// the document found (readTree), keeping the verdict LostOps reads. A finished write serves no
+// further operation (forkLive) and no version (roomReadTree reads no tree of a write with no
+// updates), while the ledger holding it outlives the request in the context a pooled connection
+// keeps (releaseFork says why): kept, that tree would hold a whole copy of the document the
+// write started from beside its room (TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds).
 func (s *Service) finishLiveWrite(write *liveWrite) {
 	if write.finished {
 		return
@@ -1044,6 +1051,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	write.releaseFork()
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
+	write.readTree = nil
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil
