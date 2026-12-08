@@ -1,8 +1,10 @@
 /** @stack real each row sends a comment and reads the stored record back - the party set the server
  *  reads out of the body, its delivery rows and the frames the fake Envoy listener took - and the
  *  refusals are the server's own */
+import { SEARCH_DEBOUNCE_MS } from "../web/src/features/refs/useRefPicker";
 import { getSentMessages, plannerMention, plannerSession, setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject, listComments } from "./api";
+import { pauseClock } from "./page-clock";
 import { commentField, pickReference } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -173,6 +175,7 @@ test("one party named twice delivers once, eleven are refused, and a person alon
 
   try {
     const page = await alice.newPage();
+    await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
     const field = commentField(page);
 
@@ -208,14 +211,19 @@ test("one party named twice delivers once, eleven are refused, and a person alon
 
     // A person is a party nothing is delivered to, so a body naming one and a mode typed in
     // front of it is written and reaches nobody - never refused for naming no recipient.
-    // Press Send before replacing the refused draft, so the role pills disappear only while
-    // the press is held. Releasing Send after that redraw must still send the person-only draft.
+    // Let the body and synchronous target chips update before pressing Send; stop only the
+    // delayed reference-pill redraw so its debounce removes the old pills during the press.
+    await pauseClock(page);
+    await field.fill("/btw [Dana](dispatch://person/dana@example.test) take a look.");
+    await expect(firstRolePill).toHaveCount(1);
     const answer = commentAnswer(page, issue.key);
     await composer.getByRole("button", { exact: true, name: "Send" }).hover();
     await page.mouse.down();
-    await field.fill("/btw [Dana](dispatch://person/dana@example.test) take a look.");
+    await expect(firstRolePill).toHaveCount(1);
+    await page.clock.runFor(SEARCH_DEBOUNCE_MS);
     await expect(firstRolePill).toHaveCount(0);
     await page.mouse.up();
+    await page.clock.resume();
     const person = await answer;
     expect(person.status()).toBe(201);
     expect(person.request().postDataJSON()).toEqual({
