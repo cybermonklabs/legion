@@ -145,9 +145,10 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 	}
 }
 
-// textRead is GET target, a text route, as alice: under `Dispatch-Asks: 1`
-// (contracts.DispatchAsksHeader) where readsAsks, as every reader of this build that reads the asks
-// member sends it, and without it, as a reader of a release before this one sends it, where not.
+// textRead is GET target, a text route or the landing that carries one's answer, as alice: under
+// `Dispatch-Asks: 1` (contracts.DispatchAsksHeader) where readsAsks, as every reader of this build
+// that reads the asks member sends it, and without it, as a reader of a release before this one
+// sends it, where not.
 func textRead(t *testing.T, handler http.Handler, target string, readsAsks bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)

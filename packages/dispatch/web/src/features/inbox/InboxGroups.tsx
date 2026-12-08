@@ -1,3 +1,4 @@
+import { INBOX_GROUP_PAGE } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
 import { DisclosureToggle } from "../../components/DisclosureToggle";
@@ -5,11 +6,6 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { InboxGroup } from "./grouping";
 import type { InboxListRow } from "./list-row";
-
-/** How many rows a band draws at once, and how many more each **Show more** adds. A band of a
- *  thousand threads is a scroll nobody asked for, and the rows behind the first page are one
- *  press away. */
-export const GROUP_PAGE = 50;
 
 /**
  * One band as items of the Inbox's single list: its heading, the rows it is drawing, and
@@ -69,7 +65,7 @@ export function groupItems({
           onClick={() => onShowMore(group.key)}
           type="button"
         >
-          Show {Math.min(held, GROUP_PAGE)} more
+          Show {Math.min(held, INBOX_GROUP_PAGE)} more
           {group.label === undefined ? "" : ` in ${group.label}`}
         </button>
       </li>

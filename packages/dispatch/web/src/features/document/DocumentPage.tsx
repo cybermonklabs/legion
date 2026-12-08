@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
+import { ownerSubscribersQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
@@ -30,10 +31,7 @@ import { useProjectArtifact } from "./useProjectArtifact";
  */
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const queryClient = useQueryClient();
-  const subscribers = useQuery({
-    queryKey: ["subscribers", artifact.id],
-    queryFn: () => api.getArtifactSubscribers(artifact.id),
-  });
+  const subscribers = useQuery(ownerSubscribersQuery({ artifact: artifact.id }));
   const agentText = useAgentText();
   // The press carries the document it unsubscribes from, its id and its name: the route takes the
   // id, and the sentence of a stopped unsubscribe the name, from the press rather than from the
@@ -51,7 +49,9 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       );
     },
     onSuccess: (_result, { artifactId }) =>
-      void queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] }),
+      void queryClient.invalidateQueries({
+        queryKey: ownerSubscribersQuery({ artifact: artifactId }).queryKey,
+      }),
   });
 
   return (

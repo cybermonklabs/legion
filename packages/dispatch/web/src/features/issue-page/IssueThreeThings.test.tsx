@@ -1127,7 +1127,7 @@ const useOutlineReadsItself = outlineReads.useOutlineReads;
 // hold the word, and drops the statement under it, which holds none, and the list still holds
 // the message. No read the tree is built from places a statement under a message, so the
 // outline's reads answer here with a tree that holds one.
-test("the Contents slot under a words filter keeps a message the reader wrote that produced a node", () => {
+test("the Contents slot under a words filter keeps a message the reader wrote that produced a node", async () => {
   const statement = treeNode("spec#b-r1", "requirement", { text: "The page draws the list." });
   const message = treeNode("message-mine", "message", {
     author: { id: "alice", kind: "user" },
@@ -1150,6 +1150,10 @@ test("the Contents slot under a words filter keeps a message the reader wrote th
         ),
         "the Contents list under the words filter does not hold the reader's message"
       ).toEqual([message.id]);
+      // The names read the mount starts calls `api.getReferenceTargets` a microtask later
+      // (`referenceTargetsQuery`'s `await Promise.resolve()`): a flush of microtasks makes that
+      // call while the spy above still stands in for it.
+      await act(async () => {});
     } finally {
       view.unmount();
     }

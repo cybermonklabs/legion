@@ -240,8 +240,9 @@ func (s *server) wholeID(
 }
 
 // writeIDPrefixError writes what wholeID could not resolve a prefix through: the 409 of a prefix
-// two items or more carry, listing them with the trees r asked for (writeAmbiguousID), and
-// otherwise the 500 of a database that could not be read.
+// two items or more carry, listing them with the trees r asked for (writeAmbiguousID), and any
+// other error as writeHandlerError writes it, so a database that could not be read is a 500 and
+// an error that carries its own status keeps it.
 func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err error) {
 	var ambiguous *refs.ErrPrefixAmbiguous
 	if errors.As(err, &ambiguous) {

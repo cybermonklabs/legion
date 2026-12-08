@@ -93,6 +93,21 @@ const searchRecorded = "the id of the search's own record, which each search mak
 // post the seed corrected once.
 const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
 
+// landingResultsStore is why the issue a landing carries can differ between a read-only caller
+// and its writer: the writer's results part stores the pull request head GitHub names for a
+// result's commit, with the attribution event that comes with it, as GET
+// /api/v1/issues/{key}/results stores it (the landing's WriteNote), on its own connection beside
+// the database parts, so the issue those parts read may hold that write, where the read-only
+// caller's part stores nothing.
+const landingResultsStore = "the writer's results part stores the pull request head GitHub names and its attribution event beside the issue's read, which the read-only caller's stores nothing of"
+
+// landingResultsBound is why a landing's results part is no part of its drive's comparison: it is
+// a service part, read under landingServiceBound, and null on either side when its read passes
+// that bound, as a loaded run can. What it carries is compared all the same: the results route's
+// own row compares its body for both credentials (GET /api/v1/issues/{key}/results), and
+// TestLandingAnswersWhatThePerResourceRoutesAnswer compares the part with that route's body.
+const landingResultsBound = "a service part, null on either side when its read passes landingServiceBound, as a loaded run can; the results route's own row compares its body for both credentials, and TestLandingAnswersWhatThePerResourceRoutesAnswer compares the part with its route"
+
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
 
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
@@ -164,6 +179,21 @@ var readRowDrives = map[string]rowDrive{
 		members: []string{"scopes"},
 		holds:   holdsReadAndNotApprove,
 	}},
+	// The issue page's landing: its issue part reads the issue as GET /api/v1/issues/{key} does,
+	// and its threads part is GET /api/v1/me/replies's answer, as_of and all. Its results part is
+	// left out of the comparison whole (landingResultsBound), which leaves out the moments its read
+	// learns from GitHub with it.
+	"GET /api/v1/landing": {target: "/api/v1/landing?page=issue&key=$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`),
+		volatile: []volatileMember{
+			{"page.issue.threads.as_of", readTime},
+			{"page.issue.results", landingResultsBound},
+			{"page.issue.issue.last_seq", landingResultsStore},
+			{"page.issue.issue.updated_at", landingResultsStore},
+			{"page.issue.issue.pull_request", landingResultsStore},
+			{"shell.pinned_issues.*.last_seq", landingResultsStore},
+			{"shell.pinned_issues.*.updated_at", landingResultsStore},
+			{"shell.pinned_issues.*.pull_request", landingResultsStore},
+		}},
 	"GET /api/v1/dashboard/builds":        {target: "/api/v1/dashboard/builds", statement: statementOf(`\bfrom\s+dashboard_builds\b`)},
 	"GET /api/v1/priorities":              {target: "/api/v1/priorities", statement: statementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+state\b`)},
 	"GET /api/v1/priorities/{id}/history": {target: "/api/v1/priorities/$priority/history", statement: statementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+id\b`)},

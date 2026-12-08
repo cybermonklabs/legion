@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { ambiguousItems, api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { ownerCommentsQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, IDCandidate } from "../../api/types";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
 import type { Highlight } from "../doc/highlight";
@@ -108,18 +108,19 @@ export function ArtifactDocument({
       : { id: commentId, kind: "comment" };
   const landing = useSelectedItem(owner, selected);
   // The ask is read under its whole id alone: a prefix is no key anything is cached under. The
-  // comment list is the document's own, the same read whichever comment the address names.
+  // comment list is the document's own, the same read whichever comment the address names: an
+  // issue's document reads the comments anchored in it, a narrower list than the issue's whole
+  // one and a key of its own, and a project document reads the list its margin reads
+  // (`ownerCommentsQuery`).
   const askRead = selected?.kind === "ask" ? landing.id : undefined;
   const comments = useQuery({
+    ...(owner.kind === "issue"
+      ? {
+          queryKey: ["comments", owner.key, artifact.id],
+          queryFn: () => api.listComments(owner.key, artifact.id),
+        }
+      : ownerCommentsQuery({ artifact: owner.artifactId })),
     enabled: commentId !== undefined,
-    queryKey:
-      owner.kind === "issue"
-        ? ["comments", owner.key, artifact.id]
-        : ["artifact", owner.artifactId, "comments"],
-    queryFn: () =>
-      owner.kind === "issue"
-        ? api.listComments(owner.key, artifact.id)
-        : api.listArtifactComments(owner.artifactId),
   });
   const ask = useQuery({
     enabled: askRead !== undefined,

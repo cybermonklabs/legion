@@ -46,7 +46,7 @@ import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
-import { useAskAnswerForm } from "./useAskAnswerForm";
+import { type AskAnswerForm, useAskAnswerForm } from "./useAskAnswerForm";
 
 export interface AskCardProps {
   artifactSlug?: string;
@@ -178,6 +178,7 @@ export function AskCard({
     onAnswered,
     takeInitialChangeFocus,
   });
+  const { answerIsNewest, threadRead } = useAskCardMark(form, markRead);
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [handlesOpen, setHandlesOpen] = useState(false);
   const [referencesOpen, setReferencesOpen] = useState(false);
@@ -212,24 +213,10 @@ export function AskCard({
   // The count comes from `displayedAsk`, never from `completed`: answering an ask does not move
   // a backlink count, and the answer response is the one ask shape that carries no count.
   const referencedByCount = displayedAsk.referenced_by_count ?? 0;
-  // The thread's newest write the card shows, which the shared thread read mark watches and
-  // reads through: the newest reply, unless the record's answer came after it (an answer is a
-  // write like a reply).
-  const newestReply = (threadQuery.data?.replies ?? []).at(-1);
-  const recordedAnswer = completed?.state === "answered" ? completed.answer : null;
-  const answerIsNewest =
-    recordedAnswer !== null &&
-    (newestReply === undefined || compareTimestamps(recordedAnswer.at, newestReply.created_at) > 0);
-  // The mark the card makes, and with it which of the replies on screen are still unread: an
-  // unread reply is never folded away. A card that marks nothing read reads nothing, so it takes
-  // what its host passes, and folds by count alone where the host passes none.
-  const threadRead = useMarkThreadRead({
-    enabled: markRead,
-    newestShownAt: answerIsNewest ? recordedAnswer?.at : newestReply?.created_at,
-    owner: askRepliesOwner(displayedAsk),
-    threadId: displayedAsk.id,
-    writes: threadQuery.data?.replies ?? undefined,
-  });
+  // The mark the card makes (`useAskCardMark`), and with it which of the replies on screen are
+  // still unread: an unread reply is never folded away. A card that marks nothing read reads
+  // nothing, so it takes what its host passes, and folds by count alone where the host passes
+  // none.
   const markNewest = threadRead.ref;
   const unreadReplies = unread ?? threadRead.unread;
   // The one order every thread reads in, the reader's own (`threads/thread-order.ts`): it places
@@ -400,4 +387,63 @@ export function AskCard({
       />
     </article>
   );
+}
+
+/**
+ * The card's read mark: the shared thread read mark (`useMarkThreadRead`) on the thread's newest
+ * write the card shows - the newest reply, unless the record's answer came after it (an answer is
+ * a write like a reply) - from the form that holds the card's ask's state (`useAskAnswerForm`),
+ * which reads the owner's unread set where `markRead` asks for it. The card (`AskCard`) and what
+ * reads its reads ahead of its page's code (`AskCardReads`) both take it from here, so the two
+ * make the same reads.
+ */
+function useAskCardMark(
+  {
+    completed,
+    displayedAsk,
+    threadQuery,
+  }: Pick<AskAnswerForm, "completed" | "displayedAsk" | "threadQuery">,
+  markRead: boolean
+) {
+  const newestReply = (threadQuery.data?.replies ?? []).at(-1);
+  const recordedAnswer = completed?.state === "answered" ? completed.answer : null;
+  const answerIsNewest =
+    recordedAnswer !== null &&
+    (newestReply === undefined || compareTimestamps(recordedAnswer.at, newestReply.created_at) > 0);
+  const threadRead = useMarkThreadRead({
+    enabled: markRead,
+    newestShownAt: answerIsNewest ? recordedAnswer?.at : newestReply?.created_at,
+    owner: askRepliesOwner(displayedAsk),
+    threadId: displayedAsk.id,
+    writes: threadQuery.data?.replies ?? undefined,
+  });
+  return { answerIsNewest, threadRead };
+}
+
+/**
+ * The reads a card makes as it mounts through its form (`useAskAnswerForm`), which reads the
+ * ask's thread and the names in the line its writes are named by (`questionReads`, mounted here
+ * as the card mounts it), and its read mark (`useAskCardMark`), made by an element that draws
+ * nothing, for a card whose page's code is still on its way
+ * (`features/conversation/ConversationTabReads.tsx`, `features/margin/MarginCardReads.tsx`):
+ * handed what that page hands the card, which takes the real writes and opens no change of
+ * answer, it reads what the card reads that way, under the same keys, so the card mounted later
+ * finds each answered or still out and sends none of its own.
+ */
+export function AskCardReads({
+  ask,
+  initialThread,
+  initialThreadUpdatedAt,
+  markRead = false,
+}: Pick<AskCardProps, "ask" | "initialThread" | "initialThreadUpdatedAt" | "markRead">): ReactNode {
+  const form = useAskAnswerForm({
+    answer: answerAsk,
+    ask,
+    createReply,
+    getAskThread,
+    initialThread,
+    initialThreadUpdatedAt,
+  });
+  useAskCardMark(form, markRead);
+  return form.questionReads;
 }

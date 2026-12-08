@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { liveTextQueryOptions } from "../../api/queries";
 import type {
   Artifact,
   CreateCommentInput,
@@ -232,11 +232,7 @@ export function readChangeAnchor(
   quote: string
 ): Promise<ChangeAnchor> {
   return queryClient
-    .fetchQuery({
-      queryFn: () => api.getArtifactText(documentId),
-      queryKey: ["artifact", documentId, "text"],
-      staleTime: 0,
-    })
+    .fetchQuery({ ...liveTextQueryOptions(documentId), staleTime: 0 })
     .then(
       (text) => text.markdown_tree,
       () => undefined

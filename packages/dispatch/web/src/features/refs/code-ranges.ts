@@ -1303,10 +1303,14 @@ export function codeRanges(text: string): CodeRange[] {
   return ranges;
 }
 
-/** Whether the character at `offset` sits in one of `ranges`, which `codeRanges` wrote in order:
- *  the reference whose first character it is was written in a code context. A binary search, so
- *  a body of many spans costs a reference no more than a body of few. */
-export function isInCode(ranges: readonly CodeRange[], offset: number): boolean {
+/** Whether the character at `offset` sits in one of `ranges`, in order and never overlapping as
+ *  `codeRanges` writes them: the reference whose first character it is was written in a code
+ *  context. A binary search, so a body of many spans costs a reference no more than a body of
+ *  few. */
+export function isInCode(
+  ranges: readonly { readonly start: number; readonly end: number }[],
+  offset: number
+): boolean {
   let low = 0;
   let high = ranges.length - 1;
   while (low <= high) {

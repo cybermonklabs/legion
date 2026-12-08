@@ -25,7 +25,7 @@ import {
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
-import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
+import { landingReadOf, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
@@ -55,7 +55,7 @@ import {
   MarginSlotProvider,
 } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
-import { MarginColumn } from "./features/margin/MarginColumn";
+import { loadMargin, MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
@@ -63,6 +63,9 @@ import { TextAskCard } from "./features/refs/markdown-cards";
 import {
   buildPersonPath,
   buildProjectPath,
+  type IssueRoute,
+  type IssueTab,
+  issueTabForRoute,
   parseIssuePath,
   parseProjectPath,
   routeFillsViewport,
@@ -85,6 +88,7 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
+import { PageReads } from "./features/shell/PageReads";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
@@ -113,7 +117,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS } from "./route-table";
+import { HELD_ROUTE_COMPONENTS, ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -152,6 +156,92 @@ import {
   textSecondaryOnSurface,
   textTransparent,
 } from "./theme/shell-classes";
+
+/** The chunks the live document pulls as it renders, which the route chunk does not carry: the
+ *  editor's own library (`features/doc/editor.ts`, `loadEditorLibrary`) and the Yjs transport it
+ *  connects over (`features/doc/connection.ts`, `loadDocumentTransport`). Each is the import its
+ *  own module names for `ProofDocument`, started here rather than named again, so the preload
+ *  and the render cannot pull different chunks. A landing that draws a document always reaches
+ *  both, so this fetches no byte such a landing does not fetch anyway. */
+const loadDocumentChunks = () =>
+  Promise.all([
+    import("./features/doc/editor").then(({ loadEditorLibrary }) => loadEditorLibrary()),
+    import("./features/doc/connection").then(({ loadDocumentTransport }) =>
+      loadDocumentTransport()
+    ),
+  ]);
+
+/** The issue tabs whose panel draws a live document, and so the tabs that reach the chunks
+ *  above: the Spec, which is the tab a bare `/issues/<key>` opens on, and the two role
+ *  documents, Verification and Plan - each panel renders `ArtifactDocument`
+ *  (`features/issue/IssuePage.tsx`). The Conversation, Children, Activity, Decisions and
+ *  Collaborators panels render none, and a reader who opens one of them must download no
+ *  editor and no transport at all (`e2e/doc.e2e.ts`, "the Conversation tab downloads no editor
+ *  transport; the Spec tab loads it on demand"). */
+const DOCUMENT_TABS: readonly IssueTab[] = ["spec", "verification", "plan"];
+
+/** Whether the issue page at this address draws a live document, read from the address by the
+ *  router's own parse of it (`features/refs/page-routes.ts`, `issueTabForRoute`) rather than by a
+ *  second rule kept here, which could say one thing while the page drew another.
+ *
+ *  An address naming an artifact - `/issues/<key>/artifact/<slug>` - draws that artifact as a
+ *  document when it is one, and whether it is one is not known until the issue has been read.
+ *  `issueTabForRoute` reads such an address as the Artifacts tab while the artifact is unknown,
+ *  so it is taken here by its own kind instead: the chunks come down for every named artifact,
+ *  which is what the page needs for the documents among them and a prefetch the others do not
+ *  use. */
+function issueDrawsDocument(route: IssueRoute): boolean {
+  return route.kind === "artifact" || DOCUMENT_TABS.includes(issueTabForRoute(route, undefined));
+}
+
+/**
+ * Starts the chunks the address needs, beside the landing read rather than after it.
+ *
+ * `AuthGate` holds the whole tree behind the landing read, so a chunk is asked for only once
+ * that read has answered and the shell has rendered. The page's own reads then wait for those
+ * chunks to arrive and parse - the live editor's admission read of the document's text most of
+ * all (`features/doc/ProofDocument.tsx`) - which puts them in a wave of their own, after the
+ * reads that needed no chunk. Started here, they come down while the landing read is out, and
+ * the page's reads go out in the wave that follows the landing's answer.
+ *
+ * The address is read exactly as the landing read reads it (`landingReadOf`), so one parse
+ * decides which page is coming, and the page's chunk is the `load` of the component the router
+ * draws for it (`HELD_ROUTE_COMPONENTS`, `route-table.tsx`). The document chunks go to the
+ * addresses whose page draws a document and to no others: a project's document page always
+ * draws one, and an issue page draws one on the tabs `issueDrawsDocument` names and on no
+ * other, so the Conversation of an issue downloads no editor. The margin's chunk goes to an
+ * issue page, beside the page's own, and a page or a margin whose module has arrived renders
+ * without suspending (`heldLazy`). A project's document page asks for the margin's chunk once
+ * it draws. The board draws no document and no margin; the Inbox draws no margin, and whether
+ * its column draws a document is known only once the landing names the row it opens, so neither
+ * takes these, and an address that is no page of a cold landing starts nothing. A chunk that
+ * fails here is left to the router: the page's `lazy` asks for the same import again, and a
+ * failure there is what `DeploymentResilience` already decides about (`vite:preloadError`).
+ */
+export function preloadRouteChunk(pathname: string): void {
+  let chunks: readonly (() => Promise<unknown>)[] = [];
+  switch (landingReadOf(pathname).page) {
+    case "issue": {
+      // The tab decides the document chunks of an issue page, not the issue: see
+      // `issueDrawsDocument`. The parse answers here, since it is the issue arm's own test.
+      const issue = parseIssuePath(pathname);
+      chunks =
+        issue !== undefined && issueDrawsDocument(issue)
+          ? [loadDocumentChunks, HELD_ROUTE_COMPONENTS.issue.load, loadMargin]
+          : [HELD_ROUTE_COMPONENTS.issue.load, loadMargin];
+      break;
+    }
+    case "document":
+      chunks = [loadDocumentChunks, HELD_ROUTE_COMPONENTS["project-document"].load];
+      break;
+    case "board":
+      chunks = [HELD_ROUTE_COMPONENTS.project.load];
+      break;
+  }
+  // A failure is swallowed here and nowhere else: the same imports run again under the router,
+  // where the Suspense boundary and the chunk-failure recovery decide what a reader sees.
+  for (const load of chunks) void load().catch(() => undefined);
+}
 
 type ScreenHandle = { screen: BrowserScreen };
 
@@ -957,7 +1047,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;
@@ -1220,7 +1309,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           tabIndex={-1}
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
-            <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
+            {/* While a page's code is on its way, its skeleton stands in its place, and what the
+                page reads as it mounts goes out already (`PageReads`), so a late chunk delays the
+                page and adds no wave of reads. */}
+            <Suspense
+              fallback={
+                <>
+                  {issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}
+                  <PageReads />
+                </>
+              }
+            >
               {dashboardPage}
             </Suspense>
           </ErrorBoundary>
@@ -1267,9 +1366,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
 function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   // Signed in, and before any page's own write, the writes this person's reload interrupted go
   // on under their keys, and their refusals show again (`write-store.ts`): a composer's send, a
-  // broadcast, a pin, a read mark and every other write. In an effect, not in the render: a
-  // resume sends requests and writes to the store, which a render must not do, and React runs the
-  // render twice under StrictMode. The store takes them up once, so a later effect does nothing.
+  // broadcast, a pin, a read mark and every other write. A cold page has taken them up already,
+  // as its landing read seeded the page (`readLanding`, `api/queries.ts`), so the page it draws in
+  // the commit that signs the person in shows the picks the reload kept; this takes them up where
+  // the viewer came another way. In an effect, not in the render: a resume sends requests and
+  // writes to the store, which a render must not do, and React runs the render twice under
+  // StrictMode. The store takes them up once, so a later effect does nothing.
   const queryClient = useQueryClient();
   const login = user.login;
   useEffect(() => {

@@ -45,6 +45,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { pressOnceTheShellListens } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { hasReadingPane } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -676,8 +677,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
       route.close({ code: 1011, reason: "test network drop" })
     );
     await answering.goto("/agents");
-    await answering.locator("body").focus();
-    await answering.keyboard.press("i");
+    await pressOnceTheShellListens(answering, "i");
     const shown = drawer(answering)
       .locator('[data-inbox-section="agent"]')
       .getByTestId(`ask-${requested.ask.id}`);
@@ -695,8 +695,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
       "human"
     );
     await watching.goto("/agents");
-    await watching.locator("body").focus();
-    await watching.keyboard.press("i");
+    await pressOnceTheShellListens(watching, "i");
     const handedBack = drawer(watching).getByTestId(`ask-${requested.ask.id}`);
     await expect(handedBack).toBeVisible();
     await expect(handedBack).not.toContainText("Edited");
@@ -1178,7 +1177,7 @@ test("an approval ask keeps its document link and the version it asked about onc
 /** Opens the Inbox drawer with `i` over the Agents page. */
 async function openDrawer(page: Page): Promise<void> {
   await openAgents(page);
-  await page.keyboard.press("i");
+  await pressOnceTheShellListens(page, "i");
   await expect(drawer(page)).toBeVisible();
 }
 

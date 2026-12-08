@@ -97,8 +97,8 @@ export interface TreeContext {
  *   read as one text run (`titleReading`), so nothing in it is parsed. The issue and each child
  *   the issue read lists are named by their whole titles, which that read holds, so their chips
  *   draw the very title their rows draw. Any other issue is named by the read's name for it,
- *   which is the first 240 characters of its title (the server's `refs.excerptRunes`). An issue
- *   the read has not answered for yet has no name, as a block has none.
+ *   which is the first `REFERENCE_EXCERPT_RUNES` characters of its title. An issue the read has
+ *   not answered for yet has no name, as a block has none.
  * - **Anything else** by the read's `name` for it. A component's name is a title, which is no
  *   markdown, and is drawn as the read gives it.
  * - **A post** - a comment, an ask, a part of an ask, a message, or a block of a comment or a
@@ -146,8 +146,8 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
   }
   const nodeIdOfReference = nodeIdOf(reads.issue);
   // The whole title of the issue and of each child the issue read lists, by its own address:
-  // the names read cuts a title to its first 240 characters, and the issue read holds these
-  // whole, as the rows draw them.
+  // the names read cuts a title to its first `REFERENCE_EXCERPT_RUNES` characters, and the issue
+  // read holds these whole, as the rows draw them.
   const titles = new Map<string, string>([
     [buildDispatchReference({ key, kind: "issue" }), reads.issue.title],
     ...(reads.issue.children ?? []).map((child): [string, string] => [

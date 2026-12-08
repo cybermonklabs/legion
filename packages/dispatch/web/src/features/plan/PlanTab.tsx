@@ -1,37 +1,23 @@
-import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { artifactBlocksQuery } from "../../api/queries";
-import type { Artifact, ArtifactBlock } from "../../api/types";
+import type { Artifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { withBlock } from "../refs/block-reference";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
-import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
-
-/** The `block[]` attribute `name` of `block` as the pointers it holds; empty for a block that
- *  carries none and for a value the server would refuse, which no stored block holds. */
-function pointers(block: ArtifactBlock, name: string): readonly string[] {
-  const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
-  return value === undefined ? [] : (parseBlockPointerValue(value) ?? []);
-}
+import { type PlanTask, planTasks, useBlockLinkLabel } from "./plan-tasks";
 
 /** A block a pointer names, drawn as its own words once the graph answers them and as the
- *  reference's short form until then; a pointer that names nothing shows as the text it is. The
- *  words are the label every link to a reference shows (`useReferenceLabel`), so an empty block
- *  never draws an empty link. A pointer is the block's address. Every block here is a
- *  document's - the task's own, and what its pointers name, which is never a block of a comment
- *  or a message (`parseBlockPointerValue`) - so no link here prints a post. */
+ *  reference's short form until then (`useBlockLinkLabel`); a pointer that names nothing shows as
+ *  the text it is. The words are the label every link to a reference shows, so an empty block
+ *  never draws an empty link. A pointer is the block's address. */
 function BlockLink({ reference }: { reference: string }): ReactNode {
-  const route = parseNodeReference(reference);
-  const { text } = useReferenceLabel(route, useReferenceTarget(route, { text: false }), true);
-  return <ReferenceLink label={text} reference={reference} />;
+  return <ReferenceLink label={useBlockLinkLabel(reference)} reference={reference} />;
 }
 
 /** One side of a task's pointers: the requirements it serves, or the tasks it needs. */
@@ -68,42 +54,17 @@ function Task({ task }: { task: PlanTask }): ReactNode {
   );
 }
 
-/** One `plan_task` of the plan as the list draws it: its reference and its two pointer sets,
- *  each parsed once per read of the blocks rather than on every render of the tab, which stays
- *  mounted and re-renders on every live event of the issue. */
-interface PlanTask {
-  readonly id: string;
-  readonly reference: string;
-  readonly serves: readonly string[];
-  readonly needs: readonly string[];
-}
-
 function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
   // The same key the document's own block read uses, so a tab opened after the document is
   // already answered.
   const blocks = useQuery(artifactBlocksQuery(artifact.id));
   const data = blocks.data;
-  const tasks = useMemo<readonly PlanTask[]>(() => {
-    if (data === undefined) {
-      return [];
-    }
-    const document = documentRoute(artifact);
-    return data
-      .filter((block) => block.type === "plan_task")
-      .flatMap((block) => {
-        const route = withBlock(document, block.id);
-        return route === undefined
-          ? []
-          : [
-              {
-                id: block.id,
-                reference: buildDispatchReference(route),
-                serves: pointers(block, "serves"),
-                needs: pointers(block, "needs"),
-              },
-            ];
-      });
-  }, [artifact, data]);
+  // Parsed once per read of the blocks rather than on every render of the tab, which stays
+  // mounted and re-renders on every live event of the issue.
+  const tasks = useMemo<readonly PlanTask[]>(
+    () => (data === undefined ? [] : planTasks(artifact, data)),
+    [artifact, data]
+  );
 
   if (blocks.isPending) {
     return (

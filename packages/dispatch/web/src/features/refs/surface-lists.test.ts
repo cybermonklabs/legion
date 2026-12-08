@@ -2326,7 +2326,7 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/plan/PlanTab.tsx`,
     holds:
       "a block pointer's name by the naming rule (`useReferenceLabel`): its target's title, which a block of a document holds, never a post's",
-    written: "text",
+    written: "useBlockLinkLabel(reference)",
   },
   {
     file: `${FEATURES}/priorities/PriorityDescription.tsx`,

@@ -261,10 +261,11 @@ export type ReferenceSourceKind = NonNullable<
  *  it takes: the deadline is on the silence, not the transfer. */
 export const REQUEST_DEADLINE_MS = 30_000;
 
-/** What a read of the text routes sends beside the page's own headers: `Dispatch-Asks: 1`
- *  (`DISPATCH_ASKS_HEADER`), which says the page reads each ask's state and answer from the
- *  answer's `asks` member, so Dispatch serves markdown with none of an ask block's server-owned
- *  attributes rather than the form it keeps for one release for the readers of the release before. */
+/** What a read of the text routes, and of the landing that carries their answers (`getLanding`),
+ *  sends beside the page's own headers: `Dispatch-Asks: 1` (`DISPATCH_ASKS_HEADER`), which says
+ *  the page reads each ask's state and answer from the answer's `asks` member, so Dispatch serves
+ *  markdown with none of an ask block's server-owned attributes rather than the form it keeps for
+ *  one release for the readers of the release before. */
 const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
@@ -420,6 +421,20 @@ export function isRefusal(error: unknown): boolean {
 export function isEventHeadUnavailable(error: unknown): boolean {
   return (
     error instanceof ApiError && error.status === 503 && error.code === "EVENT_HEAD_UNAVAILABLE"
+  );
+}
+
+/** Whether `error` is the sign-in check's other 503, `EVENT_HEAD_READ_FAILED`: Dispatch could
+ *  not read the event log's head at all, where `EVENT_HEAD_UNAVAILABLE` above says only that no
+ *  id is proven final yet. The query client retries it by no code of its own: it is retried as
+ *  any 5xx is (`isRetryableQueryError` below, through `queryRetry` in `api/query-client.ts`),
+ *  twice, and the page then shows its error with a Retry, because unlike the other one this does
+ *  not end on its own. It is a predicate of its own, beside the one per coded error this file
+ *  already keeps, so a caller reads the code in one place rather than spelling the status and the
+ *  code out again (`api/queries.ts`, `refusalIsTheAnswer`). */
+export function isEventHeadReadFailed(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 503 && error.code === "EVENT_HEAD_READ_FAILED"
   );
 }
 
@@ -1023,14 +1038,15 @@ export class DispatchApiClient {
    *  goes up (an upload's), as the response's headers arrive and as each piece of its body does,
    *  `read` included: a transfer that keeps moving goes on however slowly, either way, and one
    *  that stops fails as headers that never come do. A caller's `init.signal` still aborts the
-   *  request, as itself. */
+   *  request, as itself. `noRouteRetry` is `answered`'s. */
   private async exchange<T>(
     path: string,
     init: RequestInit,
     deadlineMs: number | null | undefined,
     read: (response: Response) => Promise<T>,
     timing?: BrowserRequestTiming,
-    uploaded?: (loaded: number, total: number) => void
+    uploaded?: (loaded: number, total: number) => void,
+    noRouteRetry = true
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1048,7 +1064,9 @@ export class DispatchApiClient {
           };
     if (limit === null) {
       try {
-        return await readAnswer(await this.answered(path, init, undefined, timing, uploaded));
+        return await readAnswer(
+          await this.answered(path, init, undefined, timing, uploaded, noRouteRetry)
+        );
       } catch (error) {
         timing?.failed();
         throw error;
@@ -1065,7 +1083,7 @@ export class DispatchApiClient {
       const signal =
         caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
       return await readAnswer(
-        await this.answered(path, { ...init, signal }, arrived, timing, uploaded)
+        await this.answered(path, { ...init, signal }, arrived, timing, uploaded, noRouteRetry)
       );
     } catch (error) {
       timing?.failed();
@@ -1095,13 +1113,18 @@ export class DispatchApiClient {
    *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
    *  that serves the route. After the last attempt it throws
    *  `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the caller's,
-   *  or the deadline's - rejects at once with the abort's reason and sends nothing more. */
+   *  or the deadline's - rejects at once with the abort's reason and sends nothing more.
+   *
+   *  `noRouteRetry` false sends the request once and throws a no-route answer as it came, for a
+   *  read whose caller has a fallback of its own for a Dispatch without the route (`getLanding`):
+   *  there the waits only hold back that fallback. */
   private answered(
     path: string,
     init: RequestInit,
     arrived?: () => void,
     timing?: BrowserRequestTiming,
-    uploaded?: (loaded: number, total: number) => void
+    uploaded?: (loaded: number, total: number) => void,
+    noRouteRetry = true
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
@@ -1145,6 +1168,7 @@ export class DispatchApiClient {
       if (!response.ok) throw await errorFrom(response);
       return response;
     };
+    if (!noRouteRetry) return attempt();
     return retryNoRoute(attempt, isNoRoute, {
       exhausted: () =>
         new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE }),
@@ -1163,8 +1187,21 @@ export class DispatchApiClient {
     return this.exchange(path, init, deadlineMs, async (response) => response);
   }
 
-  private json<T>(path: string, init: RequestInit = {}, deadlineMs?: number | null): Promise<T> {
-    return this.exchange(path, init, deadlineMs, (response) => response.json() as Promise<T>);
+  private json<T>(
+    path: string,
+    init: RequestInit = {},
+    deadlineMs?: number | null,
+    noRouteRetry = true
+  ): Promise<T> {
+    return this.exchange(
+      path,
+      init,
+      deadlineMs,
+      (response) => response.json() as Promise<T>,
+      undefined,
+      undefined,
+      noRouteRetry
+    );
   }
 
   /**
@@ -1248,15 +1285,22 @@ export class DispatchApiClient {
    *  shaped read, so the trees are part of the body the document holds. A read states a response
    *  shape of its own only where the document cannot hold it, each saying beside it what that
    *  is: `getIssueEvents` and `listIssueAskThreads`, which go through `json` with `routeUrl`, and
-   *  `getIssueReferences`, which a build older than the document answers with less. */
+   *  `getIssueReferences`, which a build older than the document answers with less.
+   *  `noRouteRetry` is `answered`'s. */
   private async read<P extends PathsOf<"get">>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query?: QueryParams<Op<P, "get">>,
     init: RequestInit = {},
-    deadlineMs?: number | null
+    deadlineMs?: number | null,
+    noRouteRetry = true
   ): Promise<Json200<Op<P, "get">>> {
-    return this.json<Json200<Op<P, "get">>>(routeUrl(pattern, params, query), init, deadlineMs);
+    return this.json<Json200<Op<P, "get">>>(
+      routeUrl(pattern, params, query),
+      init,
+      deadlineMs,
+      noRouteRetry
+    );
   }
 
   /** The reading pane opts in only for a cold read it started in response to a row press. */
@@ -2208,9 +2252,15 @@ export class DispatchApiClient {
    *  all their names through this, in as few requests as both bounds allow
    *  (`referenceTargetsQuery`), rather than one `getReferences` per reference, so a page's first
    *  load makes no request for each reference. At most `REFERENCE_TARGETS_MAX` references:
-   *  past that the server answers `400 CAP_EXCEEDED`. */
-  getReferenceTargets(refs: readonly string[]) {
-    return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+   *  past that the server answers `400 CAP_EXCEEDED`. `cites` asks for one more member, after
+   *  those, for each address the words of a block among them cite that no `ref` names
+   *  (`cites=1`), which a page that draws a block's words from this answer reads them by. */
+  getReferenceTargets(refs: readonly string[], options: { readonly cites?: boolean } = {}) {
+    return this.read(
+      "/api/v1/reference-targets",
+      {},
+      { ref: [...refs], ...(options.cites === true ? { cites: "1" as const } : {}) }
+    );
   }
 
   /** The edges at a node; `kind` keeps those of one kind - `part_of` lists a document's blocks,
@@ -2354,6 +2404,34 @@ export class DispatchApiClient {
   async whoAmIScopes(): Promise<string[]> {
     const whoami = await this.read("/api/v1/whoami", {});
     return whoami.scopes ?? [];
+  }
+
+  /** `GET /api/v1/landing`: one page's whole cold read - the viewer, the shell every page draws,
+   *  and the part of the answer this page needs - in place of the wave of reads each of those
+   *  parts costs on its own. `page` names which part the answer carries, `key`, `project` and
+   *  `slug` name what that page is about, and `tab` names the issue page's Plan, Verification or
+   *  Conversation tab, whose own reads the answer then carries too. The Inbox's address and
+   *  reading-column flag ride in the rest of its names - `item`, the row the address names, the
+   *  list's narrowing, order, bands and folds (`assignee`, `agent`, `section`, `show`, `word`,
+   *  `sort`, `group`, `filter`, `fold`), and `column=1` when the reading column shows or `?item=`
+   *  opens a reading view - from which the answer names the row the Inbox opens and carries what
+   *  the column reads of it (`opened`, `opened_reads`), and under `show=dismissed` carries the
+   *  first page of dismissed threads (`dismissed`). The route refuses with `400 LANDING_INPUT` a
+   *  page it does not know, a page whose names are absent, a tab it carries no reads of or of a
+   *  page other than the issue's, and an Inbox name sent with another page or with a value outside
+   *  its words. A Dispatch older than the route answers 404, which is what the caller falls back
+   *  on (`api/queries.ts`, `readLanding`).
+   *
+   *  It sends `Dispatch-Asks: 1` (`readsAsks`) as `getArtifactText` does, so the text a page
+   *  opens, which the answer carries and the page seeds as that read's answer, is the markdown
+   *  with none of an ask block's server-owned attributes that `getArtifactText` is served.
+   *
+   *  Sent once, without the no-route retry every other request has (`answered`): that 404 is
+   *  answered by the caller's fallback, the reads the page made before this route, so sending it
+   *  again through the retry's waits only kept a cold page on its skeleton for them, during the
+   *  very rolling deploy that puts such a Dispatch in front of the browser. */
+  getLanding(read: Query<"/api/v1/landing", "get">, init: { signal?: AbortSignal } = {}) {
+    return this.read("/api/v1/landing", {}, read, { ...init, ...readsAsks }, undefined, false);
   }
 
   /** Ends this browser's session. `/auth/logout` sits outside Dispatch's keyed layer and is the

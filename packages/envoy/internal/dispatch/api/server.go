@@ -259,7 +259,7 @@ type Deps struct {
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
-	// deployment leaves it false.
+	// landing asks once for all of its parts (startLandingRoster). A deployment leaves it false.
 	ListenerRosterUncached bool
 	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
 	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
@@ -627,6 +627,9 @@ type server struct {
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
 	listAnswers *listAnswerCache
+	// landingPartWatch sees each database part of every landing this server answers as it reads
+	// (landing_parts.go): nil outside tests, and set by a test before the landing it watches.
+	landingPartWatch landingPartWatch
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState

@@ -11,7 +11,7 @@ import {
   createProject,
   replyToMessageDelivery,
 } from "./api";
-import { isDismissedPage, pageIds } from "./dismissed-seed";
+import { firstDismissedPage, pageIds } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import {
@@ -77,12 +77,10 @@ async function expectDismissed(context: BrowserContext, id: string): Promise<voi
 async function expectNotDismissed(context: BrowserContext, ids: readonly string[]): Promise<void> {
   const dismissed = await context.newPage();
   try {
-    const read = dismissed.waitForResponse((response) => isDismissedPage(response));
     await dismissed.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
-    await dismissed.goto("/?show=dismissed");
-    const response = await read;
+    const { response, answer } = await firstDismissedPage(dismissed);
     expect(response.ok()).toBe(true);
-    const listed = pageIds((await response.json()) as MyRepliesResponse);
+    const listed = pageIds(answer);
     await expect(inboxList(dismissed)).toBeVisible();
     await frameAndTask(dismissed);
     for (const id of ids) {

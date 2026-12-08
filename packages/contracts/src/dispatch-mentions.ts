@@ -158,3 +158,174 @@ export function mentionDrawn(party: MentionedParty, shortForm: string): string |
   }
   return party.known ? mentionName(shortForm) : undefined;
 }
+
+/** Stands in for the characters of a link's text and an inline node other than a hard break: no
+ *  reference can start right after it or run through it, and a key right before it ends there, as
+ *  the `[` or `)` of the link's stored Markdown would. */
+const LINK_MASK = "<";
+/** Stands in for code's characters, as its stored backtick does: a reference may start or end
+ *  beside it, never inside it. */
+const CODE_MASK = "`";
+
+/** One reference a block's reader finds in a run of text: `start` is the index of its first
+ *  character, `end` one past its last, and `key` what the caller resolves it by. */
+export interface ScannedReference {
+  readonly start: number;
+  readonly end: number;
+  readonly key: string;
+}
+
+/** One candidate of a text block, in the block's own offsets, and whether a mention names it. */
+export interface BlockReferenceCandidate extends ScannedReference {
+  readonly mention: boolean;
+}
+
+/** A link mark over a run of text in a block: its address and title, which two adjacent runs
+ *  must share to be read as one link (matching ProseMirror's `Mark.eq` on a link mark). */
+export interface BlockInlineLink {
+  readonly href: unknown;
+  readonly title?: unknown;
+}
+
+/** One inline piece of a text block, in the shape the document editor (ProseMirror nodes in
+ *  `@legion/proof-editor`'s `src/reference-decorations.ts`) supplies to
+ *  `blockReferenceCandidates`:
+ *  - `text`: a text run, whether it is code, its link if any, and its formatting piece
+ *    (`WordsPiece`, defaulting to unformatted text of its `code` flag when left out);
+ *  - `hardbreak`: a hard break, which reads as a line feed (offset length 1) and joins the runs
+ *    of one link on either side of it (`HARD_BREAK_PIECE`);
+ *  - `inline`: any other inline node, with its width in the block's offsets (`length`) and any
+ *    literal text of that width it draws (ProseMirror's `leafText`), masked otherwise. */
+export type BlockInlinePiece =
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      readonly code: boolean;
+      readonly link?: BlockInlineLink;
+      readonly wordsPiece?: WordsPiece;
+    }
+  | {
+      readonly kind: "hardbreak";
+    }
+  | {
+      readonly kind: "inline";
+      readonly length: number;
+      readonly text?: string;
+    };
+
+/** A run of text one link covers in a block, in the block's own offsets, and the formatting over
+ *  each piece of it (`WordsPiece`). */
+interface BlockLinkRun {
+  readonly link: BlockInlineLink;
+  readonly start: number;
+  readonly pieces: WordsPiece[];
+  end: number;
+  text: string;
+}
+
+/**
+ * The reference candidates of one text block, in the block's own offsets. Builds one masked text
+ * as long as the block's offsets - code spans masked by a backtick per character, each link's
+ * own text and each inline node other than a hard break (or one with matching `text`) masked by
+ * `<`, and a hard break as a line feed - runs `scan` over it keeping only non-overlapping
+ * candidates inside its bounds, and reads each link run by `referenceReading`: a link whose
+ * words are its own address is a plain candidate of that address, one whose words are a mention
+ * is a mention of it (whether the address names a party is the caller's to say), and one whose
+ * words its author wrote any other way keeps those words. A link's address is offered only where
+ * `scan(href)` reads it as one reference running end to end. A hard break between two runs of
+ * the same link joins them as the one link they are (`HARD_BREAK_PIECE`).
+ */
+export function blockReferenceCandidates(
+  pieces: readonly BlockInlinePiece[],
+  scan: (text: string) => readonly ScannedReference[]
+): BlockReferenceCandidate[] {
+  let text = "";
+  const runs: BlockLinkRun[] = [];
+  for (const [index, piece] of pieces.entries()) {
+    const offset = text.length;
+    if (piece.kind === "hardbreak") {
+      const last = runs.at(-1);
+      const next = pieces[index + 1];
+      if (
+        last !== undefined &&
+        last.end === offset &&
+        next?.kind === "text" &&
+        next.link !== undefined &&
+        next.link.href === last.link.href &&
+        next.link.title === last.link.title
+      ) {
+        last.end += 1;
+        last.text += " ";
+        last.pieces.push(HARD_BREAK_PIECE);
+      }
+      text += "\n";
+      continue;
+    }
+    if (piece.kind === "inline") {
+      text +=
+        piece.text !== undefined && piece.text.length === piece.length
+          ? piece.text
+          : LINK_MASK.repeat(piece.length);
+      continue;
+    }
+    if (piece.link !== undefined) {
+      const wordsPiece: WordsPiece = piece.wordsPiece ?? { code: piece.code, formatting: "" };
+      const last = runs.at(-1);
+      if (
+        last !== undefined &&
+        last.end === offset &&
+        last.link.href === piece.link.href &&
+        last.link.title === piece.link.title
+      ) {
+        last.end += piece.text.length;
+        last.text += piece.text;
+        last.pieces.push(wordsPiece);
+      } else {
+        runs.push({
+          end: offset + piece.text.length,
+          link: piece.link,
+          pieces: [wordsPiece],
+          start: offset,
+          text: piece.text,
+        });
+      }
+      text += LINK_MASK.repeat(piece.text.length);
+      continue;
+    }
+    text += piece.code ? CODE_MASK.repeat(piece.text.length) : piece.text;
+  }
+
+  const found: BlockReferenceCandidate[] = [];
+  let reached = 0;
+  for (const candidate of scan(text)) {
+    if (
+      candidate.start < reached ||
+      candidate.end <= candidate.start ||
+      candidate.end > text.length
+    ) {
+      continue;
+    }
+    reached = candidate.end;
+    found.push({ end: candidate.end, key: candidate.key, mention: false, start: candidate.start });
+  }
+  for (const run of runs) {
+    const { href } = run.link;
+    if (typeof href !== "string") continue;
+    // Whether the address names a party is the caller's to say, so every link whose words are a
+    // mention's is offered as one.
+    const reads = referenceReading({
+      address: href,
+      party: true,
+      words: run.text,
+      wordsFormatting: wordsFormatting(run.pieces),
+    });
+    if (reads === "words") continue;
+    // The whole address and nothing else: the reader must read the link's destination as one
+    // reference running end to end.
+    const [only, ...others] = scan(href);
+    if (only !== undefined && others.length === 0 && only.start === 0 && only.end === href.length) {
+      found.push({ end: run.end, key: only.key, mention: reads === "mention", start: run.start });
+    }
+  }
+  return found;
+}

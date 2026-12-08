@@ -53,9 +53,9 @@ func refuseThreadPageAtCut(w http.ResponseWriter, r *http.Request) bool {
 // issueAtTheCut completes the issue read at the cut ctx carries. The read does not read the route
 // roster, which keeps no past state: an issue with a route leaves out the route's reach, and an
 // issue a session holds leaves out the holder's liveness, where the present read reads the roster
-// (getIssue); the fields are null without a route and without a session holder at any time. It
-// leaves out design_gates (no event records them) and referenced_by_count (the reference graph
-// keeps no history), which readIssue does not read at a cut, and the members of an explicit
+// (loadIssueDetail); the fields are null without a route and without a session holder at any
+// time. It leaves out design_gates (no event records them) and referenced_by_count (the reference
+// graph keeps no history), which readIssue does not read at a cut, and the members of an explicit
 // component attachment, which the present component model splits (an attachment of another mode
 // holds no member). Progress follows decision 9 (tasksAtTheCut). The documents leave out the
 // documents of an approval request whose newest event at the cut holds none (reason B,

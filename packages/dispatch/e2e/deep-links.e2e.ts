@@ -25,6 +25,7 @@ import {
   pickVersion,
   selectEditorText,
 } from "./editor";
+import { issueLandingWithout, issuePageWithout, rewriteLanding, shellWithout } from "./landing";
 import { issueReferenceName } from "./reference-surfaces";
 import { navigateInApp } from "./sends";
 import { serveWithoutDisplayTrees } from "./strip-trees";
@@ -387,8 +388,16 @@ test("a document link followed while the page before it is still downloading its
     // link. WebKit and Firefox cancel that download as the navigation starts, and the page must
     // not answer the failed chunk by reloading itself over the navigation. The first page's
     // download stays held until the link is followed, and the next page downloads its own.
+    //
+    // The open waits for the navigation to commit rather than for `load`: the entry starts the
+    // document's chunks as the document parses now (`web/src/app.tsx`, `preloadRouteChunk`),
+    // and the held one is a download of the document itself, which the load event waits for.
+    // Waiting for `load` here would mean waiting for the very request this row holds. The row
+    // waits for that request instead, which is what says the page is downloading its document.
     const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
-    await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`);
+    await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`, {
+      waitUntil: "commit",
+    });
     const held = await transportCode.held;
 
     const link = `/issues/${issue.key}/artifacts/${secondarySlug}?comment=${comments[1].id}`;
@@ -419,7 +428,12 @@ test("a linked card the margin's later cards push down is scrolled back into vie
   try {
     const page = await context.newPage();
     // Hold the asks until the comment card has landed, then release them: this is the render
-    // order CI produces, made deterministic.
+    // order CI produces, made deterministic. A cold load reads the Inbox and the issue's asks
+    // inside its landing read, which seeds each under the key the margin reads it by
+    // (`seedShell` and `seedIssuePage`, `web/src/api/queries.ts`) and would draw the asks with
+    // the card; so that read answers both null, and the page reads them on the routes held here
+    // (`e2e/landing.ts`).
+    await rewriteLanding(page, (answer) => issuePageWithout(shellWithout(answer, "inbox"), "asks"));
     const asksHeld = Promise.withResolvers<void>();
     await page.route(/\/api\/v1\/(inbox|issues\/[^/]+\/asks)/, async (route) => {
       await asksHeld.promise;
@@ -545,7 +559,11 @@ test("a press in the document while a comment link is still landing does not end
     const page = await context.newPage();
     // Both halves of the landing are held, not raced. The document's transport keeps the editor
     // from syncing, so it reports no layout and the card stays unplaced; the asks keep the
-    // "Needs you" group that relays out the margin until after the press.
+    // "Needs you" group that relays out the margin until after the press. A cold load reads the
+    // Inbox and the issue's asks inside its landing read (`seedShell` and `seedIssuePage`,
+    // `web/src/api/queries.ts`), which would draw that group before the press; so that read
+    // answers both null, and the page reads them on the routes held here (`e2e/landing.ts`).
+    await rewriteLanding(page, (answer) => issuePageWithout(shellWithout(answer, "inbox"), "asks"));
     const transport = await documentTransport(page, { holding: true });
     const asksHeld = Promise.withResolvers<void>();
     await page.route(/\/api\/v1\/(inbox|issues\/[^/]+\/asks)/, async (route) => {
@@ -846,6 +864,10 @@ test("a resolving reference above a linked card does not end the hold", async ({
       await referenceHeld.promise;
       await route.continue();
     });
+    // A cold load's landing carries the target's summary (`page.issue.cited`), so each reference
+    // would be resolved from its first draw. The row gives the page its landing without it, so it
+    // reads the summary on the route held above and the claim still holds.
+    await issueLandingWithout(page, "cited");
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
     const sheet = page.getByTestId("margin-sheet");

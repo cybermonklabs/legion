@@ -8,7 +8,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
-import { App } from "./app";
+import { App, preloadRouteChunk } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import {
   DeploymentResilience,
@@ -30,6 +30,12 @@ if (root === null) {
 }
 
 installChunkFailureRecovery();
+
+// The chunk this address needs, started here rather than after the landing read answers: the
+// download then overlaps that read's round trip, and the page's own reads follow the landing's
+// answer instead of waiting on a chunk as well (`app.tsx`, `preloadRouteChunk`). It is started
+// after the recovery above, so a chunk that fails to come down is reported as any other is.
+preloadRouteChunk(window.location.pathname);
 
 const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
 if (rumConfig !== undefined) {

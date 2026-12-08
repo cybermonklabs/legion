@@ -346,7 +346,8 @@ type issueReferencesQuery struct {
 	Versions string `query:"versions"`
 }
 
-// referenceTargetsQuery is GET /api/v1/reference-targets's query: the references to resolve.
+// referenceTargetsQuery is GET /api/v1/reference-targets's query: the references to resolve, and
+// whether to answer what the words of a block among them cite too.
 type referenceTargetsQuery struct {
 	// Ref is one reference to resolve, given once per reference, at most
 	// referenceTargetsMax of them; naming none is 400 INVALID_REFERENCE and naming more
@@ -354,6 +355,10 @@ type referenceTargetsQuery struct {
 	// resolved in the scope the reference names, and a prefix two or more items carry
 	// answers that member gone with ambiguous: true, and every other member is answered.
 	Ref []string `query:"ref"`
+	// Cites, `1`, asks for one more member, after the members ref names, for each address the
+	// words of a block member cite that no ref names (citedTargets); absent, the answer is one
+	// member per ref. It is the literal `1` or absent: any other value is 400 INVALID_QUERY.
+	Cites string `query:"cites" enum:"1"`
 }
 
 // referencesQuery is GET /api/v1/references's query: the edges of one node.
@@ -416,6 +421,62 @@ type inboxQuery struct {
 	Assignee string `query:"assignee"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
+}
+
+// landingQuery is GET /api/v1/landing's query: which page is being landed on, what that page
+// needs to be read, the issue page's tab whose own reads the landing carries, and the Inbox's
+// address and reading-column flag, from which the landing names the row the Inbox opens
+// (page.inbox.opened) and reads what its column reads of it (page.inbox.opened_reads).
+type landingQuery struct {
+	// Page is the page the answer's `page` carries; any other value is 400 LANDING_INPUT.
+	Page string `query:"page" enum:"issue,board,inbox,document"`
+	// Key is the issue the issue page opens, required for it and read by no other page.
+	Key string `query:"key"`
+	// Project is the project a board or a document page opens, required for both.
+	Project string `query:"project"`
+	// Slug is the document a document page opens, required for it.
+	Slug string `query:"slug"`
+	// Tab is the issue page's tab whose own reads the answer carries beside the issue page's
+	// parts: the plan's or the Verification document's reads (tab_document), or the
+	// Conversation's asks with their threads and its handoffs (ask_threads, handoffs). It is taken
+	// with page=issue alone; any other value, and a tab named on another page, is 400
+	// LANDING_INPUT.
+	Tab string `query:"tab" enum:"plan,verification,conversation"`
+	// Item is the row the Inbox's address names: an ask's id, or reply:<thread id> or
+	// agent:<thread id>. It and every name below are the Inbox's address, taken with page=inbox
+	// alone; each is absent where the address holds its default, and named on another page, or
+	// with a value outside its words, it is 400 LANDING_INPUT.
+	Item string `query:"item"`
+	// Assignee is who the Inbox lists, repeated: a login, unassigned, or everyone alone for every
+	// person; absent is the caller alone.
+	Assignee []string `query:"assignee"`
+	// Agent narrows the Inbox to the asks one session asked, and lists no thread.
+	Agent string `query:"agent"`
+	// Section, needs-you, narrows the Inbox to the asks whose turn is a person's and that the
+	// caller has not snoozed, and lists no thread.
+	Section string `query:"section" enum:"needs-you"`
+	// Show is the list the Inbox shows: inbox, or dismissed, the caller's dismissed threads.
+	Show string `query:"show" enum:"inbox,dismissed"`
+	// Word is one word of the Inbox's search, lowercased, repeated: a row is listed when its
+	// text holds every word.
+	Word []string `query:"word"`
+	// Sort is the order of the Inbox's rows; newest is the default.
+	Sort string `query:"sort" enum:"newest,priority,urgency,type,project,assignee"`
+	// Group is how the Inbox bands its rows; priority is the default.
+	Group string `query:"group" enum:"priority,urgency,type,project,assignee,waiting-on,none"`
+	// Filter is one chosen value of one of the Inbox's field filters, <field>:<value>, repeated:
+	// priority P0 to P3 or none, urgency low, med, high, blocking or none, type question,
+	// decision, approval, reply or agent, or project a project's key or none.
+	Filter []string `query:"filter"`
+	// Fold is one band a login folded shut under the grouping Group names, <login>:<band key>,
+	// repeated, or <login>: alone for a login that folded none. The caller's own are read; a
+	// caller with none named reads the default, Later alone.
+	Fold []string `query:"fold"`
+	// Column, 1, says the Inbox page draws its reading column beside the list or opens the row
+	// Item names in a reading view, so the landing picks page.inbox.opened and reads
+	// page.inbox.opened_reads. Absent, both are null and the landing runs no pick. Taken with
+	// page=inbox alone; any other value, or named on another page, is 400 LANDING_INPUT.
+	Column string `query:"column" enum:"1"`
 }
 
 // myAnswersQuery is the offset page GET /api/v1/me/answers and

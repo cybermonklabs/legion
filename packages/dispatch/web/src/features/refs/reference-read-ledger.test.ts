@@ -14,6 +14,7 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { commentQuery, issueSummaryQuery, referencesQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactText,
@@ -28,15 +29,7 @@ import { issueProject } from "../../lib/issue-key";
 import { refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import {
-  askQuery,
-  blockQuery,
-  commentQuery,
-  issueSummaryQuery,
-  prefetchReference,
-  referencesQuery,
-  useReferenceTarget,
-} from "./reference-target";
+import { askQuery, blockQuery, prefetchReference, useReferenceTarget } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
 
 /**

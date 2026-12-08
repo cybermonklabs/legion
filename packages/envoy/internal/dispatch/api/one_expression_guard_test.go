@@ -269,8 +269,10 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 			}
 		}
 	}
+	// The Inbox's query is written in loadInbox, the loader the Inbox route and the landing read
+	// both call (landing.go), so that is the function this check reads for it.
 	for _, read := range []string{
-		"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesOwner",
+		"askReadColumns", "loadInbox's query", "listOpenAsks's query", "myRepliesOwner",
 		"handAskOn's query", "askWaitingOnPerson's query",
 	} {
 		node, declared := declarations[read]

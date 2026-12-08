@@ -4,7 +4,15 @@ import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { Link } from "react-router-dom";
 
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import {
+  handoffsQuery,
+  issueAskThreadsQuery,
+  issueHeadEventQuery,
+  issueMessagesQuery,
+  issueUnreadBoundaryQuery,
+  ownerCommentsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Agent,
@@ -71,12 +79,12 @@ import { type DwellRef, useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
-import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 import { Avatar } from "./Avatar";
 import { type ReplyTarget, replyParentOf } from "./composer-model";
 import {
+  askTurnThread,
   buildConversations,
   type CommentDeliveryAttempt,
   type Conversation,
@@ -112,6 +120,7 @@ import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { CarriedBlockIds } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
+import { useMessageThreadRead } from "./thread-mark";
 import { useFollowLatest } from "./use-follow-latest";
 import { useAgents } from "./useAgents";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
@@ -326,15 +335,11 @@ function Thread({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  // The shared thread read mark: the thread is read once its newest reply has been on screen.
-  // It watches that reply's own element, so a thread taller than the screen still clears.
+  // The shared thread read mark (`useMessageThreadRead`): the thread is read once its newest
+  // reply has been on screen. It watches that reply's own element, so a thread taller than the
+  // screen still clears.
   const newest = root.replies.at(-1);
-  const markRef = useMarkThreadRead({
-    enabled: true,
-    newestShownAt: newest?.created_at,
-    owner: { issue: issueKey },
-    threadId: root.root.id,
-  }).ref;
+  const markRef = useMessageThreadRead(issueKey, root).ref;
   // A thread in the Conversation folds nothing: the reader's order alone places its replies
   // (`features/threads/thread-layout.ts`).
   const [threadOrder] = useThreadOrder();
@@ -787,7 +792,9 @@ function CommentTurn({
       setSavingCommentEditId(id);
       try {
         const comment = await api.editComment(id, { body, ...carried }, bounds);
-        await queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+        await queryClient.invalidateQueries({
+          queryKey: ownerCommentsQuery({ issue: issueKey }).queryKey,
+        });
         return comment;
       } finally {
         setSavingCommentEditId(undefined);
@@ -809,7 +816,10 @@ function CommentTurn({
     label: (delivery: CommentDeliveryAttempt) =>
       `Delivery of the comment to ${agentText.part(targetPart(delivery.target))} again, as ${MODE_LABELS[delivery.delivery]}`,
     onSettled: () => retryGuard.release(),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+    onSuccess: () =>
+      void queryClient.invalidateQueries({
+        queryKey: ownerCommentsQuery({ issue: issueKey }).queryKey,
+      }),
     method: "POST",
     write: (delivery, bounds) =>
       api.createCommentDelivery(delivery.comment_id, delivery.target, delivery.delivery, bounds),
@@ -1056,42 +1066,25 @@ export function ConversationTab({
   const viewer = useQuery(whoAmIQuery());
   // The four reads the list is built from, each the issue's whole set: a conversation is listed
   // however old it is, which no window of the event log could promise.
-  // The comments are the read the margin already holds for this issue, under the key it owns
-  // (`features/margin/useMarginItems.ts`): the same request, shared rather than fetched and
-  // stored a second time. The asks are not: this tab draws each ask's thread and asks the list
-  // for it, where the margin and a document's decision blocks render the ask alone and read
-  // `["asks", issueKey]` without one. Hence a key of its own - beneath that prefix, so every
-  // `invalidateQueries({ queryKey: ["asks", key] })` already written reaches this read too.
-  const asks = useQuery({
-    queryKey: ["asks", issueKey, "thread"],
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
-  });
-  const comments = useQuery({
-    queryKey: ["comments", issueKey],
-    queryFn: () => api.listComments(issueKey),
-  });
-  const messages = useQuery({
-    queryKey: ["issue-messages", issueKey],
-    queryFn: () => api.listIssueMessages(issueKey),
-  });
+  // The comments are the read the margin already holds for this issue, under the one key both
+  // take from `ownerCommentsQuery`: the same request, shared rather than fetched and stored a
+  // second time. The asks are not: this tab draws each ask's thread and asks the list for it,
+  // where the margin and a document's decision blocks render the ask alone and read
+  // `ownerAsksQuery` without one. Hence a key of its own (`issueAskThreadsQuery`) - beneath the
+  // issue's there, so every `invalidateQueries({ queryKey: ["asks", key] })` already written
+  // reaches this read too. A landing at this tab seeds it and the handoffs (`seedIssuePage`).
+  const asks = useQuery(issueAskThreadsQuery(issueKey));
+  const comments = useQuery(ownerCommentsQuery({ issue: issueKey }));
+  const messages = useQuery(issueMessagesQuery(issueKey));
   // Each version of each phase handoff, without its body; a card reads its body when expanded.
-  const handoffs = useQuery({
-    queryKey: ["handoffs", issueKey],
-    queryFn: () => api.listHandoffs(issueKey),
-  });
+  const handoffs = useQuery(handoffsQuery(issueKey));
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
   // The watermark as a moment: the first event the reader has not read. One row - the list is
   // ordered by activity, not by sequence, so the log is read for this and for the head alone.
-  const unreadBoundary = useQuery({
-    queryKey: ["events", issueKey, "unread-boundary", lastReadSeq],
-    queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
-  });
+  const unreadBoundary = useQuery(issueUnreadBoundaryQuery(issueKey, lastReadSeq));
   // The issue's head: what a dwell on the newest conversation marks read.
-  const head = useQuery({
-    queryKey: ["events", issueKey, "head"],
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
-  });
+  const head = useQuery(issueHeadEventQuery(issueKey));
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const headSeq = head.data?.[0]?.seq ?? 0;
   const conversations = useMemo(
@@ -1206,7 +1199,9 @@ export function ConversationTab({
     // reply the reader was writing as they were, and a thread whose own reply is out stays open,
     // which closing would unmount.
     onSuccess: ({ id, kind }) => {
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+      void queryClient.invalidateQueries({
+        queryKey: ownerCommentsQuery({ issue: issueKey }).queryKey,
+      });
       if (kind === "reopen") return;
       if (queryClient.isMutating({ mutationKey: threadReplySendKey(sendKey, id) }) > 0) return;
       setThreadOpen(id, false);
@@ -1634,7 +1629,7 @@ export function ConversationTab({
                   <AskCard
                     ask={item.ask}
                     currentReplyId={currentReplyId}
-                    initialThread={{ ask: item.ask, ...item.ask.thread }}
+                    initialThread={askTurnThread(item.ask)}
                     initialThreadUpdatedAt={asks.dataUpdatedAt}
                     markRead
                     thread="collapsed"

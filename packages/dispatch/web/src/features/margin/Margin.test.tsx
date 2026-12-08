@@ -13,7 +13,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
+import type { Ask, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
@@ -33,6 +33,7 @@ import {
   anchoredAsk,
   comment,
   DESKTOP_WIDTH,
+  emptyAskThread,
   issue,
   PHONE_WIDTH,
   SelectedItemLabel,
@@ -84,19 +85,6 @@ function askRow(ask: Ask): IssueAskRow {
     last_reply: null,
   };
 }
-
-/** An ask's thread with nothing on it: no reply, no rewording, no answer, no follower. */
-const emptyAskThread = {
-  answers: [],
-  claimant: null,
-  edits: [],
-  followers: [],
-  replies: [],
-  route: null,
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
-} satisfies Omit<AskRead, "ask">;
 
 /** The thread each margin ask card reads for its own ask (`GET /api/v1/asks/{id}`): the ask as
  *  the test has it, and nothing else on it. */

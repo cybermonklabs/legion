@@ -14,6 +14,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, paste, placeCaret } from "./editor";
 import { fakeGithubCheckRunReads, seedFakeGithub } from "./fake-github-helpers";
+import { isIssueLanding } from "./landing";
 import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -303,9 +304,9 @@ A result at another commit of the linked repository names that repository.
 // head, with the fake re-seeded between them so the first result is left behind; then one
 // load of the Verification tab. Most of it is the floor every row of these files pays,
 // measured on this row: a fresh Chromium context (0.25 s), the cold parse of the dashboard
-// bundle a fresh context cannot cache (0.40 s) and the dashboard's own fifteen boot reads
-// before the first check draws (0.80 s). The row's own seven assertions are 0.26 s of it.
-// INFRA-1109 holds that floor; nothing in the row is removable.
+// bundle a fresh context cannot cache (0.40 s) and the dashboard's own boot reads before the
+// first check draws: the landing and the reads its answer does not carry. The rest is the row's
+// own assertions, and nothing in the row is removable.
 test("a result the pull request has moved past stands at no commit the check compared with", async ({
   browser,
 }) => {
@@ -576,9 +577,17 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // Every read of the issue's results, each of which reads the head's check runs: the issue's
+    // landing, which carries them as read through the results route's own loader and seeds them
+    // under the key the tab reads (`seedIssuePage`, `web/src/api/queries.ts`), and the results
+    // route, which the page asks where the landing carried none.
     const answers: string[] = [];
     page.on("response", (response) => {
-      if (new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/results`) {
+      const url = new URL(response.url());
+      if (
+        url.pathname === `/api/v1/issues/${issue.key}/results` ||
+        isIssueLanding(url, issue.key)
+      ) {
         answers.push(response.url());
       }
     });
@@ -605,7 +614,8 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
       `At the head of pull request 7 ${secondHead}`
     );
 
-    // Each answer of the results route read the head's check runs once, one page of one run.
+    // Each read of the results, the landing's and the route's, read the head's check runs once,
+    // one page of one run.
     await expect
       .poll(
         async () => (await fakeGithubCheckRunReads())[repository]?.[secondHead] === answers.length

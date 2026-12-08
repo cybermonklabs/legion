@@ -1,12 +1,8 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
 
-import type { Ask, Comment, MessageRead } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { historyIds } from "./agents-only";
-import type { TreeNode } from "./issue-tree";
 import type { Preset } from "./page-words";
-import { blockNodeId } from "./statement-rules";
 
 /**
  * What one address of the issue page says.
@@ -83,7 +79,7 @@ export interface IssueAddress {
  *  filter's, and Threads' list and records, `/threads` and `/threads/<id>`
  *  (dispatch://INFRA-5704/spec#b-r-addresses). Every route not named here is Conversation, but
  *  for the issue's own address, which opens Dashboard where it names no node and no words filter
- *  (`issueAddress`, dispatch://INFRA-5702/spec#b-r-new-page). */
+ *  (`presetOf`, dispatch://INFRA-5702/spec#b-r-new-page). */
 const ROUTE_PRESETS: Readonly<Record<string, Preset>> = {
   conversation: "conversation",
   dashboard: "dashboard",
@@ -146,6 +142,38 @@ function documentItemOf(
 }
 
 /**
+ * The block id a `#b-` fragment of the address names, or undefined where it names none.
+ *
+ * `decodeBlockId`, not `decodeURIComponent`: a fragment holding a stray percent (`#b-50%`) throws
+ * a `URIError`, and this runs in a render, so a bare decode would put the whole page in its error
+ * boundary over one unreadable address. A fragment that reads as no block id names no block, and
+ * the address falls back to what its route names, which for a document's address is that
+ * document. On an ask's, a comment's or a message's own address the fragment names a part of that
+ * item - an option, the answer, a block of a comment - which the outline draws inside the item's
+ * own row, so the item's node is what the address names, and the fragment names no block.
+ */
+export function fragmentBlock(route: IssueRoute, hash: string): string | undefined {
+  const itemRoute = route.kind === "ask" || route.kind === "comment" || route.kind === "message";
+  return hash.startsWith("#b-") && !itemRoute ? decodeBlockId(hash.slice(3)) : undefined;
+}
+
+/**
+ * The view the address of `route` opens (`IssueAddress.preset`), given whether the address names a
+ * node of the outline (`namesNode`) and the words filter it narrows to (`filter`, `?q=`). It reads
+ * nothing of the issue, so it answers before the issue is read.
+ */
+export function presetOf(route: IssueRoute, namesNode: boolean, filter: string): Preset {
+  // The issue's own address opens Dashboard where it names no node (`#b-`, `?ask=`, `?comment=`)
+  // and no words filter (`?q=`); one that names either opens Conversation at it, as every other
+  // route no view owns does (dispatch://INFRA-5702/spec#b-r-new-page). No other route reads
+  // `namesNode` or `filter`.
+  return (
+    ROUTE_PRESETS[route.kind] ??
+    (route.kind === "issue" && !namesNode && filter === "" ? "dashboard" : "conversation")
+  );
+}
+
+/**
  * What the address `route` + `search` + `hash` opens. `specSlug` is the slug of the issue's
  * spec, which a block a `/spec` address names is looked up in; undefined until the issue's
  * documents are read. The fragment outranks the route's own target, because a reader who wrote
@@ -160,17 +188,9 @@ export function issueAddress(
 ): IssueAddress {
   const query = new URLSearchParams(search);
   const item = itemFromSearch(search);
-  // `decodeBlockId`, not `decodeURIComponent`: a fragment holding a stray percent (`#b-50%`)
-  // throws a `URIError`, and this runs in a render, so a bare decode would put the whole page
-  // in its error boundary over one unreadable address. A fragment that reads as no block id
-  // names no block, and the address falls back to what its route names, which for a document's
-  // address is that document. The block it does name belongs to the document the route names,
-  // where it names one: a block id is unique inside its own document alone. On an ask's, a
-  // comment's or a message's own address the fragment names a part of that item - an option,
-  // the answer, a block of a comment - which the outline draws inside the item's own row, so
-  // the item's node is what the address names.
-  const itemRoute = route.kind === "ask" || route.kind === "comment" || route.kind === "message";
-  const block = hash.startsWith("#b-") && !itemRoute ? decodeBlockId(hash.slice(3)) : undefined;
+  // The block a `#b-` fragment names (`fragmentBlock`) belongs to the document the route names,
+  // where it names one: a block id is unique inside its own document alone.
+  const block = fragmentBlock(route, hash);
   const named: AddressTarget | undefined =
     block === undefined
       ? routeTarget(route, specSlug)
@@ -198,14 +218,11 @@ export function issueAddress(
         ? { id: item.id, kind: "item" }
         : named
       : { id: documentItem.id, kind: "item" };
-  // The issue's own address opens Dashboard where it names no node (`#b-`, `?ask=`, `?comment=`)
-  // and no words filter (`?q=`); one that names either opens Conversation at it, as every other
-  // route no view owns does (dispatch://INFRA-5702/spec#b-r-new-page).
-  const preset =
-    ROUTE_PRESETS[route.kind] ??
-    (route.kind === "issue" && target === undefined && filter === ""
-      ? "dashboard"
-      : "conversation");
+  // The view the address opens, by the one rule `drawsDashboard` reads it by too (`presetOf`).
+  // Only the issue's own address reads whether a node is named, and there the route names none of
+  // its own, so `target` is a node exactly where a `#b-` block or an `?ask=` or `?comment=` item
+  // is named.
+  const preset = presetOf(route, target !== undefined, filter);
   return {
     document: outlineItem
       ? undefined
@@ -223,68 +240,30 @@ export function issueAddress(
 }
 
 /**
- * The id `target` names where it is a turn of a thread the panel's history holds, which the page
- * opens in that history rather than in the outline: a message of a thread the Legion daemon
- * began, a person's reply in it included, or a comment of a thread tied to no text that no person
- * wrote in (`agents-only.ts`). Undefined for every other target, and while the reads that tell
- * are not in. `asks` is the asks read, which tells a reply under a question the outline draws
- * from one under an approval request, which it does not; a caller that has not read the asks
- * passes `undefined`, and a reply under any ask is then the outline's.
+ * Whether the address `route` + `search` + `hash` draws the Dashboard view: it opens Dashboard
+ * (`presetOf`) and names no node beside it - no block (`#b-`), no ask (`?ask=`) and no comment
+ * (`?comment=`). An address that opens Dashboard and names a node (`/dashboard?comment=<id>`) is
+ * the outline's to land on, and the stage draws the outline in the view's place
+ * (`slots/stage.tsx`, `beside`). On the issue's own address and on Dashboard's those are the only
+ * nodes an address names (`issueAddress`'s `target`), so this is true exactly where the stage
+ * draws Dashboard. It reads nothing of the issue, so it answers before the issue is read, and
+ * what reads the page ahead of its code (`OutlinePageReads`) starts Dashboard's reads by it.
  */
-export function historyItem(
-  target: AddressTarget | undefined,
-  comments:
-    | readonly Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">[]
-    | undefined,
-  messages: readonly MessageRead[] | undefined,
-  asks: readonly Pick<Ask, "id" | "kind">[] | undefined
-): string | undefined {
-  if (target?.kind !== "item") return undefined;
-  return historyIds(comments, messages, asks).has(target.id) ? target.id : undefined;
+export function drawsDashboard(route: IssueRoute, search: string, hash: string): boolean {
+  const item = itemFromSearch(search);
+  const namesNode =
+    fragmentBlock(route, hash) !== undefined || (item !== null && item !== undefined);
+  return (
+    !namesNode &&
+    presetOf(route, namesNode, new URLSearchParams(search).get("q") ?? "") === "dashboard"
+  );
 }
 
-/** The chain from `root` down to the first node `wanted` answers for, the root first, or
- *  undefined when the tree holds no such node. */
-function pathToNode(
-  root: TreeNode,
-  wanted: (node: TreeNode) => boolean
-): readonly TreeNode[] | undefined {
-  if (wanted(root)) return [root];
-  for (const child of root.children) {
-    const below = pathToNode(child, wanted);
-    if (below !== undefined) return [root, ...below];
-  }
-  return undefined;
-}
-
-/**
- * The chain from the issue down to the node `target` names, the issue first. An ask is the
- * block the server indexed it from where it has one, so an item is looked up by its node id
- * first and by the `dispatch://` address of that item second.
- *
- * A block is looked up inside the document its address names, since a node's id is
- * `<slug>#b-<id>` (`statement-rules.ts`'s `blockNodeId`) and a block id is the author's, unique
- * inside one document alone: `/issues/KEY/artifacts/plan-md#b-t1` would otherwise land on the
- * spec's own `#b-t1`. An address naming no document - a `#b-` fragment on the issue's own
- * address - has only the block id to go on, and the first node carrying it answers. The
- * children's address names the first child of their group.
- */
-export function pathToTarget(
-  root: TreeNode,
-  target: AddressTarget | undefined
-): readonly TreeNode[] | undefined {
-  if (target === undefined) return undefined;
-  if (target.kind === "children") return pathToNode(root, (node) => node.type === "child_issue");
-  if (target.kind === "block") {
-    if (target.document !== undefined) {
-      const id = blockNodeId(target.document, target.id);
-      return pathToNode(root, (node) => node.id === id);
-    }
-    const suffix = `#b-${target.id}`;
-    return pathToNode(root, (node) => node.id.endsWith(suffix));
-  }
-  const byId = pathToNode(root, (node) => node.id === target.id);
-  if (byId !== undefined) return byId;
-  const address = `/${target.id}`;
-  return pathToNode(root, (node) => node.reference?.endsWith(address) === true);
+/** Whether the page at `address` draws the end of the outline, which reads the issue once the
+ *  reader has seen it (`IssueReadMark`): where the address names Conversation and opens no
+ *  document, the one place the conversation's outline ends, since a view, Dashboard among them,
+ *  draws no outline. The foot draws it by this rule (`slots/foot.tsx`), and what reads the page
+ *  ahead of its code (`OutlinePageReads`) reads the mark's head by it. */
+export function drawsReadMark(address: Pick<IssueAddress, "document" | "preset">): boolean {
+  return address.preset === "conversation" && address.document === undefined;
 }

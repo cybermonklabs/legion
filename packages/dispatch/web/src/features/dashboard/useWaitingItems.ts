@@ -1,8 +1,15 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { api } from "../../api/client";
-import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
+import {
+  dashboardRepliesQuery,
+  decisionChangesQuery,
+  issueCoverageQuery,
+  issueDecisionsQuery,
+  issueQuery,
+  openAsksQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,
@@ -17,7 +24,6 @@ import type {
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionBlockId } from "../decision-card/change-anchor";
 import { approvalDocuments } from "../doc/form-refusals";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import {
   type ChangeComment,
@@ -265,24 +271,6 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   );
 }
 
-/** The issue's open asks, under the key R12 names, so an ask event's refresh of the prefix
- *  `["asks", key]` (`api/event-refresh.ts`) reaches it. */
-export const openAsksQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["asks", key, "open"],
-    queryFn: () => api.listIssueAsks(key, "open"),
-  });
-
-/** The comments of one document a decision of the issue stands in, which hold the Changes asked
- *  of it: one document's comments, never the issue's whole list, read through the issue's route,
- *  since the document's own refuses an issue's document (`400 ARTIFACT_LINKED`). A comment event's
- *  refresh of the prefix `["comments", key]` reaches it. */
-const decisionChangesQuery = (key: string, artifact: string) =>
-  queryOptions({
-    queryKey: ["comments", key, { artifact }],
-    queryFn: () => api.listComments(key, artifact),
-  });
-
 /** The comments of every document a Change can be anchored in, once each has answered. */
 function everyDocumentsChanges(
   answers: readonly { readonly data: readonly Comment[] | undefined }[]
@@ -292,16 +280,7 @@ function everyDocumentsChanges(
     : answers.flatMap((answer) => answer.data ?? []);
 }
 
-/** The reader's unread threads of the issue, every one, with no `limit`, under a key of its own
- *  beneath `myRepliesKey`, so each refresh of that prefix reaches it and it replaces no other
- *  reader's data (`myRepliesOwnerQuery` reads 200 under `[...myRepliesKey, {issue}]`). */
-const dashboardRepliesQuery = (key: string) =>
-  queryOptions({
-    queryKey: [...myRepliesKey, "dashboard", key],
-    queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
-  });
-
-export { dashboardRepliesQuery, isDaemon };
+export { isDaemon };
 
 /** What waits on the reader, as `useWaitingItems` answers it. */
 export interface WaitingView {
@@ -325,7 +304,7 @@ export function useWaitingItems(issueKey: string): WaitingView {
   const viewer = whoAmI?.login;
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
+  const decisions = useQuery({ ...issueDecisionsQuery(issueKey), ...EVENT_FRESH }).data;
   // The documents a Change of one of the decisions can be anchored in, whose comments hold them.
   const changeDocuments = useMemo(
     () => (issue === undefined ? [] : [...changeDocumentIds(issue, decisions)]),

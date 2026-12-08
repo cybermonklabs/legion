@@ -761,10 +761,10 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 			slog.Warn("dispatch: whoami could not read the event log's head", "error", err)
 		}
 		if errors.Is(err, api.ErrEventHeadUnproven) {
-			writeCodeError(w, http.StatusServiceUnavailable, "no event id is proven final yet; ask again", "EVENT_HEAD_UNAVAILABLE")
+			writeAPIRefusal(w, req, apicode.EventHeadUnavailable, "no event id is proven final yet; ask again")
 			return
 		}
-		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
+		writeAPIRefusal(w, req, apicode.EventHeadReadFailed, "the event log's head could not be read")
 		return
 	}
 	api.WriteJSON(w, http.StatusOK, whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins})
@@ -1424,7 +1424,7 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 
 // The router's own refusal codes, for the /auth routes, the dashboard's files and
 // /api/csp-reports. They are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
-// SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
+// SIGNIN_SUPERSEDED and the dev sign-in's codes are.
 const (
 	// codeSigninStartFailed is a sign-in /auth/start could not open: no random state or nonce,
 	// or a state cookie that could not be signed.

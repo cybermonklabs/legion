@@ -15,30 +15,7 @@ import { useState } from "react";
 
 import type { InboxGroupBy } from "../refs/routes";
 import { useUserPreference } from "../shell/userPreference";
-import { DEFAULT_FOLDED_GROUPS } from "./grouping";
-
-/** The folded bands of every grouping, as the preference stores them: one list of band keys per
- *  Group by value, so folding `P1` under Priority says nothing about the Project bands. */
-type FoldedByGrouping = Partial<Record<InboxGroupBy, readonly string[]>>;
-
-function readFolded(stored: string | null): FoldedByGrouping {
-  if (stored === null) return {};
-  try {
-    const parsed: unknown = JSON.parse(stored);
-    if (parsed === null || typeof parsed !== "object") return {};
-    const folded: FoldedByGrouping = {};
-    for (const [grouping, keys] of Object.entries(parsed)) {
-      if (Array.isArray(keys)) {
-        folded[grouping as InboxGroupBy] = keys.filter((key) => typeof key === "string");
-      }
-    }
-    return folded;
-  } catch {
-    // A value another build wrote, or a person edited: the reader's folds are not worth a
-    // broken Inbox, so the list opens with the default fold instead.
-    return {};
-  }
-}
+import { type FoldedByGrouping, foldedBands, readFolded } from "./folded-groups";
 
 /** The folds of one grouping as the Inbox draws them, and the two ways they change
  *  (`useFoldedGroups`). */
@@ -72,7 +49,7 @@ export function useFoldedGroups(by: InboxGroupBy): FoldedGroups {
   // The bands an address opened for this view: a band is folded where the reader keeps it
   // folded and no address opened it here.
   const [openedHere, setOpenedHere] = useState<ReadonlySet<string>>(() => new Set());
-  const kept = new Set(stored[by] ?? DEFAULT_FOLDED_GROUPS);
+  const kept = foldedBands(stored, by);
   const folded =
     openedHere.size === 0 ? kept : new Set([...kept].filter((key) => !openedHere.has(key)));
   const toggleFold = (key: string): void => {
@@ -80,7 +57,7 @@ export function useFoldedGroups(by: InboxGroupBy): FoldedGroups {
     if (shut && openedHere.has(key)) {
       setOpenedHere(new Set([...openedHere].filter((opened) => opened !== key)));
     }
-    const next = new Set(stored[by] ?? DEFAULT_FOLDED_GROUPS);
+    const next = new Set(foldedBands(stored, by));
     if (shut) next.add(key);
     else next.delete(key);
     setStored({ ...stored, [by]: [...next] });

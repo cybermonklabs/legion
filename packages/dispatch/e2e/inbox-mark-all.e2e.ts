@@ -1,5 +1,5 @@
 /** @stack real mark-all is a server write, including its refusal */
-import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
+import { INBOX_GROUP_PAGE } from "@legion/contracts/dispatch-api-constants";
 
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, listMyReplies } from "./api";
@@ -108,9 +108,9 @@ test("one click marks six hundred and twenty threads read, leaves every row in t
     // carries a priority - so the band draws its first page of them, the two open asks among
     // them, and every thread row it draws is unread.
     const threadRows = page.locator('[data-inbox-row^="reply:"], [data-inbox-row^="agent:"]');
-    await expect(rows).toHaveCount(GROUP_PAGE);
-    await expect(threadRows).toHaveCount(GROUP_PAGE - ASKS);
-    await expect(unreadMarks).toHaveCount(GROUP_PAGE - ASKS);
+    await expect(rows).toHaveCount(INBOX_GROUP_PAGE);
+    await expect(threadRows).toHaveCount(INBOX_GROUP_PAGE - ASKS);
+    await expect(unreadMarks).toHaveCount(INBOX_GROUP_PAGE - ASKS);
 
     // One click, with the request held open: every row is drawn as read where it stands, the
     // Type filter still counts all of them, and the reader's Inbox number is already at zero.
@@ -119,7 +119,7 @@ test("one click marks six hundred and twenty threads read, leaves every row in t
     // **More** held **Mark all read** alone in the page's wide bar, so it goes with it.
     await expect(moreOf(page)).toHaveCount(0);
     await expect(unreadMarks).toHaveCount(0);
-    await expect(rows).toHaveCount(GROUP_PAGE);
+    await expect(rows).toHaveCount(INBOX_GROUP_PAGE);
     expect(await typeFilterCount(page, "Reply")).toBe(REPLY_THREADS);
     expect(await typeFilterCount(page, "Agent message")).toBe(AGENT_THREADS);
     await expectSidebarInboxCount(page, ASKS);
@@ -130,7 +130,7 @@ test("one click marks six hundred and twenty threads read, leaves every row in t
     await held.settled();
     await expect.poll(async () => unreadThreadRows()).toBe(0);
     await page.reload();
-    await expect(rows).toHaveCount(GROUP_PAGE);
+    await expect(rows).toHaveCount(INBOX_GROUP_PAGE);
     await expect(unreadMarks).toHaveCount(0);
     await expectSidebarInboxCount(page, ASKS);
     expect(await typeFilterCount(page, "Reply")).toBe(REPLY_THREADS);
@@ -183,7 +183,7 @@ test("the drawer's Mark all read clears the same counts and keeps its rows @phon
     const drawer = page.getByTestId("inbox-drawer");
     await expect(drawer).toBeVisible();
     await expect(drawer.locator("[data-inbox-row]").first()).toBeVisible();
-    await expect(drawer.locator("[data-inbox-row]")).toHaveCount(GROUP_PAGE);
+    await expect(drawer.locator("[data-inbox-row]")).toHaveCount(INBOX_GROUP_PAGE);
 
     const held = await holdPosts(page, MARK_ALL);
     await pressMarkAll(page, drawer);
@@ -196,7 +196,7 @@ test("the drawer's Mark all read clears the same counts and keeps its rows @phon
     await expect(drawer.locator("[data-inbox-row] [aria-label='Unread']")).toHaveCount(0);
     expect(await typeFilterCount(page, "Reply", drawer)).toBe(REPLY_THREADS);
     await expectInboxCount(page, ASKS);
-    await expect(drawer.locator("[data-inbox-row]")).toHaveCount(GROUP_PAGE);
+    await expect(drawer.locator("[data-inbox-row]")).toHaveCount(INBOX_GROUP_PAGE);
 
     held.release();
     await held.settled();

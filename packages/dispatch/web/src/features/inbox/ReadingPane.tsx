@@ -11,15 +11,20 @@ import {
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import {
+  artifactQueryOptions,
+  liveTextQueryOptions,
+  ownerAsksQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { useIsHuman } from "../../hooks/useIsHuman";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
-import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
@@ -33,16 +38,12 @@ import {
   useRequestDocuments,
 } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
+import { askSubscribersQuery } from "./AskRecipients";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
-import {
-  artifactQueryOptions,
-  DocumentPane,
-  PaneFrame,
-  useSettledOnDocument,
-} from "./PaneDocument";
+import { DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -359,7 +360,7 @@ function ApprovalBody({
     isText(versionQuery.data) &&
     versionQuery.data.markdown.includes(":ask{");
   const asksQuery = useQuery({
-    ...ownerAsksQueryOptions(artifactId, issueKey),
+    ...ownerAsksQuery(issueKey === null ? { artifact: artifactId } : { issue: issueKey }),
     enabled: readsAsks,
   });
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
@@ -538,6 +539,30 @@ function ApprovalBody({
   );
 }
 
+/** The decision block's own thread, seeded from the row as the card the column falls back to
+ *  seeds it (`QuestionCard`), under the one key every view of the thread reads
+ *  (`useAskThreadRead`). The block draws its card only once the editor has drawn the block, and
+ *  that card's read of the thread, held fresh for as long as the page is open, then finds the
+ *  row's thread there and asks the server for nothing. One for each question, as the read's
+ *  seed is of one ask; it draws nothing. */
+function DecisionThreadSeed({ ask }: { ask: InboxRow }): null {
+  useAskThreadRead({ ask, getAskThread, initialThread: { ask, ...ask.thread } });
+  return null;
+}
+
+/** The read of the subscribers of the ask's owner, which the block's card lists whom an answer
+ *  reaches from (`AskRecipients`) as it mounts, once the editor has drawn the block. Made in the
+ *  column's head, it starts with the column's reads of the document: once the selection has
+ *  settled on it (`DocumentAtBlock.settled`), so a reader stepping over rows reads nothing for a
+ *  row stepped over. The card names its owner by the ask it is drawn for, which is this row's
+ *  ask: the same issue, or the same document where the ask is on none. It draws nothing. */
+function AskSubscribersRead({ ask, settled }: { ask: InboxRow; settled: boolean }): null {
+  const human = useIsHuman();
+  const subscribers = askSubscribersQuery(ask, human);
+  useQuery({ ...subscribers, enabled: subscribers.enabled && settled });
+  return null;
+}
+
 /** A question written as a decision block: the live document, drawn by the document page's own
  *  component in its pane surface, scrolled so that the heading of the question's section sits
  *  at the top of the column, with a bar marking the section down to the block. */
@@ -549,28 +574,34 @@ function DecisionBody({
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
   return (
-    <DocumentPane
-      anchoredThread={undefined}
-      artifactId={artifactId}
-      blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
-      head={(document) => (
-        <ReadingPaneHead
-          artifact={document.artifact}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-          sectionBlockId={document.sectionBlockId}
-          viewer={viewer}
-        />
-      )}
-      issueKey={ask.issue_key}
-      item={ask.id}
-      loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
-      onAskAnswered={onAnswered}
-    />
+    <>
+      <DecisionThreadSeed ask={ask} key={ask.id} />
+      <DocumentPane
+        anchoredThread={undefined}
+        artifactId={artifactId}
+        blockId={blockId}
+        fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
+        head={(document) => (
+          <>
+            <AskSubscribersRead ask={ask} settled={document.settled} />
+            <ReadingPaneHead
+              artifact={document.artifact}
+              ask={ask}
+              key={ask.id}
+              onAnswered={onAnswered}
+              onNextChange={undefined}
+              onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
+              sectionBlockId={document.sectionBlockId}
+              viewer={viewer}
+            />
+          </>
+        )}
+        issueKey={ask.issue_key}
+        item={ask.id}
+        loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
+        onAskAnswered={onAnswered}
+      />
+    </>
   );
 }
 

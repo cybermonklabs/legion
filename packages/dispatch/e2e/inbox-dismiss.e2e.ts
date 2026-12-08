@@ -1,7 +1,8 @@
 /** @stack real dismiss and restore writes, bulk requests, refusals and reloads */
 import { INBOX_DISMISSED_PAGE, type InboxDismissSeen, inboxThreadRow } from "@legion/contracts";
+import { INBOX_GROUP_PAGE } from "@legion/contracts/dispatch-api-constants";
+
 import type { MyRepliesResponse } from "../web/src/api/types";
-import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 
 import { setLiveSessions } from "./agents";
 import {
@@ -503,11 +504,12 @@ test("Select all dismisses every row of the group in one request that names each
     const page = await inboxPage(alice);
     const posted = watchDismisses(page);
     const rows = page.locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(GROUP_PAGE);
+    await expect(rows).toHaveCount(INBOX_GROUP_PAGE);
     expect(await bandHeadings(page)).toEqual([`P2 (${THREADS})`]);
 
     // One row ticked, then **Select all**: the band holds every row, drawn or not. The count
-    // above waited for the `GROUP_PAGE` rows the band draws, so the read takes each drawn row.
+    // above waited for the `INBOX_GROUP_PAGE` rows the band draws, so the read takes each drawn
+    // row.
     const drawn = await rows.evaluateAll((nodes) =>
       nodes.map((node) => node.getAttribute("data-inbox-row") ?? "")
     );
@@ -520,8 +522,9 @@ test("Select all dismisses every row of the group in one request that names each
     await expect(bar).toContainText("Every row selected");
 
     // One request, and it names every row of the group by id and version - the Inbox's own read
-    // is unpaged, so all of them are in hand, the ones behind **Show more** as much as the fifty
-    // drawn - rather than the narrowing, which only the paged Dismissed view has to fall back on.
+    // is unpaged, so all of them are in hand, the ones behind **Show more** as much as the
+    // `INBOX_GROUP_PAGE` drawn - rather than the narrowing, which only the paged Dismissed view
+    // has to fall back on.
     const seen = await seenReplies();
     const sent = nextDismiss(page);
     await bar.getByRole("button", { name: "Dismiss selected threads" }).click();
@@ -603,9 +606,9 @@ test("Select all dismisses every row of the group in one request that names each
 test("Select all under a search dismisses every matching row of a band wider than one page", async ({
   browser,
 }) => {
-  // A band wider than the fifty rows a page draws, and a word that matches every one of them:
-  // the press has to cover the rows below the page as well as the ones on it.
-  const MATCHING = GROUP_PAGE + 70;
+  // A band wider than the `INBOX_GROUP_PAGE` rows a page draws, and a word that matches every one
+  // of them: the press has to cover the rows below the page as well as the ones on it.
+  const MATCHING = INBOX_GROUP_PAGE + 70;
   const OTHERS = 3;
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -625,13 +628,14 @@ test("Select all under a search dismisses every matching row of a band wider tha
     const page = await inboxPage(alice);
     const posted = watchDismisses(page);
     const rows = page.locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(GROUP_PAGE);
+    await expect(rows).toHaveCount(INBOX_GROUP_PAGE);
 
-    // The word narrows the band to the rows it matches, of which the page still draws fifty.
+    // The word narrows the band to the rows it matches, of which the page still draws
+    // `INBOX_GROUP_PAGE`.
     await page.getByRole("searchbox", { name: "Search asks" }).fill("mirror");
     await expect(page).toHaveURL(/q=mirror/);
     expect(await bandHeadings(page)).toEqual([`P2 (${MATCHING})`]);
-    await expect(rows).toHaveCount(GROUP_PAGE);
+    await expect(rows).toHaveCount(INBOX_GROUP_PAGE);
 
     const checkbox = rows.first().getByRole("checkbox");
     await checkbox.check();
@@ -640,9 +644,10 @@ test("Select all under a search dismisses every matching row of a band wider tha
     await bar.getByRole("button", { name: "Select all" }).click();
     await expect(bar).toContainText("Every row selected");
 
-    // Every row the word matches goes, not the fifty on the page: the server's narrowing knows
-    // nothing of that word, so the press names the ids - and only the matching ones, which is
-    // why the three the word hides are still in the Inbox afterwards - each with its version.
+    // Every row the word matches goes, not the `INBOX_GROUP_PAGE` on the page: the server's
+    // narrowing knows nothing of that word, so the press names the ids - and only the matching
+    // ones, which is why the three the word hides are still in the Inbox afterwards - each with
+    // its version.
     const seen = await seenReplies();
     const sent = nextDismiss(page);
     await bar.getByRole("button", { name: "Dismiss selected threads" }).click();

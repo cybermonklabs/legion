@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
 import { api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
-import { referenceTargetsQuery } from "./queries";
+import { documentSummaryQuery, issueSummaryQuery, referenceTargetsQuery } from "./queries";
 
 /**
  * The one batched read every name a page draws comes from (`referenceTargetsQuery`). The server
@@ -163,6 +163,109 @@ test("an empty set is not read", async () => {
     const answer = await new QueryClient().fetchQuery(options);
     expect(read.mock.calls.length).toBe(0);
     expect(answer.targets).toEqual([]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// The read is the page's one name lookup: what a landing seeded for an address - that address's own
+// `cites` read, or the summary of the issue or the document it names - is taken in place of asking
+// for it, and only the rest are batched. A set the landing carried whole sends no request.
+const TASK = "dispatch://CORE-1/artifact/plan-md#b-t1";
+const CITED_BY_TASK = "dispatch://CORE-1/spec";
+const COMMENT = "dispatch://CORE-1/comment/c-1";
+const ISSUE = "dispatch://CORE-2";
+const DOCUMENT = "dispatch://CORE/artifact/rollout-md";
+
+/** A client holding what an issue page's landing seeds: the task's own `cites` read, whose words
+ *  cite the spec of CORE-1, CORE-2's summary and rollout.md's. */
+function seededClient(): QueryClient {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(referenceTargetsQuery([TASK], { cites: true }).queryKey, {
+    targets: [
+      { gone: false, kind: "block", name: "Draw it as dispatch://CORE-1/spec asks.", ref: TASK },
+      { gone: false, kind: "artifact", name: "spec.md", ref: CITED_BY_TASK },
+    ],
+  });
+  client.setQueryData(issueSummaryQuery("CORE-2").queryKey, {
+    documents: [],
+    key: "CORE-2",
+    project: "CORE",
+    status: "todo",
+    title: "Draw the outline",
+  });
+  client.setQueryData(documentSummaryQuery("CORE", "rollout-md").queryKey, {
+    id: "artifact-1",
+    kind: "doc",
+    latest_version: 1,
+    name: "rollout.md",
+    project: "CORE",
+    slug: "rollout-md",
+  });
+  return client;
+}
+
+test("an address the landing carried is not asked for, and a set it carried whole sends no request", async () => {
+  const read = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
+    Promise.resolve(answerFor(refs))
+  );
+  try {
+    const answer = await seededClient().fetchQuery(
+      referenceTargetsQuery([TASK, ISSUE, DOCUMENT], { cites: true })
+    );
+    expect(read.mock.calls.length).toBe(0);
+    // Each member in the set's order (sorted, as its key is), then what the task's words cite.
+    expect(answer.targets).toEqual([
+      { gone: false, kind: "block", name: "Draw it as dispatch://CORE-1/spec asks.", ref: TASK },
+      { gone: false, kind: "issue", name: "Draw the outline", ref: ISSUE, status: "todo" },
+      { gone: false, kind: "artifact", name: "rollout.md", ref: DOCUMENT },
+      { gone: false, kind: "artifact", name: "spec.md", ref: CITED_BY_TASK },
+    ]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("a set the landing carried part of asks for the rest alone, and answers in the order asked", async () => {
+  const read = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
+    Promise.resolve(answerFor(refs))
+  );
+  try {
+    const answer = await seededClient().fetchQuery(
+      referenceTargetsQuery([TASK, COMMENT, ISSUE], { cites: true })
+    );
+    expect(read.mock.calls.map((call) => call[0])).toEqual([[COMMENT]]);
+    expect(answer.targets.map((target) => target.ref)).toEqual([
+      TASK,
+      COMMENT,
+      ISSUE,
+      CITED_BY_TASK,
+    ]);
+    expect(answer.targets[1]?.name).toBe(`words of ${COMMENT}`);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// An event that moves a carried target marks its seed for a read again (`refreshQueries`), and a
+// names read made after takes that seed as no answer: it asks for the address once more.
+test("an address whose seed an event marked is asked for again", async () => {
+  const read = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
+    Promise.resolve(answerFor(refs))
+  );
+  try {
+    const client = seededClient();
+    await client.invalidateQueries({
+      queryKey: issueSummaryQuery("CORE-2").queryKey,
+      refetchType: "none",
+    });
+    await client.invalidateQueries({
+      queryKey: referenceTargetsQuery([TASK], { cites: true }).queryKey,
+      refetchType: "none",
+    });
+    const answer = await client.fetchQuery(referenceTargetsQuery([TASK, ISSUE, DOCUMENT]));
+    expect(read.mock.calls.map((call) => call[0])).toEqual([[TASK, ISSUE]]);
+    expect(answer.targets.map((target) => target.ref)).toEqual([TASK, ISSUE, DOCUMENT]);
   } finally {
     read.mockRestore();
   }

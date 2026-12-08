@@ -246,7 +246,7 @@ const reachThePaintMs = 15_000;
  * So the stream waits for the page rather than for its own clock: no frame goes out until the
  * turn's body is being filled a batch at a time, and from there the frames land in a page with
  * a paint running - the opening body's own, which is 4,000 paragraphs in some sixteen batches
- * (`ATTACH_BATCH` in `useRenderedMarkdown.tsx`), and then the paints the frames themselves bring.
+ * (`ATTACH_BATCH` in `paint-slices.ts`), and then the paints the frames themselves bring.
  *
  * Two other things end the wait, and both leave the guards below to red rather than passing a
  * row that measured nothing. A body painted whole - every block of it in one task, which is

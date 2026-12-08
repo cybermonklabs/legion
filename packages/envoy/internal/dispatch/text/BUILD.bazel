@@ -74,11 +74,14 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The head table web/src/features/refs/head-refs.test.ts of //packages/dispatch reads.
+# The reference tables web/src/features/refs/{head-refs,dashboard-reference}.test.ts read.
 # keep
 filegroup(
     name = "reads_dispatch",
-    srcs = ["testdata/head-refs.json"],
+    srcs = [
+        "testdata/dashboard-references.json",
+        "testdata/head-refs.json",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

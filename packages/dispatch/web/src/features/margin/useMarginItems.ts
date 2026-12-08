@@ -1,9 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
-import { useLocation } from "react-router-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { inboxQuery, userStateQuery } from "../../api/queries";
+import {
+  inboxQuery,
+  issueDecisionsQuery,
+  ownerCommentsQuery,
+  userStateQuery,
+} from "../../api/queries";
 import type {
   Actor,
   Anchor,
@@ -17,12 +21,8 @@ import type {
 } from "../../api/types";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
-import type { ComposerOwner } from "../conversation/composer-model";
-import { rootOf } from "../conversation/conversation-model";
 import type { CarriedBlockIds } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
-import { useProjectArtifact } from "../document/useProjectArtifact";
 import { isDecisionEntry } from "../issue/decision-entries";
 import {
   type ConversationPinKind,
@@ -30,10 +30,16 @@ import {
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
-import { useIssuePageChoice } from "../issue-page/choice";
-import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
+import {
+  isInBlock,
+  marginListOwner,
+  marginThreads,
+  NO_HOLDS,
+  needsYouAsks,
+  threadResolved,
+} from "./margin-lists";
 import { useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
@@ -43,41 +49,6 @@ export type MarginOwner =
   | { kind: "issue"; key: string }
   | { kind: "document"; artifactId: string; project: string; slug: string };
 
-/** Where a composer in the margin sends: the margin's issue, or its project document. */
-export function composerOwner(owner: MarginOwner): ComposerOwner {
-  return owner.kind === "issue"
-    ? { issueKey: owner.key, kind: "issue" }
-    : { artifactId: owner.artifactId, kind: "artifact", project: owner.project };
-}
-
-/** The margin's owner, stable while the route and its artifact are: a fresh object here gave
- *  every `owner`-keyed memo, callback and effect in the margin a new identity each render. */
-export function useMarginOwner(): MarginOwner | undefined {
-  const { pathname, search } = useLocation();
-  // Where the reader draws today's page, an address of the new issue page alone is no issue's,
-  // so the margin has no owner there, as on `main` (`unknownToShell`).
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(pathname, newPage)
-    ? undefined
-    : parseIssuePath(pathname, search);
-  const projectRoute = parseProjectPath(pathname, search);
-  const document = projectRoute?.kind === "document" ? projectRoute : undefined;
-  const artifact = useProjectArtifact(document);
-  const issueKey = issueRoute?.key;
-  const artifactId = artifact.data?.id;
-  const project = document?.project;
-  const slug = document?.slug;
-
-  return useMemo(() => {
-    if (issueKey !== undefined) {
-      return { key: issueKey, kind: "issue" };
-    }
-    if (project !== undefined && slug !== undefined && artifactId !== undefined) {
-      return { artifactId, kind: "document", project, slug };
-    }
-    return undefined;
-  }, [artifactId, issueKey, project, slug]);
-}
 export type MarginItemAction = CommentAction;
 /** One entry of the Decisions read beside one node of the spec it shaped: an entry that shaped
  *  several nodes is one item at each. */
@@ -166,76 +137,6 @@ export async function fetchPinnedEvents(
   return events.flat().sort((left, right) => left.seq - right.seq);
 }
 
-// A comment that replies directly to an ask (`ask_id` set), or transitively replies to one
-// of those replies, belongs to that ask's own thread — AskCard already renders it via
-// AskThread. Without this exclusion it would also surface here as a standalone root
-// comment, rendering the same reply twice.
-function withoutAskThreadReplies(comments: Comment[]): Comment[] {
-  const askThreadIds = new Set(
-    comments.filter((comment) => comment.ask_id !== null).map((comment) => comment.id)
-  );
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const comment of comments) {
-      if (
-        !askThreadIds.has(comment.id) &&
-        comment.reply_to !== null &&
-        askThreadIds.has(comment.reply_to)
-      ) {
-        askThreadIds.add(comment.id);
-        grew = true;
-      }
-    }
-  }
-  return comments.filter((comment) => !askThreadIds.has(comment.id));
-}
-/**
- * Comments whose thread root is anchored to `artifactId`: the roots themselves and every reply
- * chained to one.
- */
-export function anchoredThreadComments(
-  comments: Comment[],
-  artifactId: string | undefined
-): Comment[] {
-  if (artifactId === undefined) {
-    return [];
-  }
-  const byId = new Map(comments.map((comment) => [comment.id, comment]));
-  return comments.filter((comment) => rootOf(byId, comment).anchor?.artifact_id === artifactId);
-}
-
-function commentThreads(comments: Comment[]): Thread[] {
-  const byId = new Map(comments.map((comment) => [comment.id, comment]));
-  const threads = new Map<string, { replies: Comment[]; root: Comment }>();
-  for (const comment of comments) {
-    const rootId = rootOf(byId, comment).id;
-    const root = byId.get(rootId);
-    if (root === undefined) {
-      continue;
-    }
-    const entry = threads.get(rootId) ?? { replies: [], root };
-    if (comment.id !== rootId) {
-      entry.replies.push(comment);
-    }
-    threads.set(rootId, entry);
-  }
-  return [...threads.values()].map(({ replies, root }) => {
-    replies.sort(
-      (left, right) =>
-        compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
-    );
-    return {
-      anchor: root.anchor,
-      key: root.id,
-      lastReplyAt: replies.at(-1)?.created_at,
-      replies,
-      resolved: root.resolved || (root.suggestion !== null && root.suggestion.accepted !== null),
-      root: { comment: root, kind: "comment" },
-    };
-  });
-}
-
 /** The ask or comment a card shows. */
 export function marginItemRecord(
   item: Exclude<MarginItem, DecisionMarginItem>
@@ -275,10 +176,6 @@ function anchorPlacement(
     return typeof anchor.block_id === "string" ? blockPlacements.get(anchor.block_id) : undefined;
   }
   return markPlacements.get(anchor.mark_id);
-}
-
-function isInBlock(anchor: Anchor | null, blockFilterId: string | undefined): boolean {
-  return blockFilterId === undefined || anchor?.block_id === blockFilterId;
 }
 
 /** What orders a card: where it stands in the document, if it is placed, and when it was made. */
@@ -327,7 +224,6 @@ function byPlacementThenNewest(left: Placed, right: Placed): number {
 }
 
 const NO_THREADS: ReadonlySet<string> = new Set();
-const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 
 export function useMarginItems(
   owner: MarginOwner | undefined,
@@ -358,40 +254,15 @@ export function useMarginItems(
 ) {
   const queryClient = useQueryClient();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
-  const commentsQueryKey =
-    owner?.kind === "issue"
-      ? ["comments", owner.key]
-      : owner?.kind === "document"
-        ? ["artifact", owner.artifactId, "comments"]
-        : ["comments", undefined];
+  // The owner's lists - its comments here, its asks in `useAnsweredAsks` - under the keys every
+  // other reader of them reads them by (`marginListOwner`). With no owner yet there is no list to
+  // read, and each read's `enabled` holds it.
+  const listOwner = marginListOwner(owner);
+  const commentsQuery = ownerCommentsQuery(listOwner);
+  const commentsQueryKey = commentsQuery.queryKey;
   const asks = useQuery(inboxQuery());
-  const inboxOpenAsks = useMemo(
-    () =>
-      (asks.data ?? []).filter(
-        (ask) =>
-          ask.state === "open" &&
-          (owner?.kind === "issue"
-            ? ask.issue_key === owner.key
-            : owner?.kind === "document"
-              ? ask.artifact_id === owner.artifactId
-              : false)
-      ),
-    [asks.data, owner]
-  );
   const freshness = useNewIssuePageFreshness();
-  const comments = useQuery({
-    enabled: owner !== undefined,
-    queryKey: commentsQueryKey,
-    queryFn: () => {
-      if (owner === undefined) {
-        throw new Error("Margin comments require an owner.");
-      }
-      return owner.kind === "document"
-        ? api.listArtifactComments(owner.artifactId)
-        : api.listComments(owner.key);
-    },
-    ...freshness,
-  });
+  const comments = useQuery({ ...commentsQuery, enabled: owner !== undefined, ...freshness });
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -406,7 +277,7 @@ export function useMarginItems(
       return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
     },
   });
-  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id);
+  const answeredAsks = useAnsweredAsks(listOwner, visibleArtifact?.id);
   // A Conversation card is pinned under its own id (`features/issue/pins.ts`), so the Pinned tab
   // resolves it from the lists this margin already reads: the issue's asks and its comments.
   // Only a pinned message needs a read of its own, and only while the tab is open.
@@ -453,15 +324,10 @@ export function useMarginItems(
       ];
     });
   }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
-  const needsYou = useMemo(() => {
-    const openAsks = new Map<string, Ask>(inboxOpenAsks.map((ask) => [ask.id, ask]));
-    for (const ask of answeredAsks.asks) {
-      if (ask.state === "open") {
-        openAsks.set(ask.id, ask);
-      }
-    }
-    return [...openAsks.values()].filter((ask) => isInBlock(ask.anchor, blockFilterId));
-  }, [answeredAsks.asks, blockFilterId, inboxOpenAsks]);
+  const needsYou = useMemo(
+    () => needsYouAsks(asks.data, answeredAsks.asks, owner, blockFilterId),
+    [answeredAsks.asks, asks.data, blockFilterId, owner]
+  );
   const openAskCount = needsYou.length;
   const anchoredAsks = useMemo(
     () =>
@@ -470,20 +336,13 @@ export function useMarginItems(
       ),
     [answeredAsks.asks, blockFilterId]
   );
-  /** Issue-level (unanchored) comments belong to the Conversation tab; a standalone document
-   * has no Conversation, so its margin also lists document-level threads without a mark.
-   * `anchoredThreadComments` returns a fresh array, so it has to be derived inside the memo:
-   * outside it, every render gave the whole item pipeline below a new identity. */
+  // `marginThreads` answers a fresh array, so it is derived inside the memo: outside it, every
+  // render gave the whole item pipeline below a new identity.
   const ownerKind = owner?.kind;
-  const allThreads = useMemo(() => {
-    const visibleComments =
-      ownerKind === "document"
-        ? (comments.data ?? [])
-        : anchoredThreadComments(comments.data ?? [], visibleArtifact?.id);
-    return commentThreads(withoutAskThreadReplies(visibleComments)).filter((thread) =>
-      isInBlock(thread.anchor, blockFilterId)
-    );
-  }, [blockFilterId, comments.data, ownerKind, visibleArtifact?.id]);
+  const allThreads = useMemo(
+    () => marginThreads(comments.data ?? [], ownerKind, visibleArtifact?.id, blockFilterId),
+    [blockFilterId, comments.data, ownerKind, visibleArtifact?.id]
+  );
   const compareThreads = useCallback(
     (left: Thread, right: Thread) =>
       byPlacementThenNewest(
@@ -499,7 +358,7 @@ export function useMarginItems(
   // Whether each held thread sits with the resolved ones: where it was when its hold began. Kept
   // across renders, and set during render (React's pattern for state derived from props), so the
   // render that first holds a thread already places it.
-  const [heldPlacement, setHeldPlacement] = useState(NO_PLACEMENTS);
+  const [heldPlacement, setHeldPlacement] = useState(NO_HOLDS);
   const placement = useMemo(() => {
     const next = new Map<string, boolean>();
     for (const thread of sortedThreads) {
@@ -516,11 +375,11 @@ export function useMarginItems(
     setHeldPlacement(placement);
   }
   const threads = useMemo(
-    () => sortedThreads.filter((thread) => !(placement.get(thread.key) ?? thread.resolved)),
+    () => sortedThreads.filter((thread) => !threadResolved(thread, placement)),
     [placement, sortedThreads]
   );
   const resolvedThreads = useMemo(
-    () => sortedThreads.filter((thread) => placement.get(thread.key) ?? thread.resolved),
+    () => sortedThreads.filter((thread) => threadResolved(thread, placement)),
     [placement, sortedThreads]
   );
   // The decisions that shaped the issue's spec, beside it alone: each decision of the Decisions
@@ -530,7 +389,8 @@ export function useMarginItems(
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const decisionsView = useQuery({
-    ...issueDecisionsQuery(issueKey ?? "", showsDecisions),
+    ...issueDecisionsQuery(issueKey ?? ""),
+    enabled: showsDecisions,
     ...freshness,
   });
   const specRefKey = visibleArtifact?.ref_key;

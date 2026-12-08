@@ -7,6 +7,7 @@ import { placeInView } from "../doc/readers-place";
 import { focusOnDocument } from "../shell/roving";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
+import { type InboxBandView, type InboxColumnPick, inboxColumnPick } from "./inbox-list";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
@@ -86,6 +87,9 @@ function itemAfter(drawn: readonly PlacedRow[], acted: ReadonlySet<string>): str
 }
 
 export interface PaneSelectionOptions {
+  /** The reader's hand over the bands, which says the rows they can see (`drawnRows`): what the
+   *  column's own pick reads, beside every row the list holds (`inboxColumnPick`). */
+  bandView: InboxBandView;
   /** The asks a bulk snooze of the bar's is deferring; none while none is out. */
   bulkSnoozing: ReadonlySet<string>;
   /** Every row the list could hold before its five fields narrow it (`Inbox`'s `candidates`). */
@@ -142,8 +146,6 @@ export interface PaneSelectionOptions {
   /** Whether Dispatch refused this ask's snooze in the bar's newest pick (`useInboxSelection`'s
    *  `snoozeRefused`). */
   snoozeRefused: (id: string) => boolean;
-  /** Ask ids whose own snooze write is out. */
-  snoozing: ReadonlySet<string>;
 }
 
 export interface PaneSelection {
@@ -233,6 +235,7 @@ export interface PaneSelection {
  * is no selection and nothing is written.
  */
 export function usePaneSelection({
+  bandView,
   bulkSnoozing,
   candidates,
   columns,
@@ -250,7 +253,6 @@ export function usePaneSelection({
   region,
   rowsReady,
   snoozeRefused,
-  snoozing,
 }: PaneSelectionOptions): PaneSelection {
   const go = useAddressNavigate();
   const historyEntry = useHistoryEntry();
@@ -263,8 +265,11 @@ export function usePaneSelection({
    *  behind every `j`. */
   const shownItem = useRef<string | undefined>(undefined);
 
-  /** Every row this list holds, a folded band's included: what `?item=` is answered against. */
+  /** Every row this list holds, a folded band's included, and the reader's hand over its bands
+   *  as the list drew them, both written by `showing`, so a render that draws no list writes
+   *  neither: what `?item=` and the column's own pick are answered against (`columnPick`). */
   const listedRows = useRef<readonly PlacedRow[]>([]);
+  const listedView = useRef(bandView);
   /** The row the column is showing, as the Inbox last held it, and whether it is being kept
    *  there past its row. */
   const paneSubject = useRef<
@@ -662,6 +667,7 @@ export function usePaneSelection({
 
   const showing = (listed: readonly PlacedRow[]): InboxListRow | undefined => {
     listedRows.current = listed;
+    listedView.current = bandView;
     listAnswered.current = true;
     const visible = presented.current;
     // Read here, where the rows stand as the reader sees them, and held while a snooze of the
@@ -672,7 +678,7 @@ export function usePaneSelection({
     // while the row was still there.
     if (selectedId === undefined) {
       stoodBetween.current = { above: undefined, below: undefined };
-    } else if (!snoozing.has(selectedId) && bulkSnoozing.size === 0) {
+    } else if (!bandView.snoozing.has(selectedId) && bulkSnoozing.size === 0) {
       const at = visible.findIndex(({ row }) => rowId(row) === selectedId);
       if (at !== -1) {
         stoodBetween.current = {
@@ -692,20 +698,24 @@ export function usePaneSelection({
       ? undefined
       : (begun.current.find((handOff) => handOff.acted.has(selectedId))?.target ?? undefined);
 
+  /** The column's one pick on the list as it was last drawn (`inboxColumnPick`), for the address
+   *  as this list has answered it so far. */
+  const columnPick = (): InboxColumnPick =>
+    inboxColumnPick(listedRows.current, listedView.current, filter.item, shownItem.current);
+
   /** The step both widths share: the address is read as the reader's own move - the first
    *  visit, a link, a reload, the browser's Back - exactly while it says something this list has
-   *  not already answered. A row it holds is selected, its band opened first, for this view
-   *  alone, if the address names a row in a folded one: following the link is what they asked
-   *  for, and the folds they keep are theirs. */
-  const readAddress = (visible: readonly PlacedRow[]): AddressReading => {
+   *  not already answered. A row it holds is selected, and the band that holds it opened first,
+   *  for this view alone, where the reader cannot see that row (`columnPick`): following the link
+   *  is what they asked for, and the folds they keep are theirs. */
+  const readAddress = (): AddressReading => {
     if (filter.item === shownItem.current) return "answered";
+    const { addressed, opens } = columnPick();
     shownItem.current = filter.item;
-    const wanted = listedRows.current.find((placed) => rowId(placed.row) === filter.item);
-    if (wanted === undefined) return "unlisted";
-    const id = rowId(wanted.row);
+    if (addressed === undefined) return "unlisted";
     revealNext.current = true;
-    setSelectedId(id);
-    if (!shown(visible, id)) openFoldedBand(wanted.group);
+    setSelectedId(addressed);
+    if (opens !== undefined) openFoldedBand(opens);
     return "listed";
   };
 
@@ -713,7 +723,8 @@ export function usePaneSelection({
    *  the first visible row selected, as the column's own pick, and the address rewritten; a row
    *  that leaves hands the selection to where it was heading, and the list stays where it
    *  stands: the row the selection moves to is not scrolled to. Otherwise the selection is the
-   *  reader's, and the address follows it. */
+   *  reader's, and the address follows it. The column's own pick is the first row the reader can
+   *  see once the address is answered (`columnPick`), read only where it is taken. */
   const settleBesideList = (): void => {
     // A list that holds nothing - still loading, failed, or genuinely empty - answers no
     // address: `?item=` is left unread until there are rows to read it against. A selected row
@@ -735,19 +746,17 @@ export function usePaneSelection({
       return;
     }
     const visible = presented.current;
-    const address = readAddress(visible);
+    const address = readAddress();
     if (address === "listed") return;
     // Back onto an entry that names no row - the one a row opened below the column's width was
     // pushed over - is the reader's own way back: the column takes its first row by itself,
     // rather than writing back the row the Back left.
-    const top = visible[0];
-    if (
-      address === "unlisted" &&
-      filter.item === undefined &&
-      historyEntry.navigationType === "POP" &&
-      top !== undefined
-    ) {
-      select(rowId(top.row), "column-default");
+    const back =
+      address === "unlisted" && filter.item === undefined && historyEntry.navigationType === "POP"
+        ? columnPick().row
+        : undefined;
+    if (back !== undefined) {
+      select(back, "column-default");
       revealNext.current = false;
       return;
     }
@@ -771,7 +780,7 @@ export function usePaneSelection({
       if (pressed !== undefined && next === pressed) selectedByHandOff.current = pressed;
       return;
     }
-    select(top === undefined ? undefined : rowId(top.row), "column-default");
+    select(columnPick().row, "column-default");
     revealNext.current = false;
   };
 
@@ -804,7 +813,7 @@ export function usePaneSelection({
       return;
     }
     const visible = presented.current;
-    if (readAddress(visible) === "listed") return;
+    if (readAddress() === "listed") return;
     if (shown(visible, selectedId)) {
       if (selectedId !== filter.item) select(selectedId);
       return;

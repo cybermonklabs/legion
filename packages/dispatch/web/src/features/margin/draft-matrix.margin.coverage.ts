@@ -146,10 +146,9 @@ export const coverage: readonly CoverageEntry[] = [
     'MarginSheet | MarginComposerSlot | address prop | hidden={tab.value !== "comments"}',
     { reason: REASONS[4] }
   ),
-  ...answers(
-    "Margin | MarginSheet | early return | if (!isCompactViewport && !hasMargin) return …",
-    { reason: REASONS[5] }
-  ),
+  ...answers("Margin | MarginSheet | early return | if (!sheetShown) return …", {
+    reason: REASONS[5],
+  }),
   ...answers("Margin | MarginSheet | address prop | collapsed={railShown}", { reason: REASONS[4] }),
   ...answers(
     "Margin | MarginSheet | address prop | model={model}",
@@ -294,7 +293,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[4] },
     { reason: REASONS[5] }
   ),
-  ...answers("Margin | MarginSheet | form | if (!isCompactViewport && !hasMargin) return …", {
+  ...answers("Margin | MarginSheet | form | if (!sheetShown) return …", {
     reason: REASONS[5],
   }),
   ...answers("Margin | MarginSheet | form | collapsed={railShown}", { reason: REASONS[4] }),

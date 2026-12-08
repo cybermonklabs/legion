@@ -7,17 +7,17 @@ import type { NavigateFunction } from "react-router-dom";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
-  issueAsksQuery,
   issueCoverageQuery,
+  issueDecisionsQuery,
   issueResultsQuery,
   myRepliesOwnerQuery,
+  ownerAsksQuery,
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
 import type { ArtifactBlock, Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
 import { type EventFreshness, useIsHuman } from "../../../hooks/useIsHuman";
 import { decision, KEY } from "../../decision-card/decision-fixture";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { answeredAsk } from "../../inbox/ask-card-fixture";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildDispatchReference } from "../../refs/routes";
@@ -452,8 +452,8 @@ test("coming back to the outline from Decisions after the app's staleTime asks w
     { checks: [], issue: KEY, verification_artifact_id: "" },
     answered
   );
-  client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, decisionsRead([]), answered);
-  client.setQueryData(issueAsksQuery(KEY).queryKey, [], answered);
+  client.setQueryData(issueDecisionsQuery(KEY).queryKey, decisionsRead([]), answered);
+  client.setQueryData(ownerAsksQuery({ issue: KEY }).queryKey, [], answered);
   // The issue holds two threads, so the outline draws rows.
   client.setQueryData(["comments", KEY], [...TWO_THREADS], answered);
   client.setQueryData(["issue-messages", KEY], [], answered);

@@ -1107,9 +1107,11 @@ export class Writes {
     this.#resumed = true;
     const now = Date.now();
     // A write pressed in this page before this take-up is kept in the tab from its press, so the
-    // tab holds it too: it is already in its line here, and is not taken up beside itself. The app
-    // resumes in the shell's effect, which React runs after every effect of the shell's children,
-    // so a write a child makes as it mounts is pressed first.
+    // tab holds it too: it is already in its line here, and is not taken up beside itself. A cold
+    // page takes them up as its landing read seeds the page, before anything is drawn
+    // (`readLanding`, `api/queries.ts`); a viewer that came another way has the app resume in the
+    // shell's effect, which React runs after every effect of the shell's children, so a write a
+    // child makes as it mounts is pressed first.
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
     for (const kept of this.#kept.load(login)) {
       if (held.has(kept.key)) continue;

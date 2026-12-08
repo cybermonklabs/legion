@@ -28,7 +28,7 @@ import {
 import { buildInboxPath } from "./features/inbox/inbox-route";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
-import { ROUTE_COMPONENTS, ROUTE_LOADERS } from "./route-table";
+import { HELD_ROUTE_COMPONENTS, ROUTE_COMPONENTS, ROUTE_LOADERS } from "./route-table";
 
 // The route table of the web app as data (route-data.ts) and the component the router draws for
 // each of its entries (route-table.tsx). A program that reads the routes imports ROUTES rather
@@ -116,12 +116,15 @@ test("T4: ROUTE_COMPONENTS holds exactly the ids of ROUTES, and ROUTE_LOADERS ex
   ).toEqual([]);
 });
 
-test("T5: a lazy entry's component is a React lazy component, and an eager entry's is not", () => {
+test("T5: a lazy entry's component is a React lazy component or a held lazy one, and an eager entry's is neither", () => {
+  const held = new Set<unknown>(Object.values(HELD_ROUTE_COMPONENTS));
   expect(
     entries
-      .filter(
-        (entry) => (reactTag(ROUTE_COMPONENTS[entry.id]) === LAZY_TAG) !== (entry.load === "lazy")
-      )
+      .filter((entry) => {
+        const component = ROUTE_COMPONENTS[entry.id];
+        const loadsLazily = reactTag(component) === LAZY_TAG || held.has(component);
+        return loadsLazily !== (entry.load === "lazy");
+      })
       .map((entry) => `${entry.id} (${entry.load})`)
   ).toEqual([]);
 });

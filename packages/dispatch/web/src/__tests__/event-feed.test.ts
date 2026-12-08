@@ -5,7 +5,7 @@ import { createElement, type ReactNode } from "react";
 
 import { api } from "../api/client";
 import {
-  markAskThreadsSeededByAnInFlightInbox,
+  markAskThreadsSeededByAnOlderInbox,
   mergeEventPages,
   prependEventToLog,
 } from "../api/event-feed";
@@ -15,10 +15,14 @@ import {
   agentMessagesQuery,
   architectureSourcesQuery,
   askThreadQuery,
+  commentQuery,
+  documentSummaryQuery,
   inboxQuery,
   inboxThreadsQuery,
   issueQuery,
   issueStepsQuery,
+  issueSummaryQuery,
+  messageQuery,
   myRepliesCountQuery,
   prioritiesQuery,
   priorityHistoryQuery,
@@ -35,14 +39,7 @@ import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-fr
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import {
-  askQuery,
-  blockQuery,
-  commentQuery,
-  documentSummaryQuery,
-  issueSummaryQuery,
-  messageQuery,
-} from "../features/refs/reference-target";
+import { askQuery, blockQuery } from "../features/refs/reference-target";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -102,9 +99,8 @@ const READS = {
   comments: { key: ["comments", "CORE-1"] },
   components: { key: ["components", "CORE"] },
   conversationMessages: { key: ["issue-messages", "CORE-1"] },
-  // The issue's decisions: its Decisions view reads them under this key with a query of its own
-  // (`DecisionsPanel.tsx`), and its outline, the margin beside its spec and the spec's marks
-  // through `issueDecisionsQuery`.
+  // The issue's decisions: its Decisions view, its outline, the margin beside its spec and the
+  // spec's marks read them under this key through `issueDecisionsQuery`.
   decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
   docAskPanel: {
@@ -2516,7 +2512,7 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
       claim: { actor: { id: "session-now", kind: "session" }, at: "2026-09-24T06:00:00Z" },
       reason: "claimed",
     });
-    markAskThreadsSeededByAnInFlightInbox(
+    markAskThreadsSeededByAnOlderInbox(
       client,
       eventRefreshTargets(claimed, "alice"),
       askThreadsIssue(claimed)
@@ -2550,6 +2546,64 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
     expect(hasPendingAskThreadInvalidation(client, sibling)).toBe(false);
   } finally {
     for (const card of cards) card.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+// The landing carries the first page's Inbox rows in its own answer and seeds them under the
+// Inbox's key (`api/queries.ts`, `seedShell`), so that page reads `/inbox` not at all: when the
+// feed's first events arrive no Inbox read is in flight, and a card that mounts after them mounts
+// from the seeded body, which was composed before them. The marker is what sends that card to
+// the ask endpoint, so the event must set it over a body that is in the cache with no read of it
+// in flight, as well as over one still being read.
+test("an event over a landed Inbox body, with no read of it in flight, marks the threads that body names until a newer Inbox lands", async () => {
+  const onIssue = issueAsk({ id: "ask-1" });
+  const edited = issueAsk({
+    id: "ask-2",
+    issue: { assignee: "alice", key: "CORE-2", title: "Edited" },
+    issue_key: "CORE-2",
+  });
+  const elsewhere = issueAsk({
+    id: "ask-3",
+    issue: { assignee: "alice", key: "CORE-3", title: "Other" },
+    issue_key: "CORE-3",
+  });
+  const rows = [onIssue, edited, elsewhere];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const inboxKey = inboxQuery().queryKey;
+  client.setQueryData(inboxKey, rows);
+  expect(client.getQueryState(inboxKey)?.fetchStatus).toBe("idle");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+
+  try {
+    const claimed = event("issue.claimed", {
+      claim: { actor: { id: "session-now", kind: "session" }, at: "2026-09-24T06:00:00Z" },
+      key: "CORE-1",
+      reason: "claimed",
+    });
+    markAskThreadsSeededByAnOlderInbox(
+      client,
+      eventRefreshTargets(claimed, "alice"),
+      askThreadsIssue(claimed)
+    );
+    const askEdited = event("ask.edited", { anchor: null, id: "ask-2" });
+    markAskThreadsSeededByAnOlderInbox(
+      client,
+      eventRefreshTargets(askEdited, "alice"),
+      askThreadsIssue(askEdited)
+    );
+    // The claim marks every thread on its issue, the edit its own ask's, and the third ask, on
+    // an issue neither event moved, keeps the row it was listed with.
+    expect(hasPendingAskThreadInvalidation(client, onIssue)).toBe(true);
+    expect(hasPendingAskThreadInvalidation(client, edited)).toBe(true);
+    expect(hasPendingAskThreadInvalidation(client, elsewhere)).toBe(false);
+
+    // An Inbox read made after both events is composed after them, and clears both marks.
+    await client.fetchQuery({ ...inboxQuery(), staleTime: 0 });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(hasPendingAskThreadInvalidation(client, onIssue)).toBe(false);
+    expect(hasPendingAskThreadInvalidation(client, edited)).toBe(false);
+  } finally {
     getInbox.mockRestore();
   }
 });

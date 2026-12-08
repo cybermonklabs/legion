@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
+import { issueDecisionsQuery, ownerCommentsQuery } from "../../api/queries";
 import type { Artifact, DecisionEntry, DisplayTree, IssueDecisions } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
@@ -40,7 +41,6 @@ import {
   keptDecisions,
   readChangeAnchor,
 } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -165,7 +165,11 @@ export function DecisionActions({
   tabStops?: boolean;
 }): ReactNode {
   const issueKey = document?.issue_key ?? "";
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, issueKey !== ""), ...EVENT_FRESH });
+  const decisions = useQuery({
+    ...issueDecisionsQuery(issueKey),
+    enabled: issueKey !== "",
+    ...EVENT_FRESH,
+  });
   const decision = (decisions.data?.entries ?? []).find((row) => row.ref === nodeReference);
   const blockId = decision === undefined ? undefined : decisionBlockId(decision);
   if (decision === undefined || blockId === undefined || document === undefined || isClosed) {
@@ -235,7 +239,7 @@ function DecisionControls({
     onSuccess: (kept) => {
       // The tree notes the node before the answer is drawn (`own-act.ts`).
       noteOwnAct(decision.ref);
-      const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
+      const decisionsKey = issueDecisionsQuery(issueKey).queryKey;
       if (kept === null) {
         void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
         return;
@@ -367,7 +371,10 @@ function ChangeComposer({
     // the review list and draws the change under it as soon as the comment lands.
     onSuccess: () => {
       setBody("");
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: ownerCommentsQuery({ issue: issueKey }).queryKey,
+      });
       onDone();
     },
     // A send Dispatch refused, or one the reader stopped, gives the words back to the draft: the

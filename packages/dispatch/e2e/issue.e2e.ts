@@ -21,6 +21,7 @@ import { focusHolder } from "./focus";
 import { nextFrames } from "./frames";
 import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
 import { watchWrites } from "./keyed-writes";
+import { isIssueLanding } from "./landing";
 import { clearIssueCreator, resetDatabase } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
@@ -51,9 +52,18 @@ test("database reset clears fake Envoy subscribers before the next issue", async
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const subscribers = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/subscribers`
-    );
+    // The subscribers of this issue, by whichever read carries them: the landing of this page
+    // on a cold load, whose one answer holds them and seeds them under the key the control
+    // reads them by (`web/src/api/queries.ts`, `seedIssuePage`), and the subscribers' own route
+    // for a read after that. What the row needs of it is that it answered - the fake Envoy was
+    // asked for this recycled key and said nobody follows it - so either carrier is that
+    // answer.
+    const subscribers = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === `/api/v1/issues/${issue.key}/subscribers` || isIssueLanding(url, issue.key)
+      );
+    });
     await page.goto(`/issues/${issue.key}`);
     expect((await subscribers).status()).toBe(200);
     await openIssueDetails(page);
@@ -571,9 +581,16 @@ test("pinning survives an immediate full navigation", async ({ browser }) => {
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   try {
-    const initialState = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/me/state" && response.ok()
-    );
+    // The page's first read of the reader's state, by whichever request carries it: a cold load
+    // reads it inside its issue's landing, which seeds it under the key the page reads it by
+    // (`web/src/api/queries.ts`, `seedIssuePage`), and a page given a landing without it reads
+    // it on its own route.
+    const initialState = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        (url.pathname === "/api/v1/me/state" || isIssueLanding(url, issue.key)) && response.ok()
+      );
+    });
     await page.goto(`/issues/${issue.key}/conversation`);
     await initialState;
     const getIntercepted = Promise.withResolvers<void>();
@@ -1243,16 +1260,21 @@ test("issue header suggests its project's default repository, and a child resolv
     // A project with no default repository has nothing to suggest, and its issues take a
     // repository all the same: Details carries the row, and its list offers Inherit alone. The
     // list takes its suggestion from the project list, so the row waits until the bare issue's
-    // page reads that list, and then reads the list. A read that the page before it made for the
-    // project.created event does not count.
+    // page has read that list, and then reads the list: in the landing of this page, which
+    // carries the project list in its shell and seeds it under the key the repository list reads
+    // it by (`web/src/api/queries.ts`, `seedShell`), or on its own route for a read after that.
+    // A read that the page before it made for the project.created event does not count.
     await createProject({ key: "BARE", name: "Bare" });
     const bare = await createIssue({ project: "BARE", title: "No default repository" });
     expect(bare.resolved_repo).toBeNull();
-    const projectsRead = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === "/api/v1/projects" &&
-        new URL(page.url()).pathname === `/issues/${bare.key}`
-    );
+    const projectsRead = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        (url.pathname === "/api/v1/projects" &&
+          new URL(page.url()).pathname === `/issues/${bare.key}`) ||
+        isIssueLanding(url, bare.key)
+      );
+    });
     await page.goto(`/issues/${bare.key}`);
     await projectsRead;
     await expect(issueDetailsRow(page, "parent")).toContainText("Parent");

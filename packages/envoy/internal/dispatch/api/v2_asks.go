@@ -570,7 +570,7 @@ func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 }
 
 // askListOrder is the ORDER BY of a sort of GET /api/v2/asks. priority is the Inbox's order
-// (listInbox): the issue's priority, unset last, then whose turn it is, a person's before an
+// (loadInbox): the issue's priority, unset last, then whose turn it is, a person's before an
 // agent's ('human' sorts after 'agent', so descending), then the latest activity, newest first;
 // a sort descending after a - reverses every key of it.
 func askListOrder(sort querySort) string {

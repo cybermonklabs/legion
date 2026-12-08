@@ -1,7 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { MyRepliesResponse } from "../web/src/api/types";
-import { isDismissedPage, pageIds } from "./dismissed-seed";
+import { firstDismissedPage, pageIds } from "./dismissed-seed";
 import { frameAndTask } from "./focus";
 import { inboxList } from "./inbox-pane";
 
@@ -20,14 +19,12 @@ export interface Opening {
 /** Starts from a blank page so a response still out from a prior opening cannot count. */
 export async function openDismissed(page: Page): Promise<Opening> {
   await page.goto("about:blank");
-  const answered = page.waitForResponse((response) => isDismissedPage(response));
-  await page.goto("/?show=dismissed");
-  const body = await (await answered).body();
+  const { response, answer } = await firstDismissedPage(page);
+  const body = await response.body();
   await inboxList(page).locator("[data-inbox-row]").first().waitFor();
   const ms = await page.evaluate(() =>
     Number(document.documentElement.dataset.firstInboxRowAt ?? Number.NaN)
   );
-  const answer = JSON.parse(body.toString("utf8")) as MyRepliesResponse;
   return {
     bytes: body.byteLength,
     cursor: answer.next_cursor ?? undefined,

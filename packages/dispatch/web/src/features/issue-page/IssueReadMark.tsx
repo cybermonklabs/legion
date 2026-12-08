@@ -1,13 +1,18 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { api, issueStateRequest } from "../../api/client";
-import { issueAsksQuery, userStateQuery } from "../../api/queries";
+import { issueStateRequest } from "../../api/client";
+import {
+  issueHeadEventQuery,
+  issueMessagesQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
+  userStateQuery,
+} from "../../api/queries";
 import type { UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
 import { useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
  * The issue's read mark, and the only writer of it (`user_issue_state.last_read_seq`, which the
@@ -30,10 +35,7 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const state = useQuery(userStateQuery());
   const lastReadSeq = stateForIssue(state.data, issueKey).last_read_seq;
   // The issue's head: what a dwell on the end marks read.
-  const head = useQuery({
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
-    queryKey: ["events", issueKey, "head"],
-  });
+  const head = useQuery(issueHeadEventQuery(issueKey));
   const headSeq = head.data?.[0]?.seq ?? 0;
   // The reads the outline draws the conversation from, under the keys and by the requests it
   // makes them with (`useIssueTree.ts`), as `outline-reads.ts` holds them. Until each holds an
@@ -45,8 +47,8 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   // drew. The outline makes these reads and keeps them fresh, so the mark's mount asks for none
   // of them again (`refetchOnMount: false`), and one the outline is already making is that same
   // request, under the same key, not a second one.
-  const asks = useQuery({ ...issueAsksQuery(issueKey), refetchOnMount: false });
-  const comments = useQuery({ ...issueCommentsQuery(issueKey), refetchOnMount: false });
+  const asks = useQuery({ ...ownerAsksQuery({ issue: issueKey }), refetchOnMount: false });
+  const comments = useQuery({ ...ownerCommentsQuery({ issue: issueKey }), refetchOnMount: false });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), refetchOnMount: false });
   const outlineHeld =
     asks.data !== undefined && comments.data !== undefined && messages.data !== undefined;

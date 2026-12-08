@@ -8,7 +8,15 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
+import {
+  handoffsQuery,
+  issueMessagesQuery,
+  issueResultsQuery,
+  issueStepsQuery,
+  issueUnreadBoundaryQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
+} from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -32,7 +40,7 @@ import {
   useHistoryLanding,
   useHistoryLandings,
 } from "./history-landing";
-import { historyLogKey, issueUnreadBoundaryQuery } from "./history-log";
+import { historyLogKey } from "./history-log";
 import {
   addressedPlace,
   buildHistory,
@@ -182,18 +190,15 @@ export function IssueHistory({
   // open of Details reads the cache however long ago the outline read it. The asks tell a reply
   // under a question, the outline's, from one under an approval request.
   const comments = useQuery({
-    queryFn: () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
+    ...ownerCommentsQuery({ issue: issueKey }),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
+    ...issueMessagesQuery(issueKey),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
+    ...ownerAsksQuery({ issue: issueKey }),
     staleTime: Number.POSITIVE_INFINITY,
   });
   // The runs of the issue's steps, each one entry, read as the Steps tab reads them: through its

@@ -17,11 +17,17 @@ import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
+import { isPartyRoute } from "../refs/party-references";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
-import { WordedLinksMarked } from "../refs/RefLink";
+import { type HeldReferenceName, HeldReferenceNames, WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
-import { issueOfRoute, parseNodeReference } from "../refs/routes";
+import {
+  buildDispatchReference,
+  type DispatchReferenceRoute,
+  issueOfRoute,
+  parseNodeReference,
+} from "../refs/routes";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
@@ -68,7 +74,8 @@ import { titleReading } from "./statement-rules";
  * (decisions 62 and 89). A reference with no name yet - one the read has not answered, a gone
  * one - keeps its link and reads as the words its author wrote (R8, issue page decision 350).
  * The row asks the server nothing for a reference the page reads (R21), so the body's own link
- * pass, which reads one target for each reference, is given nothing to link.
+ * pass, which reads one target for each reference, is given nothing to link, and a link the
+ * body's paint drew to a reference is named from the same names (`HeldReferenceNames`).
  *
  * A reference to a post - a comment, an ask, a part of an ask, a message, or a block of a comment
  * or a message - reads as its citation, as a link to it does (`refs/post-citation.ts`'s
@@ -184,11 +191,15 @@ function ParsedText({
 /** What a row draws the references of its words by (`useRowNames`): what it names them by, which
  *  its link pass reads whole (`linkRowReferences`), and what it draws beside them. */
 interface RowNames extends RowReferenceNaming {
+  /** The references to a party Dispatch holds a record of, whether or not it has a name: a
+   *  mention of one the registry lists with no title draws as the mention sign and its short
+   *  form (`HeldReferenceName.known`). */
+  readonly answered: ReadonlySet<string>;
   /** The references among `names` whose post its author deleted, which a row draws in the
    *  deleted line's italic (`KnownReferences.deleted`). */
   readonly deleted: ReadonlySet<string>;
-  /** The words each reference is drawn in, as one key, which changes only where one of them
-   *  does. */
+  /** The words each reference is drawn in, and whether it is a party Dispatch holds a record of,
+   *  as one key, which changes only where one of them does. */
   readonly drawn: string;
   /** The reads of the references the page reads no name for, which draw nothing. */
   readonly reads: ReactNode;
@@ -208,9 +219,11 @@ interface RowNames extends RowReferenceNaming {
  * document by the page's word for it alone, since a chip never draws a document's name, which a
  * link and every plain line read it by (decision 39). Until the store has that line, a document
  * is drawn by the word the store's rule gives it by its address and `issue`
- * (`rowReferenceWords`).
+ * (`rowReferenceWords`). A party a link of the words names by its address alone, as a mention
+ * does, is named the same way, from `linked`, the addresses of the words' links one to a line
+ * (`linkAddresses`).
  */
-function useRowNames(words: string, issue: string | undefined): RowNames {
+function useRowNames(words: string, linked: string, issue: string | undefined): RowNames {
   const {
     ambiguous,
     cited,
@@ -221,7 +234,17 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
   } = useKnownReferences();
   const { author } = useAgentText();
   const issues = useMemo(() => knownIssueKeys(known), [known]);
-  const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
+  // A mention is a link whose words are the mention sign and a name, so its party is cited by
+  // the link's address and by none of the words: the row reads it from there, by its own read as
+  // a party its words write, and the body's link draws the mention by that name
+  // (`HeldReferenceNames`).
+  const found = useMemo(
+    () => [
+      ...rowReferences(words, issues, ambiguous),
+      ...rowReferences(linked, NO_KEYS, ambiguous).filter((one) => isPartyRoute(one.route)),
+    ],
+    [ambiguous, issues, linked, words]
+  );
   // A document's own read would answer only the name its chip never draws.
   const addresses = useMemo(
     () => [
@@ -261,24 +284,52 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     () => new Set(found.map((one) => one.reference).filter((one) => deletions.has(one))),
     [deletions, found]
   );
+  const answered = useMemo(
+    () =>
+      new Set(
+        found
+          .map((one) => one.reference)
+          .filter((reference) => named.get(reference)?.mention !== undefined)
+      ),
+    [found, named]
+  );
   const drawn = useMemo(
     () =>
       found
         .map((one) => {
           const drawn = rowReferenceWords(one, { edited, names, statuses }, issue);
           return drawn.key === undefined
-            ? ` ${drawn.words}`
+            ? ` ${drawn.words} ${answered.has(one.reference)}`
             : `${drawn.key} ${drawn.status} ${drawn.title}`;
         })
         .join("\n"),
-    [edited, found, issue, names, statuses]
+    [answered, edited, found, issue, names, statuses]
   );
   // One value for as long as every field holds, so the row's link pass runs again only when one
   // of them changes.
   return useMemo(
-    () => ({ ambiguous, deleted, drawn, edited, issues, names, reads, statuses }),
-    [ambiguous, deleted, drawn, edited, issues, names, reads, statuses]
+    () => ({ ambiguous, answered, deleted, drawn, edited, issues, names, reads, statuses }),
+    [ambiguous, answered, deleted, drawn, edited, issues, names, reads, statuses]
   );
+}
+
+/** No issue keys: a link's address names no bare key. */
+const NO_KEYS: readonly string[] = [];
+
+/** The address of each link `tree` holds, once, one to a line. */
+function linkAddresses(tree: DisplayTree): string {
+  const addresses = new Set<string>();
+  const read = (node: DisplayTree): void => {
+    for (const mark of Array.isArray(node.marks) ? (node.marks as readonly DisplayTree[]) : []) {
+      const href = (mark.attrs as { readonly href?: unknown } | undefined)?.href;
+      if (mark.type === "link" && typeof href === "string") addresses.add(href);
+    }
+    if (Array.isArray(node.content)) {
+      for (const child of node.content as readonly DisplayTree[]) read(child);
+    }
+  };
+  read(tree);
+  return [...addresses].join("\n");
 }
 
 /** Calls `onRedrawn` after each commit, past the first, in which `drawn`, the words a row's
@@ -567,8 +618,9 @@ function DrawnText({
   // What the reading's words cite, read from the reading itself: a block's stored text is an
   // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(tree), [tree]);
+  const linked = useMemo(() => linkAddresses(tree), [tree]);
   const issue = source?.issue;
-  const rowNames = useRowNames(words, issue);
+  const rowNames = useRowNames(words, linked, issue);
   // After every paint of the reading, and again when the references take their names. The
   // row's pass takes its links out of the tab order as it makes them; a view with tab stops
   // puts them back.
@@ -597,6 +649,27 @@ function DrawnText({
     }
   }, [issue, rowNames, tabStops]);
   useLayoutEffect(link, [link]);
+  // A link the paint drew to a reference - a dashboard address it autolinked, a Markdown link to
+  // a Dispatch address, a mention - is named from the row's names, as the row's pass names a bare
+  // one, so it reads no target of its own; where the row holds no name, `rowReferenceWords`
+  // answers the words written, here none, and the link keeps its author's words, but for a mention
+  // of a party Dispatch holds a record of, which draws as the mention sign and the party's short
+  // form (`mentionDrawn`).
+  const held = useCallback(
+    (route: DispatchReferenceRoute): HeldReferenceName | undefined => {
+      const reference = buildDispatchReference(route);
+      const drawn = rowReferenceWords({ reference, route, written: "" }, rowNames, issue);
+      const deleted = rowNames.deleted.has(reference);
+      const known = rowNames.answered.has(reference);
+      if (drawn.key !== undefined) {
+        return { deleted, known, status: drawn.status, title: drawn.title, words: undefined };
+      }
+      return drawn.words === "" && !known
+        ? undefined
+        : { deleted, known, words: drawn.words === "" ? undefined : drawn.words };
+    },
+    [issue, rowNames]
+  );
   // The references the row's pass drew go to the page's one copy handler, read from the words at
   // the copy (`drawnRowReferences`), so a copy writes each one's address in place of its name.
   useLayoutEffect(() => {
@@ -614,18 +687,22 @@ function DrawnText({
       {rowNames.reads}
       <TextAskCard.Provider value={undefined}>
         {/* The body's own link pass is held to the references of `referenceText`: none, so it
-            reads no target, and the row's pass links what the words cite (`linkRowReferences`).
-            A link whose words its author wrote keeps those words alone, with no status mark. */}
+            links no bare reference, and the row's pass links what the words cite
+            (`linkRowReferences`). A link the paint drew is still the body's, and its `RefLink`
+            is named by the row (`held`) rather than by a read of its own target. A link whose
+            words its author wrote keeps those words alone, with no status mark. */}
         <WordedLinksMarked.Provider value={false}>
-          <MarkdownBody
-            elementTiming="issue-page-row"
-            markdown={markdown}
-            onRendered={link}
-            referenceText=""
-            source={source}
-            surface="node-row-words"
-            tree={tree}
-          />
+          <HeldReferenceNames.Provider value={held}>
+            <MarkdownBody
+              elementTiming="issue-page-row"
+              markdown={markdown}
+              onRendered={link}
+              referenceText=""
+              source={source}
+              surface="node-row-words"
+              tree={tree}
+            />
+          </HeldReferenceNames.Provider>
         </WordedLinksMarked.Provider>
       </TextAskCard.Provider>
     </div>

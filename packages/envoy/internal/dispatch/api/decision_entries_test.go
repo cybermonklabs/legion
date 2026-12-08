@@ -101,10 +101,10 @@ func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) m
 }
 
 // agentUploadAs uploads content as the issue's document name through the agent's session,
-// carrying body's other members beside name, content and actor. An upload over a document the
-// issue already holds under name names the token of the version it replaces, and a first upload
-// names none (uploadBaseNamed).
-func agentUploadAs(t *testing.T, handler http.Handler, issueKey, name, content string, body map[string]any) {
+// carrying body's other members beside name, content and actor, and answers what the upload made.
+// An upload over a document the issue already holds under name names the token of the version it
+// replaces, and a first upload names none (uploadBaseNamed).
+func agentUploadAs(t *testing.T, handler http.Handler, issueKey, name, content string, body map[string]any) uploadedArtifact {
 	t.Helper()
 	path := "/api/v1/issues/" + issueKey + "/artifacts"
 	request := map[string]any{
@@ -114,7 +114,9 @@ func agentUploadAs(t *testing.T, handler http.Handler, issueKey, name, content s
 	for member, value := range body {
 		request[member] = value
 	}
-	requireAgentWrite(t, "the agent's "+name, sessionRequest(t, handler, http.MethodPost, path, request), http.StatusCreated)
+	response := sessionRequest(t, handler, http.MethodPost, path, request)
+	requireAgentWrite(t, "the agent's "+name, response, http.StatusCreated)
+	return decodeBody[uploadedArtifact](t, response)
 }
 
 // versionCreatedAt is when version number of the document was written, by the database's clock.

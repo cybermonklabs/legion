@@ -123,7 +123,7 @@ type listingTexts struct {
 	walk, stored, resolved listingShapes
 }
 
-// listingTextsV1 are the texts listIssues picks from for a listing of the present, and
+// listingTextsV1 are the texts issueListStatement picks from for a listing of the present, and
 // listingTextsV2 the texts answerIssueListV2 picks from. Each version's walking texts are the ones
 // the package names (listIssuesQuery, listIssuesV2Query and the three beside each).
 var (
@@ -1291,7 +1291,6 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	for index, label := range labels {
 		labels[index] = labelKey(label)
 	}
-	labelsFrom, labelsTo := labelFoldMap(labels)
 	// Each time bound is read under its literal key rather than through a helper taking the key,
 	// so routes_query_keys_test.go's walk can tie each one to issueListQuery.
 	var updatedSince *time.Time
@@ -1357,32 +1356,20 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	// `own` narrows the `advances` filter to the issues that originate a matched priority
 	// (advancesOriginTerms); without an `advances` value it filters nothing.
 	own := query.Get("own") == "true"
-	arguments := []any{project, statuses, parent, store.MicrosecondCeiling(updatedSince), labels, open, priorities, unsetPriority,
-		store.MicrosecondCeiling(closedSince), store.MicrosecondCeiling(closedBefore), advances, noAdvances, anyAdvances, moved, own,
-		labelsFrom, labelsTo}
-	if pinned {
-		arguments = append(arguments, login)
+	filters := issueListRead{
+		project: project, statuses: statuses, parent: parent, updatedSince: updatedSince,
+		labels: labels, open: open, priorities: priorities, unsetPriority: unsetPriority,
+		closedSince: closedSince, closedBefore: closedBefore,
+		advances: advances, advancesNone: noAdvances, advancesAny: anyAdvances, advancesOwn: own,
+		moved: moved, pinnedBy: login,
 	}
 	// SQL cuts the page only when no route_status filter runs after the read: that filter needs
 	// the Envoy roster, which this read cannot reach, and total counts what is left after it.
 	inSQL := page != nil && routeStatus == ""
-	// At a cut the request carries no pinned filter (refuseListingFilterAtCut), and the listing
-	// walks the relations at the cut, which priority_members does not hold.
-	_, atCut := asof.CutFrom(r.Context())
-	var listQuery string
-	switch {
-	case atCut && inSQL:
-		listQuery = listIssuesPageQueryAtCut
-	case atCut:
-		listQuery = listIssuesQueryAtCut
-	default:
-		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
-		listQuery = listingTextsV1.selectText(pinned, inSQL, source)
-	}
 	if inSQL {
-		arguments = append(arguments, page.limit, page.offset)
+		filters.page = page
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, s.issueListStatement(r.Context(), filters), filters.arguments(), inSQL, routeStatus)
 	if !ok {
 		return
 	}
@@ -1406,47 +1393,37 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // does not stand in routeStatus left out where the request names one. A route_status read cuts
 // its page itself from what is left, since that filter runs here, after the read. It writes a
 // refusal itself and answers false.
+//
+// A filter for a judged state cannot be answered from the shared copy of the listener's list
+// whatever it says, so such a read takes the roster itself and refuses when it has none; every
+// other read is loadIssueListing's, which stamps the reach on, and which GET /api/v1/landing
+// reads too.
 func (s *server) readIssueListing(
 	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
 ) ([]model.IssueSummary, int, bool) {
+	judged := routeStatus != "" && routeStatus != model.RouteUnknown
 	var issues []model.IssueSummary
 	total := 0
 	var err error
-	if inSQL {
-		issues, total, err = s.scanIssuePage(r.Context(), listQuery, arguments)
+	if judged {
+		issues, total, err = s.loadIssueSummaries(r.Context(), listQuery, arguments, inSQL)
 	} else {
-		issues, err = s.scanIssueSummaries(r.Context(), listQuery, arguments)
+		issues, total, err = s.loadIssueListing(r.Context(), listQuery, arguments, inSQL)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
-	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		// At a cut the listing reads no route roster, and the request carries no route_status
-		// (refuseListingFilterAtCut), so the page is cut in SQL whenever it is paged.
-		prefix := ""
-		if inSQL {
-			prefix = "/issues"
-		}
-		if err := s.issueSummariesAtTheCut(r.Context(), issues, prefix); err != nil {
+	if judged && slices.ContainsFunc(issues, issueIsRouted) {
+		// A filter for a judged state cannot be cut from an answer it could not read: a failed
+		// read of the stored answer is the database's failure and is answered as one, and only
+		// a listener that did not answer is the listener's.
+		roster, err := s.readRouteRoster(r.Context())
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, 0, false
 		}
-	} else if routed := slices.ContainsFunc(issues, func(issue model.IssueSummary) bool { return issue.Route != nil }); routed {
-		judged := routeStatus != "" && routeStatus != model.RouteUnknown
-		var roster routeRoster
-		if judged {
-			// A filter for a judged state cannot be cut from an answer it could not read: a failed
-			// read of the stored answer is the database's failure and is answered as one, and only
-			// a listener that did not answer is the listener's.
-			if roster, err = s.readRouteRoster(r.Context()); err != nil {
-				s.writeHandlerError(w, r, err)
-				return nil, 0, false
-			}
-		} else {
-			roster = s.routeRosterOrUnknown(r.Context())
-		}
-		if judged && !roster.answered {
+		if !roster.answered {
 			// No route can be judged, so a filter for a judged state refuses rather than answer
 			// a list that would read as "every route reaches someone" (or "nobody's does").
 			if roster.reason == model.RouteReasonRefilling {
@@ -1457,9 +1434,7 @@ func (s *server) readIssueListing(
 				"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
 			return nil, 0, false
 		}
-		for index := range issues {
-			issues[index].IssueRouteReach = roster.reach(issues[index].Route)
-		}
+		applyRouteReach(issues, roster)
 	}
 	if routeStatus != "" {
 		issues = slices.DeleteFunc(issues, func(issue model.IssueSummary) bool {
@@ -1467,6 +1442,172 @@ func (s *server) readIssueListing(
 		})
 	}
 	return issues, total, true
+}
+
+// issueListRead is one read of the issue listing as GET /api/v1/issues's query parses it: the
+// seventeen parameters every statement of that listing binds - the eleven filters, written as
+// sixteen parameters in issueListFilters, and the gate on the move read ($14, issueMovedJoin) -
+// the person whose pins narrow it, and the page SQL cuts. It is one value rather than seventeen
+// parameters because its two readers - that route and GET /api/v1/landing, which carries the
+// caller's pinned issues and a project's open ones - must bind the same arguments in the same
+// order as the statement issueListStatement chooses.
+type issueListRead struct {
+	project string
+	// statuses are the statuses the read answers, an issue standing in any one of them matching,
+	// and the empty list is every status (parseStatusFilter reads the repeated `status` key).
+	statuses     []string
+	parent       string
+	updatedSince *time.Time
+	// labels are the labelKey of each label the read narrows to (listIssues writes them so), an
+	// issue carrying a label of each key matching; arguments binds them and the two strings of
+	// the map the statement folds each stored label with (labelFoldMap).
+	labels        []string
+	open          bool
+	priorities    []int16
+	unsetPriority bool
+	// closedSince and closedBefore are the closed window [closedSince, closedBefore) the read
+	// narrows to, each nil for a bound the caller named none of. An open issue, closed at no
+	// time, is outside every window.
+	closedSince  *time.Time
+	closedBefore *time.Time
+	// advances are the priority ids the read narrows to, advancesNone whether it asked for the
+	// work that advances no live priority and advancesAny whether it asked for the work that
+	// advances one, by the issue's own row or by an issue above it (parseAdvancesFilter reads
+	// the repeated `advances` key). The three are a union, and a read that names no id and
+	// neither keyword runs no `advances` filter at all (issueAdvancesFilterTerms).
+	advances     []string
+	advancesNone bool
+	advancesAny  bool
+	// advancesOwn is whether the read keeps, of the issues the `advances` values answer, only
+	// those whose own row names a matched priority that no issue above them carries (?own=true,
+	// advancesOriginTerms). Without an `advances` value it narrows nothing.
+	advancesOwn bool
+	// moved is whether the read answers the two cells of a move into `backlog` or `icebox`
+	// (?moved=true). It narrows nothing: it gates the move read alone (issueMovedJoin), so a
+	// read that leaves it false answers both cells null on every row and pays nothing for them.
+	moved bool
+	// pinnedBy is the person whose pinned issues the read answers (?pinned=true, the calling
+	// person), and "" for a read of every issue the other filters match.
+	pinnedBy string
+	// page is the page the statement cuts itself, and nil for a read that answers every row it
+	// matches. A page cut after the read (the route_status filter's) is no part of this: the
+	// statement must then answer every row for the filter to cut from.
+	page *issuePage
+}
+
+// issueListStatement is the listing statement read is bound to at the cut ctx carries, if any:
+// the text written for a cut at one, which walks the relations at the cut that priority_members
+// does not hold, and where no pinned filter comes (refuseListingFilterAtCut); otherwise the one
+// of listingTextsV1 that is pinned when read names a person, from the source listingSource picks
+// for whether it names an `advances` key (walking, stored or resolved); each the paged form when
+// SQL cuts the page.
+func (s *server) issueListStatement(ctx context.Context, read issueListRead) string {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		if read.page != nil {
+			return listIssuesPageQueryAtCut
+		}
+		return listIssuesQueryAtCut
+	}
+	source := s.listingSource(ctx, len(read.advances) > 0 || read.advancesNone || read.advancesAny)
+	return listingTextsV1.selectText(read.pinnedBy != "", read.page != nil, source)
+}
+
+// arguments binds the parameters of the statement issueListStatement chooses, in its own order:
+// the seventeen the filters and the move gate are written as ($1 the project, $2 the statuses, $3
+// the parent, $4 updated-since, $5 the labels, $6 open, $7 the priorities, $8 the unset priority,
+// $9 closed-since, $10 closed-before, $11 the `advances` ids, $12 its none, $13 its any, $14
+// moved, $15 its own, $16 and $17 the two strings of the labels' fold map), then the person whose
+// pins narrow it, then the page's limit and offset. The walking, stored and resolved texts bind
+// the same parameters. The map is computed here from the labels, so no reader can bind labels
+// without the map that matches them.
+//
+// The four list parameters are bound as the empty list where the read names none. A nil slice
+// binds as SQL NULL, and every term that reads them - `cardinality($2::text[]) = 0` for the
+// statuses, `$5::text[] = '{}'` for the labels, `cardinality($7::smallint[]) = 0` for the
+// priorities and `cardinality($11::text[]) = 0` for the `advances` ids - answers NULL for it,
+// which is not true, so a read that named no label would match no issue at all
+// (issueListFilters).
+//
+// Every time bound is bound as store.MicrosecondCeiling reads it, which is the value the
+// statement's comparisons mean (store.MicrosecondCeiling says why), so no reader of this type
+// rounds its own.
+func (f issueListRead) arguments() []any {
+	statuses, labels := f.statuses, f.labels
+	priorities, advances := f.priorities, f.advances
+	if statuses == nil {
+		statuses = []string{}
+	}
+	if labels == nil {
+		labels = []string{}
+	}
+	if priorities == nil {
+		priorities = []int16{}
+	}
+	if advances == nil {
+		advances = []string{}
+	}
+	labelsFrom, labelsTo := labelFoldMap(labels)
+	arguments := []any{
+		f.project, statuses, f.parent, store.MicrosecondCeiling(f.updatedSince), labels, f.open, priorities,
+		f.unsetPriority, store.MicrosecondCeiling(f.closedSince), store.MicrosecondCeiling(f.closedBefore),
+		advances, f.advancesNone, f.advancesAny, f.moved, f.advancesOwn, labelsFrom, labelsTo,
+	}
+	if f.pinnedBy != "" {
+		arguments = append(arguments, f.pinnedBy)
+	}
+	if f.page != nil {
+		arguments = append(arguments, f.page.limit, f.page.offset)
+	}
+	return arguments
+}
+
+// loadIssueSummaries runs one listing statement with its arguments: one page and the count of
+// every row the filters match where paged, the statement cutting the page, and every matching row
+// otherwise, with total 0, since an unpaged read read every one of them.
+func (s *server) loadIssueSummaries(ctx context.Context, listQuery string, arguments []any, paged bool) ([]model.IssueSummary, int, error) {
+	if paged {
+		return s.scanIssuePage(ctx, listQuery, arguments)
+	}
+	issues, err := s.scanIssueSummaries(ctx, listQuery, arguments)
+	return issues, 0, err
+}
+
+// loadIssueListing is the listing a reader that narrows by no judged route_status gets: the rows
+// loadIssueSummaries reads, each routed row carrying where its route reaches now, or, at a cut,
+// which reads no route roster, each row with what issueSummariesAtTheCut names left out.
+// readIssueListing answers it for both versions of GET issues, and GET /api/v1/landing carries it
+// twice - the caller's pinned issues in its shell, and a project's open issues on a board, each
+// bound as GET /api/v1/issues binds its filters (issueListRead) - so one function is behind all.
+func (s *server) loadIssueListing(ctx context.Context, listQuery string, arguments []any, paged bool) ([]model.IssueSummary, int, error) {
+	issues, total, err := s.loadIssueSummaries(ctx, listQuery, arguments, paged)
+	if err != nil {
+		return nil, 0, err
+	}
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		// At a cut the listing reads no route roster, and the request carries no route_status
+		// (refuseListingFilterAtCut), so the page is cut in SQL whenever it is paged.
+		prefix := ""
+		if paged {
+			prefix = "/issues"
+		}
+		if err := s.issueSummariesAtTheCut(ctx, issues, prefix); err != nil {
+			return nil, 0, err
+		}
+	} else if slices.ContainsFunc(issues, issueIsRouted) {
+		applyRouteReach(issues, s.routeRosterOrUnknown(ctx))
+	}
+	return issues, total, nil
+}
+
+// issueIsRouted is whether a row names a route at all. A listing of rows that name none costs no
+// listener call, since there is nothing for a roster to answer about.
+func issueIsRouted(issue model.IssueSummary) bool { return issue.Route != nil }
+
+// applyRouteReach stamps onto each row where its route reaches now, as the roster read it.
+func applyRouteReach(issues []model.IssueSummary, roster routeRoster) {
+	for index := range issues {
+		issues[index].IssueRouteReach = roster.reach(issues[index].Route)
+	}
 }
 
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are
@@ -1608,32 +1749,44 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees)
+	read, err := s.loadIssueDetail(r.Context(), who, r.PathValue("key"), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// One roster read serves both answers beside the issue: where its route reaches, and what
-	// state the session holding its claim is in. An issue with neither costs no listener call.
-	// At a cut the read reads no roster, which keeps no past state (issueAtTheCut).
-	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		if err := s.issueAtTheCut(r.Context(), &read, trees); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
-		roster := s.routeRosterOrUnknown(r.Context())
-		read.IssueRouteReach = roster.reach(read.Route)
-		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
-	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
+// loadIssueDetail is the whole answer of GET /api/v1/issues/{key}: readIssue's two batches, read
+// for who, and beside them where the issue's route reaches and what state the session holding its
+// claim is in, or at a cut what issueAtTheCut leaves out. getIssue answers it, and GET
+// /api/v1/landing carries it on the issue page, so the two cannot read one issue differently.
+// trees is what the request asked for (wantsDisplayTrees), which readIssue reads the display
+// trees by.
+func (s *server) loadIssueDetail(ctx context.Context, who model.Actor, key string, trees bool) (issueDetail, error) {
+	read, err := s.readIssue(ctx, who, key, trees)
+	if err != nil {
+		return issueDetail{}, err
+	}
+	// One roster read serves both answers beside the issue: where its route reaches, and what
+	// state the session holding its claim is in. An issue with neither costs no listener call.
+	// At a cut the read reads no roster, which keeps no past state (issueAtTheCut).
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		if err := s.issueAtTheCut(ctx, &read, trees); err != nil {
+			return issueDetail{}, err
+		}
+	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
+		roster := s.routeRosterOrUnknown(ctx)
+		read.IssueRouteReach = roster.reach(read.Route)
+		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
+	}
+	return read, nil
+}
+
 // issueDetail is everything GET /api/v1/issues/{key} answers, in the shape its response carries:
-// readIssue fills every field but the route's reach and the claim's liveness, which getIssue takes
-// from the roster, and the batch test builds one from the sequential loaders, so one type is the
-// encoding all three answer.
+// readIssue fills every field but the route's reach and the claim's liveness, which loadIssueDetail
+// takes from the roster, and the batch test builds one from the sequential loaders, so one type is
+// the encoding all three answer.
 type issueDetail struct {
 	model.Issue
 	// Blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none: the

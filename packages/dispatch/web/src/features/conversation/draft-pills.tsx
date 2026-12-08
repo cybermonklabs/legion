@@ -1,6 +1,7 @@
 import type { ReferenceReading } from "@legion/contracts";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { issueSummaryQuery } from "../../api/queries";
 import { useSettled } from "../../hooks/useSettled";
 import {
   badgeMed,
@@ -11,7 +12,7 @@ import {
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";
-import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
+import { summarySpec, useReferenceQuery } from "../refs/reference-target";
 import { RecordIssue } from "../refs/role-holders";
 import { type DispatchReferenceRoute, referenceHref } from "../refs/routes";
 import { readTextReferences, type TextSource, textSourceOf } from "../refs/text-references";

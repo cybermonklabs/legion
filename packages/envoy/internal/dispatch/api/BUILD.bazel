@@ -95,6 +95,7 @@ go_library(
         "id_prefix.go",
         "inbox.go",
         "inbox_dismiss.go",
+        "inbox_pick.go",
         "inbox_queries.go",
         "inbox_read.go",
         "issue_advances.go",
@@ -123,6 +124,13 @@ go_library(
         "issue_summary.go",
         "item_blocks.go",
         "json_members.go",
+        "landing.go",
+        "landing_inbox.go",
+        "landing_issue.go",
+        "landing_names.go",
+        "landing_parts.go",
+        "landing_request.go",
+        "landing_services.go",
         "leased_fill.go",
         "legion_board.go",
         "legion_board_json.go",
@@ -362,6 +370,7 @@ go_library(
         "route_api_v1_issues_{key}_subscribers+get.go",
         "route_api_v1_issues_{key}_subscribers_{session_id}+delete.go",
         "route_api_v1_issues_{key}_summary+get.go",
+        "route_api_v1_landing+get.go",
         "route_api_v1_lenses+get.go",
         "route_api_v1_limits+get.go",
         "route_api_v1_live_~test_disconnect+post.go",
@@ -783,6 +792,8 @@ go_library(
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//semaphore",
         "@org_golang_x_sync//singleflight",
+        "@org_golang_x_text//collate",
+        "@org_golang_x_text//language",
         "@org_golang_x_text//unicode/norm",
     ],
 )
@@ -1131,6 +1142,7 @@ go_test(
         "inbox_dismissed_scale_plan_test.go",
         "inbox_dismissed_scale_seed_test.go",
         "inbox_dismissed_scale_test.go",
+        "inbox_pick_test.go",
         "inbox_read_test.go",
         "inbox_rows_test.go",
         "inbox_test.go",
@@ -1200,6 +1212,8 @@ go_test(
         "keyed_delivery_repeat_test.go",
         "keyed_detached_test.go",
         "keyed_write_guard_test.go",
+        "landing_parts_test.go",
+        "landing_test.go",
         "large_write_arguments_test.go",
         "latest_event_id_plan_test.go",
         "legion_admission_blocks_test.go",
@@ -2049,12 +2063,14 @@ go_test_part(
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual
 # row's page may read (e2e/visual-guard.ts), the answers of a status change the fake Dispatch
-# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), and the text
-# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it.
+# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), the Inbox's
+# opening order (web/src/features/inbox/inbox-open-row.test.ts), and the text refusals
+# e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it.
 # keep
 filegroup(
     name = "reads_dispatch",
     srcs = glob(["testdata/status-change/*.json"]) + [
+        "testdata/inbox-open-row.json",
         "testdata/text-refusals.json",
         "testdata/visual-shot-reads.json",
     ],

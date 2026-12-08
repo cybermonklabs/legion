@@ -55,14 +55,9 @@ import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useMargin } from "./margin-context";
+import { composerOwner, drawsRootPreview } from "./margin-lists";
 import type { CommentActionFailure } from "./useCommentActionQueue";
-import {
-  composerOwner,
-  type MarginItemAction,
-  type MarginOwner,
-  type Thread,
-  type ThreadComment,
-} from "./useMarginItems";
+import type { MarginItemAction, MarginOwner, Thread, ThreadComment } from "./useMarginItems";
 
 /** The name every comment edit's save sits beneath, followed by the comment's id. */
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
@@ -748,14 +743,14 @@ export function ThreadCard({
                   <span className="block space-y-1 font-mono text-xs">
                     <SuggestionDiff clamp quote={root.anchor.quote} suggestion={rootSuggestion} />
                   </span>
-                  {root.body === "Suggested replacement." ? null : (
+                  {drawsRootPreview(root) ? (
                     <CollapsedRootPreview
                       className={`mt-2 text-xs ${textSecondaryOnSurface}`}
                       comment={root}
                       deleted={rootDeleted}
                       lines={1}
                     />
-                  )}
+                  ) : null}
                 </>
               ) : (
                 <>

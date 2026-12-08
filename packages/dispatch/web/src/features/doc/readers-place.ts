@@ -3,8 +3,8 @@
  *
  * This is the one place that reads where the reader is: down the box that scrolls what they are
  * reading, which is the Inbox's reading column where a column carries the document and the page
- * itself where nothing else does (`whatScrolls`, `whereTheReaderIs`, `scrollportTop`,
- * `scrollportHeight`). It is also the one place the page's own scrolls go through
+ * itself where nothing else does (`whatScrolls`, `whatIsDrawnToScroll`, `whereTheReaderIs`,
+ * `scrollportTop`, `scrollportHeight`). It is also the one place the page's own scrolls go through
  * (`moveTheScroll`, `moveTheBox`, `putTheBoxAt`, `placeInView`), each of which records where it
  * left the box (`thePageLeftItThere`), so a watch over the reader can tell the page's own move
  * from the reader's.
@@ -94,13 +94,36 @@ function readersBlock(drawn: HTMLElement | null): ReadersBlock | undefined {
   return index === 0 && top >= 0 ? undefined : { index, top };
 }
 
+/** Whether `box` is drawn to scroll its own content: a computed `overflow-y` of `auto` or
+ *  `scroll`, which the reader can drag, however tall what it holds is. */
+function drawnToScroll(box: HTMLElement): boolean {
+  const overflow = window.getComputedStyle(box).overflowY;
+  return overflow === "auto" || overflow === "scroll";
+}
+
 /** What scrolls `element`: the nearest ancestor that scrolls its own content, or the page
  *  itself. A document is the page's own scroll on its page and a column's scroll in a reading
  *  pane, and the reader's place is kept against whichever is carrying them. */
 export function whatScrolls(element: HTMLElement): HTMLElement | null {
   for (let box = element.parentElement; box !== null; box = box.parentElement) {
-    const overflow = window.getComputedStyle(box).overflowY;
-    if ((overflow === "auto" || overflow === "scroll") && box.scrollHeight > box.clientHeight) {
+    if (drawnToScroll(box) && box.scrollHeight > box.clientHeight) {
+      return box;
+    }
+  }
+  return null;
+}
+
+/** What is drawn to scroll `element`: the nearest ancestor drawn to scroll its own content
+ *  (`drawnToScroll`), or the page itself. It is `whatScrolls` less the height: it also takes a
+ *  box whose content is not yet tall enough to scroll, which `whatScrolls` passes over for a box
+ *  or the page above it. A reading of where the reader stands that must hold once that content
+ *  has grown is taken against this one: the Inbox's thread, drawn before the Markdown engine's
+ *  chunk has arrived, often leaves the reading column that short
+ *  (`features/inbox/ThreadBody.tsx`), and the reading `whatScrolls` gave then would be the
+ *  page's rather than the column's. */
+export function whatIsDrawnToScroll(element: HTMLElement): HTMLElement | null {
+  for (let box = element.parentElement; box !== null; box = box.parentElement) {
+    if (drawnToScroll(box)) {
       return box;
     }
   }

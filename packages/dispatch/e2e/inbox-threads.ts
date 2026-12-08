@@ -413,12 +413,24 @@ export interface Twelve {
   readonly replies: readonly string[];
 }
 
-/** The Inbox row `match` names, once the server has indexed the block that carries it. */
-async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> {
-  await expect.poll(async () => (await getInbox()).some(match)).toBe(true);
-  const row = (await getInbox()).find(match);
-  if (row === undefined) throw new Error("the seeded question left the Inbox before it was read");
-  return row;
+/** The Inbox row `match` names, once the server has indexed the block that carries it; `message`,
+ *  where given, is what the wait says where it never does. */
+export async function indexedRow(
+  match: (row: InboxRow) => boolean,
+  message?: string
+): Promise<InboxRow> {
+  const found: { row?: InboxRow } = {};
+  await expect
+    .poll(
+      async () => {
+        found.row = (await getInbox()).find(match);
+        return found.row !== undefined;
+      },
+      { message }
+    )
+    .toBe(true);
+  if (found.row === undefined) throw new Error("the Inbox poll passed without a row");
+  return found.row;
 }
 
 /**

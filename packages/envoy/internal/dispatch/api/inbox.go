@@ -99,7 +99,7 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 // inboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
 // its own document ar (the joins of askReadFrom): an open ask, as its row and its node both say
 // (askOpenOf), on an open issue where it has one, of the project $1 names, or of any where $1 is
-// empty. listInbox reads it twice, as its own filter and as the filter of `subjects`, the issues
+// empty. loadInbox reads it twice, as its own filter and as the filter of `subjects`, the issues
 // its priority walk climbs from, so the walk climbs from the issue of every ask the read can list:
 // a change of which asks the Inbox lists moves the walk with it, and no listed ask reads a
 // resolved priority of null for want of a climb.
@@ -118,6 +118,25 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	asks, err := s.loadInbox(r.Context(), caller, project, assigneeMode, assigneeLogin, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, asks)
+}
+
+// loadInbox is the read behind GET /api/v1/inbox: the open asks waiting on somebody, narrowed to
+// one project and one assignee when the caller asked for that, each with the details and the
+// thread a card draws, and at a cut with what inboxAtTheCut names left out. project is "" for
+// every project; assigneeMode and assigneeLogin are what inboxAssigneeFilter made of ?assignee=,
+// "" and "" for no narrowing.
+//
+// listInbox calls it, and so does GET /api/v1/landing, which carries this list in its shell and
+// the same list narrowed to one project on a board. The statement lives here and in no other
+// reader, so the two answers cannot differ. trees is what the request asked for
+// (wantsDisplayTrees), so the landing's rows carry the trees the route's do.
+func (s *server) loadInbox(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string, trees bool) ([]inboxAsk, error) {
 	// waiting_on is askReadColumns' alias for the turn rule, 'human' or 'agent' on an open ask, so
 	// sorting it descending puts the human's turn first. ORDER BY can name an output column only
 	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
@@ -152,7 +171,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	//
 	// The caller's login is bound only where the snooze join that reads it is added, and the join
 	// names it by the place it is appended at, so no other argument moves it.
-	_, atCut := asof.CutFrom(r.Context())
+	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
@@ -160,7 +179,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with recursive subjects as (
 			select distinct i.key
 			from asks a
@@ -181,8 +200,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
 	`, args...)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	asks := []inboxAsk{}
@@ -192,8 +210,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		var snoozedUntil *time.Time
 		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return nil, err
 		}
 		if atCut && assigneeMode != "" && row.WaitingOnPerson == "" {
 			continue
@@ -213,8 +230,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		asks = append(asks, ask)
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
@@ -228,26 +244,22 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	// Read gates for the same issues the Inbox listed, in its ask-details batch.
 	batch := &pgx.Batch{}
-	applyAskDetails := queueAskDetails(r.Context(), batch, caller, askPointers)
-	gates := queueApprovalGates(r.Context(), batch, issueKeys)
+	applyAskDetails := queueAskDetails(ctx, batch, caller, askPointers)
+	gates := queueApprovalGates(ctx, batch, issueKeys)
 	if batch.Len() != 0 {
-		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+			return nil, err
 		}
 	}
 	if err := applyAskDetails(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	// The Inbox's asks and the threads under them are one read of the stored trees: each row
 	// registers its texts with this reader, and one query answers the page.
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	threads, err := s.loadAskThreads(r.Context(), caller, askIDs, reader)
+	reader := s.readDisplayTrees(ctx, trees)
+	threads, err := s.loadAskThreads(ctx, caller, askIDs, reader)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	for index := range asks {
 		if issue := asks[index].Issue; issue != nil {
@@ -260,9 +272,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		asks[index].shape(reader)
 	}
 	reader.resolve()
-	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := s.inboxAtTheCut(ctx, asks, trees); err != nil {
+		return nil, err
 	}
-	WriteJSON(w, http.StatusOK, asks)
+	return asks, nil
 }

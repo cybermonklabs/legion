@@ -2,9 +2,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import { api } from "../../api/client";
+import { issueDecisionsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { DecisionEntry, IssueDecisions } from "../../api/types";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
@@ -52,7 +52,7 @@ export function useDecisionWrites({
   name: string;
 }): { change: CardChangeAct | undefined; keep: CardKeepAct | undefined } {
   const queryClient = useQueryClient();
-  const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
+  const decisionsKey = issueDecisionsQuery(issueKey).queryKey;
   // Read once per answer of the decisions read, which is when the decision is a new object.
   const quote = useMemo(() => anchorQuote(decision), [decision]);
   const blockId = decisionBlockId(decision);

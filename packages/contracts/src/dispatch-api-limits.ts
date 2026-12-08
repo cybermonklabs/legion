@@ -87,8 +87,9 @@ export const IDEMPOTENCY_KEY_INVALID = "KEY_INVALID";
  * Both forms answer the same token. The reads that send it are packages/envoy-client's
  * `DispatchClient.docRead` of a live text and `docReadWithBlocks`, which `dispatch doc-read`,
  * `dispatch request-approval` and the document targets read through, and the page's reads of the
- * text routes. `dispatch api` sends a GET of those routes as its caller writes it, a path and no
- * header, so it is served the kept form.
+ * text routes and of `GET /api/v1/landing`, which carries the text a page opens. `dispatch api`
+ * sends a GET of those routes as its caller writes it, a path and no header, so it is served the
+ * kept form.
  */
 export const DISPATCH_ASKS_HEADER = "Dispatch-Asks";
 

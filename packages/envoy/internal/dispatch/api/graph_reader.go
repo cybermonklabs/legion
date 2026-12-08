@@ -55,6 +55,9 @@ func (s *server) requestReader(r *http.Request) model.Actor {
 //     listIssueCommentsV2 and listArtifactCommentsV2) is kept in listAnswers under its owner and
 //     its ETag and handed to the next reader whose request names the same pair, so an answer read
 //     for one person would be served to another;
+//   - the landing's comment parts (landingIssuePage, landingDocumentPage) stand in for that
+//     list, so they read as it reads: read for the caller, they would seed what the list's own
+//     answer does not hold;
 //   - the judgment of the form of The Spec (approvedSpecTexts) reads the approved documents under
 //     a root alike for each person whose request or approval it judges, and a reopen keeps its
 //     findings as the reason of a request that every reader of the issue reads.

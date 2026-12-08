@@ -8,11 +8,15 @@
  * placement problem, and the same pane.
  */
 
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import {
+  artifactQueryOptions,
+  issueQuery,
+  liveTextQueryOptions,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
@@ -21,7 +25,6 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
-  liveTextQueryOptions,
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
@@ -35,13 +38,6 @@ import { holdSection, type SectionHold } from "./pane-placement";
  * holding `j` down a list of thirty questions opens one room, not thirty.
  */
 export const DOCUMENT_SETTLE_MS = 200;
-
-/** The document the column shows, under the document page's own key. */
-export const artifactQueryOptions = (artifactId: string) =>
-  queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
-    queryKey: ["artifact", artifactId],
-  });
 
 /** Where the section bar stands in the column's own scrolled content, in pixels. */
 interface SectionBar {
@@ -222,6 +218,9 @@ interface DocumentAtBlock {
   readonly sectionBar: SectionBar | undefined;
   /** The heading of the section the column is opened at, once the block has drawn. */
   readonly sectionBlockId: string | undefined;
+  /** Whether the column has settled on the document (`useSettledOnDocument`), which is when the
+   *  reads that follow the selection start. */
+  readonly settled: boolean;
   readonly showsDocument: boolean;
   /** Puts the column back at the block it was opened for. */
   readonly skipToBlock: () => void;
@@ -425,6 +424,7 @@ function useDocumentAtBlock({
     scroller,
     sectionBar,
     sectionBlockId,
+    settled,
     showsDocument,
     skipToBlock,
     user,

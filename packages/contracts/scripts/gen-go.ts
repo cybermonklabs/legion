@@ -62,6 +62,7 @@ import {
   IDEMPOTENCY_KEY_TTL_MS,
   IDEMPOTENCY_LEASE_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
+  INBOX_GROUP_PAGE,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
   ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,
@@ -88,6 +89,7 @@ import {
   PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
   RECEIPT_TIMEOUT_CAUSE,
+  REFERENCE_EXCERPT_RUNES,
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -485,6 +487,12 @@ const KnownSessionsMax = ${KNOWN_SESSIONS_MAX}
 // batches are one number.
 const ReferenceTargetsMax = ${REFERENCE_TARGETS_MAX}
 
+// ReferenceExcerptRunes is the most runes of an item's text Dispatch shows as its head: the
+// excerpt beside an edge and the name GET /api/v1/reference-targets answers for an issue or a
+// document. Generated from REFERENCE_EXCERPT_RUNES in packages/contracts so the server's cut and
+// the dashboard's reading of a summary's title as that name are one number.
+const ReferenceExcerptRunes = ${REFERENCE_EXCERPT_RUNES}
+
 // HandoffBodiesMaxIDs is the most handoff ids one GET /api/v1/issues/{key}/handoffs/bodies names.
 // Generated from HANDOFF_BODIES_MAX_IDS in packages/contracts so the server's refusal and the
 // page's batches are one number.
@@ -496,6 +504,11 @@ const HandoffBodiesMaxIDs = ${HANDOFF_BODIES_MAX_IDS}
 // whatever its size. Generated from HANDOFF_BODIES_MAX_BYTES in packages/contracts so the route
 // and the page's loader read one number.
 const HandoffBodiesMaxBytes = ${HANDOFF_BODIES_MAX_BYTES}
+
+// InboxGroupPage is how many rows one band of the Inbox draws before its Show more. Generated from
+// INBOX_GROUP_PAGE in packages/contracts so the row the landing prepares as the one the Inbox opens
+// and the row the dashboard's reading column opens are one.
+const InboxGroupPage = ${INBOX_GROUP_PAGE}
 
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from
 // SEARCH_QUERY_MAX in packages/contracts so the server's refusal and the \`dispatch search\`
