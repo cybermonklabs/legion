@@ -190,7 +190,7 @@
 # control's own for each seam the driver calls that the base lacks (control_compat), and part
 # one built and run there, daemon and Dispatch both of that commit; nothing of this checkout is
 # written. Either runs part one alone, since the control is part one's. The control reaches A2
-# only at a base that holds #3730 (541c56f0b2e1), as the default base e3152081a4c3 does: at a base
+# only at a base that holds 541c56f0b2e1, as the default base e3152081a4c3 does: at a base
 # without it, the base's Dispatch refuses an issue on a repository its project does not list, so
 # a run there stops at setup and the script reports no control. At a base that holds it, the run
 # must fail at a2-the-reviewer-is-told-the-changed-sections, past that step's setup checks, on the

@@ -303,7 +303,7 @@ func repoName(repo *string) string {
 	return *repo
 }
 
-// dispatch://INFRA-8501 drops repo_projects. Nothing this test drives reads the table: the
+// Nothing this test drives reads the table: the
 // route writes the project's own column, the issue reads resolve the default from it, and a
 // results read resolves the check's issue to it, compares at that repository and answers 200.
 func TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped(t *testing.T) {

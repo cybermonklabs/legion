@@ -1476,7 +1476,7 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-8501 drops repo_projects. No statement of the attribution names that table:
+// No statement of the attribution names that table:
 // an issue resolves to its project's default through projects.default_repo. So with the table
 // gone, a head refresh, a read through a commit's pull requests (what a results read asks of
 // delivery) and the attribution of a stored pull request each answer with no error, and each
