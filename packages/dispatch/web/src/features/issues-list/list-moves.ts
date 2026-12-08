@@ -2,6 +2,7 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  type Modifier,
   MouseSensor,
   TouchSensor,
   useSensor,
@@ -271,6 +272,9 @@ function ProjectMoves({ moves, project }: { moves: ListMoves; project: string })
   return null;
 }
 
+/** A list row changes only its vertical place, never the table's width. */
+const verticalMove: Modifier = ({ transform }) => ({ ...transform, x: 0 });
+
 /** The board's mouse and touch sensors over the shared table rows. The whole row activates a
  *  drag, so its age is a grip too; no button role replaces the row or encloses its links. */
 export function ListMoveRows({
@@ -312,7 +316,9 @@ export function ListMoveRows({
     createElement(
       DndContext,
       {
+        autoScroll: { threshold: { x: 0, y: 0.2 } },
         collisionDetection: closestCenter,
+        modifiers: [verticalMove],
         onDragCancel: () => {
           dropped.current = true;
         },
