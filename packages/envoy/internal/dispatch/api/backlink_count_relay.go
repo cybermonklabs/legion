@@ -235,13 +235,15 @@ func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, su
 	if !ok {
 		return
 	}
+	// Read the initial generation before place hands ownership of position to the relay under mu.
+	generation := position[definition]
 	r.place(subscription, position)
 	first := liveBacklinkCount(subscription.sub, subscription.issue, &count)
 	if stream.SendWait(ctx, first) != nil {
 		return
 	}
 	slog.Info("dispatch: backlink count subscribed", "process", r.process(), "issue", subscription.issue,
-		"count", first.Count, "generation", position[definition])
+		"count", first.Count, "generation", generation)
 	notice := liveBacklinkCount(subscription.sub, subscription.issue, nil)
 	for {
 		select {
