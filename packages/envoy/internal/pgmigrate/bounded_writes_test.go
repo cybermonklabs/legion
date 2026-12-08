@@ -1964,6 +1964,46 @@ func TestCensusRefusesANewRoutineNameAnOperatorStoredCodeOrACastCanCall(t *testi
 	})
 }
 
+// A declaration of a routine of a new name is refused where a later statement of the same earlier
+// pending migration runs code of the catalog that calls that name without a call of it by its
+// name: a function-style cast to a domain over integer, census_guarded(1), which Postgres parses as
+// a call of a function of that name and runs as a cast, with the domain's check; a create index
+// that names a btree operator class of public for integer, whose plpgsql support function the
+// index build runs for the table's rows; and an insert into a table whose trigger the catalog holds
+// disabled and a statement before it of the same migration enables. Run on the catalog, each runs
+// census_later before the migration's insert, so the refusal names the statement, the code that
+// calls the routine and the declaration.
+func TestCensusRefusesANewRoutineNameAFunctionStyleCastAnIndexClassOrAnEnabledTriggerCanCall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := productionCatalog(t, ctx)
+	store.setUp(t, ctx, "create function census_guard(value integer) returns boolean language plpgsql as $$ begin perform census_later(); return true; end $$",
+		"create domain census_guarded as integer check (census_guard(value))",
+		"create function census_int_cmp(integer, integer) returns integer language plpgsql immutable set search_path = public as $$ begin perform census_later(); return btint4cmp($1, $2); end $$",
+		"create operator class public.census_int_ops for type integer using btree as operator 1 pg_catalog.<, operator 2 pg_catalog.<=, operator 3 pg_catalog.=, operator 4 pg_catalog.>=, operator 5 pg_catalog.>, function 1 public.census_int_cmp(integer, integer)",
+		"create table census_indexed (id integer)",
+		"insert into census_indexed (id) values (2), (1)",
+		"create function census_calls_later() returns trigger language plpgsql as $$ begin perform census_later(); return new; end $$",
+		"create table census_disabled (id integer)",
+		"create trigger census_disabled_calls after insert on census_disabled for each row execute function census_calls_later()",
+		"alter table census_disabled disable trigger census_disabled_calls")
+	earlier := earlierMigration("graph_tuples_runtime_unnamed", "")
+	later := caseMigration("graph_tuples_after_runtime_unnamed", safeTupleInsert+";\n"+calloutUpdate)
+	of := " of the earlier pending migration " + earlier.Name + ", which applies before " + later.Name + ", "
+	declared := "census_later, which statement 1 of the earlier pending migration " + earlier.Name + " creates, by its name when it runs"
+	for _, row := range []struct{ name, earlier, code string }{
+		{"a function-style cast to a domain whose check calls a function that calls it", "select census_guarded(1)", "census_guarded_check"},
+		{"an index that names an operator class of public whose support function calls it", "create index census_indexed_id on census_indexed (id public.census_int_ops)", "census_int_ops"},
+		{"an enable of a trigger the catalog holds disabled, then an insert it runs for",
+			"alter table census_disabled enable trigger census_disabled_calls;\ninsert into census_disabled (id) values (1)", "census_disabled_calls"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			earlier.SQL = censusLaterDeclaration + ";\n" + row.earlier
+			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), of, row.code, declared)
+		})
+	}
+}
+
 // A declaration of a routine of a new name is refused where the catalog holds an enabled event
 // trigger whose function calls that name when it runs, and the refusal names the declaration and
 // the event trigger: one on ddl_command_end for CREATE FUNCTION, which the declaration itself runs,
