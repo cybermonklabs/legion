@@ -6081,7 +6081,7 @@ the reader's last line is then the subshell's, not the parent's verdict.
 So a subshell whose parent prints after it calls `transcript_close` once it has written its last line, and then exits; the shell has no stdout or stderr after the call.
 [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s `cleanup` calls it after the run's last line, since the scripts that make that run in a subshell, or in a shell of their own, print after it.
 `transcript_to` keeps the `tee`'s pid, the process substitution's `$!`, in `transcript_pid` for it.
-The wait ends with the `tee` whatever its status, since a `tee` whose reader went first ends with status 1 having written `FILE`.
+The wait ends with the `tee` and ignores the `tee`'s status: it orders the shell's last lines before its parent's next one, and the run's PASS or FAIL line stays the verdict.
 A command the shell left running with either stream holds the `tee` open, and the wait with it, until that command ends.
 This holds for a shell that exits on its own.
 In one that a signal (TERM, INT or HUP) ended, bash no longer counts the `tee` as its child when the `EXIT` trap runs, so the wait returns at once with status 127, and the shell's last lines can still reach the reader after its parent's next one.

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 // lib/transcript.sh's transcript_to, as an entry script runs it: sourced under `set -euo
@@ -13,6 +13,12 @@ const helper = join(import.meta.dir, "transcript.sh");
 const dir = temporaryDirectory("transcript-test");
 const pass = "stand-in e2e: PASS";
 const diagnostic = "stand-in e2e: a diagnostic on standard error";
+// The rows that run tee skip outside CI on a host with no tee, naming it, and fail each by its own
+// name under GITHUB_ACTIONS (hostGate); the real tee is read once here, before the transcript_close
+// rows' stand-in directory goes first on any PATH. The rows whose transcript cannot open end before
+// tee runs, so they need no gate.
+const teeHost = hostGate({ programs: ["tee"] });
+const realTee = hostTool("tee");
 
 /**
  * The entry script's start: $1 is the helper, $2 the transcript, $3 the run's line on standard
@@ -53,14 +59,17 @@ function run(file: string) {
 }
 
 describe("transcript_to", () => {
-  test("a file it can open takes the run's every line from both streams, which still reach the reader, exit 0", () => {
-    const file = join(dir, "transcript.log");
-    const { code, stdout, stderr } = run(file);
-    expect(readFileSync(file, "utf8")).toBe(`${pass}\n${diagnostic}\n`);
-    expect(stdout).toBe(`${pass}\n${diagnostic}\n`);
-    expect(stderr).not.toContain(diagnostic);
-    expect(code).toBe(0);
-  });
+  teeHost.test(
+    "a file it can open takes the run's every line from both streams, which still reach the reader, exit 0",
+    () => {
+      const file = join(dir, "transcript.log");
+      const { code, stdout, stderr } = run(file);
+      expect(readFileSync(file, "utf8")).toBe(`${pass}\n${diagnostic}\n`);
+      expect(stdout).toBe(`${pass}\n${diagnostic}\n`);
+      expect(stderr).not.toContain(diagnostic);
+      expect(code).toBe(0);
+    }
+  );
 
   test("a file whose directory does not exist ends the run before its PASS, naming the file", () => {
     const file = join(dir, "no-such-directory", "transcript.log");
@@ -113,13 +122,13 @@ echo "$4"
   });
 }
 
-describe("transcript_close", () => {
+teeHost.describe("transcript_close", () => {
   beforeAll(() => {
-    requireHostTools("tee");
+    if (teeHost.missing) return;
     mkdirSync(slowTee);
     writeFileSync(
       join(slowTee, "tee"),
-      `#!/bin/sh\nsleep 1\nexec ${JSON.stringify(hostTool("tee"))} "$@"\n`
+      `#!/bin/sh\nsleep 1\nexec ${JSON.stringify(realTee)} "$@"\n`
     );
     chmodSync(join(slowTee, "tee"), 0o755);
   });
