@@ -10,4 +10,4 @@ body: |-
     explicit; a successful export is not a replay, proof, completeness or parity claim.
 time: 2026-12-06T15:28:52Z
 custom:
-    Issue: INFRA-6540
+    Issue: legion-sim-feed
