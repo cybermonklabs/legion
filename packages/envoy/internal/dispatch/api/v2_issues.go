@@ -51,7 +51,7 @@ var (
 )
 
 // The refusals of the members an issue's create and its patch both read (createIssueFrom,
-// patchIssueAs), and of the filters the lists of issues read (answerIssueListV2),
+// answerIssueWrite), and of the filters the lists of issues read (answerIssueListV2),
 // and of an owner/repo#n reference of another shape (externalRef), which POST
 // /api/v2/issues (external) and GET /api/v2/issues (ref=) read.
 var (
@@ -807,8 +807,8 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 }
 
 // patchIssueV2 answers PATCH /api/v2/issues/{key}: the write PATCH /api/v1/issues/{key} makes
-// (patchIssueAs), with the design gates PUT /api/v1/issues/{key}/design-gates wrote stored in the
-// same transaction where the body names them, one transaction for each write attempt
+// (answerIssueWrite), with the design gates PUT /api/v1/issues/{key}/design-gates wrote stored in
+// the same transaction where the body names them, one transaction for each write attempt
 // (writeAttempts); a body setting a status option or dry_run to true makes the status change POST
 // /api/v1/issues/{key}/status-change makes (changeIssueStatusFrom) instead, with the same planner
 // and the same recovery point type (statusChangeRecovery, through handle).
@@ -836,7 +836,7 @@ func (s *server) patchIssueV2(handle recoveryHandle[statusChangeRecovery]) http.
 			}
 			gates = valid
 		}
-		s.patchIssueAs(w, r, body.updateIssueInput, gates)
+		s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
 	}
 }
 
