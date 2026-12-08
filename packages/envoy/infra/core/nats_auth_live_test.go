@@ -94,9 +94,12 @@ func requireViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, want s
 
 // The rendered block, as a server's whole configuration, on both the plain image and the hub's.
 func TestRenderedAuthorizationOnRealServers(t *testing.T) {
+	t.Parallel()
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
+			t.Parallel()
 			t.Run("without a fallback", func(t *testing.T) {
+				t.Parallel()
 				users := newLiveUsers(t, false)
 				_, uri := testnats.StartImageConfig(t, image.Ref, users.render(t), []string{"-js"}, false)
 
@@ -134,6 +137,7 @@ func TestRenderedAuthorizationOnRealServers(t *testing.T) {
 				})
 			})
 			t.Run("with a fallback, a client with no credential has the fallback's grant", func(t *testing.T) {
+				t.Parallel()
 				users := newLiveUsers(t, true)
 				_, uri := testnats.StartImageConfig(t, image.Ref, users.render(t), []string{"-js"}, true)
 				conn, errs := connect(t, uri, "")
@@ -150,6 +154,7 @@ func TestRenderedAuthorizationOnRealServers(t *testing.T) {
 // allowed subscription does. The queue-scoped form, which nats-server before 2.15 enforces more
 // loosely than it reads, never reaches a server: Render refuses it.
 func TestSubscribeDenyOnRealServers(t *testing.T) {
+	t.Parallel()
 	subscriberSeed, subscriber := testnats.User(t)
 	publisherSeed, publisher := testnats.User(t)
 	authorization := func(deny ...string) core.Authorization {
@@ -175,6 +180,7 @@ func TestSubscribeDenyOnRealServers(t *testing.T) {
 	require.NoError(t, err)
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
+			t.Parallel()
 			_, uri := testnats.StartImageConfig(t, image.Ref, config, []string{"-js"}, false)
 			conn, errs := connect(t, uri, subscriberSeed)
 			allowed, err := conn.SubscribeSync("public.x")
