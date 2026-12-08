@@ -1,3 +1,6 @@
+/** @stack real
+ *  Another session withdraws the ask through the server, and the live feed removes its answer
+ *  form from Dashboard. */
 import { createAsk, createIssue, createProject, resolveAsk } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { expect, test } from "./test";
@@ -9,7 +12,9 @@ const asker = {
 };
 
 // SLOW(>=2s): read Dashboard, then wait for another session's withdrawal to remove its answer form.
-test("tester probe withdrawing a focused Dashboard answer leaves focus on the body and scrolls nothing", async ({ browser }, testInfo) => {
+test("tester probe withdrawing a focused Dashboard answer leaves focus on the body and scrolls nothing", async ({
+  browser,
+}, testInfo) => {
   await createProject({ key: "DHOF", name: "Dashboard handoff probe" });
   const issue = await createIssue({
     assignee: "alice",
@@ -52,25 +57,36 @@ test("tester probe withdrawing a focused Dashboard answer leaves focus on the bo
     await page.evaluate(() => {
       const moves: string[] = [];
       Object.assign(window, { __testerDashboardHandoffMoves: moves });
-      document.addEventListener("focusin", (event) => {
-        const at = event.target;
-        if (at instanceof HTMLElement) {
-          moves.push(`${at.tagName}#${at.id} ${at.getAttribute("aria-label") ?? ""}`);
-        }
-      }, { capture: true });
+      document.addEventListener(
+        "focusin",
+        (event) => {
+          const at = event.target;
+          if (at instanceof HTMLElement) {
+            moves.push(`${at.tagName}#${at.id} ${at.getAttribute("aria-label") ?? ""}`);
+          }
+        },
+        { capture: true }
+      );
     });
 
-    const withdrawn = await resolveAsk(target.id, {
-      kind: "retracted",
-      reason: "The asker withdrew this question in another session.",
-    }, asker);
+    const withdrawn = await resolveAsk(
+      target.id,
+      {
+        kind: "retracted",
+        reason: "The asker withdrew this question in another session.",
+      },
+      asker
+    );
     expect(withdrawn).toMatchObject({ state: "resolved", resolution: { kind: "retracted" } });
     await expect(item, "the live withdrawal did not remove the Dashboard item").toHaveCount(0);
     await expect(answer).toHaveCount(0);
     await expect(other).toBeVisible();
     await nextFrames(page);
     const observed = await page.evaluate(() => {
-      if (!("__testerDashboardHandoffMoves" in window) || !Array.isArray(window.__testerDashboardHandoffMoves)) {
+      if (
+        !("__testerDashboardHandoffMoves" in window) ||
+        !Array.isArray(window.__testerDashboardHandoffMoves)
+      ) {
         throw new Error("the probe did not install its focus recorder");
       }
       return {
@@ -79,7 +95,9 @@ test("tester probe withdrawing a focused Dashboard answer leaves focus on the bo
         window: [window.scrollX, window.scrollY],
       };
     });
-    console.log("TESTER-DASHBOARD-HANDOFF " + testInfo.project.name + " " + JSON.stringify(observed));
+    console.log(
+      "TESTER-DASHBOARD-HANDOFF " + testInfo.project.name + " " + JSON.stringify(observed)
+    );
     await expectStillOnBody(page, offsets, before, "another session withdrew the Dashboard answer");
   } finally {
     await alice.close();

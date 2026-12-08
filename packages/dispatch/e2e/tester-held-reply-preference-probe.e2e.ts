@@ -1,3 +1,6 @@
+/** @stack real
+ *  The server serves two tabs of one person, and the issue page choice that one tab stores
+ *  remounts the other tab's issue page. */
 import { createComment, createIssue, createProject } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { issuePage } from "./issue-page";
@@ -6,7 +9,9 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 // SLOW(>=2s): a refused reply is kept while a second tab switches the issue page twice.
-test("tester probe returning to today's issue page through another tab's stored preference leaves the lost reader control's focus on the body instead of focusing a refused reply", async ({ browser }, testInfo) => {
+test("tester probe returning to today's issue page through another tab's stored preference leaves the lost reader control's focus on the body instead of focusing a refused reply", async ({
+  browser,
+}, testInfo) => {
   await createProject({ key: "RPLY", name: "Held reply focus" });
   const issue = await createIssue({ project: "RPLY", title: "A reply whose composer remounts" });
   const parent = await createComment(issue.key, { body: "The parent of the kept reply." });
@@ -36,29 +41,40 @@ test("tester probe returning to today's issue page through another tab's stored 
     const other = await context.newPage();
     await other.setViewportSize({ width: 1440, height: 900 });
     await other.goto("/settings");
-    await expect(other.getByRole("heading", { level: 1, exact: true, name: "Settings" })).toBeVisible();
-    const choice = other.getByRole("region", { exact: true, name: "Preview" }).getByRole("checkbox", {
-      exact: true,
-      name: "New issue page",
-    });
+    await expect(
+      other.getByRole("heading", { level: 1, exact: true, name: "Settings" })
+    ).toBeVisible();
+    const choice = other
+      .getByRole("region", { exact: true, name: "Preview" })
+      .getByRole("checkbox", {
+        exact: true,
+        name: "New issue page",
+      });
     await expect(choice).not.toBeChecked();
 
     let refusedPosts = 0;
-    await page.route((url) => url.pathname === `/api/v1/issues/${issue.key}/comments`, async (route) => {
-      if (route.request().method() !== "POST") return route.continue();
-      refusedPosts += 1;
-      await route.fulfill({
-        body: JSON.stringify({ code: WRITE_REFUSED.code, error: WRITE_REFUSED.error }),
-        contentType: "application/json",
-        status: WRITE_REFUSED.status,
-      });
-    });
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        refusedPosts += 1;
+        await route.fulfill({
+          body: JSON.stringify({ code: WRITE_REFUSED.code, error: WRITE_REFUSED.error }),
+          contentType: "application/json",
+          status: WRITE_REFUSED.status,
+        });
+      }
+    );
     await reply.click();
     await expect(field).toBeFocused();
     await expect(composer).toContainText("The parent of the kept reply.");
     await field.fill(draft);
     await expect(field).toHaveValue(draft);
-    const refused = answeredPost(page, `/api/v1/issues/${issue.key}/comments`, WRITE_REFUSED.status);
+    const refused = answeredPost(
+      page,
+      `/api/v1/issues/${issue.key}/comments`,
+      WRITE_REFUSED.status
+    );
     await composer.getByRole("button", { exact: true, name: "Send" }).click();
     await refused;
     expect(refusedPosts, "the probe did not refuse exactly one reply POST").toBe(1);
@@ -71,7 +87,13 @@ test("tester probe returning to today's issue page through another tab's stored 
     await choice.check();
     await expect(choice).toBeChecked();
     await expect(issuePage(page)).toHaveCount(1);
-    await expect(issuePage(page).getByRole("heading", { level: 1, exact: true, name: "A reply whose composer remounts" })).toBeVisible();
+    await expect(
+      issuePage(page).getByRole("heading", {
+        level: 1,
+        exact: true,
+        name: "A reply whose composer remounts",
+      })
+    ).toBeVisible();
     await expect(composer).toHaveCount(0);
     await expect(page).toHaveURL(`/issues/${issue.key}/conversation`);
     const reader = issuePage(page).locator("[data-filter-row]").getByRole("button", {
@@ -89,12 +111,18 @@ test("tester probe returning to today's issue page through another tab's stored 
     await page.evaluate(() => {
       const moves: string[] = [];
       Object.assign(window, { __testerHeldReplyMoves: moves });
-      document.addEventListener("focusin", (event) => {
-        const element = event.target;
-        if (element instanceof HTMLElement) {
-          moves.push(`${element.tagName}#${element.id}[${element.getAttribute("aria-label") ?? ""}] ${element.textContent?.trim().slice(0, 100) ?? ""}`);
-        }
-      }, { capture: true });
+      document.addEventListener(
+        "focusin",
+        (event) => {
+          const element = event.target;
+          if (element instanceof HTMLElement) {
+            moves.push(
+              `${element.tagName}#${element.id}[${element.getAttribute("aria-label") ?? ""}] ${element.textContent?.trim().slice(0, 100) ?? ""}`
+            );
+          }
+        },
+        { capture: true }
+      );
     });
 
     // No Reply press occurs in this tab: only the other tab changes the stored page choice.
@@ -109,7 +137,12 @@ test("tester probe returning to today's issue page through another tab's stored 
     await expect(field).toHaveValue(draft);
     await expect(composer).toContainText("The parent of the kept reply.");
     expect(refusedPosts, "a second send occurred while switching the page preference").toBe(1);
-    expect(await page.evaluate(() => "__testerHeldReplyDocument" in window && window.__testerHeldReplyDocument === true), "the first tab reloaded and lost its held-send store").toBe(true);
+    expect(
+      await page.evaluate(
+        () => "__testerHeldReplyDocument" in window && window.__testerHeldReplyDocument === true
+      ),
+      "the first tab reloaded and lost its held-send store"
+    ).toBe(true);
     await nextFrames(page);
     const observed = await page.evaluate(() => {
       if (!("__testerHeldReplyMoves" in window) || !Array.isArray(window.__testerHeldReplyMoves)) {
@@ -123,8 +156,15 @@ test("tester probe returning to today's issue page through another tab's stored 
         window: [scrollX, scrollY],
       };
     });
-    console.log("TESTER-HELD-REPLY-PREFERENCE " + testInfo.project.name + " " + JSON.stringify(observed));
-    await expectStillOnBody(page, offsets, before, "another tab's stored choice removed Keys and remounted the refused reply's composer");
+    console.log(
+      "TESTER-HELD-REPLY-PREFERENCE " + testInfo.project.name + " " + JSON.stringify(observed)
+    );
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab's stored choice removed Keys and remounted the refused reply's composer"
+    );
   } finally {
     await context.close();
   }
