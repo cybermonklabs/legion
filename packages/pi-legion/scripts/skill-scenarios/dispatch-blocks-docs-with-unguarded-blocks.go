@@ -1,4 +1,4 @@
-// This file is the skill-scenario rig's, not Dispatch's: one of the two forms of the coverage glue
+// This file is the skill-scenario rig's, not Dispatch's: one of the three forms of the coverage glue
 // through which dispatch-blocks-docs.go's skillScenariosEdit holds an edit's block guard to the
 // blocks its batch requires, as ApplyOps holds it, the form for a commit whose docs package
 // declares requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition
@@ -8,8 +8,9 @@
 // edit's outcome each typed block a replace rewrote in place that the guard did not name.
 // dispatch-blocks-glue.ts coverageGlue selects this form from those declarations, and
 // dispatch-blocks.ts buildDispatchBlocks adds it to the docs package (`go build -overlay`);
-// dispatch-blocks-docs-without-unguarded-blocks.go is the other form. It calls Dispatch's own
-// coverage check and gives its answer the tokens the stand-in's reads list.
+// dispatch-blocks-docs-without-unguarded-blocks.go and dispatch-blocks-docs-with-node-coverage.go
+// are the other forms. It calls Dispatch's own coverage check and gives its answer the tokens
+// the stand-in's reads list.
 
 package docs
 

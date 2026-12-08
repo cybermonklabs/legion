@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { caseBlockSchema } from "./block-schema";
+import { checkoutFrom, gitEnvironment } from "./case-patch";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
@@ -62,6 +63,30 @@ export function repositoryParser(): DispatchBlocks {
   process.on("exit", () => rmSync(directory, { recursive: true, force: true }));
   repository = build(path.join(directory, "dispatch-blocks"));
   return repository;
+}
+
+const servedParsers = new Map<string, Promise<DispatchBlocks>>();
+
+/** A real parser built from a historical served commit, not repositoryParser renamed as one.
+ *  The checkout and binary live until this test process exits; each commit builds once. */
+export function servedParser(commit: string): Promise<DispatchBlocks> {
+  const held = servedParsers.get(commit);
+  if (held !== undefined) return held;
+  const build = (async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "dispatch-blocks-served-tests-"));
+    process.on("exit", () => rmSync(directory, { recursive: true, force: true }));
+    await checkoutFrom({
+      origin: path.resolve(ENVOY_MODULE, "../.."),
+      env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" },
+    })(commit, path.join(directory, "checkout"));
+    return buildDispatchBlocks(
+      path.join(directory, "checkout/packages/envoy"),
+      commit,
+      path.join(directory, "dispatch-blocks")
+    );
+  })();
+  servedParsers.set(commit, build);
+  return build;
 }
 
 /** The tests' parser (repositoryParser) named as built from `commit`: a test's case asks for a

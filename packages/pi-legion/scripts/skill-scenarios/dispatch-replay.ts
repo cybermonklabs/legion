@@ -186,10 +186,11 @@ const SESSION_ANSWERS_MAX_CHARS = 100_000;
  * - `GET /api/v1/asks/open?author_session=<session>[&since=<time>]`, the open asks it wrote
  *   (listOpenAsks and openAsksResponse, packages/envoy/internal/dispatch/api/asks.go): none, its
  *   `as_of` the time it answers at;
- * - `GET /api/v1/agents/<session>/answers[?since=<time>][&max_chars=<n>]`, what people wrote to it
- *   (listSessionAnswers, api/session_answers.go, and model.SessionAnswersResponse): no item, its
- *   `since` the window's start, `SESSION_ANSWERS_WINDOW_NS` before the time it answers at where the
- *   read names none.
+ * - `GET /api/v1/agents/<session>/answers[?since=<time>][&max_chars=<n>][&command_outcomes=<bool>]`,
+ *   what people wrote to it (listSessionAnswers, api/session_answers.go, and
+ *   model.SessionAnswersResponse): no item, with or without command outcomes, its `since` the
+ *   window's start, `SESSION_ANSWERS_WINDOW_NS` before the time it answers at where the read
+ *   names none.
  * A read with a query member the route does not read, or one it refuses the form of, is not
  * answered here; the stand-in makes none of the routes' refusals of a `since` out of their bounds.
  */
@@ -228,9 +229,15 @@ function ownSessionRead(
     const maxChars = query.getAll("max_chars");
     const rawLimit = maxChars[0] ?? "1";
     const limit = /^[+-]?\d+$/.test(rawLimit) ? Number(rawLimit) : Number.NaN;
+    // listSessionAnswers reads one untrimmed true/false through parseQueryBool.
+    const commandOutcomes = query.getAll("command_outcomes");
     if (
-      keys.some((key) => key !== "since" && key !== "max_chars") ||
+      keys.some((key) => key !== "since" && key !== "max_chars" && key !== "command_outcomes") ||
       maxChars.length > 1 ||
+      commandOutcomes.length > 1 ||
+      (commandOutcomes.length === 1 &&
+        commandOutcomes[0] !== "true" &&
+        commandOutcomes[0] !== "false") ||
       !(limit >= 1 && limit <= SESSION_ANSWERS_MAX_CHARS)
     )
       return undefined;

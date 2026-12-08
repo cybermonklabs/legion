@@ -48,10 +48,12 @@
 // `written` where the route answers one. The coverage glue holds ApplyOps' hold of a block guard to
 // the blocks its batch requires: dispatch-blocks-docs-with-unguarded-blocks.go
 // (requirePreconditionCoverage, which also answers the typed blocks a replace rewrote that the
-// guard left unnamed, and EditOutcome.UnguardedBlocks) or
-// dispatch-blocks-docs-without-unguarded-blocks.go (requirePreconditionCoverage, which answers its
-// refusal alone); each defines skillScenariosCoverage and skillScenariosUnguarded, which
-// skillScenariosEdit calls.
+// guard left unnamed, and EditOutcome.UnguardedBlocks),
+// dispatch-blocks-docs-without-unguarded-blocks.go (the batch-tree call answering its refusal
+// alone), or dispatch-blocks-docs-with-node-coverage.go (the older three-argument node-tree
+// call); each defines skillScenariosCoverage and skillScenariosUnguarded, which skillScenariosEdit
+// calls. Selecting the node-tree coverage call does not adapt the rest of this file to commits
+// without batchTree: Go's compiler still judges those other calls.
 //
 // A node's block id is read and written through the block-id glue's form in the pmdoc package,
 // pmdoc.SkillScenariosBlockID, as the checkout's pmdoc package declares its attributes

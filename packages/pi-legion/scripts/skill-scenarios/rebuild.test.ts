@@ -2435,7 +2435,7 @@ test("rebuild records each Dispatch read of the agent in dispatch-reads.jsonl", 
 /** The dispatch command's own source, which an agent's shell runs through its plugin's bundle. */
 const dispatchCli = path.resolve(import.meta.dir, "../../../envoy-client/bin/dispatch.ts");
 
-type CliRun = { args: string[]; code: number; stdout: string };
+type CliRun = { args: string[]; code: number; stdout: string; stderr: string };
 
 /** Each `dispatch` command run as the agent of a staged case runs it: in its checkout, with its
  * environment and the host settings its plugin gives its shell, `stdin` its standard input, as the
@@ -2458,10 +2458,14 @@ async function agentDispatch(
         const proc = Bun.spawn([process.execPath, ${JSON.stringify(dispatchCli)}, ...args], {
           stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
           stdout: "pipe",
-          stderr: "inherit",
+          stderr: "pipe",
         });
-        const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-        runs.push({ args, code, stdout });
+        const [code, stdout, stderr] = await Promise.all([
+          proc.exited,
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]);
+        runs.push({ args, code, stdout, stderr });
       }
       await Bun.write(${JSON.stringify(results)}, JSON.stringify(runs));
       `,
@@ -3507,6 +3511,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
   let session = "";
   const answered: { status: number; asOf: string | null; body: unknown }[] = [];
   const runs: number[][] = [];
+  const diagnostics: CliRun[][] = [];
   const { run } = await stagePlanningRun(async (cwd, agent) => {
     session = agent.SKILL_REBUILD_SESSION_ID ?? "";
     for (const who of [session, "ses-other"]) {
@@ -3525,6 +3530,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
         who
       );
       runs.push(cli.map(({ code }) => code));
+      diagnostics.push(cli);
     }
   });
   expect(session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -3571,7 +3577,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
     "asks",
   ]);
   // The dispatch CLI reads both at the cut its whoami names, as the run's own session.
-  expect(runs[0]).toEqual([0, 0]);
+  expect(runs[0], JSON.stringify(diagnostics[0])).toEqual([0, 0]);
   const rows = (await readRows(run)).map((row) => DispatchReadLine.parse(row));
   const of = (who: string) =>
     rows
@@ -3579,7 +3585,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       .map(({ path: read, status, captured, from }) => ({ read, status, captured, from }));
   const cliReads = (who: string) => [
     `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
-    `/api/v1/agents/${who}/answers?${atTheCut}`,
+    `/api/v1/agents/${who}/answers?command_outcomes=true&${atTheCut}`,
   ];
   expect(of(session)).toEqual(
     [...reads(session), ...cliReads(session)].map((read) => ({

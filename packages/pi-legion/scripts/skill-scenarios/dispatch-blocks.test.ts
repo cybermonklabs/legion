@@ -1715,6 +1715,13 @@ const COVERAGE_DECLARATIONS = {
     '\treturn []model.EditBlockPrecondition{{ID: ops[0].Op, Token: "read " + precondition.Document}}, nil',
     "}",
   ],
+  nodeTree: [
+    "type EditOutcome struct {",
+    "\tApplied int",
+    "}",
+    "",
+    "func requirePreconditionCoverage(tree *pmdoc.Node, ops []model.EditOp, precondition model.EditPrecondition) error { return nil }",
+  ],
   other: [
     "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition) error { return nil }",
     "",
@@ -1799,4 +1806,21 @@ test("the coverage glue selects buildable forms and refuses another signature", 
   const mismatched = probe(coverageModule("refusalOnly"), unguarded.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("outcome.UnguardedBlocks undefined");
+});
+
+// The old node-tree signature chooses its own call, not the batch-tree fallback. This checks
+// selection alone: the full parser still reaches Go's compiler on commits without batchTree.
+test("node-tree coverage is selected only for its exact declaration without an unguarded outcome", () => {
+  const commit = "7".repeat(40);
+  const module = coverageModule("nodeTree");
+  expect(coverageGlue(module, commit)).toBe(COVERAGE_GLUE.forms.nodeTree.source);
+  const edits = path.join(module, "internal/dispatch/docs/edits.go");
+  writeFileSync(
+    edits,
+    readFileSync(edits, "utf8").replace(
+      "type EditOutcome struct {",
+      "type EditOutcome struct {\n\tUnguardedBlocks []model.EditBlockPrecondition"
+    )
+  );
+  expect(() => coverageGlue(module, commit)).toThrow(/no one form of its coverage glue matches/);
 });

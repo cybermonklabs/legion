@@ -15,6 +15,7 @@ import {
   repositoryParser,
   type Sent,
   send,
+  servedParser,
   storedText,
   storedTextFor,
 } from "./dispatch-fixtures";
@@ -28,6 +29,12 @@ import { rowLimit } from "./test-limit";
 import { Refused, refusal } from "./write-route";
 
 const parser = repositoryParser();
+// This served build still includes decisions-md in model.RoleDocumentSlugs and refuses files
+// there through api.fileUnderRoleNameRefusal; the repository build has only plan and verification.
+// Each era row awaits its build inside its own test, under the test command's guard, so a fetch
+// or a build that hangs fails that row, and a run that filters the era rows out builds nothing.
+const current = async () => parser;
+const historical = () => servedParser("36267ca7f326fe9dc622d65c27a76e24c028df27");
 const fresh = temporaryDirectories("skill-scenarios-upload-refusals");
 const schema = blockSchemaRead(parser.embeddedSchema());
 const at = "2026-01-01T00:00:00Z";
@@ -69,8 +76,15 @@ function reads(fields: Json = {}, extra: readonly CapturedRead[] = []): Captured
   ];
 }
 
-function replay(capture = reads()): ReplayWrites {
-  return new ReplayWrites(capture, { at, filed: ["DEMO-22"] }, parser);
+function replay(capture = reads(), build = parser): ReplayWrites {
+  const matched =
+    build === parser
+      ? capture
+      : [
+          blockSchemaRead(build.embeddedSchema()),
+          ...capture.filter(({ path: route }) => route !== schema.path),
+        ];
+  return new ReplayWrites(matched, { at, filed: ["DEMO-22"] }, build);
 }
 
 function upload(
@@ -508,7 +522,11 @@ test("events do not invent ownership, issue-level asks or a partial document", a
 /** The issue's plan document as a capture lists it, which plays the plan by its slug. */
 const planDocument = { ...artifact, id: "plan", primary: false, name: "plan.md", slug: "plan-md" };
 
-for (const role of ["plan", "verification", "decisions"] as const) {
+for (const [role, build] of [
+  ["plan", current],
+  ["verification", current],
+  ["decisions", historical],
+] as const) {
   const roleDocument = {
     ...artifact,
     id: `held-${role}`,
@@ -519,7 +537,7 @@ for (const role of ["plan", "verification", "decisions"] as const) {
   };
   for (const kind of ["file", "image"] as const) {
     test(`a ${kind} under a held ${role} document is refused before kind comparison`, async () => {
-      const writes = replay(reads({ artifacts: [artifact, roleDocument] }));
+      const writes = replay(reads({ artifacts: [artifact, roleDocument] }), await build());
       const answer = await send(
         writes,
         "POST",
@@ -534,7 +552,7 @@ for (const role of ["plan", "verification", "decisions"] as const) {
     });
 
     test(`a ${kind} under a new ${role} slug is refused without storing it`, async () => {
-      const writes = replay();
+      const writes = replay(reads(), await build());
       const answer = await send(
         writes,
         "POST",
@@ -551,7 +569,7 @@ for (const role of ["plan", "verification", "decisions"] as const) {
     test(`a ${kind} whose minted ${role} slug has a suffix is stored`, async () => {
       const renamed = { ...roleDocument, name: `Renamed ${role}.md` };
       const answer = await send(
-        replay(reads({ artifacts: [artifact, renamed] })),
+        replay(reads({ artifacts: [artifact, renamed] }), await build()),
         "POST",
         `${issuePath}/artifacts`,
         upload(true, roleDocument.name, undefined, kind)
@@ -571,7 +589,7 @@ for (const role of ["plan", "verification", "decisions"] as const) {
   test(`a document under the ${role} name remains accepted, held or new`, async () => {
     for (const held of [false, true]) {
       const answer = await send(
-        replay(held ? reads({ artifacts: [artifact, roleDocument] }) : reads()),
+        replay(held ? reads({ artifacts: [artifact, roleDocument] }) : reads(), await build()),
         "POST",
         `${issuePath}/artifacts`,
         upload(false, roleDocument.name)
@@ -587,6 +605,40 @@ for (const role of ["plan", "verification", "decisions"] as const) {
         role === "verification" ? ["spec-writer"] : []
       );
     }
+  });
+}
+
+// At the current served head decisions-md is an ordinary document slug. Kind comparison still
+// protects a held document, while a new file or image at that slug is allowed and has no role.
+for (const kind of ["file", "image"] as const) {
+  test(`a current ${kind} at decisions-md is not a role upload`, async () => {
+    const held = {
+      ...artifact,
+      id: "held-decisions",
+      name: "decisions.md",
+      slug: "decisions-md",
+      primary: false,
+    };
+    const existing = replay(reads({ artifacts: [artifact, held] }));
+    const refused = await send(
+      existing,
+      "POST",
+      `${issuePath}/artifacts`,
+      upload(true, held.name, undefined, kind)
+    );
+    expect([refused.status, refused.body.code]).toEqual([400, "ARTIFACT_KIND_MISMATCH"]);
+    expect(existing.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+    const writes = replay();
+    const created = await send(
+      writes,
+      "POST",
+      `${issuePath}/artifacts`,
+      upload(true, held.name, undefined, kind)
+    );
+    expect(created.status).toBe(201);
+    expect(created.body.artifact).toMatchObject({ name: held.name, slug: held.slug, kind });
+    expect(isJson(created.body.artifact) && created.body.artifact.role).toBeUndefined();
+    expect("approvalPaths" in created.outcome).toBeFalse();
   });
 }
 
@@ -1504,24 +1556,30 @@ test("a new file at a role slug is the issue's document of that role, and one at
 // role Dispatch's storeArtifact repairs it with under its next version (its own documentRole of
 // the document's kind and slug), or a role given to one at a slug no role plays. The control: a
 // held document at a slug no role plays keeps none.
-test("an upload over a held document that carries no role repairs the role its slug gives, and only that", async () => {
-  for (const [slug, role] of [
-    ["plan-md", "plan"],
-    ["decisions-md", "decisions"],
-    ["notes-md", undefined],
-  ] as const) {
-    const held = { ...artifact, id: `held-${slug}`, primary: false, name: `${slug} (old)`, slug };
-    const writes = replay(reads({ artifacts: [artifact, held] }));
-    const answer = await send(writes, "POST", `${issuePath}/artifacts`, upload(false, slug));
-    expect([answer.status, isJson(answer.body.artifact) && answer.body.artifact.id]).toEqual([
-      201,
-      held.id,
-    ]);
-    expect(isJson(answer.body.artifact) ? answer.body.artifact.role : "no artifact").toBe(role);
-    const read = writes.memory.read(`/api/v1/artifacts/${held.id}`, new URLSearchParams());
-    expect(JSON.parse(String(read?.body)).role).toBe(role);
-  }
-});
+for (const [era, build, decisionsRole] of [
+  ["current", current, undefined],
+  ["historical", historical, "decisions"],
+] as const) {
+  test(`a ${era} upload repairs only the roles its served slug contract gives`, async () => {
+    for (const [slug, role] of [
+      ["plan-md", "plan"],
+      ["verification-md", "verification"],
+      ["decisions-md", decisionsRole],
+      ["notes-md", undefined],
+    ] as const) {
+      const held = { ...artifact, id: `held-${slug}`, primary: false, name: `${slug} (old)`, slug };
+      const writes = replay(reads({ artifacts: [artifact, held] }), await build());
+      const answer = await send(writes, "POST", `${issuePath}/artifacts`, upload(false, slug));
+      expect([answer.status, isJson(answer.body.artifact) && answer.body.artifact.id]).toEqual([
+        201,
+        held.id,
+      ]);
+      expect(isJson(answer.body.artifact) ? answer.body.artifact.role : "no artifact").toBe(role);
+      const read = writes.memory.read(`/api/v1/artifacts/${held.id}`, new URLSearchParams());
+      expect(JSON.parse(String(read?.body)).role).toBe(role);
+    }
+  });
+}
 
 // Each declaration's other value is its control. The fixture varies only the kind-precondition
 // refusal; it is not a served commit's build. The refusal must precede the token's shape, the

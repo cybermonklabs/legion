@@ -663,9 +663,9 @@ export const BLOCK_ID_GLUE = {
  *  skillScenariosEdit calls): dispatch-blocks-docs-with-unguarded-blocks.go, for a package whose
  *  requirePreconditionCoverage answers those blocks beside its refusal and whose EditOutcome
  *  holds them (UnguardedBlocks), puts what it answers on the outcome, as that commit's ApplyOps
- *  does; dispatch-blocks-docs-without-unguarded-blocks.go, for one whose
- *  requirePreconditionCoverage answers its refusal alone and whose EditOutcome holds no such
- *  member, leaves the outcome as it is. */
+ *  does; dispatch-blocks-docs-without-unguarded-blocks.go, for one whose batch-tree call
+ *  answers its refusal alone, and dispatch-blocks-docs-with-node-coverage.go, for the older
+ *  three-argument node-tree call, leave the outcome unchanged and answer no unguarded member. */
 export const COVERAGE_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_coverage.go",
@@ -687,6 +687,13 @@ export const COVERAGE_GLUE = {
       declares: {
         requirePreconditionCoverage:
           /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ string\) error/,
+      },
+    },
+    nodeTree: {
+      source: "dispatch-blocks-docs-with-node-coverage.go",
+      declares: {
+        requirePreconditionCoverage:
+          /^func requirePreconditionCoverage\(\w+ \*pmdoc\.Node, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition\) error\s*\{/,
       },
     },
   },
