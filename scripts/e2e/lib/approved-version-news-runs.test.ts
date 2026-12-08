@@ -410,7 +410,8 @@ function bothPartsRun(
     if (/^(GIT_|JJ_)/.test(name)) delete env[name];
   }
   Object.assign(env, versionControlEnvironment(join(dir, "home")));
-  if (gitProgram !== null) env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
+  if (gitProgram !== null)
+    env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
   const { checkout, commits } = scratchCheckout(dir, history);
   writeFileSync(join(dir, "full-plan"), `${plans.full}\n`);
   writeFileSync(join(dir, "pick-plan"), `${plans.pick ?? plans.full}\n`);
@@ -884,7 +885,8 @@ function controlRun(history: History) {
     if (/^(GIT_|JJ_)/.test(name)) delete env[name];
   }
   Object.assign(env, versionControlEnvironment(join(dir, "home")));
-  if (gitProgram !== null) env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
+  if (gitProgram !== null)
+    env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
   const { checkout, commits } = scratchCheckout(dir, history);
   env.APPROVED_VERSION_NEWS_EVIDENCE_DIR = join(dir, "evidence");
   const result = Bun.spawnSync(
