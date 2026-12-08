@@ -320,7 +320,7 @@ It refuses the case only when Go completes the build and its compiler rejects th
 Such a refusal comes before any staging upload and records `{"event":"parser","result":"refused","commit":"<commit>","reason":"<first error line>"}` in `rebuild.jsonl`, and the error names that commit and that first diagnostic, past Go's package headings and download progress.
 Every other failure stops the stage with an error and records no `parser` row.
 Selection and build failures name the commit and the cause.
-These include unsupported or ambiguous glue declarations, checkout-read errors, signal-killed builds, and module, network or toolchain failures.
+These include unsupported or ambiguous glue declarations, errors reading the checkout's package files, signal-killed builds, and module, network or toolchain failures.
 A signal can come from the pod's memory guard.
 Checkout and fetch errors propagate without an added commit.
 A failed Git command reports its subcommand and exit status.

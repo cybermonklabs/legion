@@ -58,8 +58,9 @@ function compilerRefusal(error: unknown): string | undefined {
  * with every selected form and its first diagnostic (compilerRefusal).
  * Every other failure throws and records nothing.
  * Selection and build failures name the commit and the cause: unsupported or ambiguous glue
- * declarations, checkout-read errors, signal-killed builds, and module, network or toolchain
- * failures. Checkout and fetch errors propagate without an added commit.
+ * declarations, errors reading the checkout's package files, signal-killed builds, and module,
+ * network or toolchain failures.
+ * Checkout and fetch errors propagate without an added commit.
  * A failed Git command reports its subcommand and exit status (case-patch.ts caseGit).
  * None proves that the parser program does not build at `commit`.
  * Each is a rig error, and a rerun builds the parser again.
