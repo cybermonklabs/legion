@@ -101,6 +101,8 @@ type connectOpts struct {
 	reconnectWait    time.Duration
 	requestWait      time.Duration
 	connectedVersion func(context.Context, *nats.Conn) (string, error)
+	// corePublishWait is WithCorePublishWait's bound of a core publish, zero for publishBound.
+	corePublishWait time.Duration
 }
 
 // connectionSettings is what every connection of a client applies after envoy's own options
@@ -566,6 +568,19 @@ func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
 
+// WithCorePublishWait bounds each core publish of the client (PublishCoreContext) by d, in place of
+// publishBound's 5 s: the publish's wait for a reconnect, its send and its flush together, armed
+// from the publish's start on the client's clock (WithClock). A caller's ctx whose deadline comes
+// sooner still ends the publish first. 0, the default, keeps publishBound. It sets nothing else:
+// a stored publish keeps publishBound on its acknowledgement clock, Publish and
+// PublishReportingDuplicate keep the publishBound they arm before either transport, and the waits
+// WithRequestWait sets are untouched. A test whose core publish runs on the real clock and must be
+// answered sets it to the time left to its give-up. No deployment sets it, and no caller outside a
+// test may.
+func WithCorePublishWait(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.corePublishWait = d })
+}
+
 // WithStartCheck has the constructor's start in the foreground (Connect's or ConnectOwningStream's)
 // run check on the client each of its tries made, once that client has connected (and an owning
 // client has ensured the stream), before the constructor returns it. An error from check closes the
@@ -959,6 +974,10 @@ type Client struct {
 	// deadline (confirmedWait) and the stream read SessionConsumers shares (streamReadWait), zero
 	// for the bus's own waits. It is set before the client connects and never changed.
 	requestWait time.Duration
+	// corePublishWait is WithCorePublishWait's bound of each core publish (PublishCoreContext,
+	// ownCorePublishWait), zero for publishBound. It is set before the client connects and never
+	// changed.
+	corePublishWait time.Duration
 	// connectedVersion is withConnectedVersion's read of the connected server's version, which the
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion
 	// (versionRead). It is set before the client connects and never changed.
@@ -1218,6 +1237,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
+		corePublishWait:             opts.corePublishWait,
 		connectedVersion:            opts.connectedVersion,
 		requestFlushSettled:         opts.requestFlushSettled,
 		closedHook:                  opts.closedHook,
@@ -1865,6 +1885,16 @@ func (c *Client) streamReadWait() time.Duration {
 		return sessionStreamReadWait
 	}
 	return cmp.Or(c.requestWait, sessionStreamReadWait)
+}
+
+// ownCorePublishWait bounds a core publish of the client (PublishCoreContext) whose caller's ctx
+// ends no sooner: WithCorePublishWait's, or publishBound for a client that set none, a zero-value
+// Client, and a nil one.
+func (c *Client) ownCorePublishWait() time.Duration {
+	if c == nil {
+		return publishBound
+	}
+	return cmp.Or(c.corePublishWait, publishBound)
 }
 
 // ownStartGuard is the start's hang guard of the client (WithStartHangGuard): startHangGuard for a
@@ -3572,11 +3602,13 @@ func (c *Client) refused(err error, size int) error {
 // together. Each of the three takes the earlier of its ctx's own deadline and publishBound, since
 // WithTimeout keeps the parent's deadline when that is the earlier one, so publishBound is what
 // bounds Publish and PublishReportingDuplicate, which pass no deadline of their own, and the most
-// a Within form below waits, on its JetStream path and its core NATS path alike. A publish
-// window's sends take publishAcknowledgementTimeout instead. It is also the HTTP client's
-// per-attempt deadline (packages/envoy-client/src/transport.ts), which a publish that spends the
-// whole bound can never be answered inside, and that is what the Within forms below exist for: a
-// caller whose ctx ends sooner. The bound runs on the client's clock (WithClock) where Publish and
+// a Within form below waits, on its JetStream path and its core NATS path alike. A client a test
+// gave WithCorePublishWait takes that wait in place of publishBound in PublishCoreContext alone
+// (ownCorePublishWait); no deployment sets it. A publish window's sends take
+// publishAcknowledgementTimeout instead. It is also the HTTP client's per-attempt deadline
+// (packages/envoy-client/src/transport.ts), which a publish that spends the whole bound can never
+// be answered inside, and that is what the Within forms below exist for: a caller whose ctx ends
+// sooner. The bound runs on the client's clock (WithClock) where Publish and
 // PublishReportingDuplicate arm it and where PublishCoreContext does, and on the acknowledgement
 // clock (WithPublishAcknowledgementClock) where a stored publish does (publishStoredEnvelope,
 // publishStoredRaw).
@@ -3600,8 +3632,9 @@ func (c *Client) Publish(item contracts.Envelope) error {
 
 // PublishWithin publishes as Publish does, bounded by the earlier of ctx's own deadline and
 // publishBound rather than by publishBound alone, on the JetStream path (publishStoredEnvelope)
-// and the core NATS path (PublishCoreContext) alike: the wait for a reconnect, the flush and the
-// JetStream acknowledgement each end with that bound. A core publish and its flush take nats.go's
+// and the core NATS path (PublishCoreContext, which takes a test's WithCorePublishWait in place of
+// publishBound) alike: the wait for a reconnect, the flush and the JetStream acknowledgement each
+// end with that bound. A core publish and its flush take nats.go's
 // connection lock before they wait on ctx, so a send made while a reconnect's handshake holds that
 // lock waits for that attempt, up to the client's connect timeout (connectTimeout, 5 s), past that
 // bound; readWithin lists such calls. The listener's wake report publishes this way
@@ -4064,11 +4097,12 @@ func preconditionLost(err error) bool {
 // before they wait on ctx: a publish made while a reconnect's handshake holds that lock waits for
 // the attempt (readWithin lists such calls).
 //
-// The bound taken below is the earlier of ctx's own deadline and publishBound from now on the
-// client's clock (WithClock): a deadline context of that clock (windowOn), which keeps the
-// parent's deadline when that is the earlier one; publishBound is what bounds a caller that passed
+// The bound taken below is the earlier of ctx's own deadline and the client's core publish wait
+// from now on the client's clock (WithClock): a deadline context of that clock (windowOn), which
+// keeps the parent's deadline when that is the earlier one. That wait is publishBound unless a
+// test set WithCorePublishWait (ownCorePublishWait), and it is what bounds a caller that passed
 // none. The bound ends and is read as clientWindow says (publishConfirmedWithin). On the real clock
-// the bound is context.WithTimeout(ctx, publishBound), and ctx's deadline is the bound's end.
+// the bound is context.WithTimeout(ctx, that wait), and ctx's deadline is the bound's end.
 //
 // A ctx that has ended puts nothing on the wire: ensureConnWithContext returns its error rather
 // than wait for a reconnect or dial one, and publishConfirmedWithin refuses it immediately before
@@ -4084,7 +4118,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 		return err
 	}
 	clk := c.ownClock()
-	ctx, window, cancel := windowOn(clk, ctx, clk.Now().Add(publishBound))
+	ctx, window, cancel := windowOn(clk, ctx, clk.Now().Add(c.ownCorePublishWait()))
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return err

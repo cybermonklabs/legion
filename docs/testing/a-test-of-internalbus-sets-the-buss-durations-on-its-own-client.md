@@ -9,6 +9,9 @@ No clock reaches a timer that nats.go runs itself.
 The test sets such a timer short on its own client, and only where no verdict reads how long the timer took: `WithReconnectWait` for the 1 s `ReconnectWait`, `WithRequestWait` for the 10 s request wait, and `WithSilentCutPingInterval` for the pings of `WithSilentCutDetection`.
 A test that needs nats.go to redial soon gives `WithReconnectWait` the package's one short wait, `shortReconnectWait` (`bus.ShortReconnectWait` in package `bus_test`), and waits for the reconnect it needs.
 A client whose requests, start and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`), which ends each of them at the test's give-up and not at a fixed time.
+A test on the real clock sets `WithCorePublishWait(UntilGiveUp(t))` when it needs a core publish answered.
+This keeps that publish's bound at the test's give-up instead of `publishBound`'s 5 s.
+No deployment sets this option.
 
 An option that sets a duration of the bus's own code, such as `WithKeepInterval` or `WithStreamSubjectsRefresh`, is not a way to shorten a wait: the test moves the timer's clock.
 

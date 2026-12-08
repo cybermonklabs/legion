@@ -29,8 +29,9 @@ func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) 
 
 // freshSubjectsClientVia is freshSubjectsClient on the server at uri, whose client dials dial
 // instead, uri itself or a relay to it, with options in place of answered: a row whose read of the
-// subjects is to go unanswered passes none, so the read keeps the bus's own bound
-// (subjectsRereadWait, firstStreamSubjectsRead for a client that set no request wait).
+// subjects is to go unanswered passes no request wait (WithRequestWait), so the read keeps the
+// bus's own bound (subjectsRereadWait, firstStreamSubjectsRead for a client that set no request
+// wait).
 func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOption) (*Client, nats.JetStreamContext) {
 	t.Helper()
 	js := rawJetStream(t, uri)
@@ -424,7 +425,9 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	}
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	client, _ := freshSubjectsClientVia(t, uri, relay.URL())
+	// The client's core publish waits to the test's give-up (WithCorePublishWait), and the client
+	// sets no request wait, so the read the relay leaves unanswered keeps firstStreamSubjectsRead.
+	client, _ := freshSubjectsClientVia(t, uri, relay.URL(), WithCorePublishWait(UntilGiveUp(t)))
 	relay.Arm(1)
 	// judgement is the answer of the judgement that starts the read the relay leaves unanswered,
 	// and when it came.

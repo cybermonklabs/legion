@@ -107,8 +107,10 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 
 // PublishAckWithin publishes item on its own topic as PublishReportingDuplicateWithin does, over
 // the same two transports and bounded as PublishWithin is, by the earlier of ctx's own deadline and
-// publishBound on either path, and returns the stream's whole acknowledgement rather than its
-// duplicate verdict alone: the sequence, the verdict, and whether the verdict answers a resend
+// its path's own bound: on core NATS the client's core publish wait (PublishCoreContext,
+// WithCorePublishWait, which no deployment sets, so publishBound by default), and on JetStream
+// publishBound. It returns the stream's whole acknowledgement rather than its duplicate verdict
+// alone: the sequence, the verdict, and whether the verdict answers a resend
 // (StoredAck.Resent), which can make a duplicate this call's own first copy. A core-transport topic
 // has no acknowledgement, so it answers the zero StoredAck beside PublishCoreContext's error. The
 // listener's send route publishes this way: its sender limit charges nothing for a copy the stream
