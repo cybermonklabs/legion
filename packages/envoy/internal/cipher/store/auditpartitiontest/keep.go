@@ -192,9 +192,9 @@ func RunNoStatementRemovesAnAuditRow(t *testing.T) {
 	if after := readAuditTuples(t, ctx, st.Pool); len(after) != len(before) {
 		t.Errorf("after the refused statements audit holds %d rows, held %d", len(after), len(before))
 	} else {
-		for id, tuple := range before {
-			if after[id] != tuple {
-				t.Errorf("after the refused statements %s", tupleChange(id, after[id], tuple))
+		for key, tuple := range before {
+			if after[key] != tuple {
+				t.Errorf("after the refused statements %s", tupleChange(key, after[key], tuple))
 			}
 		}
 	}
@@ -210,9 +210,9 @@ func RunNoStatementRemovesAnAuditRow(t *testing.T) {
 		t.Errorf("after the refused create the partitions are %q, were %q", got, partsBefore)
 	}
 	tuplesAfter := readAuditTuples(t, ctx, st.Pool)
-	for id, tuple := range tuplesBefore {
-		if tuplesAfter[id] != tuple {
-			t.Errorf("after the refused create %s", tupleChange(id, tuplesAfter[id], tuple))
+	for key, tuple := range tuplesBefore {
+		if tuplesAfter[key] != tuple {
+			t.Errorf("after the refused create %s", tupleChange(key, tuplesAfter[key], tuple))
 		}
 	}
 

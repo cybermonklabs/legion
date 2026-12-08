@@ -1,9 +1,9 @@
 package auditpartitiontest
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -151,7 +151,7 @@ func (s Snapshot) Coverage(t *testing.T, ctx context.Context, q auditQuerier, bo
 }
 
 // Tuples includes every source identity and its physical position, xmin and complete row bytes.
-type Tuples struct{ rows map[int64]auditTuple }
+type Tuples struct{ rows map[auditTupleKey]auditTuple }
 
 func ReadTuples(t *testing.T, ctx context.Context, q auditQuerier) Tuples {
 	t.Helper()
@@ -180,18 +180,21 @@ func (s Tuples) Identities(t *testing.T) []TupleIdentity {
 	return tupleIdentities(t, s.rows)
 }
 
-func tupleIdentities(t *testing.T, rows map[int64]auditTuple) []TupleIdentity {
+func tupleIdentities(t *testing.T, rows map[auditTupleKey]auditTuple) []TupleIdentity {
 	t.Helper()
 	result := make([]TupleIdentity, 0, len(rows))
-	for _, id := range slices.Sorted(maps.Keys(rows)) {
-		tuple := rows[id]
-		var header struct {
-			Generation string `json:"source_generation"`
+	// Keep numeric-ID order for existing evidence; time and generation break repeated-ID ties.
+	for _, key := range slices.SortedFunc(maps.Keys(rows), func(a, b auditTupleKey) int {
+		if order := cmp.Compare(a.id, b.id); order != 0 {
+			return order
 		}
-		if err := json.Unmarshal([]byte(tuple.row), &header); err != nil {
-			t.Fatal("decode a captured audit identity")
+		if order := a.at.Compare(b.at); order != 0 {
+			return order
 		}
-		result = append(result, TupleIdentity{header.Generation, id, tuple.relation, tuple.ctid, tuple.xmin,
+		return cmp.Compare(a.generation, b.generation)
+	}) {
+		tuple := rows[key]
+		result = append(result, TupleIdentity{key.generation, key.id, tuple.relation, tuple.ctid, tuple.xmin,
 			fmt.Sprintf("%x", sha256.Sum256([]byte(tuple.row)))})
 	}
 	return result
