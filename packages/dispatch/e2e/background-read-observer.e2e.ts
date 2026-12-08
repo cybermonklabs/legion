@@ -11,7 +11,6 @@ const marker = "#dispatch-admission-probe-";
 function observer(page: Page) {
   const workers = page.workers().filter((worker) => worker.url().includes(marker));
   expect(workers, "one identifiable native observer per document").toHaveLength(1);
-  expect(workers[0].url(), "the observer loads from a Blob URL").toMatch(/^blob:/);
   return workers[0];
 }
 

@@ -250,12 +250,26 @@ export async function settledTransit(phase: TransitPhase): Promise<void> {
 }
 
 const admissionObservers = new WeakMap<Page, Promise<PlaywrightWorker>>();
+const admissionProbePages = new WeakSet<Page>();
 
 /** One native observer per document; only its setup, not each query, calls `page.evaluate`.
- *  The setup also installs the page's listener that answers the observer's lock queries. */
+ *  The setup routes a same-origin script so the page's `worker-src 'self'` policy permits it,
+ *  and installs the page's listener that answers the observer's lock queries. */
 function createAdmissionObserver(page: Page): Promise<PlaywrightWorker> {
   const marker = `#dispatch-admission-probe-${randomUUID()}`;
   const observer: Promise<PlaywrightWorker> = (async () => {
+    if (!admissionProbePages.has(page)) {
+      await page.route(
+        (url) => url.pathname === "/__e2e/admission-probe.js",
+        (route) =>
+          route.fulfill({
+            body: 'self.postMessage("ready");',
+            contentType: "text/javascript",
+            status: 200,
+          })
+      );
+      admissionProbePages.add(page);
+    }
     const [worker] = await Promise.all([
       page.waitForEvent("worker", (candidate) => candidate.url().endsWith(marker)),
       page.evaluate((marker) => {
@@ -263,48 +277,37 @@ function createAdmissionObserver(page: Page): Promise<PlaywrightWorker> {
         const key = "dispatchAdmissionProbe";
         const previous = Reflect.get(window, key) as { dispose(): void } | undefined;
         previous?.dispose();
-        const url = URL.createObjectURL(
-          new Blob(['self.postMessage("ready");'], { type: "text/javascript" })
-        );
-        try {
-          const worker = new Worker(`${url}${marker}`, { name: "dispatch-admission-probe" });
-          const entries = (locks: readonly LockInfo[] = []) =>
-            locks.map(({ name, mode, clientId }) => ({ name, mode, clientId }));
-          // The query starts in the task that delivers the worker's request, so no other page
-          // task is half done.
-          const answer = async ({ data }: MessageEvent) => {
-            if (data === "ready") {
-              // The ready message proves loading finished before the Blob URL is revoked.
-              URL.revokeObjectURL(url);
-              return;
-            }
-            const { id } = data;
-            try {
-              const { held, pending } = await navigator.locks.query();
-              worker.postMessage({ id, held: entries(held), pending: entries(pending) });
-            } catch (error) {
-              // A failed query fails the read rather than leaving the worker waiting.
-              worker.postMessage({ id, error: String(error) });
-            }
-          };
-          let disposed = false;
-          const dispose = () => {
-            if (disposed) return;
-            disposed = true;
-            worker.removeEventListener("message", answer);
-            worker.terminate();
-            URL.revokeObjectURL(url);
-            Reflect.deleteProperty(window, key);
-            window.removeEventListener("pagehide", dispose);
-          };
-          worker.addEventListener("message", answer);
-          worker.addEventListener("error", dispose, { once: true });
-          window.addEventListener("pagehide", dispose, { once: true });
-          Reflect.set(window, key, { dispose });
-        } catch (error) {
-          URL.revokeObjectURL(url);
-          throw error;
-        }
+        const worker = new Worker(`/__e2e/admission-probe.js${marker}`, {
+          name: "dispatch-admission-probe",
+        });
+        const entries = (locks: readonly LockInfo[] = []) =>
+          locks.map(({ name, mode, clientId }) => ({ name, mode, clientId }));
+        // The query starts in the task that delivers the worker's request, so no other page
+        // task is half done.
+        const answer = async ({ data }: MessageEvent) => {
+          if (data === "ready") return;
+          const { id } = data;
+          try {
+            const { held, pending } = await navigator.locks.query();
+            worker.postMessage({ id, held: entries(held), pending: entries(pending) });
+          } catch (error) {
+            // A failed query fails the read rather than leaving the worker waiting.
+            worker.postMessage({ id, error: String(error) });
+          }
+        };
+        let disposed = false;
+        const dispose = () => {
+          if (disposed) return;
+          disposed = true;
+          worker.removeEventListener("message", answer);
+          worker.terminate();
+          Reflect.deleteProperty(window, key);
+          window.removeEventListener("pagehide", dispose);
+        };
+        worker.addEventListener("message", answer);
+        worker.addEventListener("error", dispose, { once: true });
+        window.addEventListener("pagehide", dispose, { once: true });
+        Reflect.set(window, key, { dispose });
       }, marker),
     ]);
     const forget = () => {
