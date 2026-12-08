@@ -692,6 +692,15 @@ func cannotProve(why string) string {
 	return ", and the census cannot prove that none of them runs for the migration's writes of graph_tuples: " + why
 }
 
+// followsTheCreate is the census's refusal of statement n of the earlier pending migration earlier,
+// which applies before later, where it follows the create of routine at created, that create's
+// place ("statement 1 of the earlier pending migration E"), and is none of the statements the
+// census has reviewed to follow such a create (reviewedFollower): the words of default-deny.
+func followsTheCreate(n int, earlier, later, routine, created string) string {
+	return fmt.Sprintf("statement %d of the earlier pending migration %s, which applies before %s, follows the create of %s at %s, and it is none of the four statements the census has reviewed to follow such a create (statements 5, 6 and 7 of 20261130181700 and the update of 20261130181734)",
+		n, earlier, later, routine, created)
+}
+
 // firingRow is why a census cannot prove that no question trigger runs for row of an insert into
 // graph_tuples, counted from 1, in words that follow "inserts into graph_tuples, and ": the row is
 // a copied_from tuple to an ask.
@@ -1283,11 +1292,13 @@ func TestCensusRefusesASafeTupleInsertBesideAWriteOfARelationThatIsNoOrdinaryTab
 //     the census gives the migration no catalog (keepsReadsOn), so its refusal is that the safe
 //     insert's now() and cast are no literals without one; a trigger on graph_tuples, on
 //     public . graph_tuples and on graph_nodes, which the migration names; a trigger on
-//     question_document_revisions, a check of it and a default of question_owner_revisions that
-//     call a new function, and an enable of question_owner_revisions' triggers, each a table a
-//     reviewed trigger of graph_nodes writes (reviewedTrigger.writes); checks of census_cascade_v
-//     and census_update_v, which the bumps' deletes and updates of question_document_revisions
-//     reach through chains of ON DELETE CASCADE and ON UPDATE CASCADE keys; a trigger of
+//     question_document_revisions and an enable of question_owner_revisions' triggers, each a table
+//     a reviewed trigger of graph_nodes writes (reviewedTrigger.writes); a check of
+//     question_document_revisions and a default of question_owner_revisions that call a new
+//     function, and checks of census_cascade_v and census_update_v, which the bumps' deletes and
+//     updates of question_document_revisions reach through chains of ON DELETE CASCADE and ON
+//     UPDATE CASCADE keys, that call one, each refused as a statement after the create of that
+//     function that is none of the statements the census has reviewed to follow one; a trigger of
 //     census_other while the migration writes census_logged, whose trigger is off the reviewed
 //     list, so the census cannot bound what the writes write; and a view over census_notes;
 //   - a trigger on census_ruled_log while the migration inserts into census_ruled, whose rule
@@ -1357,6 +1368,12 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 			at, relation, relation, written, namedOnlyInAWrite, kind))}
 	}
 	const bumped = "the trigger graph_nodes_question_revisions_changed of graph_nodes"
+	// follows is the refusal of statement 2 of the earlier migration, which follows its create of
+	// routine at statement 1 (followsTheCreate).
+	follows := func(routine string) []string {
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(followsTheCreate(2, earlier, caseMigration("graph_tuples_after_route", "").Name, routine,
+			"statement 1 of the earlier pending migration "+earlier))}
+	}
 	// newFiring is a new plpgsql function name that inserts a firing tuple and answers value of
 	// type returns.
 	newFiring := func(name, returns, value string) string {
@@ -1416,18 +1433,18 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 			reached(1, "question_document_revisions", bumped, "create trigger")},
 		{"a check of question_document_revisions that calls a new function", newFiring("census_revisions_check", "boolean", "true") +
 			";\nalter table question_document_revisions add constraint census_revisions_fires check (census_revisions_check()) not valid", calloutUpdate,
-			reached(2, "question_document_revisions", bumped, "alter table")},
+			follows("census_revisions_check")},
 		{"a default of question_owner_revisions that calls a new function", newFiring("census_owner_default", "uuid", "gen_random_uuid()") +
 			";\nalter table question_owner_revisions alter column artifact_id set default census_owner_default()", calloutUpdate,
-			reached(2, "question_owner_revisions", bumped, "alter table")},
+			follows("census_owner_default")},
 		{"an enable of the triggers of question_owner_revisions", "alter table question_owner_revisions enable trigger all", calloutUpdate,
 			reached(1, "question_owner_revisions", bumped, "alter table")},
 		{"a check of a table an on delete cascade chain from question_document_revisions reaches", newFiring("census_cascade_check", "boolean", "true") +
 			";\nalter table census_cascade_v add constraint census_cascade_v_fires check (census_cascade_check()) not valid", calloutUpdate,
-			reached(2, "census_cascade_v", "its foreign key census_cascade_v_u to census_cascade_u", "alter table")},
+			follows("census_cascade_check")},
 		{"a check of a table an on update cascade chain from question_document_revisions reaches", newFiring("census_update_check", "boolean", "true") +
 			";\nalter table census_update_v add constraint census_update_v_fires check (census_update_check()) not valid", calloutUpdate,
-			reached(2, "census_update_v", "its foreign key census_update_v_u to census_update_u", "alter table")},
+			follows("census_update_check")},
 		{loggedRow,
 			"create trigger census_other_noop after insert on census_other for each row execute function census_noop()",
 			calloutUpdate + ";\ninsert into census_logged (id) values (1)",
@@ -1505,38 +1522,26 @@ func TestCensusAdmitsASafeTupleInsertAfterAnEarlierPendingSafeTupleInsert(t *tes
 const censusLaterDeclaration = "create function census_later() returns integer language sql immutable as $$ select 1 $$"
 
 // A safe insert beside an update of graph_nodes by its key that sets a literal is admitted after an
-// earlier pending migration whose code no write of the migration runs, and whose later statements
-// run no code the census does not read: a replace of a function of a new name and a procedure of a
-// new name, each inserting a copied_from tuple to an ask, which nothing calls; a trigger of
-// census_notes, which is outside the write set, an enable of its triggers, a check of it, added
-// NOT VALID so it checks no row already there, that calls a new function, and an index of it; and a
-// declaration of a routine of a new name, then an update of census_watched that sets id alone and
-// names no operator, while its trigger, whose function calls that name when it runs, is BEFORE
-// UPDATE OF flag and runs for no such update. graph_nodes is admitted for its one bounded write
-// too, and the earlier migration and the migration then run on the catalog in one transaction the
-// test rolls back.
+// earlier pending migration whose code no write of the migration runs and after which no statement
+// follows: a replace of a function of a new name and a procedure of a new name, each inserting a
+// copied_from tuple to an ask, which nothing calls, and a create of census_later alone; and a
+// trigger of census_notes, which is outside the write set, an enable of its triggers, and an index
+// of it. graph_nodes is admitted for its one bounded write too, and the earlier migration and the
+// migration then run on the catalog in one transaction the test rolls back.
 func TestCensusAdmitsASafeTupleInsertAfterEarlierPendingCodeTheWritesCannotRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := productionCatalog(t, ctx)
-	store.setUp(t, ctx, censusNotes,
-		"create function census_noop() returns trigger language plpgsql as $$ begin return new; end $$",
-		"create table census_watched (id integer, flag integer)",
-		"create function census_calls_later() returns trigger language plpgsql as $$ begin perform census_later(); return new; end $$",
-		"create trigger census_watched_calls before update of flag on census_watched for each row execute function census_calls_later()")
+	store.setUp(t, ctx, censusNotes, "create function census_noop() returns trigger language plpgsql as $$ begin return new; end $$")
 	firing := graphTupleInsert + copiedFromAskRow
 	for _, row := range []struct{ name, earlier string }{
 		{"a replace of a function of a new name that inserts a firing tuple",
 			"create or replace function census_fires() returns trigger language plpgsql as $$ begin " + firing + "; return new; end $$"},
 		{"a procedure of a new name that inserts a firing tuple", "create procedure census_fires() language plpgsql as $$ begin " + firing + "; end $$"},
+		{"a create of a routine of a new name, and no other statement", censusLaterDeclaration},
 		{"a trigger of an ordinary table outside the write set", "create trigger census_notes_noop after insert on census_notes for each row execute function census_noop()"},
 		{"an enable of the triggers of an ordinary table outside the write set", "alter table census_notes enable trigger all"},
-		{"a check that calls a new function, of an ordinary table outside the write set",
-			"create function census_notes_check() returns boolean language plpgsql as $$ begin " + firing + "; return true; end $$;\n" +
-				"alter table census_notes add constraint census_notes_fires check (census_notes_check()) not valid"},
 		{"an index of an ordinary table outside the write set", "create index census_notes_id on census_notes (id)"},
-		{"a declaration of a new name, then an update that runs no trigger that can call it",
-			censusLaterDeclaration + ";\nupdate census_watched set id = 2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			earlier := earlierMigration("graph_tuples_code", row.earlier)
@@ -1551,22 +1556,23 @@ func TestCensusAdmitsASafeTupleInsertAfterEarlierPendingCodeTheWritesCannotRun(t
 }
 
 // A safe insert beside an update of graph_nodes by its key is refused after an earlier pending
-// migration a later statement of which can run code the census does not read, and the refusal names
-// that statement and the routine. A routine a pending statement makes runs only where it is one of
-// reviewedShapes: a helper table's insert trigger whose plpgsql function would create a trigger on
+// migration a statement of which follows a create of a routine of a new name and is none of the
+// statements the census has reviewed to follow one, and the refusal names that statement and the
+// create: a helper table, then its insert trigger whose plpgsql function would create a trigger on
 // graph_tuples, then an insert into the helper; a call of a new plpgsql function; a call of a new
-// sql function whose body inserts; and an insert into census_notes whose new default calls a new
-// plpgsql function. A new operator over a new plpgsql function is off the keep-on list, so the
-// census refuses every bounded write after it (voided), with words that name the earlier migration
-// and no statement. A routine of a name a reviewed trigger of graph_nodes calls, question_owner_bump,
-// which the setup drops, is refused by its declaration. After a declaration of census_later, a
-// routine of a new name, no later statement may run code the catalog holds that can call it by that
-// name when it runs: an insert into census_small, whose trigger off the reviewed list calls it;
-// an insert into census_defaulted, whose default calls census_helper_later, which calls it; an
-// update of x of census_generated, whose trigger off the reviewed list is AFTER UPDATE OF g, a
-// generated column computed from x, and so runs for every update; a select of a view whose query
-// calls census_helper_later; a call of census_helper_later itself; and a call of query_to_xml and
-// one of ts_rewrite, each of which runs the SQL it is given.
+// sql function whose body inserts; an insert into census_notes whose new default calls a new
+// plpgsql function; a check of census_notes, which is outside the write set, that calls a new
+// function; and after a declaration of census_later, an insert into census_small, whose trigger
+// off the reviewed list calls it; an insert into census_defaulted, whose default calls
+// census_helper_later, which calls it; an update of x of census_generated, whose trigger off the
+// reviewed list is AFTER UPDATE OF g, a generated column computed from x; an update of
+// census_watched that sets id alone, which its BEFORE UPDATE OF flag trigger, whose function calls
+// census_later, does not run for; a select of a view whose query calls census_helper_later; a call
+// of census_helper_later itself; and a call of query_to_xml and one of ts_rewrite, each of which
+// runs the SQL it is given. A new operator over a new plpgsql function is off the keep-on list, so
+// the census refuses every bounded write after it (voided), with words that name the earlier
+// migration and no statement. A routine of a name a reviewed trigger of graph_nodes calls,
+// question_owner_bump, which the setup drops, is refused by its declaration.
 func TestCensusRefusesASafeTupleInsertAfterEarlierPendingCodeTheCensusCannotRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1580,22 +1586,20 @@ func TestCensusRefusesASafeTupleInsertAfterEarlierPendingCodeTheCensusCannotRead
 		"create table census_defaulted (id integer, flag integer default census_helper_later())",
 		"create table census_generated (x integer, g integer generated always as (x + 1) stored)",
 		"create trigger census_generated_calls after update of g on census_generated for each row execute function census_calls_later()",
+		"create table census_watched (id integer, flag integer)",
+		"create trigger census_watched_calls before update of flag on census_watched for each row execute function census_calls_later()",
 		"create view census_later_view as select census_helper_later() as n",
 		"drop function question_owner_bump(text, uuid)")
 	firing := graphTupleInsert + copiedFromAskRow
 	earlier := earlierMigration("graph_tuples_code", "").Name
-	at := func(n int) string {
-		return fmt.Sprintf("statement %d of the earlier pending migration %s, which applies before %s,", n, earlier, caseMigration("graph_tuples_after_code", "").Name)
-	}
+	later := caseMigration("graph_tuples_after_code", "").Name
 	proof := func(why string) []string {
 		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(why)}
 	}
-	unread := func(n int, routine, how string) []string {
-		return proof(fmt.Sprintf("%s can run %s, which statement 1 of the earlier pending migration %s creates, %s, and the census cannot read it whole: it is none of the routines whose create statement a person has reviewed (reviewedShapes)",
-			at(n), routine, earlier, how))
-	}
-	callable := func(code string) []string {
-		return proof(fmt.Sprintf("%s %s census_later, which statement 1 of the earlier pending migration %s creates, by its name when it runs", at(2), code, earlier))
+	// follows is the refusal of statement 2 of the earlier migration, after its create of routine at
+	// statement 1 (followsTheCreate).
+	follows := func(routine string) []string {
+		return proof(followsTheCreate(2, earlier, later, routine, "statement 1 of the earlier pending migration "+earlier))
 	}
 	for _, row := range []struct {
 		name, earlier string
@@ -1604,38 +1608,40 @@ func TestCensusRefusesASafeTupleInsertAfterEarlierPendingCodeTheCensusCannotRead
 		{"an insert into a helper table whose trigger's function would create a trigger on graph_tuples",
 			"create function census_arm() returns trigger language plpgsql as $$ begin execute 'create trigger census_armed after insert on graph_tuples for each row execute function census_noop()'; return new; end $$;\n" +
 				"create table census_helper (id integer);\ncreate trigger census_helper_arms after insert on census_helper for each row execute function census_arm();\ninsert into census_helper (id) values (1)",
-			unread(4, "census_arm", "through the trigger census_helper_arms of census_helper")},
+			follows("census_arm")},
 		{"a call of a new plpgsql function", "create function census_fires() returns integer language plpgsql as $$ begin " + firing + "; return 1; end $$;\nselect census_fires()",
-			unread(2, "census_fires", "by a call")},
+			follows("census_fires")},
 		{"a call of a new sql function whose body inserts",
 			"create function census_inserts() returns integer language sql as $$ insert into census_notes (id) values (1) returning 1 $$;\nselect census_inserts()",
-			unread(2, "census_inserts", "by a call")},
+			follows("census_inserts")},
 		{"an insert into a table whose new default calls a new plpgsql function",
 			"create function census_default() returns integer language plpgsql as $$ begin " + firing + "; return 1; end $$;\n" +
 				"alter table census_notes alter column flag set default census_default();\ninsert into census_notes (id) values (1)",
-			unread(3, "census_default", "through a default of census_notes")},
+			follows("census_default")},
+		{"a check that calls a new function, of an ordinary table outside the write set",
+			"create function census_notes_check() returns boolean language plpgsql as $$ begin " + firing + "; return true; end $$;\n" +
+				"alter table census_notes add constraint census_notes_fires check (census_notes_check()) not valid",
+			follows("census_notes_check")},
 		{"an operator whose function is a new plpgsql function, then a use of it",
 			"create function census_eq_fires(integer, integer) returns boolean language plpgsql as $$ begin " + firing + "; return true; end $$;\n" +
 				"create operator #=# (leftarg = integer, rightarg = integer, function = census_eq_fires);\nselect 1 #=# 1",
 			[]string{boundedWritesRule, "and the earlier pending migration " + earlier + " holds a statement that is off the list of statements that keep the catalog reads on, and the census cannot read what such a statement changes of the table before this migration runs"}},
 		{"a routine of a name a reviewed trigger calls",
 			"create function question_owner_bump(bump_issue_key text, bump_artifact_id uuid) returns void language plpgsql as $$ begin end $$",
-			proof(at(1) + " creates or replaces the function question_owner_bump, which the trigger graph_nodes_question_revisions_changed of graph_nodes, on the census's reviewed list, calls by that name, so a write of the migration can run it while the census does not read it")},
-		{"a declaration, then an insert into a table whose trigger can call it", censusLaterDeclaration + ";\ninsert into census_small (id) values (1)",
-			callable("can write census_small, whose trigger census_small_calls is not on the census's reviewed list, and that code can call")},
+			proof("statement 1 of the earlier pending migration " + earlier + ", which applies before " + later + ", creates or replaces the function question_owner_bump, which the trigger graph_nodes_question_revisions_changed of graph_nodes, on the census's reviewed list, calls by that name, so a write of the migration can run it while the census does not read it")},
+		{"a declaration, then an insert into a table whose trigger can call it", censusLaterDeclaration + ";\ninsert into census_small (id) values (1)", follows("census_later")},
 		{"a declaration, then an insert into a table whose default calls a function that can call it", censusLaterDeclaration + ";\ninsert into census_defaulted (id) values (1)",
-			callable("can write census_defaulted, whose default calls census_helper_later, a routine outside pg_catalog, and that code can call")},
+			follows("census_later")},
 		{"a declaration, then an update of the column an update-of trigger's generated column is computed from", censusLaterDeclaration + ";\nupdate census_generated set x = 2",
-			callable("can write census_generated, whose trigger census_generated_calls is not on the census's reviewed list, and that code can call")},
+			follows("census_later")},
+		{"a declaration of a new name, then an update that runs no trigger that can call it", censusLaterDeclaration + ";\nupdate census_watched set id = 2", follows("census_later")},
 		{"a declaration, then a select of a view whose query calls a function that can call it", censusLaterDeclaration + ";\nselect n from census_later_view",
-			callable("reads census_later_view, a view, whose query can call")},
-		{"a declaration, then a call of a function that can call it", censusLaterDeclaration + ";\nselect census_helper_later()",
-			callable("can run census_helper_later, a routine the catalog holds outside pg_catalog, by a call, and it can call")},
+			follows("census_later")},
+		{"a declaration, then a call of a function that can call it", censusLaterDeclaration + ";\nselect census_helper_later()", follows("census_later")},
 		{"a declaration, then a call of query_to_xml whose query can call it", censusLaterDeclaration + ";\nselect query_to_xml('select census_later()', false, false, '')",
-			callable("can run query_to_xml, a routine of pg_catalog that runs SQL, by a call, and that SQL can call")},
+			follows("census_later")},
 		{"a declaration, then a call of ts_rewrite whose query can call it",
-			censusLaterDeclaration + ";\nselect ts_rewrite('a'::tsquery, 'select ''a''::tsquery, ''b''::tsquery where census_later() is not null')",
-			callable("can run ts_rewrite, a routine of pg_catalog that runs SQL, by a call, and that SQL can call")},
+			censusLaterDeclaration + ";\nselect ts_rewrite('a'::tsquery, 'select ''a''::tsquery, ''b''::tsquery where census_later() is not null')", follows("census_later")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			refusedTuples(t, store.census(t, ctx, earlierMigration("graph_tuples_code", row.earlier), caseMigration("graph_tuples_after_code", safeTupleInsert+";\n"+calloutUpdate)), row.says...)
@@ -1661,20 +1667,20 @@ func TestCensusRefusesANewRoutineNameAnUnreviewedTriggerOfTheWriteSetCanCall(t *
 		", which applies before "+later.Name+", creates or replaces the function census_later, and a write of the migration can write question_owner_revisions, whose trigger census_owner_calls is not on the census's reviewed list, so the census cannot tell which routines its writes call by name"))
 }
 
-// A declaration of a routine of a new name is refused where a later statement can run catalog code
-// that calls that name when it runs, in forms the census must not miss: an update, with no where
-// and so no operator, of a column that an earlier statement of the same earlier pending migration
-// renamed, where an enabled trigger off the reviewed list is AFTER UPDATE OF that column under its
-// old name, which Postgres keeps by the column's number; an insert of that migration into a table
-// whose default, or whose check, calls pg_catalog's query_to_xml with SQL that calls that name; and
-// a literal insert of the migration under review, beside its safe insert, into a column of a domain
-// whose check calls a function outside pg_catalog that calls that name, which no rule of an earlier
-// statement's own writes can refuse first. Run on the catalog, each can run the declared routine
-// before the migration's insert, so the refusal names the earlier migration, the routine and the
-// code that can call it. The tester's own inputs stay refused too, each by the rule that refuses
-// it first: the update of the renamed column by a where, by its operator =, whose name vector's
-// operators of public have, and the insert into the domain's column in the earlier migration, by
-// the domain's type, naming the domain's check and the routine it calls.
+// A declaration of a routine of a new name is refused where a later statement of the same earlier
+// pending migration can run catalog code that calls that name when it runs, in forms the census
+// must not miss: an update, with no where and so no operator, or with one, of a column that an
+// earlier statement renamed, where an enabled trigger off the reviewed list is AFTER UPDATE OF that
+// column under its old name, which Postgres keeps by the column's number; an insert into a table
+// whose default, or whose check, calls pg_catalog's query_to_xml with SQL that calls that name;
+// and an insert into a column of a domain whose check calls a function outside pg_catalog that
+// calls that name. Each such statement follows the create and is none of the statements the
+// census has reviewed to follow one, so the census refuses it, naming it and the create, and reads
+// none of its routes. The same domain insert as a literal insert of the migration under review,
+// beside its safe insert, is refused by its own rule: the migration's write can write that domain's
+// check, so the census cannot tell which routines its writes call by name, and it refuses the
+// declaration. Run on the catalog, each can run the declared routine before the migration's
+// insert.
 func TestCensusRefusesANewRoutineNameRenamedOrSQLTextCatalogCodeCanCall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1692,27 +1698,19 @@ func TestCensusRefusesANewRoutineNameRenamedOrSQLTextCatalogCodeCanCall(t *testi
 	at := func(n int) string {
 		return fmt.Sprintf("statement %d of the earlier pending migration %s, which applies before %s, ", n, earlier.Name, later.Name)
 	}
-	declared := "census_later, which statement 1 of the earlier pending migration " + earlier.Name + " creates, by its name when it runs"
-	for _, row := range []struct {
-		name, earlier string
-		says          []string
-	}{
+	follows := cannotProve(followsTheCreate(2, earlier.Name, later.Name, "census_later", "statement 1 of the earlier pending migration "+earlier.Name))
+	for _, row := range []struct{ name, earlier string }{
 		{"an update of a column renamed after an update-of trigger read it",
-			"alter table census_renamed rename column flag to renamed_flag;\nupdate census_renamed set renamed_flag = 1",
-			[]string{at(3) + "can write census_renamed, whose trigger census_renamed_calls is not on the census's reviewed list, and that code can call " + declared}},
+			"alter table census_renamed rename column flag to renamed_flag;\nupdate census_renamed set renamed_flag = 1"},
 		{"an update by a where of a column renamed after an update-of trigger read it",
-			"alter table census_renamed rename column flag to renamed_flag;\nupdate census_renamed set renamed_flag = 1 where id = 1",
-			[]string{at(3) + "uses the operator =, a name the operator public.=(", "outside pg_catalog has, and that operator's function can call " + declared}},
-		{"an insert into a table whose default runs query_to_xml with SQL that calls it", "insert into census_xml_default (id) values (1)",
-			[]string{at(2) + "can write census_xml_default, whose default calls query_to_xml, a routine of pg_catalog that runs SQL, and that code can call " + declared}},
-		{"an insert into a table whose check runs query_to_xml with SQL that calls it", "insert into census_xml_check (id) values (1)",
-			[]string{at(2) + "can write census_xml_check, whose check calls query_to_xml, a routine of pg_catalog that runs SQL, and that code can call " + declared}},
-		{"an insert into a column of a domain whose check calls a function that calls it", "insert into census_domained_later (id, guarded) values (1, 1)",
-			[]string{at(2) + "writes the column guarded of census_domained_later, of the type census_guarded, which is no built-in type of pg_catalog and for which the catalog holds the check census_guarded_check, which calls census_guard, so its assignment can run a cast or a domain check that can call " + declared}},
+			"alter table census_renamed rename column flag to renamed_flag;\nupdate census_renamed set renamed_flag = 1 where id = 1"},
+		{"an insert into a table whose default runs query_to_xml with SQL that calls it", "insert into census_xml_default (id) values (1)"},
+		{"an insert into a table whose check runs query_to_xml with SQL that calls it", "insert into census_xml_check (id) values (1)"},
+		{"an insert into a column of a domain whose check calls a function that calls it", "insert into census_domained_later (id, guarded) values (1, 1)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			earlier.SQL = censusLaterDeclaration + ";\n" + row.earlier
-			refusedTuples(t, store.census(t, ctx, earlier, later), append([]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(row.says[0])}, row.says[1:]...)...)
+			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows)
 		})
 	}
 	t.Run("an insert of the migration into a column of a domain whose check calls a function that calls it", func(t *testing.T) {
@@ -1729,8 +1727,8 @@ func TestCensusRefusesANewRoutineNameRenamedOrSQLTextCatalogCodeCanCall(t *testi
 // pending migration runs a function outside pg_catalog that calls that name without a call of the
 // function by its name: an operator of public whose function does, and an assignment cast the
 // catalog holds whose function does. Run on the catalog, each can run the declared routine before
-// the migration's insert, so the refusal names the earlier migration, the routine and the
-// operator, or the column whose assignment runs the cast and the cast itself.
+// the migration's insert. Each such statement follows the create and is none of the statements the
+// census has reviewed to follow one, so the census refuses it, naming it and the create.
 func TestCensusRefusesANewRoutineNameACatalogOperatorOrCastCanCall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1743,46 +1741,46 @@ func TestCensusRefusesANewRoutineNameACatalogOperatorOrCastCanCall(t *testing.T)
 		"create table census_cast_later_table (id integer, kind census_later_kind)")
 	earlier := earlierMigration("graph_tuples_runtime_operator", "")
 	later := caseMigration("graph_tuples_after_runtime_operator", safeTupleInsert+";\n"+calloutUpdate)
-	at := "statement 2 of the earlier pending migration " + earlier.Name + ", which applies before " + later.Name + ", "
-	declared := "census_later, which statement 1 of the earlier pending migration " + earlier.Name + " creates, by its name when it runs"
-	for _, row := range []struct{ name, earlier, says string }{
-		{"a use of an operator whose function calls it", "select 1 #~# 1",
-			at + "uses the operator #~#, a name the operator public.#~#(integer, integer) outside pg_catalog has, and that operator's function can call " + declared},
-		{"an insert through an assignment cast whose function calls it", "insert into census_cast_later_table (id, kind) values (1, 1)",
-			at + "writes the column kind of census_cast_later_table, of the type census_later_kind, which is no built-in type of pg_catalog and for which the catalog holds the cast from integer to census_later_kind, so its assignment can run a cast or a domain check that can call " + declared},
+	follows := cannotProve(followsTheCreate(2, earlier.Name, later.Name, "census_later", "statement 1 of the earlier pending migration "+earlier.Name))
+	for _, row := range []struct{ name, earlier string }{
+		{"a use of an operator whose function calls it", "select 1 #~# 1"},
+		{"an insert through an assignment cast whose function calls it", "insert into census_cast_later_table (id, kind) values (1, 1)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			earlier.SQL = censusLaterDeclaration + ";\n" + row.earlier
-			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(row.says))
+			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows)
 		})
 	}
 }
 
 // A declaration of a routine of a new name is refused where a later statement runs code that
-// resolves a name when it runs and that can call that name, and the refusal names the statement,
-// the declaration and that code, for a type outside the built-ins the casts and the domain checks
-// the catalog holds for it. A later statement of the same earlier pending migration: an
-// update-of trigger of the catalog after a pending rename of its column; a default that runs
-// query_to_xml; an operator a statement compares by without naming it, in a select distinct, by
-// vector's operators in public; an operator of public in an index's expression, a partial index's
-// predicate, an ALTER COLUMN … TYPE's USING and a validated check, each computed at once, in a
-// pending trigger's when clause that a later update runs, and in a check added NOT VALID, before
-// the declaration or after it, that a later insert runs; a cast of an integer to an enum, by the
-// plpgsql cast the catalog holds, and to a domain over integer; an insert of an enum column and an
-// added enum column; a select of a table with an enum column it does not read; a cast the catalog
-// holds outside the built-ins from integer to text, which any statement can take, and such a cast
-// as an assignment, which an insert of an integer into a text column runs; a default btree class
-// for json in public, whose plpgsql support function a select distinct of a json column runs; a
-// read of an enum column, whose cast to text outside the built-ins an insert … select and an
-// explicit cast run; a select of a table whose row type a cast outside the built-ins takes; beside
-// a pending foreign key that references a partitioned table, an update of one of its partitions by
-// name; beside a pending foreign key whose column is of a domain whose check calls a function, an
-// update of the key it references; an insert into a partitioned table whose partition, and an
-// update of a parent of inheritance whose child, has a BEFORE trigger that calls that name, which
-// the census does not read; and a call of pg_input_is_valid on a domain whose check calls a
-// function that calls that name, made directly and by a table's default. And a literal insert of
-// the migration under review, beside its safe insert, into a table that leaves out a column whose
-// domain's default calls a function, or that fills a column whose domain's check does.
+// resolves a name when it runs and that can call that name. Each such statement of the same
+// earlier pending migration follows the create and is none of the statements the census has
+// reviewed to follow one, so the census refuses it, naming it and the create, and reads none of its
+// routes: an update-of trigger of the catalog after a pending rename of its column; a default that
+// runs query_to_xml; an operator a statement compares by without naming it, in a select distinct,
+// by vector's operators in public; an operator of public in an index's expression, a partial
+// index's predicate, an ALTER COLUMN … TYPE's USING and a validated check, each computed at once,
+// in a pending trigger's when clause that a later update runs, and in a check added NOT VALID,
+// before the declaration or after it, that a later insert runs; a cast of an integer to an enum,
+// by the plpgsql cast the catalog holds, and to a domain over integer; an insert of an enum column
+// and an added enum column; a select of a table with an enum column it does not read; a cast the
+// catalog holds outside the built-ins from integer to text, which any statement can take, and such
+// a cast as an assignment, which an insert of an integer into a text column runs; a default btree
+// class for json in public, whose plpgsql support function a select distinct of a json column
+// runs; a read of an enum column, whose cast to text outside the built-ins an insert … select and
+// an explicit cast run; a select of a table whose row type a cast outside the built-ins takes;
+// beside a pending foreign key that references a partitioned table, an update of one of its
+// partitions by name; beside a pending foreign key whose column is of a domain whose check calls a
+// function, an update of the key it references; an insert into a partitioned table whose
+// partition, and an update of a parent of inheritance whose child, has a BEFORE trigger that calls
+// that name; and a call of pg_input_is_valid on a domain whose check calls a function that calls
+// that name, made directly and by a table's default. A literal insert of the migration under
+// review, beside its safe insert, into a table that leaves out a column whose domain's default
+// calls a function, or that fills a column whose domain's check does, is refused by its own rule:
+// the migration's write can write that domain's code, so the census refuses the declaration. So is
+// one into an enum column, a type the catalog holds a plpgsql cast to: the census refuses the
+// declaration where a write of the migration writes a column of a type that is not a built-in.
 func TestCensusRefusesANewRoutineNameAnOperatorStoredCodeOrACastCanCall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1813,71 +1811,42 @@ func TestCensusRefusesANewRoutineNameAnOperatorStoredCodeOrACastCanCall(t *testi
 		"create table census_input_default (id integer, valid boolean default pg_input_is_valid('1', 'census_guarded'))")
 	earlier := earlierMigration("graph_tuples_runtime_code", "")
 	later := caseMigration("graph_tuples_after_runtime_code", safeTupleInsert+";\n"+calloutUpdate)
-	at := func(n int) string {
-		return fmt.Sprintf("statement %d of the earlier pending migration %s, which applies before %s, ", n, earlier.Name, later.Name)
+	// follows is the refusal of statement n of the earlier migration, after its create of
+	// census_later at statement created (followsTheCreate).
+	follows := func(n, created int) string {
+		return cannotProve(followsTheCreate(n, earlier.Name, later.Name, "census_later", fmt.Sprintf("statement %d of the earlier pending migration %s", created, earlier.Name)))
 	}
-	declared := "census_later, which statement 1 of the earlier pending migration " + earlier.Name + " creates, by its name when it runs"
-	// census_guarded is a domain over integer, so the cast from integer that the fixture holds is its
-	// code too.
-	const holds = ", which is no built-in type of pg_catalog and for which the catalog holds "
-	const kindCode = holds + "the cast from integer to census_later_kind"
-	const guardedCode = kindCode + " and the check census_guarded_check, which calls census_guard"
-	operator := func(n int, how string) string {
-		return at(n) + how + ", a name the operator public.#~#(integer, integer) outside pg_catalog has, and that operator's function can call " + declared
-	}
-	for _, row := range []struct {
-		name, earlier string
-		says          []string
-	}{
+	for _, row := range []struct{ name, earlier string }{
 		{"an update of a column renamed after an update-of trigger of the catalog read it",
-			"alter table census_renamed rename column flag to renamed_flag;\nupdate census_renamed set renamed_flag = 1",
-			[]string{at(3) + "can write census_renamed, whose trigger census_renamed_calls is not on the census's reviewed list, and that code can call " + declared}},
-		{"an insert into a table whose default runs query_to_xml", "insert into census_xml_default (id) values (1)",
-			[]string{at(2) + "can write census_xml_default, whose default calls query_to_xml, a routine of pg_catalog that runs SQL, and that code can call " + declared}},
-		{"a select distinct, which compares by an operator it does not name", "select distinct 1",
-			[]string{at(2) + "uses the operator <, a name the operator public.<(", "outside pg_catalog has, and that operator's function can call " + declared}},
-		{"an index whose expression uses an operator of public", "create index census_small_ops on census_small ((id #~# 1))",
-			[]string{operator(2, "uses the operator #~#")}},
-		{"a partial index whose predicate uses an operator of public", "create index census_small_partial on census_small (id) where id #~# 1",
-			[]string{operator(2, "uses the operator #~#")}},
-		{"an alter of a column's type whose USING uses an operator of public", "alter table census_small alter column flag type boolean using flag #~# 1",
-			[]string{operator(2, "uses the operator #~#")}},
-		{"a validated check that uses an operator of public", "alter table census_small add constraint census_small_check check (id #~# 1)",
-			[]string{operator(2, "uses the operator #~#")}},
+			"alter table census_renamed rename column flag to renamed_flag;\nupdate census_renamed set renamed_flag = 1"},
+		{"an insert into a table whose default runs query_to_xml", "insert into census_xml_default (id) values (1)"},
+		{"a select distinct, which compares by an operator it does not name", "select distinct 1"},
+		{"an index whose expression uses an operator of public", "create index census_small_ops on census_small ((id #~# 1))"},
+		{"a partial index whose predicate uses an operator of public", "create index census_small_partial on census_small (id) where id #~# 1"},
+		{"an alter of a column's type whose USING uses an operator of public", "alter table census_small alter column flag type boolean using flag #~# 1"},
+		{"a validated check that uses an operator of public", "alter table census_small add constraint census_small_check check (id #~# 1)"},
 		{"a check added not valid after the declaration that uses an operator of public, then an insert it runs for",
-			"alter table census_small add constraint census_small_ops check (id #~# 1) not valid;\ninsert into census_small (id) values (1)",
-			[]string{operator(3, "can run the operator #~# through the check census_small_ops of census_small")}},
+			"alter table census_small add constraint census_small_ops check (id #~# 1) not valid;\ninsert into census_small (id) values (1)"},
 		{"a trigger whose when clause uses an operator of public, then an update it runs for",
-			"create trigger census_small_when before update on census_small for each row when (old.id #~# new.id) execute function suppress_redundant_updates_trigger();\nupdate census_small set flag = 1",
-			[]string{operator(3, "can run the operator #~# through the trigger census_small_when of census_small")}},
-		{"a cast to an enum", "select 1::census_later_kind",
-			[]string{at(2) + `casts to the type "census_later_kind"` + kindCode + ", so the cast can run a function that can call " + declared}},
-		{"a cast to a domain", "select 1::census_guarded",
-			[]string{at(2) + `casts to the type "census_guarded"` + guardedCode + ", so the cast can run a function that can call " + declared}},
-		{"an insert into an enum column", "insert into census_kinds (id, kind) values (1, 'a')",
-			[]string{at(2) + "writes the column kind of census_kinds, of the type census_later_kind" + kindCode + ", so its assignment can run a cast or a domain check that can call " + declared}},
-		{"an added enum column", "alter table census_small add column kind census_later_kind",
-			[]string{at(2) + `gives the column kind of census_small the type "census_later_kind"` + kindCode + ", so filling it can run a cast or a domain check that can call " + declared}},
-		{"a select of a table with an enum column it does not read", "select id from census_kinds",
-			[]string{at(2) + "names census_kinds, and its column kind, of the type census_later_kind" + kindCode + ", can run a cast, an operator or a domain check that can call " + declared}},
-		{"an insert into a partitioned table whose partition's trigger calls it", "insert into census_routed (id, flag) values (1, 1)",
-			[]string{at(2) + "can write census_routed, which has partitions or tables that inherit from it, whose code the census does not read, and that code can call " + declared}},
-		{"an update of a parent of inheritance whose child's trigger calls it", "update census_heir_parent set flag = 1",
-			[]string{at(2) + "can write census_heir_parent, which has partitions or tables that inherit from it, whose code the census does not read, and that code can call " + declared}},
-		{"a call of pg_input_is_valid on a domain whose check calls a function that calls it", "select pg_input_is_valid('1', 'census_guarded')",
-			[]string{at(2) + "can run pg_input_is_valid, a routine of pg_catalog that runs the input function and the domain checks of a type it is given by name, by a call, and that code can call " + declared}},
-		{"an insert into a table whose default calls pg_input_is_valid on such a domain", "insert into census_input_default (id) values (1)",
-			[]string{at(2) + "can write census_input_default, whose default calls pg_input_is_valid, a routine of pg_catalog that runs the input function and the domain checks of a type it is given by name, and that code can call " + declared}},
+			"create trigger census_small_when before update on census_small for each row when (old.id #~# new.id) execute function suppress_redundant_updates_trigger();\nupdate census_small set flag = 1"},
+		{"a cast to an enum", "select 1::census_later_kind"},
+		{"a cast to a domain", "select 1::census_guarded"},
+		{"an insert into an enum column", "insert into census_kinds (id, kind) values (1, 'a')"},
+		{"an added enum column", "alter table census_small add column kind census_later_kind"},
+		{"a select of a table with an enum column it does not read", "select id from census_kinds"},
+		{"an insert into a partitioned table whose partition's trigger calls it", "insert into census_routed (id, flag) values (1, 1)"},
+		{"an update of a parent of inheritance whose child's trigger calls it", "update census_heir_parent set flag = 1"},
+		{"a call of pg_input_is_valid on a domain whose check calls a function that calls it", "select pg_input_is_valid('1', 'census_guarded')"},
+		{"an insert into a table whose default calls pg_input_is_valid on such a domain", "insert into census_input_default (id) values (1)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			earlier.SQL = censusLaterDeclaration + ";\n" + row.earlier
-			refusedTuples(t, store.census(t, ctx, earlier, later), append([]string{boundedWritesRule, unreviewedQuestionTriggers()}, row.says...)...)
+			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows(2, 1))
 		})
 	}
 	t.Run("a check added not valid before the declaration that uses an operator of public, then an insert it runs for", func(t *testing.T) {
 		earlier.SQL = "alter table census_small add constraint census_small_ops check (id #~# 1) not valid;\n" + censusLaterDeclaration + ";\ninsert into census_small (id) values (1)"
-		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(),
-			at(3)+"can run the operator #~# through the check census_small_ops of census_small, a name the operator public.#~#(integer, integer) outside pg_catalog has, and that operator's function can call census_later, which statement 2 of the earlier pending migration "+earlier.Name+" creates, by its name when it runs")
+		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows(3, 2))
 	})
 	for _, row := range []struct{ name, table, insert, calls string }{
 		{"an insert of the migration that leaves out a column whose domain's default calls a function", "census_domain_default", "insert into census_domain_default (id) values (1)",
@@ -1889,17 +1858,23 @@ func TestCensusRefusesANewRoutineNameAnOperatorStoredCodeOrACastCanCall(t *testi
 			earlier.SQL = censusLaterDeclaration
 			report := store.census(t, ctx, earlier, caseMigration("graph_tuples_after_runtime_code", safeTupleInsert+";\n"+row.insert))
 			smallBeside(t, report, row.table)
-			refusedTuples(t, report, boundedWritesRule, unreviewedQuestionTriggers(),
-				at(1)+"creates or replaces the function census_later, and a write of the migration can write "+row.table+", "+row.calls+", a routine outside pg_catalog, so the census cannot tell which routines its writes call by name")
+			refusedTuples(t, report, boundedWritesRule, unreviewedQuestionTriggers(), "statement 1 of the earlier pending migration "+earlier.Name+", which applies before "+later.Name+
+				", creates or replaces the function census_later, and a write of the migration can write "+row.table+", "+row.calls+", a routine outside pg_catalog, so the census cannot tell which routines its writes call by name")
 		})
 	}
+	t.Run("an insert of the migration into an enum column whose type the catalog holds a cast to", func(t *testing.T) {
+		earlier.SQL = censusLaterDeclaration
+		report := store.census(t, ctx, earlier, caseMigration("graph_tuples_after_runtime_code", safeTupleInsert+";\ninsert into census_kinds (id, kind) values (1, 'a')"))
+		smallBeside(t, report, "census_kinds")
+		refusedTuples(t, report, boundedWritesRule, unreviewedQuestionTriggers(), "statement 1 of the earlier pending migration "+earlier.Name+", which applies before "+later.Name+
+			", creates or replaces the function census_later, and a write of the migration writes the column kind of census_kinds, of the type census_later_kind, which is no built-in type of pg_catalog and for which the catalog holds the cast from integer to census_later_kind, so its assignment can run a cast or a domain check that can call it by its name when it runs")
+	})
 	t.Run("a cast the catalog holds outside the built-ins from integer to text", func(t *testing.T) {
 		store.setUp(t, ctx, "create function census_text_later(integer) returns text language plpgsql as $$ begin perform census_later(); return 'a'; end $$",
 			"create cast (integer as text) with function census_text_later(integer)")
 		t.Cleanup(func() { store.setUp(t, ctx, "drop cast (integer as text)", "drop function census_text_later(integer)") })
 		earlier.SQL = censusLaterDeclaration + ";\nselect 1"
-		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(),
-			at(2)+"can take the cast from integer to text, which the catalog holds outside the built-ins, and its function can call "+declared)
+		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows(2, 1))
 	})
 	t.Run("a cast the catalog holds outside the built-ins from integer to text as an assignment, then an insert of an integer into a text column", func(t *testing.T) {
 		store.setUp(t, ctx, "create table census_texts (note text)",
@@ -1909,8 +1884,7 @@ func TestCensusRefusesANewRoutineNameAnOperatorStoredCodeOrACastCanCall(t *testi
 			store.setUp(t, ctx, "drop cast (integer as text)", "drop function census_text_later(integer)", "drop table census_texts")
 		})
 		earlier.SQL = censusLaterDeclaration + ";\ninsert into census_texts (note) values (1)"
-		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(),
-			at(2)+"can take the cast from integer to text, which the catalog holds outside the built-ins, and its function can call "+declared)
+		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows(2, 1))
 	})
 	t.Run("a default btree class for json in public, then a select distinct of a json column", func(t *testing.T) {
 		store.setUp(t, ctx, "create table census_json (j json)",
@@ -1920,8 +1894,7 @@ func TestCensusRefusesANewRoutineNameAnOperatorStoredCodeOrACastCanCall(t *testi
 			store.setUp(t, ctx, "drop operator family public.census_json_ops using btree", "drop function census_json_cmp(json, json)", "drop table census_json")
 		})
 		earlier.SQL = censusLaterDeclaration + ";\nselect distinct j from census_json"
-		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(),
-			at(2)+"can compare by the operator class public.census_json_ops for json, which the catalog holds outside the built-ins as the default for a built-in type, and its functions can call "+declared)
+		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows(2, 1))
 	})
 	t.Run("a read of an enum column, which a cast to text outside the built-ins takes as an assignment and explicitly", func(t *testing.T) {
 		store.setUp(t, ctx, "create table census_noted (note text)",
@@ -1932,8 +1905,7 @@ func TestCensusRefusesANewRoutineNameAnOperatorStoredCodeOrACastCanCall(t *testi
 		})
 		for _, read := range []string{"insert into census_noted (note) select kind from census_kinds", "select kind::text from census_kinds"} {
 			earlier.SQL = censusLaterDeclaration + ";\n" + read
-			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(),
-				at(2)+"reads the column kind of census_kinds, of the type census_later_kind"+holds+"the cast from census_later_kind to text and the cast from integer to census_later_kind, so a cast of its value can run a function that can call "+declared)
+			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows(2, 1))
 		}
 	})
 	t.Run("a select of a table whose row type a cast outside the built-ins takes", func(t *testing.T) {
@@ -1943,15 +1915,13 @@ func TestCensusRefusesANewRoutineNameAnOperatorStoredCodeOrACastCanCall(t *testi
 			store.setUp(t, ctx, "drop cast (census_small as text)", "drop function census_small_text(census_small)")
 		})
 		earlier.SQL = censusLaterDeclaration + ";\nselect id from census_small"
-		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(),
-			at(2)+"names census_small, for whose row type the catalog holds the cast from census_small to text, outside the built-ins, and that code can call "+declared)
+		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows(2, 1))
 	})
 	t.Run("a pending key whose column is of a domain whose check calls a function, then an update of the key it references", func(t *testing.T) {
 		store.setUp(t, ctx, "create table census_keyed (id integer primary key)", "create table census_keyed_refs (id integer)")
 		earlier.SQL = "alter table census_keyed_refs add column keyed census_guarded references census_keyed (id) on update cascade;\n" +
 			censusLaterDeclaration + ";\nupdate census_keyed set id = 2"
-		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(),
-			at(3)+`can write census_keyed_refs, whose column keyed a pending statement gives, of the type "census_guarded"`+guardedCode+", so a write of it can run a cast or a domain check, and that code can call census_later, which statement 2 of the earlier pending migration "+earlier.Name+" creates, by its name when it runs")
+		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows(3, 2))
 	})
 	t.Run("a pending key to a partitioned table, then an update of a partition by its name", func(t *testing.T) {
 		store.setUp(t, ctx, "create table census_parts (id integer primary key, flag integer) partition by list (id)",
@@ -1959,8 +1929,7 @@ func TestCensusRefusesANewRoutineNameAnOperatorStoredCodeOrACastCanCall(t *testi
 			"create table census_part_refs (part_id integer)")
 		earlier.SQL = "alter table census_part_refs add constraint census_part_key foreign key (part_id) references census_parts (id) on update cascade not valid;\n" +
 			censusLaterDeclaration + ";\nupdate census_parts_1 set id = 2"
-		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(),
-			at(3)+"can write census_parts_1, which is a partition or inherits from another table, so a foreign key an earlier pending statement adds can reach it under that table's name, and that code can call census_later, which statement 2 of the earlier pending migration "+earlier.Name+" creates, by its name when it runs")
+		refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows(3, 2))
 	})
 }
 
@@ -1971,8 +1940,9 @@ func TestCensusRefusesANewRoutineNameAnOperatorStoredCodeOrACastCanCall(t *testi
 // that names a btree operator class of public for integer, whose plpgsql support function the
 // index build runs for the table's rows; and an insert into a table whose trigger the catalog holds
 // disabled and a statement before it of the same migration enables. Run on the catalog, each runs
-// census_later before the migration's insert, so the refusal names the statement, the code that
-// calls the routine and the declaration.
+// census_later before the migration's insert. Each such statement follows the create and is none
+// of the statements the census has reviewed to follow one, so the refusal names statement 2 and
+// the create at statement 1.
 func TestCensusRefusesANewRoutineNameAFunctionStyleCastAnIndexClassOrAnEnabledTriggerCanCall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1989,17 +1959,16 @@ func TestCensusRefusesANewRoutineNameAFunctionStyleCastAnIndexClassOrAnEnabledTr
 		"alter table census_disabled disable trigger census_disabled_calls")
 	earlier := earlierMigration("graph_tuples_runtime_unnamed", "")
 	later := caseMigration("graph_tuples_after_runtime_unnamed", safeTupleInsert+";\n"+calloutUpdate)
-	of := " of the earlier pending migration " + earlier.Name + ", which applies before " + later.Name + ", "
-	declared := "census_later, which statement 1 of the earlier pending migration " + earlier.Name + " creates, by its name when it runs"
-	for _, row := range []struct{ name, earlier, code string }{
-		{"a function-style cast to a domain whose check calls a function that calls it", "select census_guarded(1)", "census_guarded_check"},
-		{"an index that names an operator class of public whose support function calls it", "create index census_indexed_id on census_indexed (id public.census_int_ops)", "census_int_ops"},
+	follows := cannotProve(followsTheCreate(2, earlier.Name, later.Name, "census_later", "statement 1 of the earlier pending migration "+earlier.Name))
+	for _, row := range []struct{ name, earlier string }{
+		{"a function-style cast to a domain whose check calls a function that calls it", "select census_guarded(1)"},
+		{"an index that names an operator class of public whose support function calls it", "create index census_indexed_id on census_indexed (id public.census_int_ops)"},
 		{"an enable of a trigger the catalog holds disabled, then an insert it runs for",
-			"alter table census_disabled enable trigger census_disabled_calls;\ninsert into census_disabled (id) values (1)", "census_disabled_calls"},
+			"alter table census_disabled enable trigger census_disabled_calls;\ninsert into census_disabled (id) values (1)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			earlier.SQL = censusLaterDeclaration + ";\n" + row.earlier
-			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), of, row.code, declared)
+			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows)
 		})
 	}
 }
@@ -2078,17 +2047,30 @@ func TestCensusHoldsThe20261130181700FunctionsAsItsReviewedShapes(t *testing.T) 
 	}
 }
 
-// The census's reviewed back-fill is the update of
-// 20261130181734_artifact_reviews_carries_version_backfill as the store's file holds it, the same
-// statement to Postgres's deparser (sameShape), and an update whose state is compared with
-// Approved is not it.
+// reviewedUpdate is the update of 20261130181734_artifact_reviews_carries_version_backfill as a
+// person reviewed it, which the census holds as the digest of its deparse (reviewedUpdateDigest):
+// no source of the module but docs.QueueReview's may hold an update of artifact_reviews, and a
+// test source may.
+const reviewedUpdate = `update artifact_reviews
+set carries_version = artifact_review_carried_version(artifact_id, version, state, actor, reason)
+where state = 'approved'
+  and reason like 'Carried forward from the approval of version %'
+  and carries_version is distinct from artifact_review_carried_version(artifact_id, version, state, actor, reason)`
+
+// The census's reviewed update is the update of
+// 20261130181734_artifact_reviews_carries_version_backfill as the store's file holds it, whose
+// deparse hashes to reviewedUpdateDigest, the digest of reviewedUpdate's, and an update whose state
+// is compared with Approved is not it.
 func TestCensusHoldsThe20261130181734UpdateAsItsReviewedBackfill(t *testing.T) {
 	t.Parallel()
-	sql, err := os.ReadFile("../dispatch/store/migrations/20261130181734_artifact_reviews_carries_version_backfill.up.sql")
+	printed, err := shapeOf(reviewedUpdate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	printed, err := shapeOf(reviewedBackfill)
+	if digest := Checksum([]byte(printed)); digest != reviewedUpdateDigest {
+		t.Fatalf("the reviewed update's deparse hashes to %s; reviewedUpdateDigest is %s", digest, reviewedUpdateDigest)
+	}
+	sql, err := os.ReadFile("../dispatch/store/migrations/20261130181734_artifact_reviews_carries_version_backfill.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2100,8 +2082,55 @@ func TestCensusHoldsThe20261130181734UpdateAsItsReviewedBackfill(t *testing.T) {
 		if !ok || len(statements) != 1 {
 			t.Fatalf("20261130181734 with %q in place of %q does not parse to one statement", row.new, row.old)
 		}
-		if same := sameShape(printed, statements[0].tree, statements[0].text); same != row.same {
-			t.Errorf("20261130181734 with %q in place of %q reads as the reviewed back-fill: %v, want %v", row.new, row.old, same, row.same)
+		follows, update, err := reviewedFollower(statements[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if follows != row.same || update != row.same {
+			t.Errorf("20261130181734 with %q in place of %q reads as a reviewed follower %v and the reviewed update %v, want %v", row.new, row.old, follows, update, row.same)
+		}
+	}
+}
+
+// Statements 5, 6 and 7 of 20261130181700_artifact_reviews_carries_version as the store's file
+// holds them are the census's reviewed followers of a create of a routine of a new name, and no
+// reviewed update; statement 4, the create of artifact_review_named_version, is none, nor is
+// statement 6 with one constant of its body changed, nor statement 7 with its when clause's 0
+// changed to 1.
+func TestCensusHoldsStatements5To7Of20261130181700AsItsReviewedFollowers(t *testing.T) {
+	t.Parallel()
+	sql, err := os.ReadFile("../dispatch/store/migrations/20261130181700_artifact_reviews_carries_version.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements, ok := parseStatements(string(sql))
+	if !ok || len(statements) != 7 {
+		t.Fatalf("20261130181700 parses to %d statements (ok %v), want 7", len(statements), ok)
+	}
+	follows := func(text string) bool {
+		t.Helper()
+		parsed, ok := parseStatements(text)
+		if !ok || len(parsed) != 1 {
+			t.Fatalf("%q does not parse to one statement", text)
+		}
+		ok, update, err := reviewedFollower(parsed[0])
+		if err != nil || update {
+			t.Fatalf("%q: reads as the reviewed update %v (%v)", text, update, err)
+		}
+		return ok
+	}
+	for n, want := range map[int]bool{4: false, 5: true, 6: true, 7: true} {
+		if got := follows(statements[n-1].text); got != want {
+			t.Errorf("statement %d of 20261130181700 reads as a reviewed follower %v, want %v", n, got, want)
+		}
+	}
+	for n, change := range map[int][2]string{6: {"return new;", "return null;"}, 7: {"= 0)", "= 1)"}} {
+		changed := strings.Replace(statements[n-1].text, change[0], change[1], 1)
+		if changed == statements[n-1].text {
+			t.Fatalf("statement %d of 20261130181700 holds no %q", n, change[0])
+		}
+		if follows(changed) {
+			t.Errorf("statement %d of 20261130181700 with %q in place of %q reads as a reviewed follower", n, change[1], change[0])
 		}
 	}
 }
@@ -2111,25 +2140,31 @@ func TestCensusHoldsThe20261130181734UpdateAsItsReviewedBackfill(t *testing.T) {
 // production's database holds them: the setup takes 20261130181700's trigger, functions and column
 // off the store's catalog through 20261203165025 and both versions off schema_migrations, and the
 // census takes the three as its pending migrations. As the store's files hold them, 20261203111020
-// is admitted with no refusal: the back-fill's update calls artifact_review_carried_version, which
+// is admitted with no refusal: statement 4 of 20261130181700 creates artifact_review_named_version,
+// and statements 5, 6 and 7 and the back-fill's update after it are the four statements the census
+// has reviewed to follow such a create; the update calls artifact_review_carried_version, which
 // with artifact_review_named_version, the routine it calls, is the census's reviewed shape, over a
-// catalog that holds what the shapes rest on, the update is the census's reviewed back-fill, so its
-// operators, which vector's operators of public share names with, and its check's, are read as
-// built-ins, and the update runs no trigger 20261130181700 creates, since
+// catalog that holds what the shapes rest on, it writes the pg_catalog.int4 carries_version
+// statement 1 adds, and it runs no trigger 20261130181700 creates, since
 // artifact_reviews_carries_version runs before an insert. The admission's line says all three, and
-// the three then run on the catalog in one transaction the test rolls back. The same holds after an
-// earlier pending declaration of a routine of a new name. The back-fill is refused, naming its
-// update and the routine, where the named version's pattern differs by one
-// constant, where the carried version is SECURITY DEFINER, and where a pending statement before
-// the back-fill changes artifact_reviews.state's type or adds a check that calls a function
-// outside pg_catalog. Pending foreign keys to asks and artifacts start no write from the
-// back-fill and leave it admitted. A back-fill whose state is compared with Approved is no
-// reviewed back-fill, so its operator =, whose name vector's operators of public have, is refused;
-// and where 20261130181700 gives carries_version a domain over integer whose check calls a
-// function that calls a routine it declares, the shapes and the back-fill as the store's files
-// hold them, its trigger's read of carries_version is refused, naming the column's type. Last, as
-// it leaves its operator in place, public's operator = of two uuids over pg_catalog.uuid_eq
-// refuses it.
+// the three then run on the catalog in one transaction the test rolls back. Pending foreign keys to
+// asks and artifacts before 20261130181700 start no write from the back-fill and leave it admitted.
+//
+// Refused, after an earlier pending declaration of a routine of a new name before
+// 20261130181700, whose statement 1 then follows that create; with an extra select 1 after
+// statement 4, with statement 5 made security definer, with statement 6's body changed by one
+// word, with statement 7's when constant 0 changed to 1, and with the back-fill's state compared
+// with Approved, each statement following the create at statement 4 and none of the four reviewed
+// ones; with a pending change of artifact_reviews.state's type, or a check that calls a function
+// outside pg_catalog, between 20261130181700 and the back-fill, which follows the create too, and
+// the same before 20261130181700, which the shapes' table rule refuses when the back-fill runs a
+// shape; where the named version's pattern differs by one constant, so statement 4 is no reviewed
+// shape; where 20261130181700 gives carries_version a domain over integer whose check calls a
+// function that calls a routine it declares, which the back-fill writes, naming the column's type;
+// where a pending statement before 20261130181700 gives a check, or a column of such a domain, to
+// census_review_refs, which references artifact_reviews on update cascade in the catalog, so the
+// back-fill's update reaches it; and, as it leaves its operator in place, beside public's operator
+// = of two uuids over pg_catalog.uuid_eq, which the shapes rest on.
 func TestCensusReadsThe20261130181700FunctionsWholeByTheirReviewedShapes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2142,10 +2177,19 @@ func TestCensusReadsThe20261130181700FunctionsWholeByTheirReviewedShapes(t *test
 		"alter table artifact_reviews drop column carries_version",
 		"delete from schema_migrations where version in (20261130181700, 20261130181734)")
 	store.applied = slices.DeleteFunc(slices.Clone(store.applied), func(m Migration) bool { return m.Version == carries.Version || m.Version == backfill.Version })
-	refused := func(why string) []string {
-		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the earlier pending migration " + backfill.Name + ", which applies before " + store.askWaitsOnPerson.Name +
-			", can run artifact_review_carried_version, which statement 5 of the earlier pending migration " + carries.Name + " creates, by a call, and the census cannot read it whole: " + why)}
+	proof := func(why string) []string {
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(why)}
 	}
+	refused := func(why string) []string {
+		return proof("statement 1 of the earlier pending migration " + backfill.Name + ", which applies before " + store.askWaitsOnPerson.Name +
+			", can run artifact_review_carried_version, which statement 5 of the earlier pending migration " + carries.Name + " creates, by a call, and the census cannot read it whole: " + why)
+	}
+	// follows is the refusal of statement n of the earlier pending migration in, after the create
+	// of artifact_review_named_version at statement 4 of 20261130181700 (followsTheCreate).
+	follows := func(n int, in string) []string {
+		return proof(followsTheCreate(n, in, store.askWaitsOnPerson.Name, "artifact_review_named_version", "statement 4 of the earlier pending migration "+carries.Name))
+	}
+	declared := "artifact_review_named_version, which statement 4 of the earlier pending migration " + carries.Name + " creates, by its name when it runs"
 	t.Run("as the store's files hold them", func(t *testing.T) {
 		report := store.census(t, ctx, carries, backfill, store.askWaitsOnPerson)
 		entry := admittedTuples(t, report, 1)
@@ -2158,29 +2202,6 @@ func TestCensusReadsThe20261130181700FunctionsWholeByTheirReviewedShapes(t *test
 		}
 		runsRolledBack(t, ctx, store.conn, carries, backfill, store.askWaitsOnPerson)
 	})
-	t.Run("after an earlier pending declaration of a routine of a new name", func(t *testing.T) {
-		declaration := Migration{Version: 20261130181650, Name: "20261130181650_census_later.up.sql", SQL: censusLaterDeclaration}
-		entry := admittedTuples(t, store.census(t, ctx, declaration, carries, backfill, store.askWaitsOnPerson), 1)
-		if tuples, _ := tableNamed(entry, "graph_tuples"); !strings.Contains(tuples.Read, "it matched statement 1 of the earlier pending migration "+backfill.Name+" to the census's reviewed back-fill") {
-			t.Fatalf("graph_tuples read %q; want the back-fill matched", tuples.Read)
-		}
-		runsRolledBack(t, ctx, store.conn, declaration, carries, backfill, store.askWaitsOnPerson)
-	})
-	for _, row := range []struct{ name, old, new, why string }{
-		{"with a constant of the named version's pattern changed", "([1-9][0-9]{0,8})", "([1-9][0-9]{0,9})",
-			"it calls artifact_review_named_version, which the census cannot read whole: statement 4 of the earlier pending migration " + carries.Name + " creates it otherwise than the census's reviewed shape of it (reviewedShapes)"},
-		{"with the carried version made security definer", ") returns integer language sql stable as $$", ") returns integer language sql stable security definer as $$",
-			"statement 5 of the earlier pending migration " + carries.Name + " creates it otherwise than the census's reviewed shape of it (reviewedShapes)"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			changed := carries
-			changed.SQL = strings.Replace(carries.SQL, row.old, row.new, 1)
-			if changed.SQL == carries.SQL {
-				t.Fatalf("20261130181700 holds no %q", row.old)
-			}
-			refusedTuples(t, store.census(t, ctx, changed, backfill, store.askWaitsOnPerson), refused(row.why)...)
-		})
-	}
 	t.Run("after pending foreign keys to asks and artifacts", func(t *testing.T) {
 		keys := Migration{Version: 20261130181699, Name: "20261130181699_census_pending_keys.up.sql",
 			SQL: "create table census_pending_ask (ask_id uuid references asks (id) on delete cascade);" +
@@ -2188,18 +2209,27 @@ func TestCensusReadsThe20261130181700FunctionsWholeByTheirReviewedShapes(t *test
 		admittedTuples(t, store.census(t, ctx, keys, carries, backfill, store.askWaitsOnPerson), 1)
 		runsRolledBack(t, ctx, store.conn, keys, carries, backfill, store.askWaitsOnPerson)
 	})
-	for _, row := range []struct{ name, setup, sql, why string }{
-		{"a change of the type of a column the shapes read", "", "alter table artifact_reviews alter column state type varchar(40)", "an alter of a column's type"},
-		{"a check that calls a function outside pg_catalog", "create function census_review_check() returns boolean language plpgsql as $$ begin return true; end $$",
-			"alter table artifact_reviews add constraint census_pending_check check (census_review_check()) not valid", "a check that is " + shapeCheckRule},
+	t.Run("after an earlier pending declaration of a routine of a new name", func(t *testing.T) {
+		declaration := Migration{Version: 20261130181650, Name: "20261130181650_census_later.up.sql", SQL: censusLaterDeclaration}
+		refusedTuples(t, store.census(t, ctx, declaration, carries, backfill, store.askWaitsOnPerson),
+			proof(followsTheCreate(1, carries.Name, store.askWaitsOnPerson.Name, "census_later", "statement 1 of the earlier pending migration "+declaration.Name))...)
+	})
+	for _, row := range []struct {
+		name, old, new string
+		n              int
+	}{
+		{"with an extra select 1 after statement 4", "create function artifact_review_carried_version(", "select 1;\ncreate function artifact_review_carried_version(", 5},
+		{"with the carried version made security definer", ") returns integer language sql stable as $$", ") returns integer language sql stable security definer as $$", 5},
+		{"with statement 6's body changed by one word", "return new;", "return null;", 6},
+		{"with statement 7's when constant 0 changed to 1", "(new.carries_version = 0)", "(new.carries_version = 1)", 7},
 	} {
-		t.Run("after "+row.name, func(t *testing.T) {
-			changed := Migration{Version: 20261130181720, Name: "20261130181720_census_reviews_change.up.sql", SQL: row.sql}
-			if row.setup != "" {
-				store.setUp(t, ctx, row.setup)
+		t.Run(row.name, func(t *testing.T) {
+			changed := carries
+			changed.SQL = strings.Replace(carries.SQL, row.old, row.new, 1)
+			if changed.SQL == carries.SQL {
+				t.Fatalf("20261130181700 holds no %q", row.old)
 			}
-			refusedTuples(t, store.census(t, ctx, carries, changed, backfill, store.askWaitsOnPerson),
-				refused("statement 1 of the earlier pending migration "+changed.Name+" names artifact_reviews in "+row.why+", which the census does not read, so it did not read the table the reviewed shapes run over")...)
+			refusedTuples(t, store.census(t, ctx, changed, backfill, store.askWaitsOnPerson), follows(row.n, carries.Name)...)
 		})
 	}
 	t.Run("with the back-fill's state compared with Approved", func(t *testing.T) {
@@ -2208,9 +2238,37 @@ func TestCensusReadsThe20261130181700FunctionsWholeByTheirReviewedShapes(t *test
 		if changed.SQL == backfill.SQL {
 			t.Fatal("20261130181734 holds no 'approved'")
 		}
-		refusedTuples(t, store.census(t, ctx, carries, changed, store.askWaitsOnPerson), boundedWritesRule, unreviewedQuestionTriggers(),
-			cannotProve("statement 1 of the earlier pending migration "+backfill.Name+", which applies before "+store.askWaitsOnPerson.Name+", uses the operator =, a name the operator public.=("),
-			"outside pg_catalog has, and that operator's function can call artifact_review_named_version, which statement 4 of the earlier pending migration "+carries.Name+" creates, by its name when it runs")
+		refusedTuples(t, store.census(t, ctx, carries, changed, store.askWaitsOnPerson), follows(1, backfill.Name)...)
+	})
+	for _, row := range []struct{ name, setup, sql, why string }{
+		{"a change of the type of a column the shapes read", "", "alter table artifact_reviews alter column state type varchar(40)", "an alter of a column's type"},
+		{"a check that calls a function outside pg_catalog", "create or replace function census_review_check() returns boolean language plpgsql as $$ begin return true; end $$",
+			"alter table artifact_reviews add constraint census_pending_check check (census_review_check()) not valid", "a check that is " + shapeCheckRule},
+	} {
+		t.Run("after "+row.name, func(t *testing.T) {
+			if row.setup != "" {
+				store.setUp(t, ctx, row.setup)
+			}
+			changed := Migration{Version: 20261130181720, Name: "20261130181720_census_reviews_change.up.sql", SQL: row.sql}
+			refusedTuples(t, store.census(t, ctx, carries, changed, backfill, store.askWaitsOnPerson), follows(1, changed.Name)...)
+		})
+		t.Run("before 20261130181700, "+row.name, func(t *testing.T) {
+			if row.setup != "" {
+				store.setUp(t, ctx, row.setup)
+			}
+			changed := Migration{Version: 20261130181650, Name: "20261130181650_census_reviews_change.up.sql", SQL: row.sql}
+			refusedTuples(t, store.census(t, ctx, changed, carries, backfill, store.askWaitsOnPerson),
+				refused("statement 1 of the earlier pending migration "+changed.Name+" names artifact_reviews in "+row.why+", which the census does not read, so it did not read the table the reviewed shapes run over")...)
+		})
+	}
+	t.Run("with a constant of the named version's pattern changed", func(t *testing.T) {
+		changed := carries
+		changed.SQL = strings.Replace(carries.SQL, "([1-9][0-9]{0,8})", "([1-9][0-9]{0,9})", 1)
+		if changed.SQL == carries.SQL {
+			t.Fatal("20261130181700 holds no ([1-9][0-9]{0,8})")
+		}
+		refusedTuples(t, store.census(t, ctx, changed, backfill, store.askWaitsOnPerson),
+			refused("it calls artifact_review_named_version, which the census cannot read whole: statement 4 of the earlier pending migration "+carries.Name+" creates it otherwise than the census's reviewed shape of it (reviewedShapes)")...)
 	})
 	t.Run("with carries_version of a catalog domain over integer", func(t *testing.T) {
 		store.setUp(t, ctx, "create function census_carries_guard(value integer) returns boolean language plpgsql as $$ begin perform artifact_review_named_version(value, ''); return true; end $$",
@@ -2223,9 +2281,32 @@ func TestCensusReadsThe20261130181700FunctionsWholeByTheirReviewedShapes(t *test
 		if changed.SQL == carries.SQL {
 			t.Fatal("20261130181700 adds no integer carries_version")
 		}
-		refusedTuples(t, store.census(t, ctx, changed, backfill, store.askWaitsOnPerson), boundedWritesRule, unreviewedQuestionTriggers(),
-			cannotProve("statement 7 of the earlier pending migration "+carries.Name+", which applies before "+store.askWaitsOnPerson.Name+
-				`, reads the column carries_version of artifact_reviews, of the type "census_carries", which is no built-in type of pg_catalog and for which the catalog holds the check census_carries_check, which calls census_carries_guard, so a cast of its value can run a function that can call artifact_review_named_version, which statement 4 of the earlier pending migration `+carries.Name+" creates, by its name when it runs"))
+		refusedTuples(t, store.census(t, ctx, changed, backfill, store.askWaitsOnPerson), proof("statement 1 of the earlier pending migration "+backfill.Name+", which applies before "+store.askWaitsOnPerson.Name+
+			`, writes the column carries_version of artifact_reviews, of the type "census_carries", which is no built-in type of pg_catalog and for which the catalog holds the check census_carries_check, which calls census_carries_guard, where the census reviewed the update over the carries_version a pending statement adds as pg_catalog.int4, so its assignment can run a cast or a domain check that can call `+declared)...)
+	})
+	// census_review_refs references artifact_reviews on update cascade in the catalog, so the
+	// back-fill's update reaches it without a pending statement that names artifact_reviews.
+	reviewRefs := func(t *testing.T) {
+		store.setUp(t, ctx, "create table census_review_refs (review_id uuid references artifact_reviews (id) on update cascade, flag integer)")
+		t.Cleanup(func() { store.setUp(t, ctx, "drop table census_review_refs") })
+	}
+	t.Run("after a pending column of a domain of a table the back-fill's update reaches", func(t *testing.T) {
+		store.setUp(t, ctx, "create function census_carries_guard(value integer) returns boolean language plpgsql as $$ begin perform artifact_review_named_version(value, ''); return true; end $$",
+			"create domain census_carries as integer check (census_carries_guard(value))")
+		t.Cleanup(func() {
+			store.setUp(t, ctx, "drop domain census_carries", "drop function census_carries_guard(integer)")
+		})
+		reviewRefs(t)
+		refs := Migration{Version: 20261130181699, Name: "20261130181699_census_review_refs.up.sql", SQL: "alter table census_review_refs add column guarded census_carries"}
+		refusedTuples(t, store.census(t, ctx, refs, carries, backfill, store.askWaitsOnPerson), proof("statement 1 of the earlier pending migration "+backfill.Name+", which applies before "+store.askWaitsOnPerson.Name+
+			`, can write census_review_refs, whose column guarded a pending statement gives, of the type "census_carries", which is no built-in type of pg_catalog and for which the catalog holds the check census_carries_check, which calls census_carries_guard, so a write of it can run a cast or a domain check, and that code can call `+declared)...)
+	})
+	t.Run("after a pending check of a table the back-fill's update reaches", func(t *testing.T) {
+		reviewRefs(t)
+		refs := Migration{Version: 20261130181699, Name: "20261130181699_census_review_refs.up.sql",
+			SQL: "alter table census_review_refs add constraint census_review_refs_flag check (flag > 0) not valid"}
+		refusedTuples(t, store.census(t, ctx, refs, carries, backfill, store.askWaitsOnPerson), proof("statement 1 of the earlier pending migration "+backfill.Name+", which applies before "+store.askWaitsOnPerson.Name+
+			", can run the check census_review_refs_flag of census_review_refs, which an earlier pending statement attached and the census does not read, and that code can call "+declared)...)
 	})
 	t.Run("beside an operator = of two uuids in public", func(t *testing.T) {
 		store.setUp(t, ctx, "create operator public.= (leftarg = uuid, rightarg = uuid, function = pg_catalog.uuid_eq)")
@@ -2312,10 +2393,13 @@ func TestCensusReadsPendingForeignKeysWhole(t *testing.T) {
 	}
 }
 
-// A pending key starts actions only for statements after it. Once added, an ON UPDATE CASCADE
-// key from a table with an unreviewed trigger to artifact_reviews makes its update's reach
-// unbounded. A pending new routine name then refuses, naming the update and that trigger, even
-// though the final migration writes only graph_nodes and graph_tuples.
+// A pending key starts actions only for statements after it, and an ON UPDATE CASCADE key from a
+// table with an unreviewed trigger to artifact_reviews makes an update's reach unbounded. After a
+// pending new routine name, though, the census admits none of these statements in either order:
+// the update before the key, which it once admitted, and the key before the update are each a
+// statement that follows the create and is none of the statements the census has reviewed to follow
+// one, so the refusal names statement 2 and the create, even though the final migration writes
+// only graph_nodes and graph_tuples.
 func TestCensusFollowsPendingForeignKeysOnlyAfterTheirDeclaration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2331,14 +2415,12 @@ func TestCensusFollowsPendingForeignKeysOnlyAfterTheirDeclaration(t *testing.T) 
 		"alter table census_pending_refs add column added_review_id uuid references artifact_reviews (id) on update cascade;",
 	} {
 		t.Run(key, func(t *testing.T) {
-			earlier := earlierMigration("graph_tuples_pending_keys", declare+update+key)
-			admittedTuples(t, store.census(t, ctx, earlier, later), 1)
-			runsRolledBack(t, ctx, store.conn, earlier, later)
-			earlier.SQL = declare + key + update
-			why := "statement 3 of the earlier pending migration " + earlier.Name + ", which applies before " + later.Name +
-				", can write census_pending_refs, whose trigger census_pending_update is not on the census's reviewed list, and that code can call census_pending_name, which statement 1 of the earlier pending migration " +
-				earlier.Name + " creates, by its name when it runs"
-			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(why))
+			earlier := earlierMigration("graph_tuples_pending_keys", "")
+			follows := cannotProve(followsTheCreate(2, earlier.Name, later.Name, "census_pending_name", "statement 1 of the earlier pending migration "+earlier.Name))
+			for _, sql := range []string{declare + update + key, declare + key + update} {
+				earlier.SQL = sql
+				refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), follows)
+			}
 		})
 	}
 }
