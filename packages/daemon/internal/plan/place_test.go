@@ -174,8 +174,8 @@ func TestParentOfReadsAParentBeforeTheTree(t *testing.T) {
 
 // FromBlocks reads each task block where Places puts it, and Validate refuses what an element or a
 // task cannot be. A part is a task of the plan with its task in PartOf, and an element is no task,
-// kept in Elements with the block it stands under and what it names of `steps`, `owner` and
-// `merges`. Validate refuses an element that names any of the three, and a task that needs an
+// kept in Elements with the block it stands under and what it names of `steps`, `owner`, `merges`
+// and `issue`. Validate refuses an element that names any of the four, and a task that needs an
 // element, naming both blocks. An element that names none of them is taken, no reason names it, its
 // own `needs` included, and its text is no task's. A `parent` outside the plan's document, a
 // requirement of the spec or a block of another document or issue, puts its block at the top
