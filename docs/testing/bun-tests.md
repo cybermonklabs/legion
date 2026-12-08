@@ -148,3 +148,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   On Linux such a client no longer reaches it; elsewhere it still can.
   And it reads each POST body with `readStandinBody` (`standin-body`), which refuses a non-empty body that is no JSON object with a 400 naming the request, prints the same line, and leaves the request unrecorded, where a parse that throws out of `Bun.serve`'s `fetch` fails whichever test is running.
   A request with a JSON object body, an empty body or no body is recorded and answered as the case's own answer decides.
+
+- `kill(pid, 0)` reports an unreaped zombie as present.
+  A test that waits for one process it did not spawn to end takes `processRunning` or `processEnded` from `@legion/test-fixtures/process-end`, which read a zombie in `/proc/<pid>/stat` as ended.
+  A test that waits for a whole process group to stop running under a non-reaping parent or subreaper fails closed instead: it reads `/proc/<pid>/stat` of each process, counts only state `Z` or `X` as ended, and leaves the wait unsatisfied on malformed stat data or any read error other than `ENOENT` (the `Supervisor.stop` rows of `packages/dispatch/e2e/__tests__/local-instance-support.test.ts`).

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { closeSync, constants, openSync, writeSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type FakeDispatchServer,
@@ -51,6 +52,95 @@ function processAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
+  } catch {
+    return false;
+  }
+}
+
+function signalZeroAbsent(target: number): boolean {
+  try {
+    process.kill(target, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+function parseProcStat(stat: string): { state: string; pgid: number } | undefined {
+  const close = stat.lastIndexOf(")");
+  if (close === -1 || stat[close + 1] !== " ") return undefined;
+  const fields = stat
+    .slice(close + 2)
+    .trim()
+    .split(" ");
+  const state = fields[0];
+  const pgidText = fields[2];
+  if (
+    state === undefined ||
+    !/^\S+$/u.test(state) ||
+    pgidText === undefined ||
+    !/^-?\d+$/u.test(pgidText)
+  ) {
+    return undefined;
+  }
+  const pgid = Number(pgidText);
+  if (!Number.isSafeInteger(pgid)) return undefined;
+  return { state, pgid };
+}
+
+function isEndedState(state: string): boolean {
+  return state === "Z" || state === "X";
+}
+
+async function readStatStatus(
+  path: string
+): Promise<{ kind: "gone" } | { kind: "uncertain" } | { kind: "ok"; state: string; pgid: number }> {
+  try {
+    const text = await readFile(path, "utf8");
+    const parsed = parseProcStat(text);
+    return parsed === undefined
+      ? { kind: "uncertain" }
+      : { kind: "ok", state: parsed.state, pgid: parsed.pgid };
+  } catch (error) {
+    return { kind: (error as NodeJS.ErrnoException).code === "ENOENT" ? "gone" : "uncertain" };
+  }
+}
+
+async function pidEnded(pid: number): Promise<boolean> {
+  if (pid <= 0) return false;
+  if (process.platform !== "linux") return signalZeroAbsent(pid);
+  if (signalZeroAbsent(pid)) return true;
+  const parsed = await readStatStatus(`/proc/${pid}/stat`);
+  return parsed.kind === "gone" || (parsed.kind === "ok" && isEndedState(parsed.state));
+}
+
+const statReadsAtOnce = 16;
+
+async function groupAndProcessEnded(pgid: number, alone: number): Promise<boolean> {
+  try {
+    if (pgid <= 0 || alone <= 0) return false;
+    if (!(await pidEnded(alone))) return false;
+    if (process.platform !== "linux") return signalZeroAbsent(-pgid);
+    if (signalZeroAbsent(-pgid)) return true;
+    const entries = (await readdir("/proc")).filter((entry) => /^\d+$/u.test(entry));
+    let ended = true;
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: statReadsAtOnce }, async () => {
+        while (ended) {
+          const entry = entries[next++];
+          if (entry === undefined) return;
+          const parsed = await readStatStatus(`/proc/${entry}/stat`);
+          if (
+            parsed.kind === "uncertain" ||
+            (parsed.kind === "ok" && parsed.pgid === pgid && !isEndedState(parsed.state))
+          ) {
+            ended = false;
+          }
+        }
+      })
+    );
+    return ended;
   } catch {
     return false;
   }
@@ -303,13 +393,14 @@ describe("Supervisor.stop", () => {
             false
           );
 
-          // The grandchild is no child of the supervisor: once its parent is gone, its zombie
-          // answers `kill(pid, 0)` until init reaps it, which raises no event here and can come
-          // after the return. So the leader's group, the grandchild in it, is read until it is
-          // gone.
+          // The grandchild is no child of the supervisor: once its parent is gone, an
+          // unreaped zombie still answers `kill(pid, 0)` and stays in the process table if
+          // no reaper reaps it promptly. Wait until no member of the leader's group, and
+          // the grandchild itself even if it left that group, is still running; only
+          // states Z and X count as ended.
           await eventually(
             `the group of the leader ${leader}, its grandchild ${alone} included, to end`,
-            () => !groupAlive(leader) && !processAlive(alone)
+            () => groupAndProcessEnded(leader, alone)
           );
         } finally {
           killLeft(-leader);
@@ -319,7 +410,7 @@ describe("Supervisor.stop", () => {
       },
       // Five waits the short bound of `eventually` ends, one after another: the grandchild's pid
       // in its file, the held leader's pid in its file, the other leader's exit, the stop's
-      // return, then the leader's group leaving the process table.
+      // return, then the leader's group and the grandchild no longer running.
       rowLimit("short", "short", "short", "short", "short")
     );
   }
