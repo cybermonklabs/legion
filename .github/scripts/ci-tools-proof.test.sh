@@ -7,7 +7,10 @@
 # The install-mise boundary cases require real mise on PATH and run its aqua backend against
 # loopback origins, with fresh data/cache/config directories. They execute the action's tool
 # step, not a copy of its classification. CI's existing tool preparation supplies mise.
-# CI_TOOLS_TEST_EVIDENCE_DIR retains their commands, output, request logs and fixture pins.
+# CI_TOOLS_TEST_EVIDENCE_DIR retains commands, raw output, request classes and lock/install
+# observations, including failures, with fixture credentials redacted. The action must refuse
+# local faults even with a colour-enabled parent. CI_TOOLS_TEST_REQUIRE_MOUNTS=1 requires the
+# hosted CI VM's owned small tmpfs and read-only mounts; without it those cases report NOT RUN.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -853,6 +856,7 @@ status=0
 python3 - "$root" "$work/native-mise" <<'PY' || status=$?
 import base64
 import hashlib
+import errno
 import http.server
 import io
 import json
@@ -861,6 +865,7 @@ from pathlib import Path
 import random
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -875,7 +880,7 @@ fixtures.mkdir()
 mise = shutil.which("mise")
 if not mise:
     raise SystemExit("FAIL: real mise is required on PATH; CI prepares it through install-mise")
-version = subprocess.check_output([mise, "--version"], text=True).strip()
+version = subprocess.check_output([mise, "--version"], text=True, timeout=10).strip()
 print(f"native mise: {mise}: {version}", flush=True)
 action = yaml.safe_load((root / ".github/actions/install-mise/action.yml").read_text())
 step = next(step["run"] for step in action["runs"]["steps"]
@@ -929,12 +934,70 @@ def redact_fixture(data, credentials):
         data = data.replace(value, b"<fixture-bearer>")
     return data
 
-for name in ("healthy", "checksum", "archive", "local-write", "partial-write", "outage", "unknown"):
+def interrupted(signum, _):
+    raise SystemExit(128 + signum)
+
+signal.signal(signal.SIGTERM, interrupted)
+signal.signal(signal.SIGINT, interrupted)
+
+def run_command(case, label, command, env, timeout, pass_fds=(), separate_stderr=False):
+    """Keep output and status even when the whole native process group exceeds its bound."""
+    record = dict(command=command, timeout_seconds=timeout)
+    record_path = case / f"{label}.command.json"
+    record_path.write_text(json.dumps(record, indent=2) + "\n")
+    log = case / f"{label}.log"
+    stderr_log = case / f"{label}.stderr.log"
+    with log.open("wb") as output, stderr_log.open("wb") as errors:
+        process = subprocess.Popen(command, cwd=case, env=env, stdout=output,
+                                   stderr=errors if separate_stderr else subprocess.STDOUT,
+                                   pass_fds=pass_fds,
+                                   start_new_session=True)
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            record["timed_out"] = True
+        finally:
+            # A timeout or a signal must not leave mise, tee or helper curl running.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+            record.update(exit=process.returncode)
+            record_path.write_text(json.dumps(record, indent=2) + "\n")
+    result = subprocess.CompletedProcess(command, process.returncode,
+        redact_fixture(log.read_bytes(), credentials).decode(errors="replace"),
+        redact_fixture(stderr_log.read_bytes(), credentials).decode(errors="replace"))
+    result.timed_out = record.get("timed_out", False)
+    return result
+
+require_mounts = os.environ.get("CI_TOOLS_TEST_REQUIRE_MOUNTS", "0")
+assert require_mounts in ("0", "1"), "CI_TOOLS_TEST_REQUIRE_MOUNTS takes 0 or 1"
+mount_cases = ("enospc", "erofs")
+if require_mounts == "1":
+    assert (os.environ.get("GITHUB_ACTIONS") == "true" and
+            os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"), (
+        "required mount fixtures run only on the existing hosted CI VM")
+else:
+    for name in mount_cases:
+        print(f"  NOT RUN: native mise action {name}: requires the hosted CI VM's owned mount; "
+              "CI_TOOLS_TEST_REQUIRE_MOUNTS is not 1", flush=True)
+    if evidence:
+        target = Path(evidence) / "mise-action"
+        target.mkdir(parents=True)
+        (target / "mount-cases.json").write_text(json.dumps(
+            dict(required=False, cases={name: "not-run" for name in mount_cases}), indent=2) + "\n")
+
+failures = []
+cases = ("healthy", "checksum", "archive", "local-write", "partial-write", "full-device",
+         "outage", "unknown") + (mount_cases if require_mounts == "1" else ())
+
+for name in cases:
     print(f"case: native mise action {name}", flush=True)
     case = fixtures / name
     case.mkdir()
     payload = b"checksum-valid but not a gzip archive\n" if name == "archive" else good
-    if name == "partial-write":
+    if name in ("partial-write", "full-device", "enospc"):
         payload = large
     digest = hashlib.sha256(payload).hexdigest()
     requests = []
@@ -956,8 +1019,11 @@ for name in ("healthy", "checksum", "archive", "local-write", "partial-write", "
                 code, body = 200, payload
             if path == "/ghcr/token" and code == 200:
                 credentials.add(json.loads(body)["token"])
+            agent = self.headers.get("User-Agent", "")
             request = dict(method="GET", path=path, status=code, bytes=len(body),
-                           user_agent=self.headers.get("User-Agent", ""),
+                           user_agent=agent, request_client=(
+                               "native-mise" if agent.startswith("mise/") else
+                               "helper-curl" if agent.startswith("curl/") else "other"),
                            authorization_present=bool(self.headers.get("Authorization")),
                            fixture_bearer_match=any(
                                self.headers.get("Authorization") == "Bearer " + value
@@ -968,14 +1034,14 @@ for name in ("healthy", "checksum", "archive", "local-write", "partial-write", "
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             try:
-                if name == "partial-write":
-                    # Hold the response open until mise has actually written a prefix. Its
-                    # next write then crosses the child's limit, without filling any disk.
+                if name in ("partial-write", "full-device"):
+                    # Hold the response open until mise has actually written a prefix. This
+                    # measures its real temporary target; partial-write then crosses its limit.
                     self.wfile.write(body[:file_limit])
                     self.wfile.flush()
                     deadline = time.monotonic() + 10
                     while time.monotonic() < deadline:
-                        for path in (case / "cache").rglob("*"):
+                        for path in (case / "cache/invocation-downloads").rglob("*"):
                             # mise can rename or remove a temporary file between this listing
                             # and the reads below; a file gone by then holds no prefix to match.
                             try:
@@ -1022,6 +1088,14 @@ for name in ("healthy", "checksum", "archive", "local-write", "partial-write", "
         downloads = case / "data/downloads"
         downloads.mkdir(parents=True)
         (downloads / "aqua-rhysd-actionlint").write_text("a file blocks directory creation\n")
+    device_target = None
+    if name == "full-device":
+        # Try the ordinary download target before requiring a mount. Current mise may replace
+        # or bypass it with its invocation-private temporary download; record which happened.
+        device_target = (case / "data/downloads/aqua-rhysd-actionlint" /
+                         row["version"] / row["primary"].rsplit("/", 1)[1])
+        device_target.parent.mkdir(parents=True)
+        device_target.symlink_to("/dev/full")
     env = dict(PATH=f'{bin_dir}:{os.environ["PATH"]}', HOME=str(case / "home"), CI="true",
                TMPDIR=str(case / "runner"), RUNNER_TEMP=str(case / "runner"),
                GITHUB_ACTION_PATH=str(root / ".github/actions/install-mise"),
@@ -1029,7 +1103,7 @@ for name in ("healthy", "checksum", "archive", "local-write", "partial-write", "
                CI_TOOLS_GITHUB_BASE=base + "/github", CI_TOOLS_GHCR_BASE=base + "/ghcr",
                MISE_DATA_DIR=str(case / "data"), MISE_CACHE_DIR=str(case / "cache"),
                MISE_CONFIG_DIR=str(case / "config"), MISE_STATE_DIR=str(case / "state"),
-               MISE_TRUSTED_CONFIG_PATHS=str(case), MISE_YES="1", MISE_COLOR="0",
+               MISE_TRUSTED_CONFIG_PATHS=str(case), MISE_YES="1", MISE_COLOR="1",
                MISE_URL_REPLACEMENTS=json.dumps({
                    r"regex:^https://github\.com/": base + "/github/",
                    r"regex:^https://api\.github\.com/": "http://127.0.0.1:9/",
@@ -1039,85 +1113,182 @@ for name in ("healthy", "checksum", "archive", "local-write", "partial-write", "
                no_proxy="127.0.0.1", NO_PROXY="127.0.0.1")
     lock_before = (case / "mise.lock").read_bytes()
     (case / "mise.lock.before").write_bytes(lock_before)
+    (case / "environment.json").write_text(json.dumps(env, indent=2) + "\n")
+    mount = None
+    mounted = False
+    mount_observation = {}
+    result = where = None
+    copies = primary = []
+    command = ["bash", "-x", str(script)]
+    if name == "partial-write":
+        # Bash's file-size units are KiB; ignoring XFSZ makes mise report the write's errno.
+        command = ["bash", "-c",
+                   'trap "" XFSZ && ulimit -f "$1" && shift && exec "$@"',
+                   "partial-write", str(file_limit // 1024), *command]
+    result_path = case / "result.json"
+    result_record = dict(command=command, native_command=[mise, "install", "--locked", spec],
+                         mise_version=version, sha256=digest, parent_mise_color=env["MISE_COLOR"],
+                         file_size_limit=file_limit if name == "partial-write" else None)
+    result_path.write_text(json.dumps(result_record, indent=2) + "\n")
     try:
-        # The trace records the native install command and its pipeline status without a mise
-        # wrapper. This environment contains no real credential.
+        if name in mount_cases:
+            mount = (case / "cache/invocation-downloads" if name == "enospc" else
+                     case / "data/downloads/aqua-rhysd-actionlint")
+            mount.mkdir(parents=True)
+            options = f"size=128k,mode=0700,uid={os.geteuid()},gid={os.getegid()}"
+            if name == "erofs":
+                options += ",ro"
+            mounted_result = run_command(case, "mount", [
+                "sudo", "-n", "mount", "-t", "tmpfs", "-o", options, "tmpfs", str(mount)],
+                env, 10)
+            # Check mount state even after a timed-out mount command so finally can undo it.
+            mounted = os.path.ismount(mount)
+            mount_observation.update(path=str(mount), mounted=mounted, options=options)
+            assert mounted_result.returncode == 0 and mounted, mounted_result.stdout
+            stat = os.statvfs(mount)
+            mount_observation.update(bytes=stat.f_blocks * stat.f_frsize,
+                                     read_only=bool(stat.f_flag & os.ST_RDONLY))
+            assert mount_observation["bytes"] <= 128 * 1024, mount_observation
+            if name == "erofs":
+                try:
+                    with (mount / "write-probe").open("wb"):
+                        pass
+                except OSError as error:
+                    mount_observation["write_errno"] = error.errno
+                assert mount_observation.get("write_errno") == errno.EROFS, mount_observation
+            (case / "mount.json").write_text(json.dumps(mount_observation, indent=2) + "\n")
+        # This trace records the extracted action, including its command-scoped colour setting.
+        # The parent remains colour-enabled and contains no real credential.
         with (case / "trace.log").open("w") as trace:
             env["BASH_XTRACEFD"] = str(trace.fileno())
-            command = ["bash", "-x", str(script)]
-            if name == "partial-write":
-                # Bash's file-size units are KiB; the observed prefix below holds this limit
-                # to its actual byte count. Ignoring XFSZ makes mise report the write's errno.
-                command = ["bash", "-c",
-                           'trap "" XFSZ && ulimit -f "$1" && shift && exec "$@"',
-                           "partial-write", str(file_limit // 1024), *command]
-            result = subprocess.run(command, cwd=case, env=env, text=True,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    pass_fds=(trace.fileno(),), timeout=45)
-        env.pop("BASH_XTRACEFD")
-        result.stdout = redact_fixture(result.stdout.encode(), credentials).decode()
-        (case / "output.log").write_text(result.stdout)
-        (case / "result.json").write_text(json.dumps(
-            dict(command=command, native_command=[mise, "install", "--locked", spec],
-                 mise_version=version, exit=result.returncode, sha256=digest,
-                 file_size_limit=file_limit if name == "partial-write" else None), indent=2) + "\n")
-        where = subprocess.run([mise, "where", spec], cwd=case, env=env, text=True,
-                               capture_output=True, timeout=10)
-        (case / "where.log").write_text(where.stdout + where.stderr)
-        assert (case / "mise.lock").read_bytes() == lock_before, "the action changed mise.lock"
-        copies = [request for request in requests if request["path"].startswith("/ghcr/")]
-        primary = [request for request in requests if request["path"].startswith("/github/")]
-        if name == "healthy":
-            assert len(primary) == 1, requests
-            native_agent = primary[0]["user_agent"]
-        refused = name in ("checksum", "archive", "local-write", "partial-write")
-        assert result.returncode == (1 if refused else 0), result.stdout
-        if refused:
-            assert where.returncode != 0, "refused bytes left an installed tool"
-            assert not copies, f"a refusal read the copy: {copies}"
-            if name == "local-write":
-                assert not requests, f"the local fault reached a source: {requests}"
-            else:
-                assert primary and all(r["user_agent"] == native_agent for r in primary), requests
-                if name in ("checksum", "archive"):
-                    assert len(primary) == 1, f"the action re-fetched refused bytes: {requests}"
-                if name == "partial-write":
-                    assert any(r.get("partial_bytes") == file_limit for r in primary), requests
-        else:
-            assert where.returncode == 0, where.stderr
-            installed = Path(where.stdout.strip()) / "actionlint"
-            assert installed.read_bytes() == native, "installed bytes differ from the fixture"
-            subprocess.run([str(installed)], check=True, timeout=5)
-            if name == "outage":
-                assert any(r["status"] == 404 and r["path"].startswith("/github/")
-                           for r in requests), requests
-                assert any("/blobs/" in r["path"] for r in copies), requests
-            else:
-                assert not copies, requests
-            if name == "unknown":
-                assert primary and all(r["user_agent"] != native_agent for r in primary), requests
-        (case / "installed.json").write_text(json.dumps(
-            dict(where_exit=where.returncode, path=where.stdout.strip(),
-                 sha256=hashlib.sha256(native).hexdigest() if where.returncode == 0 else None),
-            indent=2) + "\n")
-        print(f"  PASS: {name}: action exit={result.returncode}; copy read={bool(copies)}; "
-              f"installed={where.returncode == 0}", flush=True)
-        print("  source requests: " + json.dumps(requests, sort_keys=True), flush=True)
+            result = run_command(case, "output", command, env,
+                                 12 if name == "full-device" else 45, (trace.fileno(),))
+        result_record.update(exit=result.returncode, timed_out=result.timed_out)
+        result_path.write_text(json.dumps(result_record, indent=2) + "\n")
+    except Exception as error:
+        failures.append(f"{name}: {error}")
+        (case / "failure.log").write_text(str(error) + "\n")
+        print(f"  FAIL: {name}: {error}", flush=True)
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
-        if evidence:
-            target = Path(evidence) / "mise-action" / name
-            target.mkdir(parents=True)
-            for path in case.iterdir():
-                if path.is_file():
-                    (target / path.name).write_bytes(redact_fixture(path.read_bytes(), credentials))
-            matched = any(value in path.read_bytes() for path in target.iterdir()
-                          for value in credential_forms(credentials))
-            (target / "credential-scan.json").write_text(
-                json.dumps(dict(credential_match=matched)) + "\n")
-            assert not matched, "a fixture credential reached retained evidence"
+        env.pop("BASH_XTRACEFD", None)
+        try:
+            # Restore the owned mount before observing installation, including on a failure.
+            if mount is not None:
+                mounted = mounted or os.path.ismount(mount)
+                if mounted:
+                    unmounted = run_command(case, "unmount",
+                        ["sudo", "-n", "umount", str(mount)], env, 10)
+                    mounted = os.path.ismount(mount)
+                    mount_observation["unmount_exit"] = unmounted.returncode
+                    if mounted:
+                        detached = run_command(case, "unmount-detach",
+                            ["sudo", "-n", "umount", "-l", str(mount)], env, 10)
+                        mount_observation["detach_exit"] = detached.returncode
+                        mounted = os.path.ismount(mount)
+                    mount_observation["unmounted"] = not mounted
+                    if unmounted.returncode != 0 or mounted:
+                        failures.append(f"{name}: normal unmount failed: {unmounted.stdout}")
+                (case / "mount.json").write_text(json.dumps(mount_observation, indent=2) + "\n")
+            # `where` writes the path to stdout and can warn on stderr for a linked install.
+            where = run_command(case, "where", [mise, "where", spec], env, 10,
+                                separate_stderr=True)
+            lock_after = (case / "mise.lock").read_bytes()
+            (case / "mise.lock.after").write_bytes(lock_after)
+            installed = None
+            if where.returncode == 0:
+                installed = Path(where.stdout.strip()) / "actionlint"
+            (case / "installed.json").write_text(json.dumps(
+                dict(where_exit=where.returncode, path=str(installed) if installed else None,
+                     exists=installed.is_file() if installed else False,
+                     executable=os.access(installed, os.X_OK) if installed else False,
+                     sha256=hashlib.sha256(installed.read_bytes()).hexdigest()
+                     if installed and installed.is_file() else None), indent=2) + "\n")
+            copies = [r for r in requests if r["path"].startswith("/ghcr/")]
+            primary = [r for r in requests if r["path"].startswith("/github/")]
+            assert lock_after == lock_before, "the action changed mise.lock"
+            assert result is not None, "the native action did not run"
+            if name == "healthy":
+                assert len(primary) == 1, requests
+                native_agent = primary[0]["user_agent"]
+            refused = name in ("checksum", "archive", "local-write", "partial-write", *mount_cases)
+            if name == "full-device":
+                enospc_line = f"mise ERROR Failed to install {spec}: No space left on device (os error 28)"
+                refused = enospc_line in result.stdout.splitlines()
+                device_observation = dict(target=str(device_target),
+                    symlink_after=device_target.is_symlink(),
+                    target_after=os.readlink(device_target) if device_target.is_symlink() else None,
+                    native_enospc=refused, timed_out=result.timed_out,
+                    invocation_partial_files=[r["partial_file"] for r in primary if "partial_file" in r])
+                (case / "device.json").write_text(json.dumps(device_observation, indent=2) + "\n")
+                assert not copies, f"the device probe read the copy: {copies}"
+                assert all(r["user_agent"] == native_agent for r in primary), requests
+                if not refused:
+                    print("  UNAVAILABLE: /dev/full ordinary download-target route produced no "
+                          f"native ENOSPC: {json.dumps(device_observation, sort_keys=True)}; "
+                          "ENOSPC requires the owned CI tmpfs case", flush=True)
+            if name != "full-device" or refused:
+                assert not result.timed_out, "the native action exceeded its whole-process deadline"
+                assert result.returncode == (1 if refused else 0), result.stdout
+            if refused:
+                assert where.returncode != 0, "refused bytes left an installed tool"
+                assert not copies, f"a refusal read the copy: {copies}"
+                assert "\x1b[" not in result.stdout, "the captured native install log is coloured"
+                if name in ("local-write", "erofs"):
+                    assert not requests, f"the local fault reached a source: {requests}"
+                else:
+                    assert primary and all(r["user_agent"] == native_agent for r in primary), requests
+                    if name in ("checksum", "archive"):
+                        assert len(primary) == 1, f"the action re-fetched refused bytes: {requests}"
+                    if name == "partial-write":
+                        assert any(r.get("partial_bytes") == file_limit for r in primary), requests
+                        assert "\x1b[" in where.stderr, "the parent did not enable native mise colour"
+                        assert f"mise ERROR Failed to install {spec}: File too large (os error 27)" in result.stdout.splitlines(), result.stdout
+                    if name == "enospc":
+                        assert f"mise ERROR Failed to install {spec}: No space left on device (os error 28)" in result.stdout.splitlines(), result.stdout
+                if name == "erofs":
+                    assert "Read-only file system (os error 30)" in result.stdout, result.stdout
+            elif not result.timed_out and result.returncode == 0:
+                assert where.returncode == 0, where.stdout
+                assert installed.read_bytes() == native, "installed bytes differ from the fixture"
+                executed = run_command(case, "execute", [str(installed)], env, 5)
+                assert executed.returncode == 0, executed.stdout
+                if name == "outage":
+                    assert any(r["status"] == 404 and r["path"].startswith("/github/")
+                               for r in requests), requests
+                    assert any("/blobs/" in r["path"] for r in copies), requests
+                else:
+                    assert not copies, requests
+                if name == "unknown":
+                    assert primary and all(r["user_agent"] != native_agent for r in primary), requests
+            elif name == "full-device":
+                assert where.returncode != 0, "the unsuccessful device probe left an installation"
+            if name != "full-device" or refused:
+                print(f"  PASS: {name}: action exit={result.returncode}; copy read={bool(copies)}; "
+                      f"installed={where.returncode == 0}", flush=True)
+            print("  source requests: " + json.dumps(requests, sort_keys=True), flush=True)
+        except Exception as error:
+            failures.append(f"{name}: {error}")
+            (case / "failure.log").write_text(str(error) + "\n")
+            print(f"  FAIL: {name}: {error}", flush=True)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+            if evidence:
+                target = Path(evidence) / "mise-action" / name
+                target.mkdir(parents=True)
+                (target / "tools.sh").write_text(step)
+                for path in case.iterdir():
+                    if path.is_file():
+                        (target / path.name).write_bytes(redact_fixture(path.read_bytes(), credentials))
+                matched = any(value in path.read_bytes() for path in target.iterdir()
+                              for value in credential_forms(credentials))
+                (target / "credential-scan.json").write_text(
+                    json.dumps(dict(credential_match=matched)) + "\n")
+                assert not matched, "a fixture credential reached retained evidence"
+
+if failures:
+    raise SystemExit("FAIL: native mise action cases:\n" + "\n".join(failures))
 PY
 check "the native aqua action refusal and fallback cases pass" "$(is "$status" 0)"
 

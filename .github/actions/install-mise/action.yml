@@ -28,8 +28,9 @@ description: >-
   two steps after the action: the action sets up mise only; the mise fallback runs only when the
   action's step failed, and calls `ci_tools_fetch` of the mise row when no mise binary is in
   place. The tool step runs each tool's first `mise install --locked` itself.
-  It refuses checksum, extraction and local filesystem failures from mise's own output.
-  Other failures use `ci_tools_fetch` of the tool's row. It reads no other step's log.
+  It captures plain mise output, regardless of the caller's colour setting, and refuses checksum,
+  extraction and local filesystem failures from that output. Other failures use `ci_tools_fetch`
+  of the tool's row. It reads no other step's log.
   The action has no second source and cannot classify these failures.
   The shared helper supplies the source and digest rules without another downloader.
   The tool step unpacks each verified archive using its actual layout.
@@ -224,7 +225,7 @@ runs:
           # Its output distinguishes the checksum, extraction and local-write failures below.
           words="$scratch/install-mise-$row.log"
           status=0
-          mise install --locked "$spec" 2>&1 | tee "$words" || status=$?
+          MISE_COLOR=0 mise install --locked "$spec" 2>&1 | tee "$words" || status=$?
           if [ "$status" -eq 0 ]; then
             echo "install-mise: $row: mise installed $spec, held to mise.lock's checksum, from $primary or from mise's download cache of a tarball it verified before"
             rm -f -- "$words"
@@ -250,11 +251,16 @@ runs:
           fi
           # Directory creation names its operation: `failed create_dir_all`, captured with a
           # file where the download directory goes. A partial-download write under a 256 KiB
-          # file-size limit instead reports the bare EFBIG error (mise 2026.12.4). Match that
-          # whole native install error for this spec, not generic remote or system words.
-          # These measured local failures stop here, as ci_tools_fetch stops on curl exit 23.
+          # file-size limit instead reports the bare EFBIG error (mise 2026.12.4). Match only
+          # whole native install errors for this spec and filesystem errnos 27, 28 and 30.
+          # The native CI mount cases require ENOSPC and EROFS to stop here too; they do not
+          # classify generic system words or transport errnos as local filesystem failures.
           if said=$(grep -F 'failed create_dir_all' "$words" | tail -n 1) ||
-            said=$(grep -Fx -- "mise ERROR Failed to install $spec: File too large (os error 27)" "$words" | tail -n 1); then
+            said=$(grep -Fx \
+              -e "mise ERROR Failed to install $spec: File too large (os error 27)" \
+              -e "mise ERROR Failed to install $spec: No space left on device (os error 28)" \
+              -e "mise ERROR Failed to install $spec: Read-only file system (os error 30)" \
+              -- "$words" | tail -n 1); then
             rm -f -- "$words"
             echo "::error::install-mise: $row: mise stopped on a local filesystem error while it installed $spec, in its words: $said; this step reads no copy" >&2
             exit 1

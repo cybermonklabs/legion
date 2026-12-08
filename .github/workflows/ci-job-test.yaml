@@ -277,6 +277,10 @@ jobs:
 
       - name: Test the tool fallback rig
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_tools_proof_test"')
+        env:
+          # These owned tmpfs/read-only fixtures need the hosted VM, never a developer's pod.
+          CI_TOOLS_TEST_REQUIRE_MOUNTS: "1"
+          CI_TOOLS_TEST_EVIDENCE_DIR: ${{ runner.temp }}/ci-tools-native-evidence
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-tools-proof.test.sh .github/scripts/ci-tools-proof.test.sh
 
       - name: Test the action pin check
@@ -731,6 +735,16 @@ jobs:
         uses: ./.github/actions/harness-times-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # Native aqua commands, raw output, source/credential classes and install/lock observations
+      # stay separate from the harness-times record, including when the harness refuses.
+      - name: Keep the native mise boundary evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-mise-boundary-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/ci-tools-native-evidence
+          if-no-files-found: ignore
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
