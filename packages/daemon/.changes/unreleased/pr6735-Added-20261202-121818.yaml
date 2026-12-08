@@ -31,6 +31,13 @@ body: |-
     own move even without a worker segment in the phase it leaves, at the move's recorded offset.
     Removing a conflict loop moves a later no-worker send-back's read with its move and never
     reuses the earlier read, even at equal offsets. The read keeps its original moment, head and base.
+    A built `red_checks_or_conflict` endpoint can be proved clean by its original native git
+    verdict. Such an endpoint remains ordinary rework under its recorded cause, in runtime and in
+    fitting. It is not a removable conflict loop. It supplies one ordinary send-back outcome with
+    the existing segment denominator. It is not a conflict label or a conflict-loop donor.
+    Ordinary draws keep that identity. Earlier merge-forward conflicts remain fitting evidence.
+    Observed mergeability stays authoritative at an unchanged base. Unanswered original git
+    questions keep the disclosed fallback.
     A run hands an issue whose work went on after it gave its slot back for a wait that slot again
     when the wait ends, whatever its tree's design gate shows. A tree that stops stops its
     members' work under the simulator's own rules, and what is left comes back through the line

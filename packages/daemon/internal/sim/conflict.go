@@ -592,31 +592,117 @@ func WindowStretches(w window.Window) []ConflictStretch {
 // window's own span, with the work segments the issue ran from that move until its return into
 // the phase the move left. A loop the window's span does not hold whole is left out, as a fit
 // reads that span alone (reading 10), and so is a move the issue never came back from.
+// ConflictMoves decides which moves a conflict made.
 //
 // R5's forecast fits the same loops on the other windows and gives them to its runs
 // (Options.Loops); a run that is given none draws from the loops of its own window.
 func WindowLoops(w window.Window) []ConflictLoop {
 	var out []ConflictLoop
+	moves := ReadConflictMoves(w)
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 		iss := w.Issues[key]
 		if iss.Project != w.Project {
 			continue
 		}
-		out = append(out, issueLoops(w, iss)...)
+		out = append(out, issueLoops(w, moves, iss)...)
 	}
 	return out
 }
 
+// ConflictMoves reads which recorded send-backs a conflicting head made. It uses the same
+// original git interpretation as runtime and conflict fitting (provedClean). Ordinary send-back
+// fitting and donor selection ask about many moves through it. It reads the native index of each
+// branch once for all of those moves.
+type ConflictMoves struct {
+	w     window.Window
+	bases baseIndexes
+}
+
+// ReadConflictMoves is the reading of the window w's send-backs (ConflictMoves).
+func ReadConflictMoves(w window.Window) *ConflictMoves {
+	return &ConflictMoves{w: w, bases: baseIndexes{repos: w.Repositories}}
+}
+
+// Conflict says whether a conflicting head made this send-back. A conflict cause remains a
+// conflict unless original git evidence disproves an eligible synthesized endpoint (provedClean).
+// The reporting cause itself is unchanged.
+func (c *ConflictMoves) Conflict(iss *window.Issue, move window.PhaseMove) bool {
+	return raw.IsConflict(move.Cause) && !provedClean(c.w, &c.bases, iss, move)
+}
+
+// provedClean says whether git proves a clean merge for the original head and base of an
+// ambiguous move. Such a move has the checks_red trigger and the cause
+// raw.CauseRedChecksOrConflict. The reader built a read at the move from that cause. That Built
+// read inferred a conflict. It did not observe the answer of GitHub. Only gitVerdict can disprove
+// the inferred conflict. It reads git's verdict for the read's original head against the read's
+// recorded branch and base. A clean verdict makes the move ordinary rework under its recorded
+// cause. provedClean infers no more precise historical cause.
+//
+// Nothing else proves a clean merge. These cases leave the move the conflict that its cause may
+// name:
+//   - a move with another cause or another trigger
+//   - a move with no Built read at its moment, such as a move whose answer the daemon's own
+//     log holds
+//   - a question that the window's verdicts cannot answer, because the window lacks a head, a
+//     base commit or a verdict
+func provedClean(w window.Window, bases *baseIndexes, iss *window.Issue, move window.PhaseMove) bool {
+	if move.Cause != raw.CauseRedChecksOrConflict || raw.Trigger(move.Trigger) != raw.TriggerChecksRed {
+		return false
+	}
+	at := slices.IndexFunc(iss.Timeline.MergeStateReads, func(read window.MergeStateRead) bool {
+		return read.Built && read.At.Equal(move.At)
+	})
+	if at < 0 {
+		return false
+	}
+	read := &iss.Timeline.MergeStateReads[at]
+	name := cmp.Or(read.Repo, iss.Repo)
+	repo := w.Repositories[name]
+	pull := pullNumbered(repo, read.PullRequest)
+	head := cmp.Or(read.HeadSHA, read.RecordedHead)
+	if head == "" && pull != nil {
+		head = pull.HeadAt(read.At)
+	}
+	index := bases.index(name, cmp.Or(read.Base, repo.BranchOf(pull)))
+	if index == nil {
+		return false
+	}
+	base := index.at(read.At)
+	if read.BaseSHA != "" {
+		base = index.placeOf(read.BaseSHA)
+	}
+	if base < 0 {
+		return false
+	}
+	conflict, reason := gitVerdict(w, index, pull, head, base)
+	return !conflict && reason == ""
+}
+
+// pullNumbered is the first pull request with that number in the repository. A run's own lookup
+// reads it the same way (run.pullsByNumber). It is nil where the repository holds none.
+func pullNumbered(repo *window.Repository, number int) *window.PullRequest {
+	if repo == nil {
+		return nil
+	}
+	for at := range repo.PullRequests {
+		if repo.PullRequests[at].Number == number {
+			return &repo.PullRequests[at]
+		}
+	}
+	return nil
+}
+
 // issueLoops is the conflict loops of one issue's record: for each backward move a conflict
 // made, the segments that began at or after it until the first that is of the phase the move
-// left, which is the segment the issue returned in.
-func issueLoops(w window.Window, iss *window.Issue) []ConflictLoop {
+// left, which is the segment the issue returned in. moves decides which moves a conflict made
+// (ConflictMoves).
+func issueLoops(w window.Window, moves *ConflictMoves, iss *window.Issue) []ConflictLoop {
 	segments := slices.Clone(iss.Timeline.Segments)
 	slices.SortStableFunc(segments, func(a, b window.WorkSegment) int { return a.Start.Compare(b.Start) })
 	var out []ConflictLoop
 	for _, move := range iss.Timeline.Moves {
 		from := phase.Phase(move.From)
-		if !raw.IsConflict(move.Cause) || !phase.MovesBack(from, phase.Phase(move.To)) {
+		if !phase.MovesBack(from, phase.Phase(move.To)) || !moves.Conflict(iss, move) {
 			continue
 		}
 		if loop, whole := recordedLoop(w, segments, from, move.At); whole {
@@ -652,8 +738,11 @@ func recordedLoop(w window.Window, segments []window.WorkSegment, in phase.Phase
 // reader gives it (raw.StretchEnds), which the reader of a window whose log holds no read of a
 // merge state builds one read at: the phase the stretch stood in, what its pull request's own
 // base branch did while it stood (window.Repository.BranchOf), and whether it ended in a
-// conflict. A stretch the window's own span does not hold whole is left out, as the fit reads
-// that span alone.
+// conflict. A stretch ended in a conflict where a merger was asked inside it to merge the base
+// forward (raw.StretchEnd.MergedForward). It also ended in a conflict where the move that ended
+// it names one. That move does not count where git's verdicts prove that no conflicting head
+// made it (provedClean). A stretch the window's own span does not hold whole is left out, as the
+// fit reads that span alone.
 func issueStretches(w window.Window, bases *baseIndexes, iss *window.Issue) []ConflictStretch {
 	var out []ConflictStretch
 	repo := w.Repositories[iss.Repo]
@@ -669,7 +758,7 @@ func issueStretches(w window.Window, bases *baseIndexes, iss *window.Issue) []Co
 		merges, shares, boot := conflictFeatures(w, bases.index(iss.Repo, repo.BranchOf(pull)), pull, head, end.Opened, end.Move.At)
 		out = append(out, ConflictStretch{
 			Phase: phase.Phase(end.Phase), Merges: merges, Shares: shares, Boot: boot,
-			Conflict: end.Conflict,
+			Conflict: end.MergedForward || (end.Conflict && !provedClean(w, bases, iss, end.Move)),
 		})
 	}
 	return out
@@ -722,6 +811,10 @@ type conflicts struct {
 	// no whole record (conflicts.verdict).
 	verdicts map[pairKey]bool
 	read     map[string]bool
+	// clean holds, for each recorded move that the run's work asked about, whether git's
+	// verdicts prove it clean (provedClean). The run reads each move once, however often its
+	// work asks (run.cleanMove).
+	clean map[*window.PhaseMove]bool
 }
 
 // pairKey is one question between two heads: the repository, the two pull requests in the
@@ -884,6 +977,13 @@ func unreadableKeys(decision ConflictDecision) []string {
 // a commit of the branch the read names, else of the pull request's own base branch
 // (window.Repository.BranchOf), and never of another branch GitHub merged into later.
 //
+// The window's reader can build a read at a send-back whose cause tells red checks and a
+// conflicting head no better apart. Such a read holds a guess from that cause, not an answer from
+// GitHub. Git's verdicts can prove the read's own head clean at the base that the read names
+// (provedClean). In that case, the read holds no outcome to keep. In a run that keeps the
+// record's outcomes, git answers the read as git answers a read whose base the rule moved
+// (run.cleanBuiltRead).
+//
 // It then acts on the issue's work where the answer differs from the work the issue stands to
 // run (conflictWork), and answers whether that work moved, which asks for a pass. ending says
 // the read is the one at the end of the piece under way (run.decideEndReads).
@@ -907,6 +1007,9 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead, ending bool
 	}
 	recordedBase := cmp.Or(read.BaseSHA, repo.BaseSHA(bases.at(read.At)))
 	recorded, known := recordedOutcome(*read)
+	if known && r.lengths == nil && r.cleanBuiltRead(iss.in, read) {
+		known = false
+	}
 	switch conflict, reason := gitVerdict(r.w, bases, pull, head, base); {
 	case r.lengths != nil:
 		// A run that draws every outcome takes this answer from the model whatever git holds,
@@ -927,6 +1030,38 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead, ending bool
 	}
 	r.conflicts.add(decision)
 	return r.conflictWork(iss, decision.Conflict, ending, back)
+}
+
+// cleanBuiltRead identifies a synthesized ambiguous endpoint disproved by its original native git
+// verdict. The stored read stays untouched, including its original head, base and moment.
+func (r *run) cleanBuiltRead(in *window.Issue, read *window.MergeStateRead) bool {
+	if !read.Built {
+		return false
+	}
+	for at := range in.Timeline.Moves {
+		if move := &in.Timeline.Moves[at]; move.At.Equal(read.At) && r.cleanMove(in, move) {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanMove says whether git's verdicts prove that no conflicting head made the move of the issue
+// in (provedClean). A run reads each move once, however often its work asks (conflicts.clean).
+// It reads the chains of the base branches from the run's own index (run.bases).
+func (r *run) cleanMove(in *window.Issue, move *window.PhaseMove) bool {
+	if move.Cause != raw.CauseRedChecksOrConflict {
+		return false
+	}
+	clean, read := r.conflicts.clean[move]
+	if !read {
+		clean = provedClean(r.w, &r.bases, in, *move)
+		if r.conflicts.clean == nil {
+			r.conflicts.clean = map[*window.PhaseMove]bool{}
+		}
+		r.conflicts.clean[move] = clean
+	}
+	return clean
 }
 
 // drawnConflict answers the decision from the run's conflict model, read over the stretch of
@@ -956,7 +1091,9 @@ func (r *run) conflictWork(iss *issueRun, conflict, ending bool, back *sendBackR
 
 // recordedOutcome is the answer GitHub gave the record's own read: a head it could not merge,
 // or one whose merge state is dirty, conflicted; a head it could merge did not; and an answer
-// of neither is no outcome to keep.
+// of neither is no outcome to keep. A logged read holds the answer that GitHub gave. A Built read
+// holds an answer that the reader inferred from its endpoint. decideRead checks the original
+// evidence of an eligible Built read before it keeps that answer.
 func recordedOutcome(read window.MergeStateRead) (conflict, known bool) {
 	switch {
 	case strings.EqualFold(read.Mergeable, window.MergeableConflicting), strings.EqualFold(read.MergeState, mergeStateDirty):

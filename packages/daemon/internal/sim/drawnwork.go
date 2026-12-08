@@ -65,6 +65,7 @@ func forwardWork(pieces []piece, from time.Time) []piece {
 			returned := pieces[back]
 			if kept.recStart.Before(from) {
 				kept.back, kept.backFrom, kept.backTo = returned.back, returned.backFrom, returned.backTo
+				kept.backMove, kept.backConflict = returned.backMove, returned.backConflict
 				kept.approved, kept.merged = returned.approved, returned.merged
 				returned = kept
 			}
@@ -103,9 +104,12 @@ func (r *run) drawLengths() {
 // each phase of the stage's own forward work from the phase the models move the work back to
 // up to the phase it was sent back from (reworkOf), then the piece the issue comes back in, of
 // that phase. Each piece of a round draws its own length, turns and send-back, as any piece
-// does, up to drawnRounds rounds a stage. A piece of the issue's own record that ended before
-// the window's start is the state the run enters there (run.enter): it keeps the send-back the
-// record shows, and adds no round. The pieces run back to back from the stage's start.
+// does, up to drawnRounds rounds a stage. A send-back that the models draw is ordinary rework,
+// whatever cause they draw, `red_checks_or_conflict` included. A run that draws its outcomes from
+// the models draws every conflict from the conflict model (run.conflictBack). A piece of the
+// issue's own record that ended before the window's start is the state the run enters there
+// (run.enter): it keeps the send-back the record shows, and adds no round. The pieces run back to
+// back from the stage's start.
 func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
 	// Future terminal facts of the held-out window are outcomes, not forecast inputs.
 	// Drawn forward work ends when its modelled pieces and queue obligations finish;
@@ -129,6 +133,7 @@ func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
 		cause, to := r.lengths.SendBack(each.phase, sendBack)
 		r.drew[DrawnSendBack]++
 		each.back, each.backFrom, each.backTo = "", "", ""
+		each.backMove, each.backConflict = nil, false
 		if cause == "" || rounds == drawnRounds {
 			pieces = append(pieces, each)
 			return

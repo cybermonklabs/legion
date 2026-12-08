@@ -75,12 +75,12 @@ var Assumptions = []Assumption{
 	{
 		Number:   3,
 		Text:     "Send-backs keep their recorded count and cause, or those of their model.",
-		Evidence: "Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps; only a conflict is decided again where a rule moves the wait of its head (R2).",
+		Evidence: "Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps. Only a conflict is decided again where a rule moves the wait of its head (R2). A Built read at a checks_red move with the cause red_checks_or_conflict is inferred, not observed. Git's verdict can prove the read's original head clean at its recorded branch and base. In that case, the move remains ordinary rework under that cause, in runtime and in fitting. Otherwise the existing conflict fallback remains. The fallback also applies when git cannot answer the original question. The fallback is not proof of a conflict. Logged mergeability remains authoritative at an unchanged base (R2).",
 		Directions: []Direction{
-			{Measure: EveryMeasure, Moves: "A send-back a rule would have caused and the record does not hold favours that rule."},
-			{Measure: "loops", Moves: "The rounds and hours of the loops are the record's under every rule but for the conflicts the run decides again."},
+			{Measure: EveryMeasure, Moves: "A send-back a rule would have caused and the record does not hold favours that rule. If an unresolved ambiguous send-back was ordinary rework, the conflict fallback favours a rule whose clean answer at a moved base removes that rework."},
+			{Measure: "loops", Moves: "The rounds and hours of the loops are the record's under every rule but for the conflicts the run decides again. If an unresolved ambiguous send-back was ordinary rework, the run can remove that rework when the answer at a moved base is clean."},
 		},
-		Reading: "Read the send-backs of two windows whose work in flight differs, by cause and by the phase they left.",
+		Reading: "Read the send-backs of two windows whose work in flight differs, by cause and by the phase they left. Compare git's evidence at the original base for their built ambiguous endpoints. Identify the original questions that git could not answer.",
 	},
 	{
 		Number:   4,

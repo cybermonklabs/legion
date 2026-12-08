@@ -68,6 +68,14 @@ type piece struct {
 	back     string
 	backFrom phase.Phase
 	backTo   phase.Phase
+	// backMove is the record's own move for the send-back. Its evidence says whether a
+	// conflicting head made the send-back (run.conflictBack). backMove is nil for a send-back
+	// that the run made, and backConflict classifies such a send-back. A decision's conflict loop
+	// (run.placeConflictLoop) is a conflicting head's send-back, whatever cause the rule's path
+	// reports. A send-back that the models drew (drawStage) is not, whatever cause they drew.
+	// Both fields move with back wherever back moves.
+	backMove     *window.PhaseMove
+	backConflict bool
 	// backAt is a send-back after recEnd, from a phase visit with no worker segment.
 	// It keeps that move's offset from the preceding work, and is cleared once decided.
 	backAt time.Time
@@ -567,9 +575,12 @@ func exitBetween(in *window.Issue, from, until time.Time, atFrom bool) (disposit
 // readSendBacks puts each send-back the record shows on the piece it follows: a backward phase
 // move with a cause belongs to the last piece that had ended by the moment of the move, which
 // is the work the move sent back. A move no piece stands before is of work the window does not
-// hold, and is left out.
+// hold, and is left out. The piece keeps the move itself (piece.backMove). The cause alone does
+// not show whether a conflicting head made the move. A release that told red checks and a
+// conflicting head no better apart wrote one cause for both.
 func readSendBacks(in *window.Issue, stages []*stage) {
-	for _, move := range in.Timeline.Moves {
+	for place := range in.Timeline.Moves {
+		move := &in.Timeline.Moves[place]
 		from, to := phase.Phase(move.From), phase.Phase(move.To)
 		if move.Cause == "" || !phase.MovesBack(from, to) {
 			continue
@@ -584,6 +595,7 @@ func readSendBacks(in *window.Issue, stages []*stage) {
 		}
 		if sent != nil {
 			sent.back, sent.backFrom, sent.backTo = move.Cause, from, to
+			sent.backMove, sent.backConflict = move, false
 			sent.backAt = time.Time{}
 			if move.At.After(sent.recEnd) {
 				sent.backAt = move.At

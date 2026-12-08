@@ -519,6 +519,14 @@ Link waits start with the issue's first work segment, including an architect at 
 Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
 An approval alone never becomes a registration.
 A built merge-state read describes the move that ends its stretch.
+Some `checks_red` moves have the cause `red_checks_or_conflict`.
+For such a move, runs and fits read git's verdict of the built read's original head against its recorded branch and base.
+If that verdict is clean, the move keeps its ordinary rework and its reporting cause.
+This also applies when a changed base merges clean.
+The synthesized read is not an observed conflict.
+If git cannot answer the original question, the move keeps the existing unresolved-conflict fallback.
+That fallback is not a claim that git proved a conflict.
+A merge-state read logged by the daemon keeps its observed answer at an unchanged base.
 An earlier merge-forward conflict remains fitting evidence, but a successful merge endpoint is not a new conflict.
 
 The file holds each repository file path of the window once and each set of those paths as differences between neighbouring paths of that list, which is what keeps the window of a long busy record inside the size a file store takes.
@@ -671,6 +679,10 @@ Before any comparison of rules, the forecast shows how well the rule a window ra
 ```
 
 `fit` fits the length of each work segment by phase and outcome with each turn of a worker inside it, the chance of each send-back with its cause and the phase it moves the work back to, each check's length and result, the conflicts, the merge queues' outcomes, the time a person takes to answer, and the load of the signals.
+A proven-clean ambiguous endpoint is no conflict label or conflict-loop donor.
+It adds one ordinary send-back outcome with its retained cause.
+The segment denominator does not change.
+A forecast that draws that cause keeps the drawn send-back as ordinary rework.
 A forecast draws each work segment whole, its length and its turns at their offsets in it, so the time its slots hold a worker in a turn is the fitted segments' and not the whole of each segment.
 `forecast` runs the held-out window under the rule its parts name and the queue settings in force in it, taking from the window only its arrivals with their priorities and ranks, its dependencies, its queues' entries of other projects and the forward phases of each issue's work.
 It leaves out each send-back round the window's record shows: after each segment it draws whether the work is sent back, and a send-back adds a round of rework through the issue's own phases, up to 32 rounds a stretch of work (assumption 30).
@@ -780,6 +792,11 @@ These are the measures of the spec's R4, each over the window, in a run's output
   The move and its read keep their recorded offset after the preceding work, rather than occurring at that work's earlier end.
   A later send-back keeps its own read when a clean answer removes an earlier loop, even if their offsets become equal.
   The read keeps its original recorded moment, head and base.
+  A built ambiguous endpoint can have a clean original native git verdict.
+  Such an endpoint keeps its ordinary rework and the cause `red_checks_or_conflict`, at unchanged and moved bases.
+  Runtime, conflict fitting, donor selection and ordinary send-back fitting use that distinction.
+  Ordinary draws keep it too.
+  An earlier merge-forward conflict in the same stretch remains fitting evidence.
 
 - **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, `left_workflow`, `moved_on`, and `window_end` for a wait still standing at the window's end.
   Link waits and children waits count independently, even when they overlap.
@@ -835,10 +852,22 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   The reading that would test it: Read the length of the stretches past the review against the number of issues standing past it, over a window whose work past the review piled up.
 
 - **3.** Send-backs keep their recorded count and cause, or those of their model.
-  Evidence: Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps; only a conflict is decided again where a rule moves the wait of its head (R2).
+  Evidence: Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps.
+  Only a conflict is decided again where a rule moves the wait of its head (R2).
+  A `Built` read at a `checks_red` move with the cause `red_checks_or_conflict` is inferred, not observed.
+  Git's verdict can prove the read's original head clean at its recorded branch and base.
+  In that case, the move remains ordinary rework under that cause, in runtime and in fitting.
+  Otherwise the existing conflict fallback remains.
+  The fallback also applies when git cannot answer the original question.
+  The fallback is not proof of a conflict.
+  Logged mergeability remains authoritative at an unchanged base (R2).
   If it is wrong, every measure: A send-back a rule would have caused and the record does not hold favours that rule.
+  If an unresolved ambiguous send-back was ordinary rework, the conflict fallback favours a rule whose clean answer at a moved base removes that rework.
   If it is wrong, `loops`: The rounds and hours of the loops are the record's under every rule but for the conflicts the run decides again.
+  If an unresolved ambiguous send-back was ordinary rework, the run can remove that rework when the answer at a moved base is clean.
   The reading that would test it: Read the send-backs of two windows whose work in flight differs, by cause and by the phase they left.
+  Compare git's evidence at the original base for their built ambiguous endpoints.
+  Identify the original questions that git could not answer.
 
 - **4.** A link removal, a child moved out, a gate closing and an outside blocker's close happen at their recorded time, or at their recorded offset from the wait's start.
   Evidence: Dispatch's events give each link, each child and each gate its own moments, which the reader keeps as the lifetime of the link (`window.BlockLink`, `window.GateEvent`).

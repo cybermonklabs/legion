@@ -261,6 +261,7 @@ func (r *run) endHeldPieces() {
 // asks it of the implementer there (merge_forward.go at legion-v22.14.1). Under a path that moves
 // the head back, a read where the issue stands in implementing or before moves nothing either
 // (conflictStays). Each such read is decided and counted all the same (decideRead).
+// conflictBack decides whether a send-back is a conflict's.
 //
 // Under a rule that lets a conflict in testing or reviewing wait for the round, a loop of a round
 // under way waits for its end (endPiece); every other loop is added at once, which ends the work
@@ -283,7 +284,7 @@ func (r *run) addConflictLoop(iss *issueRun, ending bool) bool {
 		in = iss.standsAt()
 	}
 	switch {
-	case raw.IsConflict(stood.back):
+	case r.conflictBack(iss, stood):
 		return false
 	case (ending || !iss.running) && stood.sentToWork():
 		return false
@@ -319,6 +320,8 @@ func (r *run) defersRound(in phase.Phase) bool {
 // returned in, of the phase it stood in. A path that moves the issue back opens a round of the
 // send-back loop with its own cause, which the measures of R4 count; a path that keeps the
 // phase and merges the base forward opens none, as the record of such a release holds none.
+// The send-back of that round is a conflicting head's send-back, whatever cause the path reports
+// (conflictBack).
 //
 // A loop added to the piece under way ends that piece now: the rest of it is work the loop
 // replaces, so the facts it placed ahead go stale, and what the record shows at its end — the
@@ -357,9 +360,11 @@ func (r *run) placeConflictLoop(iss *issueRun, at time.Time) bool {
 		ended, returned := &stage.pieces[place], &added[len(added)-1]
 		returned.approved, returned.merged = ended.approved, ended.merged
 		returned.back, returned.backFrom, returned.backTo = ended.back, ended.backFrom, ended.backTo
+		returned.backMove, returned.backConflict = ended.backMove, ended.backConflict
 		returned.backAt, ended.backAt = ended.backAt, time.Time{}
 		ended.approved, ended.merged = false, false
 		ended.back, ended.backFrom, ended.backTo = "", "", ""
+		ended.backMove, ended.backConflict = nil, false
 	} else {
 		for each := range added {
 			added[each].quiet = true
@@ -372,6 +377,7 @@ func (r *run) placeConflictLoop(iss *issueRun, at time.Time) bool {
 	case iss.running:
 		sent := &stage.pieces[place]
 		sent.back, sent.backFrom, sent.backTo = cause, in, rework
+		sent.backMove, sent.backConflict = nil, true
 	default:
 		r.openRound(iss, piece{back: cause, backFrom: in})
 	}
@@ -425,13 +431,30 @@ func (r *run) conflictPath(in phase.Phase) (phase.Phase, string) {
 	return in, ""
 }
 
+// conflictBack says whether a conflicting head made the send-back at the end of the piece. It
+// keeps that work identity apart from the reporting cause. A recorded send-back uses the evidence
+// of its original move (cleanMove). A conflict loop that the simulator added keeps backConflict,
+// even under the legacy ambiguous cause. A send-back that the models drew does not keep it. The
+// cause still counts each round in the scorecard. The cause does not decide whether a clean
+// answer can remove the rework.
+func (r *run) conflictBack(iss *issueRun, sent piece) bool {
+	switch {
+	case sent.back == "":
+		return false
+	case sent.backMove != nil:
+		return raw.IsConflict(sent.backMove.Cause) && !r.cleanMove(iss.in, sent.backMove)
+	}
+	return sent.backConflict
+}
+
 // dropConflictLoop takes out of the issue's work the conflict loop the record shows answering a
 // read that a decision of R2 answered clean: the send-back at the end of the piece under way,
 // which the read is of, whether it falls inside the piece or at its end, with the rework that
 // send-back caused and the segment the issue returned in. The piece is the forward visit again
 // and ends in what that return ended in: its approval, its merge, or a send-back of its own,
 // whose round so stands. An ordinary gap read takes back no earlier send-back;
-// back explicitly binds a no-worker visit's read to the move it decides.
+// back explicitly binds a no-worker visit's read to the move it decides. A clean answer leaves
+// standing a send-back that no conflicting head made (conflictBack), whatever its cause.
 //
 // The facts the record shows in the work taken out are facts of no work the issue runs, and go
 // with it (dropLoopFacts).
@@ -450,11 +473,12 @@ func (r *run) dropConflictLoop(iss *issueRun, back *sendBackRead) bool {
 		return false
 	}
 	sent := &stage.pieces[place]
-	if !raw.IsConflict(sent.back) {
+	if !r.conflictBack(iss, *sent) {
 		return false
 	}
 	in := sent.backFrom
 	sent.back, sent.backFrom, sent.backTo = "", "", ""
+	sent.backMove, sent.backConflict = nil, false
 	sent.backAt = time.Time{}
 	last := place + 1
 	for last < len(stage.pieces) && stage.pieces[last].phase != in {
@@ -470,6 +494,7 @@ func (r *run) dropConflictLoop(iss *issueRun, back *sendBackRead) bool {
 	if returned.phase == in {
 		sent.approved, sent.merged = returned.approved, returned.merged
 		sent.back, sent.backFrom, sent.backTo = returned.back, returned.backFrom, returned.backTo
+		sent.backMove, sent.backConflict = returned.backMove, returned.backConflict
 		if !returned.backAt.IsZero() {
 			sent.backAt = sent.recEnd.Add(returned.backAt.Sub(returned.recEnd))
 		}
