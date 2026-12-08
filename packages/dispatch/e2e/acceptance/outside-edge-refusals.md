@@ -3,17 +3,19 @@
 `outside-edge-refusals.sh` is the HTTPS refusal check of an outside edge: a public load balancer
 with one IPv4 address, whose routes forward a few paths of a few hosts to their backends. It asks
 that address, on 443, for each path and Host the edge must not forward, and reads whether one of the
-edge's routes took the request. `outside-path-reach.sh` cannot see this: it measures TCP connects,
-and an address that answers on 443 forwards by path and by Host there. Every route of the edge sets
-the response header `X-Outside-Edge-Backend` to the backend it reached, so an answer without it came
-through none of them, and that marker is what the check reads. The script's own header has every
-rule; this page says what a person running it or changing it needs.
+edge's routes took the request. The deployment repository's TCP reach check measures TCP
+connects, not routes: an address that answers on 443 forwards requests by path and Host.
+Every route of the edge sets the response header `X-Outside-Edge-Backend` to the backend it
+reached, so an answer without it came through none of them. That marker is what the check reads.
+The script's header has every rule; this page says what a person running or changing it needs.
 
 ## What it needs
 
-Like `outside-path-reach.sh` it is one file that sources nothing. It needs bash (3.2, as macOS ships
-it, or later), curl 8.4.0 or later, `mktemp`, and `sha256sum` or `shasum` to hash each answer's
-body. An older curl reads `UNKNOWN: curl missing or too old`, since before 8.4.0 curl's
+The script is one file that sources nothing. It needs bash (3.2, as macOS ships it, or later),
+curl 8.4.0 or later, `mktemp`, `sha256sum` or `shasum` to hash each answer's body, and the
+system's `sleep`, found on the default path `getconf PATH` prints whatever `PATH` holds, to bound
+the read of each list.
+An older curl reads `UNKNOWN: curl missing or too old`, since before 8.4.0 curl's
 `--max-filesize` does not bound a body whose length the answer did not give first. Started by a
 shell that is not bash it prints `UNKNOWN: run this with bash` and stops.
 
@@ -45,8 +47,12 @@ as `.` (`/a/..?x`, `/a/.?x` and `/a/%2e%2e/b` are each refused). RFC 3986 makes 
 `.`, so an edge may read such a path as the one it reduces to, and the Gateway API refuses a route
 whose path holds `//`, `%2f` or a literal dot segment, so no route could be planted for such a line.
 `OUTSIDE_EDGE_CONNECT_SECONDS` and `OUTSIDE_EDGE_READ_SECONDS` bound each probe as curl's
-`--connect-timeout` and `--max-time`, 3 and 10 s when unset or empty, on the rule
-`outside-path-reach.sh`'s two settings follow.
+`--connect-timeout` and `--max-time`, 3 and 10 s when unset or empty.
+Each accepts whole seconds from 2 to 999999; the script's header explains why.
+`OUTSIDE_EDGE_LIST_SECONDS` bounds each whole list read, including opening its file. It accepts
+whole seconds from 2 to 999999 and defaults to 10 s when unset or empty. If a list does not
+finish in time, the script names the list setting, file, and bound, prints UNKNOWN, and exits
+2 before it sends a request.
 `OUTSIDE_EDGE_ALLOW_HTTP=1` lets the address be `http://127.0.0.1:<port>`, and nothing else, for the
 script's own tests.
 
@@ -120,8 +126,15 @@ probes; one sent to its process group ends it at once.
 
 ## Its tests
 
-`cd packages/dispatch && bun test e2e/__tests__/outside-edge-refusals` runs its three test files,
-with their fixtures in `outside-edge-refusals-fixtures.ts`:
+From this directory, run the three test files with:
+
+```bash
+bun test --randomize --timeout 60000 ./outside-edge-refusals.test.ts
+bun test --randomize --timeout 60000 ./outside-edge-refusals-input.test.ts
+bun test --randomize --timeout 60000 ./outside-edge-refusals-signal.test.ts
+```
+
+The fixtures are in `outside-edge-refusals-fixtures.ts`:
 
 - `outside-edge-refusals.test.ts`, the answers it reads. It holds the check's planted-route control:
   against a table of the routes an edge serves and sixteen refusal lines (spoofed Hosts, cluster
@@ -133,8 +146,8 @@ with their fixtures in `outside-edge-refusals-fixtures.ts`:
   or `403` is a line reached, and an unmarked `404` with a backend's own body, or with an empty
   body where the edge's own 404 is empty too, is `UNKNOWN`.
 - `outside-edge-refusals-input.test.ts`, the inputs, tools and shells it refuses before any probe.
-  Its rows that run the script under dash and zsh skip where either is missing; CI's
-  `dispatch-ui-harness` job, which runs that file, installs zsh.
+  Its rows that run the script under dash and zsh skip where either is missing; the CI job
+  that runs this file installs zsh.
 - `outside-edge-refusals-signal.test.ts`, a signal while it reads a list, while it probes, after a
   line was reached, and during the exit's cleanup.
 
@@ -143,5 +156,4 @@ for each stand-in from a process of its own, so a row that passes its timeout ta
 row's stand-in), which routes by Host, method and the path as it came on the wire from a table,
 marks each routed answer and answers 404 with no marker otherwise, and through a `curl` of the
 row's own for the HTTPS command line and the answers no stand-in gives. A run that probes is a
-bounded child under the `edgeRun` bound of `e2e/__tests__/bounded-subprocess.ts`, whose header holds
-the reading behind it.
+bounded child under the `edgeRun` bound of `bounds.ts`, which holds the reading behind it.

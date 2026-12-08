@@ -35,10 +35,10 @@ const LONG = "a line of words much wider than the box it is drawn in, with no pl
 
 /** An 80-character path with no space, which no line of a narrow box can hold; the browser may
  *  break it at its hyphens. */
-const PATH = "packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh";
+const PATH = "packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh";
 
 /** A 75-character path with no space and no hyphen, which the browser does not break. */
-const BARE_PATH = "packages/dispatch/e2e/acceptance/convertedverificationcheckwithalongpath.sh";
+const BARE_PATH = "packages/dispatch/e2e/checkfiles/convertedverificationcheckwithalongpath.sh";
 
 /** A one-pixel picture, drawn as wide as an `img` is told to be. */
 const PIXEL = `data:image/png;base64,${ONE_PIXEL_PNG}`;

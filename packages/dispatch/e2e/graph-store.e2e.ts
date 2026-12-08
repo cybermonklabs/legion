@@ -308,8 +308,8 @@ test("a supertag change leaves an open editor writing", async ({ browser }, test
  *     attempt a delivery records.
  *   - the `alias_of` tuple that makes a session a person's. One credential leaves it - a token
  *     the secrets broker scoped to a person, which proves the session and the person together
- *     and presents a DPoP proof on every request - and no browser can present one, which is why
- *     `e2e/acceptance/graph-store.sh` carries that row to a Go test as well.
+ *     and presents a DPoP proof on every request. No browser can present one; the Go test
+ *     `TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn` covers that case.
  *
  * The fifth comment is made author-private the same way, in the store: the comment route takes
  * `visibility` and refuses `author` with 400 VISIBILITY_NOT_ADMITTED, since not every read of a

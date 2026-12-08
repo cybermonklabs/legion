@@ -699,6 +699,113 @@ test("a bounded export reached through import() or require is read as an importe
   }
 });
 
+// The web harness can take `runBounded` from the workspace package `@legion/test-fixtures/bounded-run`
+// as well as from `./bounded-subprocess`. A row that waits for it through that import and states
+// no limit runs under the lane's `--timeout 60000` all the same, so it is refused the same way.
+test("a runBounded imported by package name is read as a bounded child", () => {
+  const root = mkdtempSync(join(tmpdir(), "row-limits-package-"));
+  try {
+    const file = "__tests__/package.test.ts";
+    mkdirSync(join(root, "__tests__"));
+    writeFileSync(
+      join(root, file),
+      [
+        'import { test } from "bun:test";',
+        'import { runBounded } from "@legion/test-fixtures/bounded-run";',
+        'test("package", () => runBounded({ argv: [], bound: { name: "short", ms: 60_000 }, from: "" }));',
+        "",
+      ].join("\n")
+    );
+    const limits = limitsOfFiles(root, [file]);
+    expect(limits.map((limit) => limit.waitsFor)).toEqual([["`runBounded`"]]);
+    expect(refusedLimits(limits).map((refusal) => refusal.limit.line)).toEqual([3]);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+/** Scan the import spellings without loading them: they are source for the guard, not Bun. */
+function packageLimits(source: readonly string[]): WallClockLimit[] {
+  const root = mkdtempSync(join(tmpdir(), "row-limits-package-"));
+  try {
+    const file = "__tests__/package.test.ts";
+    mkdirSync(join(root, "__tests__"));
+    writeFileSync(join(root, file), ['import { test } from "bun:test";', ...source, ""].join("\n"));
+    return limitsOfFiles(root, [file]);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+}
+
+const packageRunner = '"@legion/test-fixtures/bounded-run"';
+
+// The dynamic forms exercise the scan's loader handling, which a static import cannot reach.
+test.each([
+  ["renamed import", `import { runBounded as run } from ${packageRunner};`, "run"],
+  ["namespace import", `import * as child from ${packageRunner};`, "child.runBounded"],
+  ["destructured import()", `const { runBounded: run } = await import(${packageRunner});`, "run"],
+  ["namespace from import()", `const child = await import(${packageRunner});`, "child.runBounded"],
+  ["destructured require", `const { runBounded: run } = require(${packageRunner});`, "run"],
+  ["namespace from require", `const child = require(${packageRunner});`, "child.runBounded"],
+])("a package runBounded reached through %s waits for a bounded child", (_, binding, call) => {
+  const limits = packageLimits([
+    binding,
+    `test("waits", () => ${call}({ argv: ["true"], bound: { name: "short", ms: 60_000 }, from: "" }));`,
+  ]);
+  expect(limits.map((limit) => [limit.waitsFor, limit.bound])).toEqual([
+    [[`\`${call}\``], "short"],
+  ]);
+  expect(refusedLimits(limits).map((refusal) => refusal.limit.title)).toEqual(['"waits"']);
+});
+
+test("a package runBounded contributes only a literal harness bound name", () => {
+  const limits = packageLimits([
+    `import { runBounded } from ${packageRunner};`,
+    'import { rowLimit } from "./bounded-subprocess";',
+    'const name = "listing";',
+    'const bound = { name: "listing", ms: 360_000 };',
+    'const run = () => runBounded({ argv: ["true"], bound: { name: "listing", ms: 360_000 }, from: "" });',
+    'test("too short", run, rowLimit("short"));',
+    'test("covered", run, rowLimit("listing"));',
+    'test("computed name", () => runBounded({ argv: ["true"], bound: { name: name, ms: 360_000 }, from: "" }));',
+    'test("unknown name", () => runBounded({ argv: ["true"], bound: { name: "custom", ms: 360_000 }, from: "" }));',
+    'test("computed bound", () => runBounded({ argv: ["true"], bound, from: "" }));',
+  ]);
+  expect(limits.map((limit) => [limit.bound, limit.stated?.total])).toEqual([
+    ["listing", 90_000],
+    ["listing", 390_000],
+    [undefined, undefined],
+    [undefined, undefined],
+    [undefined, undefined],
+  ]);
+  const refused = refusedLimits(limits);
+  expect(refused.map((refusal) => refusal.limit.title)).toEqual([
+    '"too short"',
+    '"computed name"',
+    '"unknown name"',
+    '"computed bound"',
+  ]);
+  expect(refused[0].why).toContain('needs `rowLimit("listing")`, 390000 ms');
+});
+
+test("a package module with no runBounded export is read as no wait", () => {
+  expect(
+    packageLimits([
+      'import * as tools from "@legion/test-fixtures/host-tools";',
+      'test("no wait", () => tools.runBounded({ argv: ["true"], bound: { name: "short", ms: 60_000 }, from: "" }));',
+    ])
+  ).toEqual([]);
+});
+
+test("the package's rowLimitFor is not a harness rowLimit", () => {
+  const limits = packageLimits([
+    `import { rowLimitFor as rowLimit, runBounded } from ${packageRunner};`,
+    'test("waits", () => runBounded({ argv: ["true"], bound: { name: "short", ms: 60_000 }, from: "" }), rowLimit({ short: 60_000 }, "short"));',
+  ]);
+  expect(limits[0].stated?.fromBounds).toBe(false);
+  expect(refusedLimits(limits).map((refusal) => refusal.limit.title)).toEqual(['"waits"']);
+});
+
 // The evidence a reader of CI records for this check. It prints the result the rule's own test
 // asserts, so the line is there only when the rule held in this run.
 test("the directory's limits are reported for the record", () => {

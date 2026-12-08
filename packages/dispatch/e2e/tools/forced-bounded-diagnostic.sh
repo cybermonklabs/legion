@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-# Forces the two timeout diagnostics that INFRA-3904 records. At the merge base the runner copies
-# the head's two tests, so each reaches the old bounded-subprocess implementation; at the head it
-# runs the checked-in tests. The generic child and the public T5 relay hold then name their own
-# forced timeout rather than relying on machine load.
+# Forces the two timeout diagnostics, at the head or in another checkout that BASE_DIR names.
+# That checkout must hold packages/test-fixtures/src/bounded-run.test.ts and
+# packages/dispatch/e2e/acceptance/outside-agent-public.test.ts: the runner copies the head's two
+# tests into it. The generic child and the public T5 relay hold name their own forced timeout
+# rather than relying on machine load.
 set -u
 
 if [ "$PWD" = "${BASE_DIR:-}" ]; then
   : "${FORCED_HEAD_DIR:?FORCED_HEAD_DIR is required while forcing the base}"
-  cp "$FORCED_HEAD_DIR/packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts" \
-    packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts
-  cp "$FORCED_HEAD_DIR/packages/dispatch/e2e/__tests__/outside-agent-public.test.ts" \
-    packages/dispatch/e2e/__tests__/outside-agent-public.test.ts
+  cp "$FORCED_HEAD_DIR/packages/test-fixtures/src/bounded-run.test.ts" \
+    packages/test-fixtures/src/bounded-run.test.ts
+  cp "$FORCED_HEAD_DIR/packages/dispatch/e2e/acceptance/outside-agent-public.test.ts" \
+    packages/dispatch/e2e/acceptance/outside-agent-public.test.ts
 fi
 
-cd packages/dispatch || exit 2
-
 run_forced() {
-  local file=$1 title=$2 log rc named pass fail bound
+  local title=$1 log rc named pass fail bound
+  shift
   log=$(mktemp) || return 2
-  bun run test:harness "$file" -t "$title" >"$log" 2>&1
+  # Bun hides passing test names in agent mode; the check reads the name in the result.
+  AGENT=0 "$@" -t "$title" >"$log" 2>&1
   rc=$?
   cat "$log"
   named=$(grep -F -c "$title" "$log" || true)
@@ -43,11 +44,14 @@ run_forced() {
 }
 
 first=0
-run_forced e2e/__tests__/bounded-subprocess.test.ts \
-  'a bounded child at its bound reports its last output and the processes it still runs' || first=$?
+(
+  cd packages/test-fixtures || exit 2
+  run_forced 'a bounded child at its bound reports its last output and the processes it still runs' \
+    bun run test src/bounded-run.test.ts
+) || first=$?
 second=0
-run_forced e2e/__tests__/outside-agent-public.test.ts \
-  'a T5 relay hold that never closes leaves a named timeout diagnostic' || second=$?
+run_forced 'a T5 relay hold that never closes leaves a named timeout diagnostic' \
+  bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/outside-agent-public.test.ts || second=$?
 case "$first:$second" in
   0:0) exit 0 ;;
   1:1) exit 1 ;;

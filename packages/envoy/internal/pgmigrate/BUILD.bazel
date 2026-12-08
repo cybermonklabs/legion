@@ -90,12 +90,3 @@ go_test(
         "@org_golang_google_protobuf//types/dynamicpb",
     ],
 )
-
-# The census limit e2e/acceptance's census check of //packages/dispatch reads (its harness lane
-# runs that check's script).
-# keep
-filegroup(
-    name = "reads_dispatch",
-    srcs = ["census.go"],
-    visibility = ["//packages/dispatch:__pkg__"],
-)

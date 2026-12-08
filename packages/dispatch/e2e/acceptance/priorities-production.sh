@@ -14,6 +14,17 @@
 # lines. WINDOW_START, which only the check's negative control sets, is the start of the three
 # hours: the look then skips the test of the fleet's commit and the wait for it, and sends no probe,
 # since a probe reads the build production serves now and not the build of that window.
+# It refuses WINDOW_START with FLEET_SINCE or with a probe's values.
+#
+# MERGE_SHA is 40 hex digits.
+# This public repository names no such project, so the driver refuses to start without
+# LOGGING_PROJECT (exit 2).
+# Times are UTC to the second (YYYY-MM-DDTHH:MM:SSZ).
+# gh and gcloud use their signed-in accounts.
+# From this directory, the first look is:
+#   DISPATCH_URL=https://dispatch.example.com DISPATCH_TOKEN_FILE=./bearer.txt \
+#     MERGE_SHA="$merge_commit" LOGGING_PROJECT="$logging_project" bash ./priorities-production.sh
+# Add the values printed by the previous look when running it again.
 #
 # A look: /healthz's `fleet_commit`, the commit every live server process serves, must carry
 # MERGE_SHA by GitHub's compare (`identical` or `ahead`), and with PROBE_ID the commit inside the
@@ -69,12 +80,16 @@
 # 200, or a stopped probe whose lines hold 21 or more over 200 ms; 2 the look cannot measure (an
 # input unset or malformed, no answer from /healthz, a first answer of the probe that is not 200 or
 # does not hold the summary's two counts, a log read that failed, an announcement of the fleet's
-# commit whose entry holds no time as Logging writes one, a line of the route without its fields,
-# no line of the probe after 10 minutes, a probe id of another build, or under WINDOW_START a full
-# read that neither fails nor waits, since the summary is not read); 3 a look that waits (a fleet
-# that does not carry the merge or serves no one commit, a compare GitHub does not answer, three
-# hours still to come, a full read with fewer than 200 reads, lines of the probe the log lacks, or a
-# stopped probe whose lines hold fewer than 21 over 200 ms). Exit 1 comes before exit 3.
+# commit whose entry holds no time as Logging writes one, a line of the route without user_agent,
+# status, elapsed_ms or bytes, no line of the probe after 10 minutes, a probe id of another build,
+# or under WINDOW_START a full read that neither fails nor waits, since the summary is not read); 3
+# a look that waits (a fleet that does not carry the merge or serves no one commit, a compare
+# GitHub does not answer, three hours still to come, a full read with fewer than 200 reads, lines
+# of the probe the log lacks, or a stopped probe whose lines hold fewer than 21 over 200 ms). Exit
+# 1 comes before exit 3.
+#
+# `bun test ./priorities-production.test.ts` runs it against local stand-ins of curl, gh, gcloud,
+# sleep and date.
 
 set -euo pipefail
 set +x
@@ -96,7 +111,6 @@ require_env DISPATCH_URL MERGE_SHA LOGGING_PROJECT
 read_bearer
 require_commands curl date gcloud gh jq od sleep sort
 
-# shellcheck disable=SC2031 # the DISPATCH_URL `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
 readonly merge="$MERGE_SHA"
 [[ "$merge" =~ ^[0-9a-f]{40}$ ]] || cannot_measure "MERGE_SHA is $merge, not a commit's 40 hex digits"
@@ -148,7 +162,7 @@ else
 
   # First: the commit every live server process serves, and whether it carries the merge; with
   # PROBE_ID, whether the commit that probe read carries it too.
-  fetch "$work/healthz" "$base/healthz"
+  fetch "$work/healthz" "$base/healthz" --no-credential
   fleet_commit "$code"
   readonly fleet
   carries "$fleet"

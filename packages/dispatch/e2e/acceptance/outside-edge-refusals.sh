@@ -3,14 +3,17 @@
 # address, for each path and Host the edge must not forward, and reads whether one of our routes
 # took the request. What it measures is the answer each request gets through that address: its
 # status, and the response header X-Outside-Edge-Backend, which every route of the edge sets to
-# the backend it reached, so an answer without it came through none of them. A TCP check such as
-# outside-path-reach.sh sees which ports answer and cannot see this: an address that answers on
-# 443 forwards by path and by Host there, and a request it refuses connects as well as one it
-# forwards.
+# the backend it reached, so an answer without it came through none of them. The deployment
+# repository's TCP reach check sees which ports answer, not which route an HTTPS request took:
+# an address that answers on 443 forwards by path and by Host, and a request it refuses connects
+# as well as one it forwards. See outside-edge-refusals.md for how to run this check and its tests.
 #
 # It is one file that sources nothing, and needs bash (3.2, as macOS ships it, or later), curl
-# 8.4.0 or later (from October 2023), mktemp, and sha256sum or shasum to hash each answer's body.
-# bash, mktemp and a hasher are on a stock macOS or Linux; an older curl refuses the run by name,
+# 8.4.0 or later (from October 2023), mktemp, and sha256sum or shasum to hash each answer's body,
+# and the system's sleep, the one on the system's default path that `getconf PATH` prints (getconf
+# run through `command -p`, from that path itself), whatever PATH holds, to bound the read of each
+# list. bash, mktemp, getconf, sleep and a hasher are on a stock macOS or Linux; an older curl
+# refuses the run by name,
 # since before 8.4.0 `--max-filesize` does not bound a body whose length the answer did not give
 # first, as curl's manual says. No curl it runs reads the terminal (stdin is /dev/null), the
 # device's curl configuration (`-q` ignores ~/.curlrc, whose `header`, `proxy`, `resolve` or
@@ -53,8 +56,16 @@
 # planted for such a line.
 # OUTSIDE_EDGE_CONNECT_SECONDS and OUTSIDE_EDGE_READ_SECONDS bound each probe, as curl's
 # --connect-timeout and --max-time: 3 and 10 s when unset or empty. Each must be a whole number of
-# seconds from 2 to 999999, in digits, as outside-path-reach.sh's own bounds are, for the reasons
-# its header gives; any other value refuses the run, naming the setting.
+# seconds from 2 to 999999, in digits; any other value refuses the run, naming the setting.
+# A curl built with the synchronous resolver (neither threaded nor c-ares) gives up before it
+# resolves a name, 127.0.0.1 included, with under 1000 ms left, which a 1 s bound reaches once 1 ms
+# has passed. Curl reads 0 as no bound, and curl 7.55 and later refuse a bound past 2147483 s
+# where a long has 32 bits.
+# OUTSIDE_EDGE_LIST_SECONDS bounds each read of a whole list, including opening the file.
+# It defaults to 10 s and accepts whole seconds from 2 to 999999. If a list does not finish,
+# the check names the list and its bound, prints UNKNOWN and exits 2 without probing the edge.
+# The bound is a sleep the run starts beside each read; a sleep that ends neither at the bound nor
+# when the read is done stops the run at UNKNOWN too, naming the list and the sleep's exit status.
 # OUTSIDE_EDGE_ALLOW_HTTP=1 lets OUTSIDE_EDGE_ADDRESS be http://127.0.0.1:<port>, and nothing
 # else, for this script's own tests: each probe then goes over HTTP to that port.
 #
@@ -232,8 +243,9 @@ is_expected() {
   case ${1#405:} in none | *[!A-Za-z0-9._-]*) return 1 ;; esac
 }
 
-# byte_hex BYTE: sets `hex` to the two hexadecimal digits of BYTE, one byte other than NUL, as
-# outside-path-reach.sh's byte_hex does (its comment says why the mask).
+# byte_hex BYTE: sets `hex` to the two hexadecimal digits of BYTE, one byte other than NUL.
+# Bash 3.2 can read bytes above 0x7F as signed and Bash 5.2 on musl as code points like U+DF85.
+# Both keep the byte in their low eight bits, which the mask takes.
 byte_hex() {
   local n
   printf -v n '%d' "'$1"
@@ -241,23 +253,56 @@ byte_hex() {
 }
 
 # read_whole SETTING FILE: sets `text` to the whole of FILE, the list SETTING names, read once
-# before anything goes on the network. A job of its own reads it, and this shell waits for that
-# job in `wait`, which a trapped signal interrupts on every bash (the header says why); the EXIT
-# trap kills a job a signal left reading. One `read -d ''` reads the whole list: it stops at a NUL
+# before anything goes on the network. A job of its own reads it, beside a timer job, `sleep_bin`
+# for list_seconds, which the reader ends with KILL once it has read the list or failed to open it.
+# The timer starts as that program itself, so the job `$!` names is the sleep, never a subshell
+# around it, and the reader's KILL and the EXIT trap's reach it on every bash (bash 4.4 to 5.0 run
+# `command -p sleep &` in a subshell that starts sleep as its child, which a signal to the job
+# leaves running). KILL and not TERM: until the timer's exec, its process is a copy of this shell
+# that still runs this shell's trap for TERM, which only marks the trap as due, and the exec drops
+# that mark, so a TERM that lands then is lost and the sleep runs out its bound (bash 5.0 lost 4
+# of 40 so). This shell waits for the timer in `wait`, which a trapped signal interrupts on every
+# bash (the header says why), and then for the reader, so both are reaped here. A timer the
+# reader's KILL ended (137) leaves the read to stand. One that exited 0 ran out its bound, and one
+# that ended any other way failed: either way the reader is killed, and the run reads UNKNOWN,
+# naming the list and the bound where the read had not ended (a read that had ended stands), or
+# the list and the timer's status where the timer failed. The EXIT trap kills either job a signal
+# left running. One `read -d ''` reads the whole list: it stops at a NUL
 # byte and succeeds only when it found one, fails with status 1 at the end of the list, and says
 # so on stderr only for a read error. Any other status is a read that stopped before the end,
 # such as a timeout. The job writes the read's stderr, its status and the text to files of
 # `work`, and exits 0 only once all three are written. A job that wrote no status could not open
 # the file, and bash says why on stderr; words of bash's own on the read's stderr refuse the run.
 read_whole() {
-  local base="$work/$1" status said=''
+  local base="$work/$1" status said='' timer timer_end reader
+  "$sleep_bin" "$list_seconds" &
+  timer=$!
   {
-    IFS= read -r -d '' text 2>"$base.said"
-    printf '%s' "$?" >"$base.status" && printf '%s' "$text" >"$base.text"
-  } <"$2" &
-  wait "$!"
+    {
+      IFS= read -r -d '' text 2>"$base.said"
+      printf '%s' "$?" >"$base.status" && printf '%s' "$text" >"$base.text"
+    } <"$2"
+    status=$?
+    kill -KILL "$timer" 2>/dev/null
+    exit "$status"
+  } &
+  reader=$!
+  wait "$timer" 2>/dev/null
+  timer_end=$?
+  # 137 is 128 + KILL (9): the reader ended the timer. 0 is the bound passing; any other end is a
+  # timer that failed.
+  [ "$timer_end" -eq 137 ] || kill -KILL "$reader" 2>/dev/null
+  wait "$reader" 2>/dev/null
   status=$?
+  case $timer_end in
+    0 | 137) ;;
+    *)
+      unknown "$1 names $2, which could not be read: the timer of its read, $sleep_bin, ended with status $timer_end, neither at its bound of $list_seconds s nor by the reader's KILL"
+      ;;
+  esac
   if [ "$status" -ne 0 ]; then
+    [ "$timer_end" -eq 137 ] ||
+      unknown "$1 names $2, which could not be read whole within $list_seconds s (OUTSIDE_EDGE_LIST_SECONDS)"
     [ -f "$base.status" ] || unknown "$1 names $2, which could not be read: could not open it"
     unknown "$1 names $2, which could not be read whole: what was read could not be written under $work"
   fi
@@ -373,8 +418,14 @@ read_list() {
 
 connect=${OUTSIDE_EDGE_CONNECT_SECONDS:-3}
 max_time=${OUTSIDE_EDGE_READ_SECONDS:-10}
+# A list is a short local file, read whole in well under a second. Ten seconds is a bound on an
+# open or a read that never ends (a pipe with no writer, or one held open with nothing written),
+# not a measurement.
+readonly list_default_s=10
+list_seconds=${OUTSIDE_EDGE_LIST_SECONDS:-$list_default_s}
 check_seconds OUTSIDE_EDGE_CONNECT_SECONDS "$connect"
 check_seconds OUTSIDE_EDGE_READ_SECONDS "$max_time"
+check_seconds OUTSIDE_EDGE_LIST_SECONDS "$list_seconds"
 
 given=$OUTSIDE_EDGE_ADDRESS
 case $given in
@@ -422,11 +473,21 @@ else
   unknown "sha256sum and shasum missing: neither is on PATH, and one hashes each answer's body"
 fi
 
+# sleep_bin: the sleep that bounds each list's read, the system's whatever PATH holds: the one on
+# the default path `getconf PATH` prints, getconf itself run from that path by `command -p`. A
+# lookup with `command -p -v sleep` alone would not do: bash 3.2 searches PATH for it.
+standard_path=$(command -p getconf PATH 2>/dev/null)
+[ -n "$standard_path" ] ||
+  unknown "getconf missing: no getconf on the system's default path printed that path, where the sleep that bounds the read of each list is looked for"
+sleep_bin=$(PATH=$standard_path && command -v sleep)
+[ -n "$sleep_bin" ] ||
+  unknown "sleep missing: no sleep on the system's default path, $standard_path, which bounds the read of each list"
+
 # The directory each list's reader writes what it read to, and each probe its headers, body and
 # curl's stderr, files of its own; removed when the run exits, once every job the run started, a
-# reader a signal left reading included, is killed. `jobs -p` lists a reader from the moment it
-# is forked, so a signal before the script has its process id leaves none behind. The three
-# signals are ignored first, so a second one cannot cut the cleanup short.
+# reader a signal left reading and its timer included, is killed. `jobs -p` lists a job from the
+# moment it is forked, so a signal before the script has its process id leaves none behind. The
+# three signals are ignored first, so a second one cannot cut the cleanup short.
 work=$(mktemp -d "${TMPDIR:-/tmp}/outside-edge-refusals.XXXXXX" 2>/dev/null) && [ -d "$work" ] ||
   unknown "mktemp could not make a directory under ${TMPDIR:-/tmp} for the answers"
 trap 'trap "" HUP INT TERM; left=$(jobs -p); [ -z "$left" ] || { kill -KILL $left; wait $left; } 2>/dev/null; rm -rf "$work"' EXIT

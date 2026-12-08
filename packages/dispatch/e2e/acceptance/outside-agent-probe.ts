@@ -92,7 +92,8 @@ const deliverPrefix = "notifications.envoy.deliver.";
  *  socket answers it `subject_not_granted`, and since the socket handles its frames in order, that
  *  answer comes only after every frame sent before it is handled. */
 const neverCarried = "agentstream.outside-e2e.frames";
-/** How long one HTTP call or one socket's open may take before it reads as no answer. */
+/** How long the listener or Dispatch may take to answer one request, including a socket's open
+ *  or both ordered subscription replies, before the probe reports no answer. */
 const callMs = 15_000;
 /** The most sockets `github-event` opens in one wait: one per token of at most 300 s over 15
  *  minutes is four, so thirty is a socket that keeps closing, which reads as no answer. */
@@ -149,7 +150,7 @@ interface Answer {
 
 /** One call with the session's credential, or `traded`'s: its status and its body, as JSON where
  *  it is JSON. */
-async function call(
+export async function call(
   method: string,
   url: string,
   body?: unknown,
@@ -179,11 +180,17 @@ async function call(
   return { status: response.status, body: parsed };
 }
 
+interface FlatAnswer {
+  readonly status: number;
+  readonly code: string | null;
+  readonly detail: string | null;
+}
+
 /** An answer as the leg reads it: its status, the refusal's code where the body names one, and
  *  the body's words, cut short. Dispatch and the listener spell a refusal differently: a `code`
  *  beside an `error` text, an `error` object holding both, an `error` text alone, or, for an
  *  edge listener's refusal (listenerwire.EdgeRefusal), a `reason` beside the `error` text. */
-function flat(answer: Answer): { status: number; code: string | null; detail: string | null } {
+function flat(answer: Answer): FlatAnswer {
   const at = (value: unknown, name: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
   const error = at(answer.body, "error");
@@ -216,7 +223,7 @@ function subscribe(extra: readonly string[]): Promise<Answer> {
   });
 }
 
-interface RelayFrame {
+export interface RelayFrame {
   readonly op: string;
   readonly sid?: number;
   readonly subject?: string;
@@ -251,8 +258,8 @@ function frameOf(text: string): RelayFrame {
 }
 
 /** An open relay socket of the session, and the frames it has read. */
-interface Relay {
-  readonly socket: WebSocket;
+export interface Relay {
+  readonly socket: Pick<WebSocket, "send" | "close">;
   readonly frames: AsyncGenerator<RelayFrame>;
   readonly closed: Promise<{ readonly code: number; readonly at: number }>;
 }
@@ -330,32 +337,54 @@ function receipt(relay: Relay, frame: RelayFrame): void {
   }
 }
 
-/** The next frame within `ms`, or undefined when none came or the socket closed. */
-async function nextFrame(relay: Relay, ms: number): Promise<RelayFrame | undefined> {
+async function within<T>(fact: Promise<T>, ms: number): Promise<T | undefined> {
   const timer = Promise.withResolvers<undefined>();
   const handle = setTimeout(() => timer.resolve(undefined), ms);
-  const frame = await Promise.race([relay.frames.next().then((next) => next.value), timer.promise]);
-  clearTimeout(handle);
-  return frame ?? undefined;
+  try {
+    return await Promise.race([fact, timer.promise]);
+  } finally {
+    clearTimeout(handle);
+  }
+}
+
+/** The next frame within `ms`, or undefined when none came or the socket closed. */
+async function nextFrame(relay: Relay, ms: number): Promise<RelayFrame | undefined> {
+  const next = await within(relay.frames.next(), ms);
+  return next === undefined || next.done ? undefined : next.value;
+}
+
+async function beforeDeadline<T>(
+  until: number,
+  wait: (remainingMs: number) => Promise<T | undefined>
+): Promise<T | undefined> {
+  // Check before reading: a queued frame can win a race against even a zero-ms timer.
+  const remainingMs = until - Date.now();
+  if (remainingMs <= 0) return undefined;
+  const result = await wait(remainingMs);
+  return Date.now() >= until ? undefined : result;
 }
 
 /** Asks the socket for `subject`, then for a subject it never carries, and reads the answers: the
  *  second refusal, which comes only once the first frame was handled, says whether the first
- *  was refused too. */
-async function ask(relay: Relay, subject: string): Promise<{ granted: boolean; code?: string }> {
+ *  was refused too. Both replies share one wait starting at the first send. */
+export async function ask(
+  relay: Relay,
+  subject: string,
+  waitMs = callMs
+): Promise<{ granted: boolean; code?: string }> {
+  const until = Date.now() + waitMs;
   send(relay, { op: "sub", sid: 1, subject });
   send(relay, { op: "sub", sid: 2, subject: neverCarried });
   let first: string | undefined;
   for (;;) {
-    const frame = await nextFrame(relay, callMs);
-    if (frame === undefined) {
-      throw new Unreadable(`the relay socket gave no answer to a sub of ${neverCarried}`);
-    }
+    const frame = await beforeDeadline(until, (ms) => nextFrame(relay, ms));
+    if (frame === undefined) break;
     if (frame.op === "err" && frame.sid === 1) first = frame.code ?? "";
     if (frame.op === "err" && frame.sid === 2) {
       return first === undefined ? { granted: true } : { granted: false, code: first };
     }
   }
+  throw new Unreadable(`the relay socket gave no answer to a sub of ${neverCarried}`);
 }
 
 /** The envelope a relay frame carries, or undefined when its data is no envelope. */
@@ -368,6 +397,103 @@ function envelopeOf(frame: RelayFrame): Envelope | undefined {
   }
   const parsed = EnvelopeSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
+}
+
+/** Acknowledges messages on this socket until one matches, the socket closes, or time is up. */
+async function findMessage<T>(
+  relay: Relay,
+  until: number,
+  match: (frame: RelayFrame) => T | undefined
+): Promise<T | undefined> {
+  for (;;) {
+    const frame = await beforeDeadline(until, (ms) => nextFrame(relay, ms));
+    if (frame === undefined) return undefined;
+    if (frame.op !== "msg") continue;
+    receipt(relay, frame);
+    const found = match(frame);
+    if (found !== undefined) return found;
+  }
+}
+
+export interface GithubEventSteps {
+  readonly follow: (topic: string) => Promise<Answer>;
+  readonly trade: () => Promise<unknown>;
+  readonly open: typeof openRelay;
+  readonly ownSubject: () => string;
+}
+
+export interface GithubEventAnswer extends FlatAnswer {
+  readonly event: string | null;
+  readonly sockets: number;
+}
+
+export async function githubEvent(
+  topic: string,
+  waitMs: number,
+  steps: GithubEventSteps,
+  report: (answer: GithubEventAnswer) => void
+): Promise<void> {
+  const followed = await steps.follow(topic);
+  if (followed.status >= 300) {
+    report({ ...flat(followed), event: null, sockets: 0 });
+    return;
+  }
+  const prefix = topic.replace(/\.>$/, ".");
+  // Give the event the caller's full wait after the first registration succeeds.
+  const until = Date.now() + waitMs;
+  // One socket rides one token, which lasts at most 300 s, and the edge closes it at the
+  // token's expiry; after it closes, trade a fresh token, register again and open another.
+  // The session's consumer hands the next socket what the last one held unacknowledged.
+  let sockets = 0;
+  let lastClosed: Relay["closed"] | undefined;
+  while (Date.now() < until) {
+    const closing = lastClosed;
+    if (closing !== undefined) {
+      const closed = await beforeDeadline(until, (ms) => within(closing, ms));
+      if (closed === undefined) break;
+      if (sockets >= maxSockets) {
+        throw new Unreadable(`the relay socket closed ${sockets} times before the wait ended`);
+      }
+      await steps.trade();
+      const again = await steps.follow(topic);
+      if (again.status >= 300) {
+        report({ ...flat(again), event: null, sockets });
+        return;
+      }
+    }
+    const relay = await steps.open();
+    if (!("socket" in relay))
+      throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
+    sockets += 1;
+    const own = await ask(relay, steps.ownSubject());
+    if (!own.granted)
+      throw new Unreadable(`the relay socket refused the session's own subject (${own.code})`);
+    const event = await findMessage(relay, until, (frame) => {
+      const subject = envelopeOf(frame)?.topic ?? frame.subject ?? "";
+      return subject.startsWith(prefix) ? subject : undefined;
+    });
+    if (event !== undefined) report({ ...flat(followed), event, sockets });
+    relay.socket.close(1000, "the probe is done");
+    if (event !== undefined) return;
+    lastClosed = relay.closed;
+  }
+  report({ ...flat(followed), event: null, sockets });
+}
+
+export async function receive(
+  relay: Relay,
+  wanted: string,
+  waitMs: number
+): Promise<{ read: string | null; from: string | null; at: number }> {
+  // The caller gives the sender this much time once the receiver is ready.
+  const until = Date.now() + waitMs;
+  const from = await findMessage(relay, until, (frame) => {
+    const envelope = envelopeOf(frame);
+    const read = (envelope?.payload ?? envelope?.payload_summary ?? "").trim();
+    if (!read.includes(wanted)) return undefined;
+    return envelope?.source_session ?? envelope?.sender?.session_id ?? "";
+  });
+  return { read: from === undefined ? null : wanted, from: from ?? null, at: Date.now() };
 }
 
 function sendMessage(target: string, text: string): Promise<Answer> {
@@ -698,54 +824,17 @@ async function main(): Promise<void> {
       const waitMs = Number(seconds) * 1000;
       if (topic === "" || !(waitMs > 0))
         throw new Unreadable("github-event needs a topic and seconds");
-      const followed = await subscribe([topic]);
-      if (followed.status >= 300) {
-        print({ ...flat(followed), event: null, sockets: 0 });
-        return;
-      }
-      const prefix = topic.replace(/\.>$/, ".");
-      const until = Date.now() + waitMs;
-      // One socket rides one token, which lasts at most 300 s, and the edge closes it at the
-      // token's expiry; so whenever a socket closes before the wait ends, the probe trades a fresh
-      // token, registers again and opens another, as a session's client does. The session's
-      // consumer hands the next socket what the last one held unacknowledged.
-      let sockets = 0;
-      while (Date.now() < until) {
-        if (sockets > 0) {
-          if (sockets >= maxSockets) {
-            throw new Unreadable(`the relay socket closed ${sockets} times before the wait ended`);
-          }
-          await Bun.sleep(1000);
-          await token(true);
-          const again = await subscribe([topic]);
-          if (again.status >= 300) {
-            print({ ...flat(again), event: null, sockets });
-            return;
-          }
-        }
-        const relay = await openRelay();
-        if (!("socket" in relay))
-          throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
-        sockets += 1;
-        const own = await ask(relay, `${deliverPrefix}${session()}`);
-        if (!own.granted)
-          throw new Unreadable(`the relay socket refused the session's own subject (${own.code})`);
-        // nextFrame waits until the wait's end unless the socket closes first.
-        for (;;) {
-          const frame = await nextFrame(relay, Math.max(0, until - Date.now()));
-          if (frame === undefined) break;
-          if (frame.op !== "msg") continue;
-          receipt(relay, frame);
-          const subject = envelopeOf(frame)?.topic ?? frame.subject ?? "";
-          if (subject.startsWith(prefix)) {
-            print({ ...flat(followed), event: subject, sockets });
-            relay.socket.close(1000, "the probe is done");
-            return;
-          }
-        }
-        relay.socket.close(1000, "the probe is done");
-      }
-      print({ ...flat(followed), event: null, sockets });
+      await githubEvent(
+        topic,
+        waitMs,
+        {
+          follow: (topic) => subscribe([topic]),
+          trade: () => token(true),
+          open: openRelay,
+          ownSubject: () => `${deliverPrefix}${session()}`,
+        },
+        print
+      );
       return;
     }
     case "expiry": {
@@ -768,13 +857,7 @@ async function main(): Promise<void> {
       const relay = await openRelay(traded);
       if (!("socket" in relay))
         throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
-      const timer = Promise.withResolvers<undefined>();
-      const handle = setTimeout(
-        () => timer.resolve(undefined),
-        Math.max(0, expiresAt + graceMs - Date.now())
-      );
-      const closed = await Promise.race([relay.closed, timer.promise]);
-      clearTimeout(handle);
+      const closed = await within(relay.closed, Math.max(0, expiresAt + graceMs - Date.now()));
       print({
         traded_at: tradedAt,
         expires_at: expiresAt,
@@ -841,10 +924,7 @@ async function main(): Promise<void> {
         throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
       }
       print({ opened_at: Date.now() });
-      const timer = Promise.withResolvers<undefined>();
-      const handle = setTimeout(() => timer.resolve(undefined), holdMs);
-      const closed = await Promise.race([relay.closed, timer.promise]);
-      clearTimeout(handle);
+      const closed = await within(relay.closed, holdMs);
       print({ closed_at: closed?.at ?? null, code: closed?.code ?? null });
       relay.socket.close(1000, "the probe is done");
       return;
@@ -924,25 +1004,12 @@ async function main(): Promise<void> {
       if (!own.granted)
         throw new Unreadable(`the relay socket refused the receiver's own subject (${own.code})`);
       print({ ready: true });
-      // The registration is kept fresh as a session's heartbeat keeps it.
-      const heartbeat = setInterval(() => void subscribe([]).catch(() => {}), 30_000);
-      const until = Date.now() + waitMs;
-      for (;;) {
-        const frame = await nextFrame(relay, Math.max(0, until - Date.now()));
-        if (frame === undefined) break;
-        if (frame.op !== "msg") continue;
-        receipt(relay, frame);
-        const envelope = envelopeOf(frame);
-        const read = (envelope?.payload ?? envelope?.payload_summary ?? "").trim();
-        if (!read.includes(wanted)) continue;
-        const from = envelope?.source_session ?? envelope?.sender?.session_id ?? "";
-        print({ read: wanted, from, at: Date.now() });
-        clearInterval(heartbeat);
-        relay.socket.close(1000, "the probe is done");
-        return;
-      }
+      // Refresh the registration every 30 s, at the session's heartbeat pace.
+      const heartbeatMs = 30_000;
+      const heartbeat = setInterval(() => void subscribe([]).catch(() => {}), heartbeatMs);
+      const answer = await receive(relay, wanted, waitMs);
       clearInterval(heartbeat);
-      print({ read: null, from: null, at: Date.now() });
+      print(answer);
       relay.socket.close(1000, "the probe is done");
       return;
     }

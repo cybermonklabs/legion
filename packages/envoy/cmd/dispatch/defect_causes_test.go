@@ -300,9 +300,8 @@ func defectsServerCommit(t *testing.T, process *dispatchProcess) string {
 }
 
 // defectsCheckoutCommit is the commit this checkout stands on, as `git rev-parse HEAD` reads it in
-// the test's directory, as the e2e drivers read theirs (decisions-gone.sh): the commit the build
-// DISPATCH_DEFECTS_SERVER_BINARY names must report. A checkout git cannot read fails the test, which
-// then records no pass.
+// the test's directory: the commit the build DISPATCH_DEFECTS_SERVER_BINARY names must report. A
+// checkout git cannot read fails the test, which then records no pass.
 func defectsCheckoutCommit(t *testing.T) string {
 	t.Helper()
 	out, err := exec.Command("git", "rev-parse", "--verify", "--quiet", "HEAD").Output()

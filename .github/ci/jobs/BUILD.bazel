@@ -648,7 +648,6 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_install_zsh",
         ":action_setup_bazel",
         ":action_setup_bun",
         "//.github/scripts:dispatch-browser-reading-rows.sh",

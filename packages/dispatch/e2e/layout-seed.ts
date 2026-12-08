@@ -424,8 +424,8 @@ export async function seedLayoutStress({
       {
         after: "block:c-ready",
         markdown:
-          `:::check{#c-long-path serves="dispatch://${issue}/artifact/${review.issueArtifactSlug}#b-r2" surface="cli" run="bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh" negative_control="Point it at a skeleton and it fails."}\n` +
-          "Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n:::",
+          `:::check{#c-long-path serves="dispatch://${issue}/artifact/${review.issueArtifactSlug}#b-r2" surface="cli" run="bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh" negative_control="Point it at a skeleton and it fails."}\n` +
+          "Before READY, against production, bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh\n:::",
         op: "insert",
       },
     ],

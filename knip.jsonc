@@ -109,10 +109,6 @@
     },
     "packages/dispatch/e2e": {
       "entry": [
-        // acceptance/graph-store.sh.
-        "acceptance/broker-session.ts",
-        // acceptance/ci-check.sh.
-        "acceptance/socket-scope.ts",
         "fake-github.ts",
         // visual-run.sh.
         "harness-up.ts",

@@ -28,9 +28,9 @@
  *   for one: a row that starts a server and stops it itself, a hook that calls a helper whose
  *   child is bounded nowhere. Nothing can derive those, so the writer says what the row drives
  *   and why that long is enough to see it.
- * - It is the shared module's `rowLimit` and no other. The scan reads the file's import
- *   declarations, so a `rowLimit` a file declares for itself does not pass, and an import under
- *   another name does.
+ * - Only `rowLimit` from `./bounded-subprocess` counts. The scan reads how the file imports it,
+ *   so an import under another name passes, but a local `rowLimit` or the workspace package's
+ *   `rowLimitFor` does not. The package helper takes its own table of bounds.
  * - The line directly above, and nowhere else. A sentence further up the file, or beside the
  *   constant the limit is named by, is a sentence the next reader of the limit does not see; the
  *   scan reads the one line a writer cannot miss. A blank line between the comment and the limit
@@ -88,17 +88,21 @@
  * `node:timers/promises` by. `importedNames` below reads `rowLimit`, `runBounded`, `whether`,
  * `eventually` and `listing` the same two ways: from import declarations, and from a variable at
  * any scope bound to an `import()` or a `require` of their module, as a namespace or
- * destructured - `const { listing } = await import("./playwright-listing")`. Those modules are
- * this directory's own, so a bare spelling of their exports stands for nothing.
+ * destructured - `const { listing } = await import("./playwright-listing")`. A bare spelling
+ * without a matching import stands for nothing.
  *
  * WHAT A ROW WAITS FOR. A row or hook waits for a bounded child when its body calls `runBounded`
- * of `e2e/__tests__/bounded-subprocess.ts` or `listing` of `e2e/__tests__/playwright-listing.ts`,
- * each read from the file's imports as `rowLimit` is, or calls a function of the file's own that
- * waits: a function declaration, or a variable bound to an arrow or a function expression, at
- * any scope, whose body calls one of those two or another such function. A call of `whether` or
- * `eventually` of `e2e/__tests__/bounded-subprocess.ts` is read the same way, as a wait under the
- * `short` bound: each reads a state another process reaches until that bound has passed, so a
- * row that makes one states `rowLimit("short")` or more, as for a `short` child. It waits as well
+ * of `e2e/__tests__/bounded-subprocess.ts` or `@legion/test-fixtures/bounded-run`, or `listing`
+ * of `e2e/__tests__/playwright-listing.ts`, each read from the file's imports as `rowLimit` is.
+ * The local `runBounded` takes a bound name in `bound`; the package one takes it in `bound.name`.
+ * The scan reads the name where the call writes a literal name from this harness's bounds. A
+ * computed or unknown name still counts as a wait, but supplies no bound to compare.
+ * The row also waits when it calls a function of the file's own that waits: a function
+ * declaration, or a variable bound to an arrow or a function expression, at any scope, whose
+ * body calls one of those exports or another such function. A call of `whether` or `eventually`
+ * of `e2e/__tests__/bounded-subprocess.ts` is read the same way, as a wait under the `short`
+ * bound: each reads a state another process reaches until that bound has passed, so a row that
+ * makes one states `rowLimit("short")` or more, as for a `short` child. It waits as well
  * when its body refers to a name the file binds or assigns, at any scope, to such a call: the
  * `const lane = retained(listing(...))` a listing file starts at module load and awaits in a row,
  * or the `lane = retained(listing(...))` a hook assigns to a `let lane` of the file's, referred to
@@ -153,6 +157,11 @@
  *   a name destructured off a `require` of it under another name ("a bounded export reached
  *   through import() or require is read as an imported one"). Only a call waits: a row that
  *   names `runBounded` as a value and calls nothing is recorded nowhere (fixture:140).
+ * - The package's `runBounded` by name, under a renamed import, as a namespace member, or
+ *   through a variable bound to or destructured off `import()` or `require` ("a runBounded
+ *   imported by package name is read as a bounded child" and the rows beside it). A literal
+ *   `bound.name` supplies the bound ("a package runBounded contributes only a literal harness
+ *   bound name"). The same export spelling from any other package module is no wait.
  * - A wait through a function declaration of the file's own whose body makes such a call: a
  *   call of it in a row's body (fixture:89), or its name as the row's body (fixture:97,
  *   fixture:99).
@@ -388,10 +397,10 @@ export function testFiles(directory: string): string[] {
 /** The module that holds `rowLimit` and `runBounded`, relative to the `e2e` directory. A test
  *  file reaches it by `./bounded-subprocess` and a fixture by `../bounded-subprocess`, so the scan
  *  compares the resolved path rather than the specifier's text. */
-const boundsModule = `${testsDirectory}/bounded-subprocess`;
+const boundsModule = `./${testsDirectory}/bounded-subprocess`;
 
 /** The module that holds `listing`, which awaits a `runBounded` child of its own. */
-const listingModule = `${testsDirectory}/playwright-listing`;
+const listingModule = `./${testsDirectory}/playwright-listing`;
 
 /** The export a limit read from the bounds is a call of. */
 const boundsExport = "rowLimit";
@@ -407,19 +416,24 @@ function boundNamed(node: ts.Expression): BoundName | undefined {
   return ts.isStringLiteralLike(inner) && isBoundName(inner.text) ? inner.text : undefined;
 }
 
-/** The bound a call of `runBounded` stops its child at, where the options object written in the
- *  call names it as a string literal: `runBounded({ ..., bound: "short" })`. A `bound:` the call
- *  computes, and options passed by name, are read as no bound. */
-function boundOption(call: ts.CallExpression): BoundName | undefined {
-  const options = call.arguments.at(0);
-  if (options === undefined) return undefined;
-  const inner = unwrapped(options);
+/** The value written under a plain property name in an object literal. */
+function propertyValue(node: ts.Expression | undefined, name: string): ts.Expression | undefined {
+  if (node === undefined) return undefined;
+  const inner = unwrapped(node);
   if (!ts.isObjectLiteralExpression(inner)) return undefined;
   for (const property of inner.properties) {
     if (!ts.isPropertyAssignment(property) || !ts.isIdentifier(property.name)) continue;
-    if (property.name.text === "bound") return boundNamed(property.initializer);
+    if (property.name.text === name) return property.initializer;
   }
   return undefined;
+}
+
+/** The bound `runBounded` names with a string literal in `bound` or, for the package export,
+ *  in `bound.name`. A computed name or options passed by name supply no bound. */
+function boundOption(call: ts.CallExpression, member?: "name"): BoundName | undefined {
+  const option = propertyValue(call.arguments.at(0), "bound");
+  const name = member === undefined ? option : propertyValue(option, member);
+  return name === undefined ? undefined : boundNamed(name);
 }
 
 /** The larger of two bounds, either of which may be unread. */
@@ -446,12 +460,19 @@ type BoundedCall = {
  *  passed. */
 const boundedCalls: readonly BoundedCall[] = [
   { module: boundsModule, exported: "runBounded", boundOf: boundOption },
+  // This is the only workspace package export of `runBounded` used by the rule. Keep it
+  // explicit: package manifests name the modules, not the functions they export.
+  {
+    module: "@legion/test-fixtures/bounded-run",
+    exported: "runBounded",
+    boundOf: (call) => boundOption(call, "name"),
+  },
   { module: listingModule, exported: "listing", boundOf: () => "listing" },
   { module: boundsModule, exported: "whether", boundOf: () => "short" },
   { module: boundsModule, exported: "eventually", boundOf: () => "short" },
 ];
 
-/** The names a file calls one export of this directory's own modules by, read from its imports:
+/** The names a file calls a tracked export by, read from its imports:
  *  the local name of the export however it was renamed, and the name of a namespace a member of
  *  which under the export's own name is the same export. A file that imports neither calls it
  *  nowhere, whatever it declares. */
@@ -463,17 +484,16 @@ type ImportedNames = {
   readonly namespaces: ReadonlySet<string>;
 };
 
-/** The path a relative module specifier resolves to from the file it is written in, with no
- *  extension, which is how `importedNames` compares modules; undefined for any other specifier. */
-function relativeModule(specifier: ts.Expression | undefined): string | undefined {
+/** The key `importedNames` compares: a relative specifier resolved without its `.ts` extension,
+ *  or a bare specifier as written. */
+function moduleName(specifier: ts.Expression | undefined): string | undefined {
   if (specifier === undefined || !ts.isStringLiteralLike(specifier)) return undefined;
-  if (!specifier.text.startsWith(".")) return undefined;
+  if (!specifier.text.startsWith(".")) return specifier.text;
   const from = dirname(specifier.getSourceFile().fileName);
   return resolve(from, specifier.text.replace(/\.ts$/, ""));
 }
 
-/** The module `node` loads, where it is an `import()` or a `require` of a relative specifier,
- *  awaited or not. */
+/** The module `node` loads, where it is an `import()` or a `require`, awaited or not. */
 function loadedModule(node: ts.Expression): string | undefined {
   const inner = unwrapped(node);
   if (!ts.isCallExpression(inner)) return undefined;
@@ -481,24 +501,19 @@ function loadedModule(node: ts.Expression): string | undefined {
   const loads =
     loader.kind === ts.SyntaxKind.ImportKeyword ||
     (ts.isIdentifier(loader) && loader.text === "require");
-  return loads ? relativeModule(inner.arguments.at(0)) : undefined;
+  return loads ? moduleName(inner.arguments.at(0)) : undefined;
 }
 
-/** What `sourceFile` calls `exported` of `modulePath` by, read from its import declarations and
+/** What `sourceFile` calls `exported` of `module` by, read from its import declarations and
  *  from its variables, at any scope, bound to an `import()` or a `require` of that module: a name
  *  bound to the module is a namespace, and a name destructured off it under the export's name is
- *  that export. `modulePath` is the module's path with no extension, which is what a relative
- *  specifier resolves to. */
-function importedNames(
-  sourceFile: ts.SourceFile,
-  modulePath: string,
-  exported: string
-): ImportedNames {
+ *  that export. `module` is a resolved file path without its `.ts` extension or a bare specifier. */
+function importedNames(sourceFile: ts.SourceFile, module: string, exported: string): ImportedNames {
   const bare = new Set<string>();
   const namespaces = new Set<string>();
   for (const statement of sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
-    if (relativeModule(statement.moduleSpecifier) !== modulePath) continue;
+    if (moduleName(statement.moduleSpecifier) !== module) continue;
     const bindings = statement.importClause?.namedBindings;
     if (bindings === undefined) continue;
     if (ts.isNamespaceImport(bindings)) {
@@ -516,7 +531,7 @@ function importedNames(
     if (
       ts.isVariableDeclaration(node) &&
       node.initializer !== undefined &&
-      loadedModule(node.initializer) === modulePath
+      loadedModule(node.initializer) === module
     ) {
       if (ts.isIdentifier(node.name)) namespaces.add(node.name.text);
       if (ts.isObjectBindingPattern(node.name)) {
@@ -867,10 +882,10 @@ const assignments: ReadonlySet<ts.SyntaxKind> = new Set([
  *  that awaits such a name waits too. A name bound to a waiting name is not read: WHAT A ROW
  *  WAITS FOR. */
 function waitingNames(sourceFile: ts.SourceFile, directory: string): WaitingNames {
-  const imports = boundedCalls.map((call) => ({
-    ...call,
-    names: importedNames(sourceFile, join(directory, call.module), call.exported),
-  }));
+  const imports = boundedCalls.map((call) => {
+    const module = call.module.startsWith(".") ? join(directory, call.module) : call.module;
+    return { ...call, names: importedNames(sourceFile, module, call.exported) };
+  });
   const functions = new Map<string, ts.Node[]>();
   const declare = (name: string, body: ts.Node): void => {
     functions.set(name, [...(functions.get(name) ?? []), body]);

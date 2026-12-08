@@ -12,6 +12,16 @@
 # reads back that probe's lines. BEFORE_DEPLOY=1, which only the check's negative control sets,
 # turns each test of a commit around and skips the three-hour wait.
 #
+# MERGE_SHA is 40 hex digits.
+# This public repository names no such project, so the driver refuses to start without
+# LOGGING_PROJECT (exit 2).
+# Times are UTC to the second (YYYY-MM-DDTHH:MM:SSZ).
+# gh and gcloud use their signed-in accounts.
+# From this directory, the first look is:
+#   DISPATCH_URL=https://dispatch.example.com DISPATCH_TOKEN_FILE=./bearer.txt \
+#     MERGE_SHA="$merge_commit" LOGGING_PROJECT="$logging_project" bash ./priority-list-production.sh
+# Add the values printed by the previous look when running it again.
+#
 # A look: /healthz's `fleet_commit` must carry MERGE_SHA by GitHub's compare (`identical` or
 # `ahead`), or with PROBE_ID the commit inside the probe id must; the fleet must have served that
 # commit for three hours since FLEET_SINCE; then 200 reads of each form, one at a time, of the
@@ -50,6 +60,9 @@
 # first answer that is not 200, a `gcloud logging read` that fails, an announcement of the fleet's
 # commit whose entry holds no time as Logging writes one, no line of the probe after 10 minutes, a
 # probe id of another build); 3 a look that waits. Exit 1 comes before exit 3.
+#
+# `bun test ./priority-list-production.test.ts` runs it against local stand-ins of curl, gh,
+# gcloud and sleep.
 
 set -euo pipefail
 set +x
@@ -71,7 +84,6 @@ require_env DISPATCH_URL MERGE_SHA LOGGING_PROJECT
 read_bearer
 require_commands curl gcloud gh jq od sleep sort
 
-# shellcheck disable=SC2031 # the DISPATCH_URL `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
 readonly merge="$MERGE_SHA"
 [[ "$merge" =~ ^[0-9a-f]{40}$ ]] || cannot_measure "MERGE_SHA is $merge, not a commit's 40 hex digits"
@@ -121,7 +133,7 @@ if ((replay)); then
   printf 'PROBE_ID given: this look sends nothing and reads back the lines of probe %s\n' "$probe_id"
 else
   # First: the commit every live server process serves, and whether it carries the merge.
-  fetch "$work/healthz" "$base/healthz"
+  fetch "$work/healthz" "$base/healthz" --no-credential
   fleet_commit "$code"
   readonly fleet
   carries "$fleet"
@@ -147,7 +159,7 @@ else
   fi
 
   # Third: the priority with the most open issues, and the probe's reads of it.
-  fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"
+  fetch "$work/priorities" "$base/api/v1/priorities" --bearer-file "$work/auth"
   [[ "$code" == 200 ]] ||
     cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
   largest="$(jq -r '[.priorities[]? | {id, open: ([.work.by_status[]?] | add // 0)}]

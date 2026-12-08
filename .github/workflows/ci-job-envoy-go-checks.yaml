@@ -11,16 +11,18 @@ name: CI job envoy-go-checks
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# envoy's script tests, each a bash harness over fakes. The job runs in the merge queue, and on a
-# pull request only under its lane label, `lane:envoy_go_checks`: ci.yaml's envoy_go_checks
-# output carries the event and label terms
+# Envoy's script harnesses and the Dispatch acceptance drivers' tests, run over fakes. The job runs
+# in the merge queue, and on a pull request only under its lane label, `lane:envoy_go_checks`:
+# ci.yaml's envoy_go_checks output carries the event and label terms
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and its
 # build, vet, format, generated-code and migration checks are envoy-go-build's, which a pull
 # request runs.
 #
-# Each script harness is a Bazel target in this job's `envoy-go-checks/envoy-go-checks` unit
-# (`.github/actions/bazel-test`), so Bazel runs only the reached targets in parallel and uploads
-# each target's test log and XML in `bazel-bep-envoy-go-checks-envoy-go-checks-1`.
+# Each script harness, and each acceptance test file with the acceptance typecheck
+# (`packages/envoy/scripts/BUILD.bazel`, the `acceptance_*` targets), is a Bazel target in this
+# job's `envoy-go-checks/envoy-go-checks` unit (`.github/actions/bazel-test`), so Bazel runs only
+# the reached targets in parallel and uploads each target's test log and XML in
+# `bazel-bep-envoy-go-checks-envoy-go-checks-1`.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -124,13 +126,30 @@ jobs:
       - name: Pull the Compose 2.12.2 image the deploy tests take
         run: . deploy/scripts/compose-2.12.2_test.sh && pull_compose_2_12
         working-directory: packages/envoy
+      # The zsh row of packages/dispatch/e2e/acceptance/outside-edge-refusals-input.test.ts needs
+      # zsh, which this job's ubuntu-24.04 (x86-64) runner does not have. .github/actions/install-zsh
+      # pins arm64 packages, so this job installs zsh with apt, as .github/actions/install-tmux
+      # installs tmux. It is a step before Bazel's, whose tests take the PATH the steps before them
+      # left (.bazelrc's --test_env=PATH). The step took 18, 18, 18 and 14 s in this job's runs
+      # 47317057003, 47334100254, 47410547412 and 47572338669 (jobs 144997790564, 145055836244,
+      # 145334578050 and 145842733003). 2 minutes is more than six times the longest, so a stalled
+      # mirror ends this step there and not at the job's 33 minutes.
+      - name: Install zsh for the zsh row of packages/dispatch/e2e/acceptance/outside-edge-refusals-input.test.ts
+        timeout-minutes: 2 # 120 s > 6 × 18 s = 108 s.
+        run: |
+          if ! zsh --version 2>/dev/null; then
+            sudo apt-get update &&
+              sudo apt-get install -y --no-install-recommends zsh &&
+              zsh --version
+          fi
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-checks
           export-go-env: 'true'
       # Runs the reached script harnesses of packages/envoy (loadtest, deploy/scripts,
-      # infra/scripts, scripts) and the approve-check scan Bun suite.
+      # infra/scripts, scripts), the approve-check scan Bun suite, and the Dispatch acceptance
+      # tests and typecheck that packages/envoy/scripts/BUILD.bazel declares.
       - name: Run the reached envoy script harnesses with Bazel
         uses: ./.github/actions/bazel-test
         with:

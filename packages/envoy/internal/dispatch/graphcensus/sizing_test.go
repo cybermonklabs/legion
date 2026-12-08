@@ -120,10 +120,9 @@ func TestTheSizingReportsTheOwedDocumentsAndTheAgeOfTheOldest(t *testing.T) {
 	}
 }
 
-// Two runs over one unchanged database print one report, which is what the growth check holds
-// the command to (the check c-growth diffs the two). An age measured against
-// now() would move between the two runs, so the backlog lines carry the oldest debt's own
-// timestamp and an age measured against the newest write the database recorded.
+// Two runs over one unchanged database print one report. An age measured against now() would
+// move between the two runs, so the backlog lines carry the oldest debt's own timestamp and an
+// age measured against the newest write the database recorded.
 func TestTwoSizingRunsOverAnUnchangedDatabaseAgree(t *testing.T) {
 	database := storetest.Open(t)
 	clock := time.Now().UTC().Truncate(time.Microsecond)

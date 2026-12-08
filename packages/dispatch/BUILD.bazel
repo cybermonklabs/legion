@@ -101,11 +101,12 @@ bun_test(
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the harness lane (`bun run test:harness
 # e2e/__tests__`), eight workers in random order. e2e/__tests__/row-configurations.test.ts spawns
 # Playwright, whose Node resolution reads contracts' built dist/, so the lane builds contracts in
-# its copy first (`bun run build:contracts`, the first command of the test script). Two files run
-# a row under zsh, which skips where zsh is missing from PATH; the database cases of
-# psql-session.test.ts, harness-stacks.test.ts and replace-blocks-guard.test.ts skip where
-# LEGION_TEST_PG_DSN names no server, as they do in that job. e2e/__tests__/reading-walk.test.ts
-# reads the web lane's test files as text (each reading surface's proof is a test one declares).
+# its copy first (`bun run build:contracts`, the first command of the test script). The database
+# cases of psql-session.test.ts and harness-stacks.test.ts skip where LEGION_TEST_PG_DSN names no
+# server, as they do in that job. The acceptance directory's tests are no file of this lane: their
+# targets are packages/envoy/scripts/BUILD.bazel's, which job envoy-go-checks runs.
+# e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
+# surface's proof is a test one declares).
 # e2e/__tests__/program-membership.test.ts asks git which files of the package it tracks and which
 # it ignores, so the copy is a repository whose index holds what the checkout's does, with the
 # root's .gitignore; editor-import-rule.test.ts copies biome.json into each tree it lints;
@@ -113,7 +114,10 @@ bun_test(
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
-    srcs = glob(["e2e/**/*.test.ts"]),
+    srcs = glob(
+        ["e2e/**/*.test.ts"],
+        exclude = ["e2e/acceptance/**"],
+    ),
     before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
@@ -128,7 +132,6 @@ bun_test(
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
         "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",
-        "//packages/envoy/internal/pgmigrate:reads_dispatch",
         "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
         # Biome's configuration with the .gitignore git reads, and pmdoc's generator's

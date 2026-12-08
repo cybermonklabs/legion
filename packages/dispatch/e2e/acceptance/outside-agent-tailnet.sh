@@ -118,7 +118,11 @@
 # OUTSIDE_PEER_SESSION (default outside-e2e-peer-<random>). OUTSIDE_OWNER_REMOVE_COMMAND, a command
 # line that removes the test person from the project's access list as its owner, run with the
 # person and the project as its last two words, in place of T5's prompt (a harness that acts as the
-# owner's browser). OUTSIDE_IMAGE_REVISION_COMMAND, a command line that prints the commit an image
+# owner's browser). Without that command, the all gate asks the owner on OUTSIDE_TTY (default
+# /dev/tty), opened once, read-write, and waits for Enter there for OUTSIDE_OWNER_CONFIRM_SECONDS
+# (default 120, whole seconds from 1 to 999999); with no Enter by then, T5 reads UNKNOWN naming the
+# owner's confirmation and records no removal time. OUTSIDE_IMAGE_REVISION_COMMAND, a command line
+# that prints the commit an image
 # was built from, run with the image as its last word (default: `crane config`, read for
 # org.opencontainers.image.revision); OUTSIDE_TAILNET_TSV, a file that gets a copy of the TSV;
 # OUTSIDE_RESULT_ISSUE, an issue the result is posted to as one comment with `dispatch comment`;
@@ -175,7 +179,7 @@ export LC_ALL
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 here=$(cd "$here" && pwd)
-for support in outside-agent-lib.sh outside-agent-peer.sh outside-agent-sweep.sh outside-agent-pins.sh outside-agent-grants.sh; do
+for support in outside-agent-lib.sh lib.sh outside-agent-peer.sh outside-agent-sweep.sh outside-agent-pins.sh outside-agent-grants.sh; do
   if [ ! -r "$here/$support" ]; then
     echo "UNKNOWN: $support is not beside this file in $here"
     exit 2
@@ -507,19 +511,22 @@ helper_env() {
 # looked at every pause, and each wait ends at once when the process that would make it has ended.
 start_login() {
   local deadline line login_ended=''
+  # How long the helper may take to make its socket, and the login to print its code: bounds on a
+  # helper or a login that never starts, not measurements.
+  local helper_socket_s=30 machine_code_s=60
   login_code=''
   login_problem=''
   login_pid=''
   env -i "${helper_vars[@]}" agent-secrets-helper serve >"$1/helper.log" 2>&1 </dev/null &
   helper_pid=$!
   background="$background $helper_pid"
-  deadline=$(($(now) + 30))
+  deadline=$(($(now) + helper_socket_s))
   while [ ! -S "$1/helper.sock" ] && running_child "$helper_pid" && [ "$(now)" -lt "$deadline" ]; do
     pause
   done
   if [ ! -S "$1/helper.sock" ]; then
     if running_child "$helper_pid"; then
-      login_problem="the scratch helper made no socket within 30 s: $(text_of "$1/helper.log")"
+      login_problem="the scratch helper made no socket within $helper_socket_s s: $(text_of "$1/helper.log")"
     else
       login_problem="the scratch helper ended before it made a socket: $(text_of "$1/helper.log")"
     fi
@@ -530,7 +537,7 @@ start_login() {
   env -i "${helper_vars[@]}" agent-secrets machine login >"$1/login.log" 2>&1 </dev/null &
   login_pid=$!
   background="$background $login_pid"
-  deadline=$(($(now) + 60))
+  deadline=$(($(now) + machine_code_s))
   # Whether the login still runs is read before its log: a login that has ended has written all it
   # printed, so a code it printed as it ended is still read, and the wait ends on that read.
   while [ -z "$login_code" ] && [ -z "$login_ended" ] && [ "$(now)" -lt "$deadline" ]; do
@@ -543,7 +550,7 @@ start_login() {
   if [ -z "$login_code" ] && [ -n "$login_ended" ]; then
     login_problem="agent-secrets machine login ended and printed no code: $(text_of "$1/login.log")"
   elif [ -z "$login_code" ]; then
-    login_problem="agent-secrets machine login printed no code within 60 s: $(text_of "$1/login.log")"
+    login_problem="agent-secrets machine login printed no code within $machine_code_s s: $(text_of "$1/login.log")"
   fi
 }
 scratch="$work/scratch"
@@ -611,14 +618,11 @@ fi
 # browser, with the origin's Origin as the dashboard sends it and the JSON file BODY; prints the
 # answer's status, 000 when none came, and leaves its body in OUT.
 browser() {
-  local status
   local -a data=()
-  [ -z "${4:-}" ] || data=(-H 'Content-Type: application/json' --data-binary "@$4")
-  status=$(curl -q -sS -g --noproxy '*' --max-time 15 -X "$1" -o "$3" -w '%{http_code}' \
-    -H "@$browser_header" -H "Origin: $OUTSIDE_TAILNET_DISPATCH_URL" ${data[@]+"${data[@]}"} \
-    "$OUTSIDE_TAILNET_DISPATCH_URL$2" 2>"$work/browser.err" </dev/null)
-  [ "${#status}" -eq 3 ] || status=000
-  printf '%s' "$status"
+  [ -z "${4:-}" ] || data=(--json-file "$4")
+  dispatch_request "$3" "$OUTSIDE_TAILNET_DISPATCH_URL$2" --method "$1" \
+    --cookie-file "$browser_header" --origin "$OUTSIDE_TAILNET_DISPATCH_URL" \
+    --max-time 15 --no-proxy --stderr "$work/browser.err" ${data[@]+"${data[@]}"} || :
 }
 if [ -z "$browser_problem" ]; then
   status=$(browser GET /api/v1/whoami "$work/full-whoami.json")
@@ -966,7 +970,9 @@ elif [ -n "$public_problem" ]; then
   row T1 "$want_t1" "not run: only the public leg approves code $code, and it did not start: $public_problem" UNKNOWN
 else
   say "T1: waiting for the code $code to be approved (the code waits 15 minutes)"
-  await_child "$scratch_login_pid" 960
+  # The code expires after 15 minutes; allow a minute more for the login to report its result.
+  readonly scratch_login_s=960
+  await_child "$scratch_login_pid" "$scratch_login_s"
   exited=$child_exit
   [ ! -f "$scratch/machine.json" ] || credential=$(json_field credential_id "$(tr -d ' \n' <"$scratch/machine.json")")
   listed=$(env -i "${scratch_env[@]}" agent-secrets machine list --json 2>&1 </dev/null)
@@ -1122,12 +1128,14 @@ if [ -z "$control_helper_problem" ]; then
       [ -n "$control_credential" ] || approved="$approved, with no credential_id: $(text_of "$work/approve.json")"
     fi
   fi
-  # The approved login completes and writes its machine file; then the helper can enroll.
+  # The approved login completes and writes its machine file; then the helper can enroll. Thirty
+  # seconds bounds a login that never sees its approval, and is not a measurement.
+  readonly control_login_s=30
   child_exit=''
-  [ -z "$control_credential" ] || await_child "$control_login_pid" 30
+  [ -z "$control_credential" ] || await_child "$control_login_pid" "$control_login_s"
   case $approved:$child_exit in
     2??:0) ;;
-    2??:*) control_helper_problem="the full member's machine login did not complete within 30 s of its approval (${child_exit:+exit $child_exit}${child_exit:-still running})" ;;
+    2??:*) control_helper_problem="the full member's machine login did not complete within $control_login_s s of its approval (${child_exit:+exit $child_exit}${child_exit:-still running})" ;;
     *) control_helper_problem="the full member's browser approved no machine login: $approved" ;;
   esac
 fi
@@ -1234,23 +1242,42 @@ public_running() {
 removal_from=''
 removal_to=''
 t5_problem=''
+owner_tty_open=''
+# The owner removes one person from one list, then presses Enter: two minutes is a bound on an owner
+# who never answers, well inside the public leg's 1200 s trade window, not a measurement.
+readonly confirm_default_s=120
+confirm_seconds=${OUTSIDE_OWNER_CONFIRM_SECONDS:-$confirm_default_s}
 if [ "$outside_gate" = browser ]; then
   [ -z "$public_problem" ] || t5_problem="the workflow did not start: $public_problem"
 else
   [ -n "$t5_problem" ] || [ -z "$public_problem" ] || t5_problem="the public leg did not start: $public_problem"
   [ -n "$t5_problem" ] || [ -z "$peer_problem" ] || t5_problem="no peer, which the window is opened to: $peer_problem"
-  [ -n "$t5_problem" ] || [ -n "${OUTSIDE_OWNER_REMOVE_COMMAND:-}" ] || { : </dev/tty; } 2>/dev/null ||
-    t5_problem="there is no terminal to ask the owner for the removal on, and no OUTSIDE_OWNER_REMOVE_COMMAND"
+  if [ -z "$t5_problem" ] && [ -z "${OUTSIDE_OWNER_REMOVE_COMMAND:-}" ]; then
+    owner_tty=${OUTSIDE_TTY:-/dev/tty}
+    case $confirm_seconds in
+      *[!0-9]*) false ;;
+      *) [ "$confirm_seconds" -gt 0 ] 2>/dev/null && [ "$confirm_seconds" -le 999999 ] ;;
+    esac || t5_problem="OUTSIDE_OWNER_CONFIRM_SECONDS must be a positive whole number up to 999999, not $confirm_seconds"
+    # Opened once, read-write, so a FIFO with no writer opens at once and the read below is the one
+    # wait, bounded by confirm_seconds. A name that does not exist is refused, not made a file.
+    [ -n "$t5_problem" ] || { [ -e "$owner_tty" ] && exec 8<>"$owner_tty"; } 2>/dev/null ||
+      t5_problem="there is no terminal to ask the owner for the removal on (OUTSIDE_TTY names $owner_tty), and no OUTSIDE_OWNER_REMOVE_COMMAND"
+    [ -n "$t5_problem" ] || owner_tty_open=yes
+  fi
 fi
 if [ -z "$t5_problem" ]; then
   opened=''
   window_problem=''
-  window_deadline=$(($(now) + 3600))
+  # The public leg opens its window after P10, well within an hour; the hour bounds the wait for
+  # a leg that never opens it, and is not a measurement.
+  readonly window_open_s=3600
+  window_deadline=$(($(now) + window_open_s))
   if [ "$outside_gate" = browser ]; then
     # The step's status is read every 10 s, and the step gives the driver 1200 s, so the removal
     # comes early in its window. A step read `completed` (or `skipped`) before it was read running
     # ended without this leg's removal, as a step does at once when the driver kept no cookie, and
     # an hour bounds the wait, as the public leg's window is bounded below.
+    readonly window_step_every_s=10
     say "T5: waiting for run $run_id's step '$window_step' to run"
     read_status=''
     while :; do
@@ -1260,7 +1287,7 @@ if [ -z "$t5_problem" ]; then
         'completed '* | *' completed' | *' skipped') break ;;
       esac
       [ "$(now)" -lt "$window_deadline" ] || break
-      sleep 10
+      sleep "$window_step_every_s"
     done
     case $opened:$read_status in
       yes:*) ;;
@@ -1274,10 +1301,11 @@ if [ -z "$t5_problem" ]; then
     # window and has since ended still opened it. The public leg opens it after P10, well within an
     # hour. The peer's text is looked at every pause; a local public leg's end at each look, and a
     # workflow run's, which is GitHub's to answer, at most every 5 s.
+    readonly public_status_every_s=5
     run_asked=0
     while [ -z "$opened" ]; do
       case $(peer_text) in *'outside-e2e t5-open '*) opened=yes && break ;; esac
-      if [ -z "$run_id" ] || [ "$(now)" -ge $((run_asked + 5)) ]; then
+      if [ -z "$run_id" ] || [ "$(now)" -ge $((run_asked + public_status_every_s)) ]; then
         public_running || break
         run_asked=$(now)
       fi
@@ -1309,25 +1337,34 @@ if [ -z "$t5_problem" ]; then
       "$@" "$person" "$project" >"$work/t5.remove" 2>&1 </dev/null ||
         say "T5: the removal command exited non-zero: $(text_of "$work/t5.remove")"
     else
-      printf 'outside-agent-tailnet: T5: remove %s from %s'"'"'s access list now, then press Enter here.\n' \
-        "$person" "$project" >/dev/tty
-      read -r _ </dev/tty
+      question="outside-agent-tailnet: T5: remove $person from $project's access list now, then press Enter here."
+      # The question goes to the terminal only where fd 8 is one: written into a FIFO opened
+      # read-write, it would come back as the first line read, the answer.
+      if [ -t 8 ]; then printf '%s\n' "$question" >&8; else printf '%s\n' "$question" >&2; fi
+      if ! read -r -t "$confirm_seconds" -u 8 _; then
+        t5_problem="the owner's confirmation of removal was not read within $confirm_seconds s"
+        removal_from=''
+      fi
     fi
-    removal_to=$(now)
-    say "T5: the removal made between $((removal_to - removal_from)) s and 0 s ago, read at $(date -u '+%H:%M:%SZ')"
+    if [ -z "$t5_problem" ]; then
+      removal_to=$(now)
+      say "T5: the removal made between $((removal_to - removal_from)) s and 0 s ago, read at $(date -u '+%H:%M:%SZ')"
+    fi
   fi
 fi
+[ -z "$owner_tty_open" ] || exec 8>&-
 
 # --- The public leg's end, its TSV and its revocations. ---
 if [ -z "$public_problem" ] && [ -n "$run_id" ]; then
   # gh polls the run every 30 s; the leg holds that watch to two hours, past the workflow's own
   # budget of 115 minutes, and a run not ended by then, or a watch that ended before the run did,
   # is read as no end.
+  readonly run_watch_every_s=30 run_watch_s=7200
   say "waiting for run $run_id"
-  gh run watch "$run_id" -R "$OUTSIDE_WORKFLOW_REPO" --interval 30 >/dev/null 2>&1 </dev/null &
+  gh run watch "$run_id" -R "$OUTSIDE_WORKFLOW_REPO" --interval "$run_watch_every_s" >/dev/null 2>&1 </dev/null &
   watch_pid=$!
   background="$background $watch_pid"
-  await_child "$watch_pid" 7200
+  await_child "$watch_pid" "$run_watch_s"
   [ -n "$child_exit" ] || stop_child "$watch_pid"
   if public_running; then
     public_problem="run $run_id had not ended within two hours, or its watch ended before it did"
@@ -1343,7 +1380,10 @@ if [ -z "$public_problem" ] && [ -n "$run_id" ]; then
   fi
 elif [ -z "$public_problem" ]; then
   say "waiting for the public leg's command"
-  await_child "$public_pid" 3600
+  # A local public command that never ends is held to an hour, as the window wait is above; a
+  # bound, not a measurement.
+  readonly public_command_s=3600
+  await_child "$public_pid" "$public_command_s"
   if [ -z "$child_exit" ]; then
     public_problem="the public leg's command had not ended within an hour"
   else
@@ -1708,7 +1748,7 @@ EOF
 }
 if [ "$outside_gate" = browser ]; then
   check_row refusals outside-edge-refusals "the workflow's HTTPS refusal check (outside-edge-refusals.sh), with dispatch-healthz its one routed control, exits 0: that control shows its marker, and every refusal line is answered the edge's own 404"
-  check_row reach outside-path-reach "the workflow's TCP reach check (outside-path-reach.sh) exits 0: no internal address, and no port of the edge address but 443, answers the runner"
+  check_row reach outside-path-reach "the deployment repository's TCP reach check exits 0: no internal address, and no port of the edge address but 443, answers the runner"
   driver_row sign-in "the driver's row sign-in PASS: the owner's link enrolls one passkey and signs ${person:-<OUTSIDE_PERSON>} in at the edge's Dispatch origin, and GET /auth/whoami names them"
   driver_row projects "the driver's row projects PASS: GET /api/v1/projects lists exactly [$project]"
   limits_row "every limit row of the driver PASS, at least one: the run's peak stays under half of each rule of the edge's Dispatch origin"

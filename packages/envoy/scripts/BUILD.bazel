@@ -1,3 +1,4 @@
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
@@ -19,6 +20,9 @@ filegroup(
         exclude = [
             "BUILD.bazel",
             "*.test.sh",
+            # The Dispatch acceptance drivers, which a later move puts in this directory, are the
+            # inputs of the acceptance targets below alone, never of these harnesses.
+            "dispatch-acceptance/**",
         ],
     ),
 )
@@ -390,7 +394,7 @@ filegroup(
         "fixtures/pg-url.json",
         # e2e/__tests__/local-instance-support.test.ts reads its cases.
         "fixtures/shell-quote.json",
-        # e2e/__tests__/psql-password.test.ts and e2e/acceptance/replace-blocks.sh source it.
+        # e2e/__tests__/psql-password.test.ts sources it.
         "lib/pg-url.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
@@ -656,6 +660,125 @@ go_srcs(
         "//packages/envoy/cmd/natsprobe",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
+)
+
+# The Dispatch acceptance drivers' tests and typecheck. Their files stay in
+# packages/dispatch/e2e/acceptance, which holds no BUILD file, so until the directory moves they
+# are files of //packages/dispatch, named here by their labels. The move puts the directory in this
+# package as dispatch-acceptance/: its map rewrites each label and the directory below, and no
+# Bazel package or aggregate changes. Each target runs from that directory with file arguments
+# relative to it, and reads the drivers, helpers and fixtures beside the tests, the workspace
+# packages their imports name (@legion/test-fixtures, @legion/envoy-client, which holds
+# @legion/cipher-client, and @legion/contracts), and the Dispatch API documents from which GEN_API
+# writes @legion/contracts' generated types in the copy, as the root install's postinstall does.
+
+# The files of the acceptance directory that are no test file: its drivers, the helpers and
+# stand-ins its tests import or run, its fixtures, the documents that name the drivers' rows, and
+# its tsconfig.json.
+_ACCEPTANCE_SUPPORT = [
+    "//packages/dispatch:e2e/acceptance/bounds.ts",
+    "//packages/dispatch:e2e/acceptance/fake-host-server.ts",
+    "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-after.txt",
+    "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-before.txt",
+    "//packages/dispatch:e2e/acceptance/host-fixtures.ts",
+    "//packages/dispatch:e2e/acceptance/lib.sh",
+    "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.md",
+    "//packages/dispatch:e2e/acceptance/outside-agent-codex-model.ts",
+    "//packages/dispatch:e2e/acceptance/outside-agent-codex-provenance.ts",
+    "//packages/dispatch:e2e/acceptance/outside-agent-codex.sh",
+    "//packages/dispatch:e2e/acceptance/outside-agent-fixture.ts",
+    "//packages/dispatch:e2e/acceptance/outside-agent-grants.sh",
+    "//packages/dispatch:e2e/acceptance/outside-agent-lib.sh",
+    "//packages/dispatch:e2e/acceptance/outside-agent-peer.sh",
+    "//packages/dispatch:e2e/acceptance/outside-agent-pins.sh",
+    "//packages/dispatch:e2e/acceptance/outside-agent-probe.ts",
+    "//packages/dispatch:e2e/acceptance/outside-agent-public.sh",
+    "//packages/dispatch:e2e/acceptance/outside-agent-stand-in-dispatch.ts",
+    "//packages/dispatch:e2e/acceptance/outside-agent-sweep.sh",
+    "//packages/dispatch:e2e/acceptance/outside-agent-tailnet-stand-ins.ts",
+    "//packages/dispatch:e2e/acceptance/outside-agent-tailnet.sh",
+    "//packages/dispatch:e2e/acceptance/outside-edge-refusals-edge.ts",
+    "//packages/dispatch:e2e/acceptance/outside-edge-refusals-fixtures.ts",
+    "//packages/dispatch:e2e/acceptance/outside-edge-refusals.md",
+    "//packages/dispatch:e2e/acceptance/outside-edge-refusals.sh",
+    "//packages/dispatch:e2e/acceptance/priorities-production.sh",
+    "//packages/dispatch:e2e/acceptance/priority-list-production.sh",
+    "//packages/dispatch:e2e/acceptance/production-look-fixture.ts",
+    "//packages/dispatch:e2e/acceptance/tsconfig.json",
+]
+
+# The acceptance directory's test files.
+_ACCEPTANCE_TESTS = [
+    "//packages/dispatch:e2e/acceptance/lib.test.ts",
+    "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.test.ts",
+    "//packages/dispatch:e2e/acceptance/outside-agent-codex.test.ts",
+    "//packages/dispatch:e2e/acceptance/outside-agent-probe.test.ts",
+    "//packages/dispatch:e2e/acceptance/outside-agent-public.test.ts",
+    "//packages/dispatch:e2e/acceptance/outside-edge-refusals-input.test.ts",
+    "//packages/dispatch:e2e/acceptance/outside-edge-refusals-signal.test.ts",
+    "//packages/dispatch:e2e/acceptance/outside-edge-refusals.test.ts",
+    "//packages/dispatch:e2e/acceptance/priorities-production.test.ts",
+    "//packages/dispatch:e2e/acceptance/priority-list-production.test.ts",
+]
+
+_ACCEPTANCE_SHARED = [
+    "//packages/contracts:api_documents",
+    "//packages/contracts:srcs",
+    "//packages/envoy-client:srcs",
+    "//packages/test-fixtures:srcs",
+]
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one target for each acceptance test
+# file, `bun test --randomize --timeout 60000 ./<file>` from the acceptance directory, with Bun's
+# JUnit report as the target's test.xml, so the report lists that file's rows. coreutils' timeout
+# ends each run at its file's bound: 360 s for the public, Codex and agent acceptance files, 720 s
+# for the edge refusal and signal files, whose rows hold a child bound of 540 s, and 240 s for each
+# other file. Each bound is at least twice its file's time in this job's run 47317057003 (121.5 s
+# public, 89.7 s Codex, 69.5 s agent acceptance, 41.2 s edge refusals, under 8 s each other file).
+# Each sits below the unit's --test_timeout=900, so the file's own bound ends a stalled run.
+[
+    bun_script_test(
+        name = name,
+        timeout = "long",
+        before = GEN_API,
+        command = [
+            "bash",
+            "-c",
+            "'exec timeout --signal=KILL %ds bun test --randomize --timeout 60000 ./%s --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'" % (seconds, test),
+        ],
+        data = _ACCEPTANCE_SUPPORT + _ACCEPTANCE_SHARED + [label],
+        directory = "packages/dispatch/e2e/acceptance",
+    )
+    for name, label, test, seconds in [
+        ("acceptance_lib_test", "//packages/dispatch:e2e/acceptance/lib.test.ts", "lib.test.ts", 240),
+        ("acceptance_outside_agent_acceptance_test", "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.test.ts", "outside-agent-acceptance.test.ts", 360),
+        ("acceptance_outside_agent_codex_test", "//packages/dispatch:e2e/acceptance/outside-agent-codex.test.ts", "outside-agent-codex.test.ts", 360),
+        ("acceptance_outside_agent_probe_test", "//packages/dispatch:e2e/acceptance/outside-agent-probe.test.ts", "outside-agent-probe.test.ts", 240),
+        ("acceptance_outside_agent_public_test", "//packages/dispatch:e2e/acceptance/outside-agent-public.test.ts", "outside-agent-public.test.ts", 360),
+        ("acceptance_outside_edge_refusals_input_test", "//packages/dispatch:e2e/acceptance/outside-edge-refusals-input.test.ts", "outside-edge-refusals-input.test.ts", 240),
+        ("acceptance_outside_edge_refusals_signal_test", "//packages/dispatch:e2e/acceptance/outside-edge-refusals-signal.test.ts", "outside-edge-refusals-signal.test.ts", 720),
+        ("acceptance_outside_edge_refusals_test", "//packages/dispatch:e2e/acceptance/outside-edge-refusals.test.ts", "outside-edge-refusals.test.ts", 720),
+        ("acceptance_priorities_production_test", "//packages/dispatch:e2e/acceptance/priorities-production.test.ts", "priorities-production.test.ts", 240),
+        ("acceptance_priority_list_production_test", "//packages/dispatch:e2e/acceptance/priority-list-production.test.ts", "priority-list-production.test.ts", 240),
+    ]
+]
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the acceptance directory's typecheck
+# (`bun x tsc --noEmit -p .` from it), over every .ts file of the directory, the test files among
+# them, with @legion/contracts' generated types written first.
+bun_script_test(
+    name = "acceptance_typecheck",
+    before = GEN_API,
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        ".",
+    ],
+    data = _ACCEPTANCE_SUPPORT + _ACCEPTANCE_TESTS + _ACCEPTANCE_SHARED,
+    directory = "packages/dispatch/e2e/acceptance",
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).

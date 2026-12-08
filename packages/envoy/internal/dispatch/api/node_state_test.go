@@ -84,12 +84,11 @@ func stateTupleCount(t *testing.T, database *store.Store) int64 {
 }
 
 // TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest drives
-// POST /api/v1/issues/{key}/nodes/{id}/state as a person's cookie, the Go twin of c-state-closed
-// of the verification document. A lens moves through proposed, overtaken,
-// live and gone, each read back from the node and from its newest state tuple, written by her;
-// after gone it takes no value, live, proposed or overtaken: each is 409 NODE_GONE naming the
-// lens, and appends no state tuple. A requirement moves through proposed, overtaken and back to
-// live; gone on it, and settled through this route, are each 409 NODE_STATE_NOT_WRITABLE naming
+// POST /api/v1/issues/{key}/nodes/{id}/state as a person's cookie. A lens moves through proposed,
+// overtaken, live and gone, each read back from the node and from its newest state tuple, written
+// by her; after gone it takes no value, live, proposed or overtaken: each is 409 NODE_GONE naming
+// the lens, and appends no state tuple. A requirement moves through proposed, overtaken and back
+// to live; gone on it, and settled through this route, are each 409 NODE_STATE_NOT_WRITABLE naming
 // the block, its state and the value asked, and leave it live. A word that is none of the five,
 // `propsed`, is 400 INVALID_ATTRIBUTE_VALUE naming the attribute, the word and the five values,
 // with no tuple carrying it stored and the node at the state it held. A node of the issue another
@@ -160,8 +159,8 @@ func requireGoneRefused(t *testing.T, name string, response *httptest.ResponseRe
 }
 
 // TestALensTakenGoneTakesItsFindingsAndRisksGone holds the gone of a lens (spec requirement
-// r-proposed), the Go twin of c-state-closed's lens. alice's pre-mortem lens holds a finding and a
-// risk, which she proposes and settles. A move into gone, of a lens as of a finding, a risk or a
+// r-proposed). alice's pre-mortem lens holds a finding and a risk, which she proposes and settles.
+// A move into gone, of a lens as of a finding, a risk or a
 // constraint, is a person's alone, since it takes the node's whole part_of subtree with it (spec
 // v59 R5): the shared bearer's gone on the lens is 403 STATE_NOT_PERMITTED naming the lens and
 // stores nothing, and so is the gone of bob's personal token, without the person scope, on a lens

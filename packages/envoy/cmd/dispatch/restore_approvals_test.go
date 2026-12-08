@@ -208,11 +208,10 @@ type restoredDocument struct {
 }
 
 // keptBlockOf is the ask whose node the kept attributes of the ask block blockID of document are
-// written from, read as the drivers' kept_form reads it (answered-decisions.sh): the ask whose row
-// names the block of document under its id; or, for a block no row names whose block node holds a
-// standing copied_from (settlement's claimCopies), the ask it copies, with the address of the
-// document that ask's row names (refs.ArtifactRef). It answers false for a block that has no ask
-// row and is no copy of an ask.
+// written from: the ask whose row names the block of document under its id; or, for a block no row
+// names whose block node holds a standing copied_from (settlement's claimCopies), the ask it copies,
+// with the address of the document that ask's row names (refs.ArtifactRef). It answers false for a
+// block that has no ask row and is no copy of an ask.
 func keptBlockOf(t *testing.T, ctx context.Context, database *pgx.Conn, document, blockID string) (keptBlock, bool) {
 	t.Helper()
 	var own, source, copied string
@@ -400,9 +399,9 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 
 	// Issue C: approved after its ask left. Before the approval an agent puts into spec C a copy of
 	// the answered ask of questions.md - the same id, question, options and urgency - which the base
-	// release settles as a copy of that ask, as seed-decisions.sh's copies.md is settled: no row
-	// names it, and its block holds copied_from naming that ask and copied_from_document naming
-	// questions.md. The restore writes a version of spec C, so that version holds the copy.
+	// release settles as a copy of that ask: no row names it, and its block holds copied_from naming
+	// that ask and copied_from_document naming questions.md. The restore writes a version of spec C,
+	// so that version holds the copy.
 	issueC, specC := createCensusIssue(t, previous, "RST", "Approved after the move", "# Approved after the move\n\n"+restoreAsk("q-c", "Which census runs first?"))
 	askC := blockAskOf(t, previous, issueC, "q-c")
 	answerAsk(t, previous, askC, "First", "The store census.")

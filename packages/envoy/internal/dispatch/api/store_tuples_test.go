@@ -46,10 +46,7 @@ import (
 //     refusal of a count for a kind the map does not declare;
 //   - the tuple table read through the column list `graph_edges` declares, mapped by position,
 //     one rendered row of the view compared column by column with the tuple under it;
-//   - the alias a credential that proved both a session and its person leaves, which is the one
-//     row of c-person-graph's identity table no shell driver can present: the broker's token
-//     signs a DPoP proof per request, so the driver carries every other row and this test
-//     carries this one.
+//   - the alias a credential that proved both a session and its person leaves.
 func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -100,8 +97,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	}
 	// The tuples are read straight out of graph_tuples by the transaction that appended them, with
 	// no `to_kind` filter. graphstore.CurrentOut binds to_kind <> 'value', so a read through it
-	// holds relations alone, which is how a comment whose `visibility` and `state` tuples carried
-	// no cause passed this check on 2026-11-12.
+	// holds relations alone and would miss the `visibility` and `state` tuples.
 	tuples := tuplesTheWriteAppended(t, database, "comment", written.ID)
 	commentAttributes := map[string]bool{}
 	commentRelations := 0

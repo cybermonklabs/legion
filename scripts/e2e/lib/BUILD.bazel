@@ -120,13 +120,12 @@ bun_script_test(
     directory = "",
 )
 
-# The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script
-# sources process-tree.sh, and run-server.sh holds its port through held-port.py).
+# The script the harness lane of //packages/dispatch runs: run-server.sh holds its port through
+# held-port.py.
 filegroup(
     name = "reads_dispatch",
     srcs = [
         "held-port.py",
-        "process-tree.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )

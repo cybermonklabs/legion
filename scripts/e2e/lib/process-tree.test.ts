@@ -666,10 +666,10 @@ echo "live: [$(proc_start "$parent")] [$(start_of "$parent")]"
   );
   // A host with no /proc (macOS) answers proc_parent, proc_group and proc_start through ps, which
   // exits 1 for a pid that names no process. Each must still print nothing and succeed there, as it
-  // does on /proc: a caller under `set -e` assigns the answer bare (replace-blocks.sh reads the group
-  // of an instance that may have exited already), and a failure ends that caller with no word of
-  // why. The row makes the helper's own test of /proc/self read false, and the host's ps answers
-  // through a wrapper that counts its calls, so the row shows the fallback was the path taken.
+  // does on /proc: a caller under `set -e` can assign the answer without aborting when the
+  // process is already gone. The row makes the helper's own test of /proc/self read false,
+  // and the host's ps answers through a wrapper that counts its calls, so the row shows
+  // the fallback was the path taken.
   ps.test(
     "proc_parent, proc_group and proc_start answer through ps where there is no /proc: nothing, and success, for a process that is gone, and a live one's own",
     () => {

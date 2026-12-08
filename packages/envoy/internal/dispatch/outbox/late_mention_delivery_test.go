@@ -12,13 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles is the defect
-// the check c-person-graph found in production: a mention whose attempt settled
-// sent after the outbox had published its comment was recorded nowhere - no delivered_to tuple,
-// no page of the session and no part_of under it - because the comment's batch reads the
-// attempts as they stand when it runs, and nothing holds a comment back for a mention of a
-// session it sends no copy to. The delivery is recorded under the attempt's own comment.delivery
-// receipt (deliveredGraph, mentionReached), whenever the outbox reads that receipt.
+// TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles holds that the delivery of
+// a mention whose attempt settles sent after the outbox published its comment is recorded under
+// the attempt's own comment.delivery receipt (deliveredGraph, mentionReached), whenever the outbox
+// reads that receipt, because the comment's batch reads the attempts as they stand when it runs,
+// and nothing holds a comment back for a mention of a session it sends no copy to.
 //
 // The run publishes the comment while both of its mentions are still being sent, which records
 // nothing of either. It then settles one attempt sent and the other failed, as the API's sender
@@ -106,15 +104,15 @@ func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 	requireMentionRecorded(t, database, commentID, reached, sent.ID)
 }
 
-// TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn is the other half of
-// c-person-graph's "a session that claimed no role carries its own page and no part_of tuple": a
-// session that claimed a role carries no page of its own, the role's page being its page. An
-// earlier batch resolved the role to the session - a message on another issue routed to the role
-// - so the batch that records the mention's receipt resolves no role itself, and what it knows of
-// the claim is what the store holds (sessionsInARole). The mention settles sent after its
-// comment's batch, as in TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles, and
-// its receipt records the delivered_to tuple and no page of the session: the session stays
-// part_of its role and nothing else.
+// TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn is the case of a session that
+// claimed a role, which carries no page of its own, the role's page being its page; a session
+// that claimed no role carries its own page and no part_of tuple. A batch before it resolved the
+// role to the session - a message on another issue routed to the role - so the batch that
+// records the mention's receipt resolves no role itself, and what it knows of the claim is what
+// the store holds (sessionsInARole). The mention settles sent after its comment's batch, as in
+// TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles, and its receipt records
+// the delivered_to tuple and no page of the session: the session stays part_of its role and
+// nothing else.
 func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.T) {
 	t.Parallel()
 	// The holder is the session recordingPublisher acknowledges a role forward to, so the routed

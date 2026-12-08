@@ -317,7 +317,7 @@ jobs:
         run: .github/scripts/harness-pool.sh start check-plugin-names .github/scripts/check-plugin-names.sh
 
       # A marker of a thing kept for one release can be added or moved in any file, so the check
-      # that holds every marker to packages/dispatch/e2e/acceptance/root-deletes.txt runs here, on
+      # that holds every marker to .github/scripts/root-deletes.txt runs here, on
       # every change. It reads text alone, so no Go test compiles for it.
       - name: Check every thing kept for one release is listed and marked
         run: .github/scripts/harness-pool.sh start check-kept-for-one-release .github/scripts/check-kept-for-one-release.sh
