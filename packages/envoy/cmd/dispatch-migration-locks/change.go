@@ -37,14 +37,16 @@ type change struct {
 	Added []pgmigrate.Migration
 }
 
-// repository runs git in one checkout.
+// repository runs git in one checkout. dir is the working directory of each git it starts and is
+// never passed to -C as well, so a relative dir is resolved once, from this process's working
+// directory.
 type repository struct{ dir string }
 
-// git runs git in r.dir, -C r.dir and its working directory both, with args and answers its
-// standard output, or an error carrying its standard error.
+// git runs git with args in r.dir and answers its standard output, or an error carrying its
+// standard error.
 func (r repository) git(ctx context.Context, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.dir}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = r.dir
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -177,7 +179,7 @@ func (r repository) prefetchBlobs(ctx context.Context, commit string, paths []st
 		return nil
 	}
 	var stderr bytes.Buffer
-	presence := exec.CommandContext(ctx, "git", "-C", r.dir, "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	presence := exec.CommandContext(ctx, "git", "cat-file", "--batch-check=%(objectname) %(objecttype)")
 	presence.Dir = r.dir
 	presence.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
 	presence.Stdin = strings.NewReader(strings.Join(oids, "\n") + "\n")
@@ -218,7 +220,7 @@ func (r repository) prefetchBlobs(ctx context.Context, commit string, paths []st
 		return fmt.Errorf("fetch missing blobs at %s: the repository has no promisor remote", commit)
 	}
 	stderr.Reset()
-	fetch := exec.CommandContext(ctx, "git", "-C", r.dir, "-c", "fetch.negotiationAlgorithm=noop",
+	fetch := exec.CommandContext(ctx, "git", "-c", "fetch.negotiationAlgorithm=noop",
 		"fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--filter=blob:none", remote, "--stdin")
 	fetch.Dir = r.dir
 	fetch.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
@@ -246,7 +248,7 @@ func (r repository) blobs(ctx context.Context, commit string, paths []string) ([
 		return nil, err
 	}
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "git", "-C", r.dir, "cat-file", "--batch")
+	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
 	cmd.Dir = r.dir
 	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
 	cmd.Stdin = strings.NewReader(request.String())
@@ -302,10 +304,12 @@ func readBaseSet(ctx context.Context, root, base string) (fstest.MapFS, []pgmigr
 
 // resolveRelease asks the script CI's two-build job asks for the release production ran before
 // the change: the newest legion-envoy-v* tag that is an ancestor of the merge base of HEAD and
-// origin/main. It answers the release's commit and the script's note naming the tag.
+// origin/main. It answers the release's commit and the script's note naming the tag. The script
+// runs by its path below root, with root its working directory, so a relative root is resolved
+// once, as repository resolves its dir.
 func resolveRelease(ctx context.Context, root string) (commit, note string, err error) {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "bash", path.Join(root, releaseScript), "--previous-release", "--resolve")
+	cmd := exec.CommandContext(ctx, "bash", releaseScript, "--previous-release", "--resolve")
 	cmd.Dir = root
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

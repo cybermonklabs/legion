@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,6 +53,36 @@ func TestAChangeThatAddsNoForwardMigrationSaysSoAndPasses(t *testing.T) {
 	for _, absent := range []string{"newest release", "PostgreSQL", "setup ", "judge "} {
 		if strings.Contains(output, absent) {
 			t.Errorf("the check of a head that adds no forward migration went on to %q:\n%s", absent, output)
+		}
+	}
+}
+
+// A relative --repository names a directory below the command's working directory, resolved
+// once: the built check, started in the fixture's parent directory with the fixture's own name,
+// reads the fixture, prints its head, main and base, says that no forward migration was added, and
+// passes without opening the database a refused port names.
+func TestTheCommandAcceptsARelativeRepository(t *testing.T) {
+	t.Parallel()
+	r, commits := releaseFixture(t, files(migration("9_things.down.sql"), "drop table things;\n"))
+	refused := "postgres://nobody@" + testport.Refused(t) + "/postgres?sslmode=disable&connect_timeout=5"
+	relative := filepath.Base(r.dir)
+	cmd := exec.Command(applyBinary(t), "check", "--database-url", refused, "--repository", relative)
+	cmd.Dir = filepath.Dir(r.dir)
+	process := cmdtest.Start(t, "dispatch-migration-locks check", cmd)
+	process.WaitExit(t, "its check of the fixture repository by a relative path")
+	output := process.Output.String()
+	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("the check of --repository %s in %s exited %d, want 0:\n%s", relative, cmd.Dir, code, output)
+	}
+	for _, want := range []string{
+		"dispatch-migration-locks: head " + commits["HEAD"],
+		"dispatch-migration-locks: origin/main " + commits["main"],
+		"dispatch-migration-locks: base " + commits["base"],
+		"no forward migration added",
+		"dispatch-migration-locks: ok",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("the check of --repository %s lacks %q:\n%s", relative, want, output)
 		}
 	}
 }
