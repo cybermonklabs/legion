@@ -90,7 +90,7 @@ func Person(email string) map[string]any {
 // that decision and takes it; what became of the record is the broker's to say.
 func Decide(t *testing.T, brokerURL string, issuer *oidctest.Issuer, login, recordID string, approve bool) {
 	t.Helper()
-	b := NewBrowser(t, brokerURL, http.DefaultTransport, issuer)
+	b := NewBrowser(t, brokerURL, nil, issuer)
 	b.SignIn(t, recordID, Person(login))
 	b.Decide(t, recordID, approve)
 }
@@ -99,7 +99,7 @@ func Decide(t *testing.T, brokerURL string, issuer *oidctest.Issuer, login, reco
 // page's redirect must carry code, one of its fixed refusal codes (Browser.DecideRefused).
 func DecideRefused(t *testing.T, brokerURL string, issuer *oidctest.Issuer, login, recordID string, approve bool, code string) {
 	t.Helper()
-	b := NewBrowser(t, brokerURL, http.DefaultTransport, issuer)
+	b := NewBrowser(t, brokerURL, nil, issuer)
 	b.SignIn(t, recordID, Person(login))
 	b.DecideRefused(t, recordID, approve, code)
 }
@@ -143,12 +143,25 @@ type Browser struct {
 }
 
 // NewBrowser is a browser with no cookies for the broker at brokerURL, reached through transport,
-// whose sign-in provider is issuer.
+// whose sign-in provider is issuer. A transport the caller passes, such as a test server's own TLS
+// transport or one pinned to one process, is used as given and stays the caller's.
+//
+// A nil transport is one of the browser's own, whose idle connections t's cleanup closes. It is
+// never http.DefaultTransport, which every test of the process shares: httptest.Server.Close
+// closes that transport's idle connections too (net/http/httptest's Server.Close), and a request
+// of this browser about to reuse one of them would fail with "http: CloseIdleConnections called"
+// whenever another test's server closed at that instant
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 func NewBrowser(t *testing.T, brokerURL string, transport http.RoundTripper, issuer *oidctest.Issuer) *Browser {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if transport == nil {
+		own := &http.Transport{}
+		t.Cleanup(own.CloseIdleConnections)
+		transport = own
 	}
 	return &Browser{
 		url: brokerURL, issuer: issuer, jar: jar,

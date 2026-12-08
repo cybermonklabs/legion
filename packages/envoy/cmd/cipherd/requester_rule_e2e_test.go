@@ -383,7 +383,7 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		recordID := path.Base(approveURLFrom(t, stdout))
 
 		// jason approves it on the broker's own page, as the owner does.
-		browser := ciphertest.NewBrowser(t, base, http.DefaultTransport, issuer)
+		browser := ciphertest.NewBrowser(t, base, nil, issuer)
 		browser.SignIn(t, recordID, ciphertest.Person(jason))
 		form := ciphertest.DecisionForm(t, browser.Page(t, recordID).Body, recordID)
 		if form == nil {
@@ -501,7 +501,7 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		fakeStore.reread(t, broker, databaseURL, requesterAzureAdmin)
 
 		// sami approves it on the broker's own page, as the owner does.
-		browser := ciphertest.NewBrowser(t, base, http.DefaultTransport, issuer)
+		browser := ciphertest.NewBrowser(t, base, nil, issuer)
 		browser.SignIn(t, recordID, ciphertest.Person(sami))
 		form := ciphertest.DecisionForm(t, browser.Page(t, recordID).Body, recordID)
 		if form == nil {

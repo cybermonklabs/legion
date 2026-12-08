@@ -312,7 +312,7 @@ func (r *holdRig) equip(t *testing.T, p *holdPerson) {
 	if p.sessionToken, _ = answer["access_token"].(string); status != http.StatusOK || p.sessionToken == "" {
 		t.Fatalf("the trade of %s's machine token = %d %v %v, want 200 and a token", p.login, status, answer["error"], answer["error_description"])
 	}
-	p.browser = ciphertest.NewBrowser(t, r.public.URL, http.DefaultTransport, r.f.issuer)
+	p.browser = ciphertest.NewBrowser(t, r.public.URL, nil, r.f.issuer)
 	p.browser.SignIn(t, r.pendingRecord(t, p), ciphertest.Person(p.login))
 }
 

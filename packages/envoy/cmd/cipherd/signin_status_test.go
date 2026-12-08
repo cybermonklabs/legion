@@ -298,7 +298,7 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 	}
 	record := *reply.RecordID
 
-	b := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
+	b := ciphertest.NewBrowser(t, base, nil, f.issuer)
 	b.SignIn(t, record, ciphertest.Person(ada))
 	b.Decide(t, record, true)
 	status, body = fetchSignInStatus(t, base)
@@ -363,7 +363,7 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 	}
 	record := *reply.RecordID
 
-	adaBrowser := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
+	adaBrowser := ciphertest.NewBrowser(t, base, nil, f.issuer)
 	adaBrowser.SignIn(t, record, ciphertest.Person(ada))
 	// The form ada's page offered while her session was live, and the cookie that signed it: A2
 	// asks what they decide once the operator has ended her sessions, which is nothing.
@@ -372,7 +372,7 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 		t.Fatalf("ada's page for %s offers no decision", record)
 	}
 	adaCookie := &http.Cookie{Name: sessionCookieName, Value: adaBrowser.Cookie(t, sessionCookieName)}
-	carolBrowser := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
+	carolBrowser := ciphertest.NewBrowser(t, base, nil, f.issuer)
 	carolBrowser.SignIn(t, record, ciphertest.Person(carol))
 	carolBrowser.Page(t, record)
 
@@ -387,7 +387,7 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 
 	// Ada's cookie signs nobody in now and decides nothing; carol's still signs her in.
 	requireSignInRedirect(t, f.issuer, adaBrowser.Get(t, "/approve/"+record), "ada's page after her sessions were ended")
-	replay := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
+	replay := ciphertest.NewBrowser(t, base, nil, f.issuer)
 	res := replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, adaCookie)
 	if res.Status != http.StatusOK || !strings.Contains(ciphertest.PageText(t, res.Body), "Not signed in") {
 		t.Fatalf("Approve with the ended session's cookie = %d, want 200 not signed in:\n%s", res.Status, res.Body)

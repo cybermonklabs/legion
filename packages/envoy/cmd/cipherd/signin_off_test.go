@@ -109,7 +109,7 @@ func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApp
 		if left.State != "pending" || left.RecordID == nil || left.ApproveURL != base+"/approve/"+*left.RecordID {
 			t.Fatalf("the control's request for %s = %+v, want pending on the owner's record with its page", signInOffHumanSecret, left)
 		}
-		b := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
+		b := ciphertest.NewBrowser(t, base, nil, f.issuer)
 		requireSignInRedirect(t, f.issuer, b.Get(t, left.ApproveURL), "the control's GET "+left.ApproveURL)
 		if res := b.Get(t, "/signin/status"); res.Status != http.StatusOK {
 			t.Fatalf("the control's GET /signin/status = %d %s, want 200", res.Status, res.Body)
@@ -140,7 +140,7 @@ func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApp
 	}
 
 	t.Run("no route of the approval page or its sign-in is served", func(t *testing.T) {
-		b := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
+		b := ciphertest.NewBrowser(t, base, nil, f.issuer)
 		for _, call := range []struct{ method, path string }{
 			{http.MethodGet, "/approve/" + *left.RecordID},
 			{http.MethodPost, "/approve"},
