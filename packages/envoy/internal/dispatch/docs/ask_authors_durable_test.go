@@ -233,10 +233,7 @@ func prependParagraphWithID(t *testing.T, text, id string) func(*pmdoc.Node) *pm
 		t.Fatalf("parse the prepended paragraph: %v", err)
 	}
 	paragraph := parsed.Children[0]
-	if paragraph.Attrs == nil {
-		paragraph.Attrs = pmdoc.Attrs{}
-	}
-	paragraph.Attrs[pmdoc.BlockIDAttr] = id
+	paragraph.Attrs.BlockID = pmdoc.Some(id)
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = append([]*pmdoc.Node{paragraph}, tree.Children...)
 		return tree
@@ -248,7 +245,7 @@ func removeBlockWithID(id string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		kept := tree.Children[:0]
 		for _, child := range tree.Children {
-			if held, _ := child.Attrs[pmdoc.BlockIDAttr].(string); held != id {
+			if child.ID() != id {
 				kept = append(kept, child)
 			}
 		}

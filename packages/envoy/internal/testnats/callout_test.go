@@ -74,7 +74,7 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 		if err == nil {
 			unknown.Close()
 		}
-		require.ErrorIs(t, err, natsgo.ErrAuthorization, "member %s admitted a client with no credential", cluster.Name(i))
+		require.ErrorIs(t, err, natsgo.ErrAuthorization, "member %s did not return the expected refusal", cluster.Name(i))
 		testwait.Eventually(t, "the authorization request from member "+cluster.Name(i), func() bool {
 			return requests.Load() == before+1
 		})
@@ -91,6 +91,9 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 	defer static.Close()
 	js, err := static.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
+	// AwaitReady checks the current meta leader's peer records; a later leader may still
+	// lack a member's statistics needed to place all three copies.
+	cluster.AwaitStatistics(t)
 	_, err = js.AddStream(&natsgo.StreamConfig{Name: "THREE", Subjects: []string{"example.three"}, Replicas: 3})
 	require.NoError(t, err)
 	info := testnats.AwaitSettledStream(t, js, "THREE")

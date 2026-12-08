@@ -1291,3 +1291,55 @@ test("a panel the new issue page's controls open carries the page's layer mark, 
     }
   }
 });
+
+function SplitFocusPanel({ separate }: { separate: boolean }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLDivElement>(null);
+  const focusBack = useRef<HTMLButtonElement>(null);
+  return (
+    <div ref={anchor} tabIndex={-1}>
+      <button onClick={() => setOpen(true)} ref={focusBack} type="button">
+        Trigger
+      </button>
+      {open ? (
+        <AnchoredPanel
+          anchorRef={anchor}
+          className=""
+          label="Panel"
+          onDismiss={() => setOpen(false)}
+          returnFocusRef={separate ? focusBack : undefined}
+          role="dialog"
+        >
+          <button type="button">Inside</button>
+        </AnchoredPanel>
+      ) : null}
+    </div>
+  );
+}
+
+test("Escape returns focus to returnFocusRef when given, and to anchorRef otherwise", async () => {
+  const user = userEvent.setup();
+  const withTarget = render(<SplitFocusPanel separate />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Trigger" });
+    await user.click(trigger);
+    expect(screen.getByRole("button", { name: "Inside" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull();
+    expect(trigger).toHaveFocus();
+  } finally {
+    withTarget.unmount();
+  }
+
+  const defaultTarget = render(<SplitFocusPanel separate={false} />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Trigger" });
+    await user.click(trigger);
+    expect(screen.getByRole("button", { name: "Inside" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull();
+    expect(trigger.parentElement).toHaveFocus();
+  } finally {
+    defaultTarget.unmount();
+  }
+});
