@@ -194,6 +194,10 @@ test("seeded sources keep their canonical form, read back and keep their KaTeX d
     sourceErrors: 0,
     verbDollars: 0,
     splits: 0,
+    commentSpaces: 0,
+    commentControlWords: 0,
+    // The drawings that two exceptions or more explain together.
+    combined: 0,
   };
   const failures: string[] = [];
   const fail = (kind: string, row: SourceRow, detail: string) => {
@@ -255,20 +259,20 @@ test("seeded sources keep their canonical form, read back and keep their KaTeX d
       counts.drawn++;
       const after = drawn(target, canonical);
       if (after === before) continue;
-      const exception = drawingException(row.source, canonical, before, after, (source) =>
+      const exceptions = drawingException(row.source, canonical, before, after, (source) =>
         drawn(target, source)
       );
-      if (exception === "named") continue;
-      if (exception === "verbDollars") counts.verbDollars++;
-      else if (exception === "split") counts.splits++;
-      else {
+      if (exceptions === null) {
         counts.katexDifferences++;
         fail(
           "KaTeX",
           row,
           `canonical ${JSON.stringify(canonical)}${after === null ? " is an error" : " draws otherwise"}`
         );
+        continue;
       }
+      for (const exception of exceptions) counts[exception]++;
+      if (exceptions.length > 1) counts.combined++;
     }
   });
   console.info(

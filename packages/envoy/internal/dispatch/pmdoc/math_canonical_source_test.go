@@ -195,6 +195,10 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"\\text{%c\nx}", false, "\\text{x}"},
 		{"\\text{%\n}", false, "\\text{}"},
 		{"\\text{a %c\n b}", false, "\\text{a  b}"},
+		// The first and the third exception together: a comment's line ending in a text group
+		// with a line ending before the comment and a space after it, and a dollar in a verb.
+		{"%c\nb\\text{\\\\verb*\n%}\\/%\n \\verb{${\\\\}\\verb*\r:/\r\\verb b ", false, `b\text{\\verb* \verb|\$|\\}\verb*|:/|\verb|b|`},
+		{"%c\nb\\text{\\\\verb*\n%}\\/%\n \\verb{${\\\\}\\verb*\r:/\r\\verb b ", true, `b\text{\\verb* \verb|\$|\\}\verb*|:/|\verb|b|`},
 		// A control word the comment's line ending would join to a letter keeps a space before it.
 		{"\\alpha%c\nb", false, "\\alpha b"},
 		{"\\alpha%c\r\n@b", false, "\\alpha @b"},
@@ -416,9 +420,12 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 // each closed by a backslash, and each with no closing delimiter, in a cell and out of one. The
 // content splits right before each code point that would complete the set in a piece, so piece k
 // takes U+FFFF-k and the last piece, which holds no listed delimiter, takes `|`; the unclosed
-// verb is closed at its line's end and splits the same way. testdata/math-canonical-source.json
-// holds them as literals and ranges of consecutive code points (mathSourceParts), which the
-// browser decodes, so this function is their one definition.
+// verb is closed at its line's end and splits the same way. Last, a verb closed by `#` holds the
+// seven and every fallback once, U+0532 and U+0678 last: its one split falls between those two,
+// which KaTeX draws in different font spans, and its first piece takes U+0678. Each row is in a
+// cell and out of one. testdata/math-canonical-source.json holds them as literals and ranges of
+// consecutive code points (mathSourceParts), which the browser decodes, so this function is their
+// one definition.
 func mathLargeCanonicalRows() []mathCanonicalRow {
 	bmp := mathExpandParts(mathFallbackRanges())
 	var rows []mathCanonicalRow
@@ -447,6 +454,10 @@ func mathLargeCanonicalRows() []mathCanonicalRow {
 		for _, cell := range []bool{false, true} {
 			rows = append(rows, mathCanonicalRow{`\verb\` + body, cell, canonical.String()})
 		}
+	}
+	first := verbDelimiters + strings.NewReplacer("\u0532", "", "\u0678", "").Replace(bmp) + "\u0532"
+	for _, cell := range []bool{false, true} {
+		rows = append(rows, mathCanonicalRow{`\verb#` + first + "\u0678#", cell, "\\verb\u0678" + first + "\u0678\\verb|\u0678|"})
 	}
 	return rows
 }
@@ -480,16 +491,22 @@ func mathSourceParts(source string) []any {
 	return parts
 }
 
-// mathFallbackRanges is every fallback delimiter, U+00A1 to U+FFFF but White_Space and the
-// surrogates, as inclusive ranges of consecutive code points, found without the code under test.
+// mathFallbackRanges is every fallback delimiter (mathFallbackCandidate) as inclusive ranges of
+// consecutive code points.
 func mathFallbackRanges() []any {
 	var candidates strings.Builder
 	for char := rune(0xa1); char <= 0xffff; char++ {
-		if !unicode.IsSpace(char) && !(0xd800 <= char && char <= 0xdfff) {
+		if mathFallbackCandidate(char) {
 			candidates.WriteRune(char)
 		}
 	}
 	return mathSourceParts(candidates.String())
+}
+
+// mathFallbackCandidate reports whether char, from U+00A1 to U+FFFF, is a fallback delimiter,
+// found without the code under test: no White_Space and no surrogate.
+func mathFallbackCandidate(char rune) bool {
+	return !unicode.IsSpace(char) && !(0xd800 <= char && char <= 0xdfff)
 }
 
 // mathEachPart is a part of a shared source that writes before and then the code point, for each
@@ -583,20 +600,27 @@ func requireCanonicalReadsBack(t *testing.T, name, canonical string, cell bool) 
 	}
 }
 
-// These shared probes require repeated splitting, and hold both canonical bytes and read-back.
-// The unclosed ones are closed at their line's end, so the rule runs a second time on them.
+// requireOneClosure fails unless the first canonical pass over source closes a verb that no
+// delimiter could keep unclosed, and the second, over the first pass's form, closes none.
+func requireOneClosure(t *testing.T, name, source string, cell bool) {
+	t.Helper()
+	first, closed := canonicalInlinePass(source, cell)
+	if !closed {
+		t.Fatalf("%s cell=%t: the source did not reach a closure", name, cell)
+	}
+	if _, closedAgain := canonicalInlinePass(first, cell); closedAgain {
+		t.Fatalf("%s cell=%t: the second run closed another verb", name, cell)
+	}
+}
+
+// These shared probes require splitting, and hold both canonical bytes and read-back. The
+// unclosed ones are closed at their line's end, so the rule runs a second time on them.
 func TestMathLargeCanonicalVerbsAreFixedAndReadBack(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()
 	for index, row := range mathLargeCanonicalRows() {
 		if strings.HasSuffix(row.Source, "\U00010001") {
-			first, closed := canonicalInlinePass(row.Source, row.Cell)
-			if !closed {
-				t.Fatalf("large row %d: the unclosed source did not reach a closure", index)
-			}
-			if _, closedAgain := canonicalInlinePass(first, row.Cell); closedAgain {
-				t.Fatalf("large row %d: the second run closed another verb", index)
-			}
+			requireOneClosure(t, fmt.Sprintf("large row %d", index), row.Source, row.Cell)
 		}
 		got := CanonicalInlineSource(row.Source, row.Cell)
 		if got != row.Canonical {
@@ -630,13 +654,7 @@ func TestMathTakenDelimiterLineIsFixedAndReadsBack(t *testing.T) {
 		t.Fatal("the line-feed-delimited verb's content escaped its verb on the joined line")
 	}
 	for _, cell := range []bool{false, true} {
-		first, closed := canonicalInlinePass(source, cell)
-		if !closed {
-			t.Fatalf("cell=%t: the source did not reach a closure", cell)
-		}
-		if _, closedAgain := canonicalInlinePass(first, cell); closedAgain {
-			t.Fatalf("cell=%t: the second run closed another verb", cell)
-		}
+		requireOneClosure(t, "taken delimiters", source, cell)
 		canonical := CanonicalInlineSource(source, cell)
 		if strings.ContainsAny(canonical, "\u2028\u2029") {
 			t.Fatalf("cell=%t: a temporary terminator delimiter reached the canonical form", cell)

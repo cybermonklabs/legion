@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode"
 
 	"github.com/reearth/ygo/crdt"
 )
@@ -556,11 +555,12 @@ func mathUnclosedVerbSource(openers int) string {
 
 // mathUnclosedVerbCanonical is mathUnclosedVerbSource's canonical form, built without the code
 // under test: the first seven verbs take the listed delimiters, and the rest take fallbacks from
-// U+00A1 on, the last verb the first, since each verb avoids the delimiters after it on its line.
+// U+00A1 on (mathFallbackCandidate), the last verb the first, since each verb avoids the
+// delimiters after it on its line.
 func mathUnclosedVerbCanonical(openers int) string {
 	var fallbacks []rune
 	for char := rune(0xa1); len(fallbacks) < max(0, openers-len(verbDelimiters)); char++ {
-		if !unicode.IsSpace(char) && !(0xd800 <= char && char <= 0xdfff) {
+		if mathFallbackCandidate(char) {
 			fallbacks = append(fallbacks, char)
 		}
 	}
