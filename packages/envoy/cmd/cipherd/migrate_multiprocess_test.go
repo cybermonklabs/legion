@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -87,11 +86,10 @@ type previousReleaseRun struct {
 
 // previousReleaseReply is the part of POST /v1/requests's answer this test reads.
 type previousReleaseReply struct {
-	RequestID       string  `json:"request_id"`
-	State           string  `json:"state"`
-	GrantID         *string `json:"grant_id"`
-	LifetimeSeconds *int    `json:"lifetime_seconds"`
-	Coalesced       bool    `json:"coalesced"`
+	RequestID string  `json:"request_id"`
+	State     string  `json:"state"`
+	GrantID   *string `json:"grant_id"`
+	Coalesced bool    `json:"coalesced"`
 }
 
 // TestThePreviousReleaseServesOnTheExpandedSchema runs the BASELINE_SHA broker, built from its
@@ -244,8 +242,9 @@ func previousReleaseOnExpandedSchema(t *testing.T, builds releasePair) previousR
 
 // initializeThroughBaseline creates the previous release's schema on the empty database dsn the way
 // that release creates it: its own explicit migrate command when it has one, and otherwise, for a
-// release from before that command, its serving boot, which must migrate the database, listen and
-// answer health. It answers which path ran; any other outcome fails the test.
+// release from before that command, its serving boot through f, whose binary is base's broker,
+// which must migrate the database, listen and answer health. It answers which path ran; any other
+// outcome fails the test.
 func initializeThroughBaseline(t *testing.T, base releaseBuild, f approvalFixture, dsn string) string {
 	t.Helper()
 	out, err := migrationCommand(t, base.Broker, dsn, migrateCommand).CombinedOutput()
@@ -253,7 +252,6 @@ func initializeThroughBaseline(t *testing.T, base releaseBuild, f approvalFixtur
 	case exit == 0:
 		return "explicit migrate command"
 	case exit == 2 && strings.Contains(string(out), `unknown subcommand "migrate"`):
-		f.binary = base.Broker
 		boot := f.start(t, dsn, "http://127.0.0.1:0", f.signInEnv()...)
 		requireHealthy(t, boot.Addr)
 		if !stopProbeServing(t, boot) {
@@ -270,13 +268,7 @@ func initializeThroughBaseline(t *testing.T, base releaseBuild, f approvalFixtur
 // answers the broker's status and, on a 200, its answer. A refusal is the caller's observation.
 func askWithLifetime(pods podBroker, p pod, name string, lifetime *int) (int, previousReleaseReply) {
 	pods.t.Helper()
-	request, err := record.Sign(p.key, pods.base, []record.AuthorizationDetail{
-		{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}},
-	}, p.runtimeID+" needs "+name, "", lifetime, time.Now())
-	if err != nil {
-		pods.t.Fatal(err)
-	}
-	status, answer := pods.signed(p, "/v1/requests", map[string]any{"request": request, "session_id": nil})
+	status, answer := pods.signed(p, "/v1/requests", pods.secretRequestWithLifetime(p, name, lifetime))
 	var reply previousReleaseReply
 	if status == http.StatusOK && json.Unmarshal(answer, &reply) != nil {
 		reply = previousReleaseReply{}

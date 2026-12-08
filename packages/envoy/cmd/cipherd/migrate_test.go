@@ -14,12 +14,14 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -142,7 +144,14 @@ func TestDatabasePoolMetricReadsTheServingPoolConfigurations(t *testing.T) {
 // not the database's rows, so a missing interior version cannot disappear from the test.
 func servingMigrations(t *testing.T) []pgmigrate.Migration {
 	t.Helper()
-	set, err := pgmigrate.LoadBuilt(os.DirFS(filepath.Join("..", "..", "internal", "cipher", "store")), "migrations")
+	return servingMigrationsFrom(t, filepath.Join("..", ".."))
+}
+
+// servingMigrationsFrom is the embedded migration inventory of the broker source whose envoy
+// module is module, in embedded order.
+func servingMigrationsFrom(t *testing.T, module string) []pgmigrate.Migration {
+	t.Helper()
+	set, err := pgmigrate.LoadBuilt(os.DirFS(filepath.Join(module, "internal", "cipher", "store")), "migrations")
 	if err != nil || len(set) < 4 {
 		t.Fatalf("load the broker's embedded migrations: %d files, %v", len(set), err)
 	}
@@ -165,6 +174,19 @@ func migrateServingDatabase(t *testing.T, binary, dsn string) {
 	if exit := exitCodeOf(t, err); exit != 0 {
 		t.Fatalf("explicit migrate = exit %d:\n%s", exit, out)
 	}
+}
+
+// runnerDSN is dsn with application_name set to app, the marker a database-side observation
+// selects that process's own sessions by. testdb.DatabaseURL keeps every other query pair of dsn
+// as dsn wrote it.
+func runnerDSN(t *testing.T, dsn, app string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		// url.Parse's error can quote the URL's password, so none of it is printed.
+		t.Fatal("test database URL does not parse")
+	}
+	return testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"), "application_name="+app)
 }
 
 // servingVersionSnapshot includes NULLs and every stored field, including applied_at.
@@ -224,26 +246,42 @@ func missingServingMigration(t *testing.T, binary, dsn string, migration pgmigra
 		fmt.Sprintf("missing required migration %d", migration.Version), migration.Name, "envoy-broker migrate")
 }
 
+// The agent-tier secret a startup fixture's broker serves to the fixture's launcher service, so
+// its pod is granted it without a person and releases its value.
+const (
+	startupSecret      = "STARTUP_KEY"
+	startupSecretValue = "startup-value"
+)
+
+// startupFixture is an approval fixture whose memory store holds the agent-tier secret its
+// launcher service's pods are granted without a person.
+func startupFixture(t *testing.T) approvalFixture {
+	t.Helper()
+	f := newApprovalFixture(t)
+	secrets := `{"secrets":[{"name":"` + testSecretsPrefix + `startup-key","tags":{"owner":"` + approvalLauncherService + `","tier":"agent"},"value":"` + startupSecretValue + `"}]}`
+	if err := os.WriteFile(f.secrets, []byte(secrets), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 // serveMigrationRoutes exercises the real authenticated login, enrollment, request
 // and value release after health. Each caller owns migration or deliberate refusal.
 func serveMigrationRoutes(t *testing.T, binary, dsn string) *brokerProcess {
 	t.Helper()
-	f := newApprovalFixture(t)
+	f := startupFixture(t)
 	f.binary = binary
-	if err := os.WriteFile(f.secrets, []byte(`{"secrets":[{"name":"`+testSecretsPrefix+`startup-key","tags":{"owner":"`+approvalLauncherService+`","tier":"agent"},"value":"startup-value"}]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	p := f.start(t, dsn, "http://127.0.0.1:0")
 	requireHealthy(t, p.Addr)
 	pods := podBroker{t: t, base: "http://" + p.Addr, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
 	launcher := pods.logIn(approvalLauncherService, approvalLauncherAccount)
 	pod := pods.enroll(launcher, "startup-pod", approvalPodAccount, "")
-	reply := pods.ask(pod, "STARTUP_KEY")
+	reply := pods.ask(pod, startupSecret)
 	if reply.State != "granted" || reply.GrantID == nil {
 		t.Fatalf("startup authenticated request = %+v, want granted", reply)
 	}
-	if got := pods.values(pod, *reply.GrantID)["STARTUP_KEY"]; got != "startup-value" {
-		t.Fatalf("startup authenticated release = %q, want startup-value", got)
+	if got := pods.values(pod, *reply.GrantID)[startupSecret]; got != startupSecretValue {
+		t.Fatalf("startup authenticated release = %q, want %s", got, startupSecretValue)
 	}
 	return p
 }
@@ -253,6 +291,7 @@ func TestServeRefusesEveryMissingEmbeddedMigration(t *testing.T) {
 	binary := buildBroker(t)
 	for _, migration := range servingMigrations(t) {
 		t.Run(migration.Name, func(t *testing.T) {
+			t.Parallel()
 			dsn := storetest.URL(t)
 			st := openServingDatabase(t, dsn)
 			if tag, err := st.Pool.Exec(testwait.Context(t), "delete from broker_schema_migrations where version=$1::bigint", migration.Version); err != nil || tag.RowsAffected() != 1 {
@@ -265,28 +304,35 @@ func TestServeRefusesEveryMissingEmbeddedMigration(t *testing.T) {
 	}
 }
 
-func TestServeRunsNoDDL(t *testing.T) {
-	t.Parallel()
-	dsn := storetest.URL(t)
-	st := openServingDatabase(t, dsn)
+// ddlServingApplication is the application_name (runnerDSN) of the serving process whose DDL
+// attempts installDDLRecorder counts in the sequence serving_ddl_attempts.
+const ddlServingApplication = "cipher-serving-no-ddl"
+
+// installDDLRecorder installs, as the database's administrator, a ddl_command_start event trigger
+// that counts each DDL statement a session named ddlServingApplication attempts in the sequence
+// serving_ddl_attempts, and each one its calibration session attempts in calibration_ddl_attempts.
+// It then calibrates the recorder with one rolled-back no-op DDL statement and answers the reader
+// of either count; the caller judges that the calibration counted exactly one attempt. Event
+// triggers run before existence checks, so the no-op CREATE TABLE IF NOT EXISTS is seen, and
+// sequences keep nextval across rollback, so a DDL attempt that fails cannot erase its count.
+func installDDLRecorder(t *testing.T, pool *pgxpool.Pool) (readAttempts func(sequence string) int64) {
+	t.Helper()
 	ctx := testwait.Context(t)
-	// Event triggers run before existence checks. Sequences retain nextval across
-	// rollback, so attempted DDL cannot erase the observation by failing.
-	if _, err := st.Pool.Exec(ctx, `
+	if _, err := pool.Exec(ctx, `
 		create sequence serving_ddl_attempts;
 		create sequence calibration_ddl_attempts;
 		create function record_startup_ddl() returns event_trigger language plpgsql as $$
 		begin
-			if current_setting('application_name') = 'cipher-serving-no-ddl' then
+			if current_setting('application_name') = '`+ddlServingApplication+`' then
 				perform nextval('serving_ddl_attempts');
 			elsif current_setting('application_name') = 'cipher-ddl-calibration' then
 				perform nextval('calibration_ddl_attempts');
 			end if;
 		end $$;
 		create event trigger record_startup_ddl on ddl_command_start execute function record_startup_ddl()`); err != nil {
-		t.Fatal(err)
+		t.Fatalf("install the ddl_command_start recorder as administrator: %v", err)
 	}
-	tx, err := st.Pool.Begin(ctx)
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,28 +343,50 @@ func TestServeRunsNoDDL(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	readAttempts := func(sequence string) int64 {
+	return func(sequence string) int64 {
 		t.Helper()
 		var count int64
-		if err := st.Pool.QueryRow(ctx, "select case when is_called then last_value else 0 end from "+sequence).Scan(&count); err != nil {
+		if err := pool.QueryRow(ctx, "select case when is_called then last_value else 0 end from "+sequence).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
 	}
+}
+
+func TestServeRunsNoDDL(t *testing.T) {
+	t.Parallel()
+	dsn := storetest.URL(t)
+	st := openServingDatabase(t, dsn)
+	readAttempts := installDDLRecorder(t, st.Pool)
 	if got := readAttempts("calibration_ddl_attempts"); got != 1 {
 		t.Fatalf("rolled-back no-op DDL calibration recorded %d attempts, want one", got)
 	}
-	marked, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := marked.Query()
-	query.Set("application_name", "cipher-serving-no-ddl")
-	marked.RawQuery = query.Encode()
-	serveMigrationRoutes(t, buildBroker(t), marked.String())
+	serveMigrationRoutes(t, buildBroker(t), runnerDSN(t, dsn, ddlServingApplication))
 	if got := readAttempts("serving_ddl_attempts"); got != 0 {
 		t.Fatalf("head serving attempted %d DDL statements, want none", got)
 	}
+}
+
+// advisoryClassHeld is whether the backend pid holds the advisory registry's class className
+// (advisory.Classes), as a granted advisory lock in pg_locks.
+func advisoryClassHeld(t *testing.T, pool *pgxpool.Pool, pid int32, className string) bool {
+	t.Helper()
+	var expression string
+	for _, class := range advisory.Classes() {
+		if class.Name == className {
+			expression = class.Expression
+		}
+	}
+	if expression == "" {
+		t.Fatalf("no advisory registry class %s", className)
+	}
+	var held bool
+	if err := pool.QueryRow(testwait.Context(t), `select exists(select from pg_locks where pid=$1 and locktype='advisory' and granted
+		and classid::bigint=(((`+expression+`)::bigint >> 32) & 4294967295)
+		and objid::bigint=((`+expression+`)::bigint & 4294967295) and objsubid=1)`, pid).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	return held
 }
 
 func TestServeTakesNoMigrationLock(t *testing.T) {
@@ -355,24 +423,10 @@ func TestServeTakesNoMigrationLock(t *testing.T) {
 					}
 				}()
 			}
-			var expression string
-			for _, class := range advisory.Classes() {
-				if class.Name == className {
-					expression = class.Expression
-				}
-			}
-			if expression == "" {
-				t.Fatalf("no advisory registry class %s", className)
-			}
 			requireHeld := func() {
 				t.Helper()
-				var held bool
-				err := st.Pool.QueryRow(ctx, `select exists(select from pg_locks where pid=$1 and locktype='advisory' and granted
-					and classid::bigint=(((`+expression+`)::bigint >> 32) & 4294967295)
-					and objid::bigint=((`+expression+`)::bigint & 4294967295) and objsubid=1)`,
-					int32(holder.PgConn().PID())).Scan(&held)
-				if err != nil || !held {
-					t.Fatalf("registry %s holder remains=%t, %v", className, held, err)
+				if !advisoryClassHeld(t, st.Pool, int32(holder.PgConn().PID()), className) {
+					t.Fatalf("registry %s holder no longer holds its class", className)
 				}
 			}
 			requireHeld()
@@ -551,12 +605,25 @@ func TestServeRefusesAnIncompatibleRecordedIdentity(t *testing.T) {
 	})
 }
 
-// buildReplacementBroker changes only a child build's embedded SQL. Inherited
-// source controls remain in its composed overlay, and each build has a distinct key.
+// buildReplacementBroker is buildReplacementBrokerFrom this test's own module.
 func buildReplacementBroker(t *testing.T, name, text string) string {
 	t.Helper()
+	return buildReplacementBrokerFrom(t, "", name, text)
+}
+
+// buildReplacementBrokerFrom builds the broker of the envoy module module, or of this test's own
+// module when module is "", with only the embedded SQL of migration name replaced by text through a
+// test-only overlay. Inherited source controls remain in its composed overlay (any
+// ENVOY_TEST_GO_OVERLAY), the shipped migration file is never edited, and each text is a distinct
+// build.
+func buildReplacementBrokerFrom(t *testing.T, module, name, text string) string {
+	t.Helper()
+	root := module
+	if root == "" {
+		root = filepath.Join("..", "..")
+	}
 	dir := t.TempDir()
-	source, err := filepath.Abs(filepath.Join("..", "..", "internal", "cipher", "store", "migrations", name))
+	source, err := filepath.Abs(filepath.Join(root, "internal", "cipher", "store", "migrations", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,8 +653,12 @@ func buildReplacementBroker(t *testing.T, name, text string) string {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{
+	command := cmdtest.Command{
 		Name: "broker-replacement-fixture", Flags: []string{"-overlay", path},
 		Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3", "GOWORK=off"),
-	})
+	}
+	if module != "" {
+		command.Dir, command.Target = module, "./cmd/cipherd"
+	}
+	return cmdtest.BuildCommand(t, command)
 }

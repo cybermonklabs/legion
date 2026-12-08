@@ -2,9 +2,9 @@
 # shellcheck disable=SC2016,SC2317,SC2329 # each launcher's own lines and anchors keep its own expansions; checks run by name through judge and the traps
 # packages/envoy/scripts/fresh-broker-check.sh
 #
-# The real-process proof of each fresh-database broker launcher (H1-H11): the launcher runs from its
-# own create-database step on real PostgreSQL with the broker built from the tested source, and
-# this script judges what its processes and its database did.
+# The real-process proof of each fresh-database broker launcher: the launcher runs from its own
+# create-database step on real PostgreSQL with the broker built from the tested source, and this
+# script judges what its processes and its database did.
 #
 #   fresh-broker-check.sh --source-root DIR --artifacts DIR --launcher NAME --control CONTROL
 #
@@ -360,12 +360,15 @@ build_head() {
 	HEAD_SHA256="$(sha256sum "$HEAD_BROKER" | cut -d' ' -f1)"
 	row PASS "head broker" "built from $SOURCE_ROOT/packages/envoy, sha256 $HEAD_SHA256"
 }
-build_tools() { # <directory> <name=package>...: other binaries of the tested source
-	local dir="$1" entry
+build_tools() { # <directory> <name=package>...: other binaries of the tested source, in one go build
+	local dir="$1" entry packages=()
 	shift
 	mkdir -p "$dir" || return 1
+	for entry in "$@"; do packages+=("${entry#*=}"); done
+	(cd "$SOURCE_ROOT/packages/envoy" && GOWORK=off go build -o "$dir/" "${packages[@]}") >>"$WORK/build.log" 2>&1 || return 1
+	# go build names each binary after its package's last path element; rename those named otherwise.
 	for entry in "$@"; do
-		(cd "$SOURCE_ROOT/packages/envoy" && GOWORK=off go build -o "$dir/${entry%%=*}" "${entry#*=}") >>"$WORK/build.log" 2>&1 || return 1
+		[ "${entry%%=*}" = "${entry##*/}" ] || mv -f "$dir/${entry##*/}" "$dir/${entry%%=*}" || return 1
 	done
 }
 stack_binaries() { # <directory>: what dev-stack.sh --binaries takes, its broker the tested build
@@ -446,7 +449,7 @@ plant_line() { # <indent> <command that takes psql's arguments>
 	printf '%s%s -X -q -v ON_ERROR_STOP=1 -c "%s"' "$1" "$2" "$PLANT_SQL"
 }
 
-# --- dev-broker (H1) -------------------------------------------------------------------------------
+# --- dev-broker ------------------------------------------------------------------------------------
 
 DEV_BROKER_START='^echo "dev-broker: migrating the broker database\.\.\." >&2$'
 WORK_DIR_MIGRATE_MARKER=' migrate >"[$]WORK_DIR/migrate\.log"'
@@ -504,7 +507,7 @@ run_dev_broker() {
 	judge "database dropped" "the launcher dropped its database ${database:-(none read)}" databases_gone "$database"
 }
 
-# --- dev-airlock (H2) ------------------------------------------------------------------------------
+# --- dev-airlock -----------------------------------------------------------------------------------
 
 STACK_START='^  if \[ "[$]BROKER_DATABASE_MIGRATED" != true \]; then$'
 
@@ -578,7 +581,7 @@ run_dev_airlock() {
 	airlock_run "$launcher"
 }
 
-# --- dev-stack (H3), callout (H4) and approve (H11) -------------------------------------------------
+# --- dev-stack, callout and approve ----------------------------------------------------------------
 
 DEV_STACK_MARKER='/broker" migrate\)'
 
@@ -704,7 +707,7 @@ run_approve() {
 	judge "cleanup" "every process of the check's group ended" group_ended "$GROUP_PID"
 }
 
-# --- dispatch-e2e (H5) -----------------------------------------------------------------------------
+# --- dispatch-e2e ----------------------------------------------------------------------------------
 
 RUN_BROKER_MIGRATE='^  "[$]work/broker" migrate$'
 
@@ -749,7 +752,7 @@ run_dispatch_e2e() {
 	judge "cleanup" "the issuer half stopped on SIGTERM" stop_group "$issuer_pid"
 }
 
-# --- ci-results (H6) -------------------------------------------------------------------------------
+# --- ci-results ------------------------------------------------------------------------------------
 
 CI_RESULTS_START='^    migration = spawnLogged\($'
 CI_RESULTS_MARKER='"cipherd"\), "migrate"\]'
@@ -762,7 +765,7 @@ ci_results_watch() { # <tmp> <copy> <pid>
 	mkdir -p "$2" || return 1
 	while kill -0 "$3" 2>/dev/null; do
 		for file in "$1"/ci-results-stack-*/migrate.log "$1"/ci-results-stack-*/broker*.log; do
-			[ ! -f "$file" ] || cp -p "$file" "$2/" 2>/dev/null
+			[ ! -f "$file" ] || cp -pu "$file" "$2/" 2>/dev/null
 		done
 		sleep 0.2
 	done
@@ -809,7 +812,7 @@ run_ci_results() {
 	judge "database dropped" "no CI results broker database outlived the suite" test "$(ci_results_databases)" = "$databases"
 }
 
-# --- fleet (H7), solo (H8) and restricted-member (H9) ----------------------------------------------
+# --- fleet, solo and restricted-member -------------------------------------------------------------
 
 go_test_action() { jq -se --arg t "$2" --arg a "$3" 'any(.[]; .Test == $t and .Action == $a)' "$1" >/dev/null 2>&1; } # <events> <test> <action>
 go_passed() { # <events> <test...>
@@ -896,7 +899,7 @@ run_restricted_member() {
 		"explicit migrate before either serving process"
 }
 
-# --- media (H10) -----------------------------------------------------------------------------------
+# --- media -----------------------------------------------------------------------------------------
 
 RIG_START='^note "migrating the broker database"$'
 RIG_MARKER='/bin/broker" migrate\)'

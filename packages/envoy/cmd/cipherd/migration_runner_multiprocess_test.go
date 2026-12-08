@@ -13,7 +13,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -135,15 +133,6 @@ func maintenanceTargetFrom(t *testing.T, module string) string {
 		t.Fatal("maintenance migrate target build is incomplete")
 	}
 	return build.target.path
-}
-
-func runnerDSN(t *testing.T, dsn, app string) string {
-	t.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("test database URL does not parse")
-	}
-	return testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"), "application_name="+app)
 }
 
 // prepareMaintenance is the database every runner scenario starts from: a clone of the migrated

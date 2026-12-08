@@ -2,14 +2,13 @@
 
 package main
 
-//ci:builds packages/envoy ./cmd/cipherd GOWORK=off startupReplacementBroker builds the accepted-replacement fixture and its control from each head/control source with a test-only SQL overlay
+//ci:builds packages/envoy ./cmd/cipherd GOWORK=off buildReplacementBrokerFrom builds the accepted-replacement fixture and its control from each head/control source with a test-only SQL overlay
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,13 +26,6 @@ import (
 // A head broker listens or refuses within seconds; a start that does neither within the bound is
 // an observation of its own, never a pass.
 const startupListenBound = 90 * time.Second
-
-// The agent-tier secret every startup row's broker serves to the fixture's launcher service, so
-// its pod is granted it without a person and releases its value.
-const (
-	auditStartupSecret      = "STARTUP_KEY"
-	auditStartupSecretValue = "startup-value"
-)
 
 // TestAuditRuntimeStartup is c-process-startup's real-process driver. Its parent runs
 // audit-check.sh startup; each child drives the supplied head or control broker (AUDIT_BROKER), and,
@@ -147,49 +138,12 @@ func migratedStartupDatabase(t *testing.T, binary string) string {
 	return dsn
 }
 
-// startupMigrations is the tested source's embedded migration inventory, in embedded order.
-func startupMigrations(t *testing.T, module string) []pgmigrate.Migration {
-	t.Helper()
-	set, err := pgmigrate.LoadBuilt(os.DirFS(filepath.Join(module, "internal", "cipher", "store")), "migrations")
-	if err != nil || len(set) < 4 {
-		t.Fatalf("load the tested source's embedded migrations: %d files, %v", len(set), err)
-	}
-	return set
-}
-
-// startupFixture is an approval fixture whose memory store holds the agent-tier secret its
-// launcher service's pods are granted without a person.
-func startupFixture(t *testing.T) approvalFixture {
-	t.Helper()
-	f := newApprovalFixture(t)
-	secrets := `{"secrets":[{"name":"` + testSecretsPrefix + `startup-key","tags":{"owner":"` + approvalLauncherService + `","tier":"agent"},"value":"` + auditStartupSecretValue + `"}]}`
-	if err := os.WriteFile(f.secrets, []byte(secrets), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return f
-}
-
 // startTarget starts binary's real serving process on dsn, the caller's prepared, deliberately
 // broken or empty database, and returns before it listens, so the caller observes a refusal, a
 // lock wait or a listener within its own bound. It never migrates or repairs the database.
 func startTarget(t *testing.T, f approvalFixture, binary, dsn string) *brokerProcess {
 	t.Helper()
 	return startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
-}
-
-// withApplicationName is dsn with application_name set to name, the marker a database-side
-// observation selects the target's own sessions by.
-func withApplicationName(t *testing.T, dsn, name string) string {
-	t.Helper()
-	marked, err := url.Parse(dsn)
-	if err != nil {
-		// url.Parse's error can quote the URL's password, so none of it is printed.
-		t.Fatal("the test database URL does not parse")
-	}
-	query := marked.Query()
-	query.Set("application_name", name)
-	marked.RawQuery = query.Encode()
-	return marked.String()
 }
 
 // startupStart is what one serving start did within its bound: listened, or exited before it
@@ -278,7 +232,7 @@ func observeStartupRoutes(t *testing.T, f approvalFixture, addr string) startupR
 	}
 	p := pod{runtimeID: "startup-audit-pod", key: podKey, enrollmentID: enrolled.EnrollmentID}
 	var reply requestReply
-	askStep := routeExchange(ctx, pods, "/v1/requests", pods.enrolmentProof(p, "/v1/requests"), pods.secretRequest(p, auditStartupSecret), http.StatusOK, &reply)
+	askStep := routeExchange(ctx, pods, "/v1/requests", pods.enrolmentProof(p, "/v1/requests"), pods.secretRequest(p, startupSecret), http.StatusOK, &reply)
 	if askStep.Failure == "" && (reply.State != "granted" || reply.GrantID == nil) {
 		askStep.Failure = "answer"
 	}
@@ -290,7 +244,7 @@ func observeStartupRoutes(t *testing.T, f approvalFixture, addr string) startupR
 		Values map[string]string `json:"values"`
 	}
 	releaseStep := routeExchange(ctx, pods, path, pods.enrolmentProof(p, path), nil, http.StatusOK, &values)
-	got.Released = releaseStep.Failure == "" && values.Values[auditStartupSecret] == auditStartupSecretValue
+	got.Released = releaseStep.Failure == "" && values.Values[startupSecret] == startupSecretValue
 	if releaseStep.Failure == "" && !got.Released {
 		releaseStep.Failure = "answer"
 	}
@@ -300,11 +254,11 @@ func observeStartupRoutes(t *testing.T, f approvalFixture, addr string) startupR
 
 // startupServes starts binary on dsn, which it must serve, reads its routes and stops it. A start
 // refused by its migrations is the gate's failure; any other start that did not serve is unjudged.
-func startupServes(t *testing.T, binary, dsn string, bound time.Duration) (auditStatus, map[string]any) {
+func startupServes(t *testing.T, binary, dsn string) (auditStatus, map[string]any) {
 	t.Helper()
 	f := startupFixture(t)
 	p := startTarget(t, f, binary, dsn)
-	start := awaitStart(t, p, bound)
+	start := awaitStart(t, p, startupListenBound)
 	var routes startupRoutes
 	if start.Listened {
 		routes = observeStartupRoutes(t, f, p.Addr)
@@ -362,55 +316,20 @@ func startupNoDDL(t *testing.T, binary string) (auditStatus, any) {
 	t.Helper()
 	dsn := migratedStartupDatabase(t, binary)
 	st := openServingDatabase(t, dsn)
-	ctx := testwait.Context(t)
-	// Event triggers run before existence checks, so a no-op CREATE TABLE IF NOT EXISTS is seen.
-	// Sequences keep nextval across rollback, so a DDL attempt that fails cannot erase its count.
-	if _, err := st.Pool.Exec(ctx, `
-		create sequence startup_serving_ddl_attempts;
-		create sequence startup_calibration_ddl_attempts;
-		create function record_startup_audit_ddl() returns event_trigger language plpgsql as $$
-		begin
-			if current_setting('application_name') = 'cipher-startup-serving' then
-				perform nextval('startup_serving_ddl_attempts');
-			elsif current_setting('application_name') = 'cipher-startup-calibration' then
-				perform nextval('startup_calibration_ddl_attempts');
-			end if;
-		end $$;
-		create event trigger record_startup_audit_ddl on ddl_command_start execute function record_startup_audit_ddl()`); err != nil {
-		t.Fatalf("install the ddl_command_start recorder as administrator: %v", err)
-	}
-	attempts := func(sequence string) int64 {
-		t.Helper()
-		var count int64
-		if err := st.Pool.QueryRow(ctx, "select case when is_called then last_value else 0 end from "+sequence).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
-	}
-	tx, err := st.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, `set local application_name='cipher-startup-calibration'; create table if not exists broker_schema_migrations (version bigint)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	calibration := attempts("startup_calibration_ddl_attempts")
+	attempts := installDDLRecorder(t, st.Pool)
+	calibration := attempts("calibration_ddl_attempts")
 	if calibration != 1 {
 		return auditUnknown, map[string]any{"calibration_attempts": calibration, "reason": "the recorder did not count its one rolled-back no-op DDL statement"}
 	}
 	f := startupFixture(t)
-	p := startTarget(t, f, binary, withApplicationName(t, dsn, "cipher-startup-serving"))
+	p := startTarget(t, f, binary, runnerDSN(t, dsn, ddlServingApplication))
 	start := awaitStart(t, p, startupListenBound)
 	var routes startupRoutes
 	if start.Listened {
 		routes = observeStartupRoutes(t, f, p.Addr)
 	}
 	stopped := stopProbeServing(t, p)
-	serving := attempts("startup_serving_ddl_attempts")
+	serving := attempts("serving_ddl_attempts")
 	observed := map[string]any{"calibration_attempts": calibration, "serving_ddl_attempts": serving, "start": start, "routes": routes, "stopped_cleanly": stopped}
 	switch {
 	case serving > 0:
@@ -462,32 +381,13 @@ func startupLockFree(t *testing.T, binary, class string) (auditStatus, any) {
 		}
 		defer unhold()
 	}
-	var expression string
-	for _, registered := range advisory.Classes() {
-		if registered.Name == class {
-			expression = registered.Expression
-		}
-	}
-	if expression == "" {
-		t.Fatalf("no advisory registry class %s", class)
-	}
 	holderPID := int32(holder.PgConn().PID())
-	held := func() bool {
-		t.Helper()
-		var held bool
-		if err := st.Pool.QueryRow(ctx, `select exists(select from pg_locks where pid=$1 and locktype='advisory' and granted
-			and classid::bigint=(((`+expression+`)::bigint >> 32) & 4294967295)
-			and objid::bigint=((`+expression+`)::bigint & 4294967295) and objsubid=1)`, holderPID).Scan(&held); err != nil {
-			t.Fatal(err)
-		}
-		return held
-	}
-	if !held() {
+	if !advisoryClassHeld(t, st.Pool, holderPID, class) {
 		t.Fatalf("the %s holder does not hold its class", class)
 	}
 	const marker = "cipher-startup-lock-target"
 	f := startupFixture(t)
-	p := startTarget(t, f, binary, withApplicationName(t, dsn, marker))
+	p := startTarget(t, f, binary, runnerDSN(t, dsn, marker))
 	var start startupStart
 	blocked := false
 	auditWait(startupListenBound, func() bool {
@@ -519,7 +419,7 @@ func startupLockFree(t *testing.T, binary, class string) (auditStatus, any) {
 	if start.Listened {
 		routes = observeStartupRoutes(t, f, p.Addr)
 	}
-	heldAfter := held()
+	heldAfter := advisoryClassHeld(t, st.Pool, holderPID, class)
 	observed["start"], observed["routes"], observed["holder_still_holds"] = start, routes, heldAfter
 	observed["stopped_cleanly"] = stopProbeServing(t, p)
 	if start.Listened && routes.ok() && heldAfter {
@@ -533,7 +433,7 @@ func startupLockFree(t *testing.T, binary, class string) (auditStatus, any) {
 // without any table or row appearing; every other row starts from binary's explicit migrate.
 func startupVersionGate(t *testing.T, e *auditEvidence, binary, module string) {
 	t.Helper()
-	set := startupMigrations(t, module)
+	set := servingMigrationsFrom(t, module)
 	first, second, last := set[0], set[1], set[len(set)-1]
 	const gate auditProperty = "serve-version-gate"
 	startupCase(t, e, gate, "absent-version-table", "with no version table head exits nonzero before listening, naming the first embedded migration, and creates no table", func(t *testing.T) (auditStatus, any) {
@@ -637,7 +537,7 @@ func startupVersionGate(t *testing.T, e *auditEvidence, binary, module string) {
 			t.Fatal(err)
 		}
 		before := servingVersionSnapshot(t, st)
-		status, observed := startupServes(t, binary, dsn, startupListenBound)
+		status, observed := startupServes(t, binary, dsn)
 		return startupUnchanged(status, observed, before, servingVersionSnapshot(t, st)), observed
 	})
 	startupCase(t, e, gate, "nameless-version", "with a nameless first row head serves and leaves every version byte unchanged; a separate explicit migrate then fills the name", func(t *testing.T) (auditStatus, any) {
@@ -648,7 +548,7 @@ func startupVersionGate(t *testing.T, e *auditEvidence, binary, module string) {
 			t.Fatal(err)
 		}
 		before := servingVersionSnapshot(t, st)
-		status, observed := startupServes(t, binary, dsn, startupListenBound)
+		status, observed := startupServes(t, binary, dsn)
 		status = startupUnchanged(status, observed, before, servingVersionSnapshot(t, st))
 		migrateServingDatabase(t, binary, dsn)
 		var name *string
@@ -679,52 +579,13 @@ func startupVersionGate(t *testing.T, e *auditEvidence, binary, module string) {
 			t.Fatal("the replacement fixture and its control must change the original file's checksum")
 		}
 		t.Log("starting the accepted-replacement child-build fixture")
-		served, servedObserved := startupServes(t, startupReplacementBroker(t, module, first.Name, fixtureText), dsn, startupListenBound)
+		served, servedObserved := startupServes(t, buildReplacementBrokerFrom(t, module, first.Name, fixtureText), dsn)
 		served = startupUnchanged(served, servedObserved, before, servingVersionSnapshot(t, st))
 		compared := pgmigrate.Identity{Name: first.Name, Checksum: pgmigrate.Checksum([]byte(commentEdit))}
-		refused, refusedObserved := startupRefusal(t, startupReplacementBroker(t, module, first.Name, commentEdit), dsn,
+		refused, refusedObserved := startupRefusal(t, buildReplacementBrokerFrom(t, module, first.Name, commentEdit), dsn,
 			fmt.Sprintf("version %d", first.Version), first.Identity().String(), compared.String())
 		refused = startupUnchanged(refused, refusedObserved, before, servingVersionSnapshot(t, st))
 		return worstStatus(served, refused), map[string]any{"fixture": servedObserved, "control_without_replaces": refusedObserved}
-	})
-}
-
-// startupReplacementBroker builds the tested source's broker with one embedded migration's text
-// replaced through a test-only overlay, merged over any inherited ENVOY_TEST_GO_OVERLAY. The
-// shipped migration file is never edited, and each text is a distinct build.
-func startupReplacementBroker(t *testing.T, module, name, text string) string {
-	t.Helper()
-	dir := t.TempDir()
-	replacement := filepath.Join(dir, name)
-	if err := os.WriteFile(replacement, []byte(text), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	overlay := struct{ Replace map[string]string }{Replace: map[string]string{}}
-	if inherited := os.Getenv("ENVOY_TEST_GO_OVERLAY"); inherited != "" {
-		data, err := os.ReadFile(inherited)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(data, &overlay); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if overlay.Replace == nil {
-		overlay.Replace = map[string]string{}
-	}
-	overlay.Replace[filepath.Join(module, "internal", "cipher", "store", "migrations", name)] = replacement
-	data, err := json.Marshal(overlay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "overlay.json")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{
-		Name: "broker-startup-replacement", Dir: module, Target: "./cmd/cipherd",
-		Flags: []string{"-overlay", path},
-		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3", "GOWORK=off"),
 	})
 }
 

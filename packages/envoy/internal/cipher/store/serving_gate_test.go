@@ -48,21 +48,15 @@ func TestServingVersionCheckRequiresTheEmbeddedSubset(t *testing.T) {
 	}
 }
 
-// checkServingSet uses the same read-only classification and serving predicate as
-// the embedded path, with an explicit fixture set rather than a production switch.
+// checkServingSet runs Store.CheckVersions's read-only classification (checkVersions) and the
+// serving predicate over an explicit fixture set rather than the embedded one.
 func checkServingSet(t *testing.T, s *Store, set fs.FS) error {
 	t.Helper()
 	migrations, err := pgmigrate.LoadBuilt(set, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := testwait.Context(t)
-	conn, err := s.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	check, err := pgmigrate.CheckVersions(ctx, conn.Conn(), migrations, versionTable)
+	check, err := s.checkVersions(testwait.Context(t), migrations)
 	if err != nil {
 		return err
 	}

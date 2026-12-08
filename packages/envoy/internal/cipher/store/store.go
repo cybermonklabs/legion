@@ -235,7 +235,7 @@ func (s *Store) Close() {
 }
 
 // MigrateAll applies every pending migration, including non-transactional index
-// builds. It is the explicit migrate command's runner, not the serving boot's.
+// builds. It is the only runner; serving only reads versions (CheckVersions).
 func (s *Store) MigrateAll(ctx context.Context) error {
 	return s.migrateAll(ctx, migrationFiles)
 }
@@ -295,6 +295,11 @@ func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, err
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
+	return s.checkVersions(ctx, migrations)
+}
+
+// checkVersions is CheckVersions of the set migrations rather than the embedded one.
+func (s *Store) checkVersions(ctx context.Context, migrations []pgmigrate.Migration) (*pgmigrate.VersionCheck, error) {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
