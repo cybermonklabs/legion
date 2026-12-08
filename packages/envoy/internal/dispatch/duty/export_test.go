@@ -2,6 +2,7 @@ package duty
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -38,8 +39,11 @@ var PeriodBoundary = periodBoundary
 // JitterN points at the draw every jittered wait makes, so a test can fix it and put it back.
 var JitterN = &jitterN
 
-// ExclusiveOn lets a test set the clock for Exclusive's lease calls.
-var ExclusiveOn = exclusiveOn
+// ExclusiveOn lets a test set the clock for Exclusive's lease calls: exclusiveOn with a pass that
+// reports nothing, adapted as Exclusive adapts its own (alwaysServes).
+func ExclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	return exclusiveOn(ctx, c, logger, leases, name, due, period, alwaysServes(pass))
+}
 
 // RunLeasedUnderGate runs the fixed schedule on clock.Real(), with a test's gate and no lease
 // pool. Inside a synctest bubble, the ticker runs on the bubble's clock.

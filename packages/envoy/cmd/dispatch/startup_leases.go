@@ -21,7 +21,7 @@ func (startup *startupState) openLeasePool() {
 	// here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
+	// where GitHub gives them nothing to wake on, and the nine timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
@@ -70,13 +70,17 @@ func (startup *startupState) openLeasePool() {
 	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
 	//     minute, which joinRegistry starts in serve), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
-	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
-	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it),
-	//     each recording its passes in duty_passes like the timers above; each tick sends its
-	//     statements whether or not anything is owed. The search items worker
+	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS),
+	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose
+	//     first pass of a display parser version runs until every stored text has a tree at it)
+	//     and the table census (tablecensus.Run, every hour from a tick at start, which hands duty
+	//     a period of exactly one UTC day, so it makes one pass a day across the processes; its
+	//     pass records the day only once its total line is written, duty.ExclusiveServing, so a
+	//     pass that failed is made again at the next tick of that day), each recording its passes
+	//     in duty_passes like the timers above; each tick sends its statements whether or not
+	//     anything is owed. The search items worker
 	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
-	//     eighth, and the one not leased: it runs in every process and records no pass, because
+	//     ninth, and the one not leased: it runs in every process and records no pass, because
 	//     each of its batches takes the one transaction-scoped advisory lock the search items
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
 	//     batch at a time.
@@ -205,6 +209,9 @@ func (startup *startupState) reserveLeases() {
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")
+	// The daily table census (tablecensus.Run): a leased loop like the rest, reserved here so
+	// that this process's count is the same in every configuration.
+	leases.tableCensus = reserve("table census")
 	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
 	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
 	// reserved here so that this process's count is the same with the setting off.

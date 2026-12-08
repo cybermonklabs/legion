@@ -1,10 +1,14 @@
 package main
 
 import (
+	"log/slog"
+	"os"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/tablecensus"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 )
 
@@ -18,7 +22,7 @@ func (startup *startupState) startStoreLoops() {
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
-	textTreeFillLeases := leases.textTreeFill
+	textTreeFillLeases, tableCensusLeases := leases.textTreeFill, leases.tableCensus
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
 	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
 	// to embed needs no other wiring change and no person-run step to cover existing content.
@@ -159,6 +163,11 @@ func (startup *startupState) startStoreLoops() {
 	// reader to open it; the same pass drops the trees of every version before the two newest,
 	// which is what lets a rolling deploy and a rollback read each other's rows.
 	go texttreefill.Run(ctx, database.Pool, textTreeFillLeases)
+	// Once each UTC day, one process logs the size of every table of the database and then the
+	// database's total (tablecensus.Run), whether or not NATS is configured. Its lines go through a
+	// JSON logger of its own, as the GitHub rate reading's do: the server's default logger writes
+	// text, and Cloud Logging reads a line's fields as jsonPayload only when the line is JSON.
+	go tablecensus.Run(ctx, database.Pool, tableCensusLeases, slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
