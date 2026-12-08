@@ -252,6 +252,10 @@ for tuple in \
   "row=temurin-jre-aarch64 arch=aarch64 caller=$model:java" \
   "row=apalache arch=x86_64 caller=$model:java" \
   "row=apalache arch=aarch64 caller=$model:java" \
+  "row=conftest arch=x86_64 caller=$model" \
+  "row=conftest arch=x86_64 caller=$model:java" \
+  "row=conftest-aarch64 arch=aarch64 caller=$model" \
+  "row=conftest-aarch64 arch=aarch64 caller=$model:java" \
   "row=bun-linux-x64 arch=x86_64 caller=.github/actions/setup-bun" \
   "row=bun-linux-x64-baseline arch=x86_64 caller=.github/actions/setup-bun" \
   "row=bun-linux-aarch64 arch=aarch64 caller=.github/actions/setup-bun" \
@@ -271,8 +275,8 @@ for tuple in \
   "row=no_second_source:omp arch=x86_64 caller=.github/actions/install-omp"; do
   check "holds $tuple" "$(contains "$inventory" "^$tuple\$")"
 done
-check "installs no model row without Java but Quint and its evaluator" \
-  "$(is "$(grep -E "caller=$model\$" <<<"$inventory" | grep -vE '^row=quint(-evaluator)?(-aarch64)? ' || true)" "")"
+check "non-Java model callers install only Conftest, Quint and its evaluator" \
+  "$(is "$(grep -E "caller=$model\$" <<<"$inventory" | grep -vE '^row=(quint(-evaluator)?|conftest)(-aarch64)? ' || true)" "")"
 all_records=$(records_of "$inventory")
 
 echo "case: an empty matrix report names every tuple of the inventory unproved"
@@ -295,6 +299,14 @@ mapfile -t omitted_tuples <<<"$omitted"
 run_rig "" matrix-report "$(records_file no-model "$(drop "$all_records" "${omitted_tuples[@]}")")"
 check "exits 1" "$(is "$status" 1)"
 check "names exactly the left-out tuples unproved" "$(is "$(marked unproved "$out")" "$(sorted "$omitted")")"
+
+echo "case: omitted model prerequisite callers remain unproved"
+omitted="row=conftest arch=x86_64 caller=$model
+row=conftest-aarch64 arch=aarch64 caller=$model:java"
+mapfile -t omitted_tuples <<<"$omitted"
+run_rig "" matrix-report "$(records_file no-prerequisite "$(drop "$all_records" "${omitted_tuples[@]}")")"
+check "omitted prerequisite consumers refuse" "$(is "$status" 1)"
+check "only the omitted prerequisite tuples are unproved" "$(is "$(marked unproved "$out")" "$(sorted "$omitted")")"
 
 echo "case: a record on another machine, or by another form of the caller, proves nothing"
 crane="row=crane arch=x86_64 caller=.github/actions/install-crane"
@@ -582,6 +594,8 @@ pairing="$work/pairing"
 mkdir -p "$pairing/.github/actions/install-model-tools" "$pairing/.github/scripts" "$pairing/bin"
 cp "$root/.github/actions/install-model-tools/install.sh" "$pairing/.github/actions/install-model-tools/install.sh"
 cp "$script_dir/ci-tools.sh" "$pairing/.github/scripts/ci-tools.sh"
+mkdir -p "$pairing/rules/conftest"
+cp -R "$root/rules/conftest/quint-pairing" "$pairing/rules/conftest/quint-pairing"
 python3 - "$root/.github/ci-tools.yaml" "$pairing/.github/ci-tools.yaml" <<'PY'
 import sys
 import yaml
@@ -596,7 +610,7 @@ PY
 printf '#!/bin/sh\nprintf unexpected-download > "%s"\nexit 99\n' "$pairing/downloaded" > "$pairing/bin/curl"
 chmod 755 "$pairing/bin/curl"
 status=0
-PATH="$pairing/bin:$PATH" bash "$pairing/.github/actions/install-model-tools/install.sh" "$pairing/tools" \
+CI_TOOLS_CONFTEST="$(command -v conftest)" PATH="$pairing/bin:$PATH" bash "$pairing/.github/actions/install-model-tools/install.sh" "$pairing/tools" \
   > "$pairing/stdout" 2> "$pairing/stderr" || status=$?
 check "pairing mismatch exits nonzero" "$(is "$status" 1)"
 check "pairing refusal keeps stdout empty" "$(is "$([ -s "$pairing/stdout" ] && echo yes || echo no)" no)"

@@ -285,9 +285,9 @@
 #       standard output .github/actions/install-model-tools/install.sh documents.
 #       With neither option it reads what the action beside that script wrote to $GITHUB_ENV,
 #       from this step's environment, and that the Quint the action put on $GITHUB_PATH is the
-#       one `command -v quint` finds. `--run` runs install.sh itself into the directory, and
-#       `--through` runs the models command's `tools` subcommand with MODELS_TOOLS_DIR set to
-#       it, which runs the same script and prints what it read of it. Each keeps standard output
+#       one `command -v quint` finds. `--run` prepares verified Conftest before running
+#       install.sh; `--through` runs the self-contained models command's `tools` subcommand
+#       with MODELS_TOOLS_DIR set to it. Each keeps standard output
 #       and standard error apart: standard output must be exactly the assignments of that
 #       directory, in their documented order, and standard error must say for each row either
 #       that a source served it (the helper's `ci-tools:` line) or, where the row's marker was
@@ -678,6 +678,7 @@ bun-linux-x64              named          .github/actions/setup-bun
 bun-linux-x64-baseline     named          .github/actions/setup-bun
 bun-linux                  named          .github/actions/setup-bun
 elan                       named          .github/actions/install-elan
+conftest                   named          .github/actions/install-model-tools .github/actions/install-model-tools:java
 quint                      named          .github/actions/install-model-tools .github/actions/install-model-tools:java
 quint-evaluator            named          .github/actions/install-model-tools .github/actions/install-model-tools:java
 temurin-jre                named          .github/actions/install-model-tools:java
@@ -2371,6 +2372,8 @@ inventory_tuples() {
     if [ "$kind" = row ] && [ "$locked" = locked ]; then
       machines=named
       callers=.github/actions/install-mise:rows
+      # A locked tool may also bootstrap another real caller, independently of mise.
+      if [ -n "${callers_of[$key]+held}" ]; then callers+=" ${callers_of[$key]}"; fi
     elif [ -n "${callers_of[$key]+held}" ]; then
       machines=${machines_of[$key]}
       callers=${callers_of[$key]}
@@ -2453,7 +2456,7 @@ matrix_report() {
         source=${BASH_REMATCH[4]} status=${BASH_REMATCH[5]}
         tuple="row=$row arch=$machine caller=$caller"
         if [ -z "${known[$row]+held}" ]; then
-          reason=unknown-row
+          reason="unknown-row"
         elif [ -z "${wanted[$tuple]+held}" ]; then
           reason=wrong-tuple
         # route_of is this shell's one reader of a source word, and it refuses any other word by
@@ -2677,7 +2680,7 @@ model_tools() {
   case $(uname -m) in x86_64) ;; aarch64) suffix=-aarch64 ;; *) die "model-tools: unsupported machine" ;; esac
   mkdir -p "$directory" "$work"
   directory=$(realpath "$directory")
-  local qrow=quint$suffix erow=quint-evaluator$suffix jrow=temurin-jre$suffix
+  local qrow=quint$suffix erow=quint-evaluator$suffix jrow=temurin-jre$suffix crow=conftest$suffix
   local qversion eversion jversion aversion apalache_answer quint home jre apalache output stderr expected_file row marker file key value
   # These rows are read again for their marker digests. Prime them in this shell so those
   # command substitutions reuse the row, preserving the original first-read order.
@@ -2704,7 +2707,9 @@ model_tools() {
     if [ -n "$consumer" ]; then
       MODELS_TOOLS_DIR="$directory" "$consumer" tools "${args[@]}" > "$output" 2> "$stderr"
     else
-      bash "$root/.github/actions/install-model-tools/install.sh" "${args[@]}" "$directory" > "$output" 2> "$stderr"
+      local prepared
+      prepared=$(bash "$root/.github/actions/install-model-tools/prepare-conftest.sh" "$directory/.prerequisites" 2> "$stderr")
+      CI_TOOLS_CONFTEST="$prepared" bash "$root/.github/actions/install-model-tools/install.sh" "${args[@]}" "$directory" > "$output" 2>> "$stderr"
     fi
     cat "$stderr" >&2
     cmp -s "$expected_file" "$output" || die "model-tools: stdout is not the exact ordered assignments (captured at $output)"
@@ -2729,6 +2734,13 @@ model_tools() {
     done < "$expected_file"
     [ "$(command -v quint)" = "$quint" ] || die "model-tools: action did not put its Quint on PATH"
   fi
+  local prerequisite_cache="$directory/.prerequisites"
+  if ! $run && [ -z "$consumer" ]; then prerequisite_cache="$RUNNER_TEMP/model-tools-prerequisites"; fi
+  local prerequisite
+  prerequisite="$prerequisite_cache/$crow-$(ci_tools_digest "$crow")"
+  [ -x "$prerequisite" ] && [ "$(stat -Lc '%a' "$prerequisite")" = 755 ] ||
+    die "model-tools: prepared Conftest is missing or not mode 755"
+  held_member "$crow" "$(payload_path "$crow")" conftest "$prerequisite"
   for ((i=0; i<${#rows[@]}; i++)); do
     marker="${paths[i]}/.ci-tools-${rows[i]}"
     [ -f "$marker" ] && [ "$(<"$marker")" = "$(ci_tools_digest "${rows[i]}")" ] ||
@@ -2764,6 +2776,8 @@ model_tools() {
       --row "$qrow" --caller "$caller" --installed "$quint" --mode 755 --executable
       --row "$erow" --caller "$caller" --installed "$home/rust-evaluator-v$eversion/quint_evaluator"
       --member "$(payload_path "$erow")" quint_evaluator --mode 755 --executable)
+    records+=(--row "$crow" --caller "$caller" --installed "$prerequisite"
+      --member "$(payload_path "$crow")" conftest --mode 755 --executable)
     if $java; then
       records+=(--row "$jrow" --caller "$caller" --installed "$jre/bin/java"
         --answers "$(<"$work/java.stderr")" --mode 755
@@ -2927,20 +2941,78 @@ source_fault_stop() {
 
 model_consumer_control() {
   [ "$#" -eq 2 ] || die "model-consumer-control needs models and warm tools"
-  local consumer=$1 directory=$2 fixture status=0
+  local consumer=$1 directory=$2 fixture status kind expected crow=conftest prepared archive before
+  case $(uname -m) in x86_64) ;; aarch64) crow+=-aarch64 ;; *) die "model-consumer-control: unsupported machine" ;; esac
   fixture=$(mktemp -d "$work/model-consumer-control.XXXXXX")
-  mkdir -p "$fixture/.github/actions/install-model-tools" "$fixture/.github/scripts" "$fixture/tools"
+  mkdir -p "$fixture/.github/actions" "$fixture/.github/scripts" "$fixture/tools" "$fixture/rules/conftest"
   cp "$root/tools/go.mod" "$fixture/tools/go.mod"
   cp "$root/.github/ci-tools.yaml" "$fixture/.github/ci-tools.yaml"
   cp "$root/.github/scripts/ci-tools.sh" "$fixture/.github/scripts/ci-tools.sh"
-  cp "$root/.github/actions/install-model-tools/install.sh" "$fixture/.github/actions/install-model-tools/install.sh"
-  printf '%s\n' 'printf "%s\n" "unexpected fetch diagnostic"' >> "$fixture/.github/actions/install-model-tools/install.sh"
-  (cd "$fixture" && MODELS_TOOLS_DIR="$directory" "$consumer" tools --java) \
+  cp -R "$root/.github/actions/install-model-tools" "$fixture/.github/actions/install-model-tools"
+  cp -R "$root/rules/conftest/quint-pairing" "$fixture/rules/conftest/quint-pairing"
+  # Start with a missing prerequisite cache and restore only through real verified preparation.
+  prepared=$(bash "$fixture/.github/actions/install-model-tools/prepare-conftest.sh" "$fixture/model-tools/.prerequisites")
+  held_member "$crow" "$(payload_path "$crow")" conftest "$prepared"
+  before=$(wc -l < "$origin_log")
+  for kind in absent corrupt; do
+    local engine=""
+    if [ "$kind" = corrupt ]; then
+      engine="$fixture/broken-conftest"
+      : > "$engine"
+      chmod 755 "$engine"
+    fi
+    status=0
+    CI_TOOLS_CONFTEST="$engine" bash "$fixture/.github/actions/install-model-tools/install.sh" "$fixture/not-installed" \
+      > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
+    expected=CI_TOOLS_CONFTEST
+    if [ "$kind" = corrupt ]; then expected='evaluation failed'; fi
+    [ "$status" -eq 1 ] && [ ! -s "$fixture/stdout" ] && [ ! -e "$fixture/not-installed" ] &&
+      grep -Fq "$expected" "$fixture/stderr" ||
+      die "model-consumer-control: $kind prepared engine did not refuse before model installation"
+    note "$kind prerequisite refused by the direct caller (exit=$status, stdout empty, model target absent)"
+  done
+  archive="$prepared.tar.gz"
+  printf 'corrupt prerequisite archive\n' > "$archive"
+  status=0
+  (cd "$fixture" && MODELS_TOOLS_DIR="$fixture/model-tools" "$consumer" tools --java) \
     > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
-  [ "$status" -ne 0 ] && [ ! -s "$fixture/stdout" ] &&
-    grep -Fq 'unexpected model tools installer output' "$fixture/stderr" ||
-    die "model-consumer-control: real consumer accepted stdout diagnostics or printed assignments"
-  note "real models consumer refused stdout diagnostics (exit=$status, stdout empty)"
+  [ "$status" -eq 1 ] && [ ! -s "$fixture/stdout" ] &&
+    grep -Fq 'model tools prerequisite preparation exited 1' "$fixture/stderr" &&
+    grep -Fq 'not the pinned ones' "$fixture/stderr" &&
+    [ ! -d "$fixture/model-tools/quint-home" ] &&
+    [ "$(wc -l < "$origin_log")" -eq "$before" ] ||
+    die "model-consumer-control: corrupt cached prerequisite was not a preparation-stage refusal without downloads"
+  note "real models consumer refused corrupt cached prerequisite (exit=$status, stdout empty, no model payload)"
+  rm -- "$archive"
+  prepared=$(bash "$fixture/.github/actions/install-model-tools/prepare-conftest.sh" "$fixture/model-tools/.prerequisites")
+  held_member "$crow" "$(payload_path "$crow")" conftest "$prepared"
+  for kind in diagnostic omitted; do
+    status=0
+    if [ "$kind" = diagnostic ]; then
+      printf '%s\n' 'printf "%s\n" "unexpected fetch diagnostic"' >> "$fixture/.github/actions/install-model-tools/install.sh"
+      expected='unexpected model tools installer output'
+    else
+      mv "$fixture/.github/actions/install-model-tools/install.sh" "$fixture/.github/actions/install-model-tools/installer-body.sh"
+      cat > "$fixture/.github/actions/install-model-tools/install.sh" <<'BASH'
+set -euo pipefail
+output=$(bash "$(dirname -- "$0")/installer-body.sh" "$@")
+while IFS= read -r line; do
+  if [[ $line != QUINT=* ]]; then printf '%s\n' "$line"; fi
+done <<< "$output"
+BASH
+      expected='model tools installer omitted QUINT'
+    fi
+    (cd "$fixture" && MODELS_TOOLS_DIR="$directory" "$consumer" tools --java) \
+      > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
+    [ "$status" -ne 0 ] && [ ! -s "$fixture/stdout" ] &&
+      grep -Fq "$expected" "$fixture/stderr" ||
+      die "model-consumer-control: real consumer did not refuse $kind output after preparation"
+    note "real models consumer refused $kind output (exit=$status, stdout empty)"
+    if [ "$kind" = diagnostic ]; then
+      rm -- "$fixture/.github/actions/install-model-tools/install.sh"
+      cp "$root/.github/actions/install-model-tools/install.sh" "$fixture/.github/actions/install-model-tools/install.sh"
+    fi
+  done
   rm -rf -- "$fixture"
 }
 

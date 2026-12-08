@@ -47,6 +47,7 @@ GATE = gate("tool_fallback", "tool-fallback", exact=[
      at("tool-fallback", "./.github/actions/install-docker-plugin")),
     (".github/actions/install-helm/**", at("tool-fallback", "./.github/actions/install-helm")),
     (".github/actions/install-model-tools/**", at("tool-fallback", "./.github/actions/install-model-tools")),
+    ("rules/conftest/quint-pairing/**", "`.github/actions/install-model-tools/install.sh#ci_tools.pairing` checks the native manifest for the action, direct installer and models consumers"),
     ("tools/models/**", f"{at('tool-fallback', 'Read the real installer and models consumer with separate output streams')} "
                         "runs the models tools consumer and its installer"),
     (".github/actions/install-omp/**", at("tool-fallback", "./.github/actions/install-omp")),

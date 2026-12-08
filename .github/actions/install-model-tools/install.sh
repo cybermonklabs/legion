@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # .github/actions/install-model-tools/install.sh [--java] <tools dir>
 #
-# The action beside this script runs it in CI. To install the tools yourself, pass a directory of your choice.
-# To install, use Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
+# The action and public models tools/run commands prepare Conftest before running this script.
+# Direct use: conftest=$(bash .github/actions/install-model-tools/prepare-conftest.sh <private cache>)
+# then CI_TOOLS_CONFTEST="$conftest" bash .github/actions/install-model-tools/install.sh <tools dir>.
+# Use Linux (x86_64 or aarch64), GNU coreutils, bash 4.2+, curl, tar, jq and Python 3 with PyYAML.
 # This script installs Quint and its Rust evaluator. With --java, it also installs the Temurin JRE and Apalache.
 # Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.
 # Quint downloads its evaluator and Apalache without checking a checksum when it cannot find them.
@@ -35,7 +37,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2) ))
 fi
 
 missing=()
-for command_name in curl sha256sum tar python3; do
+for command_name in curl sha256sum tar jq python3; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     missing+=("$command_name")
   fi
@@ -67,27 +69,55 @@ case "$machine" in
 esac
 apalache_row=apalache
 
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+root=$(cd -- "$script_dir/../../.." && pwd -P)
 # Check and fetch from the same checkout manifest, not from the helper's test override.
-export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
+export CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml"
 # shellcheck source=.github/scripts/ci-tools.sh
-source "$script_dir/../../scripts/ci-tools.sh"
-pairing_stderr=$(mktemp)
-trap 'rm -f -- "$pairing_stderr"' EXIT
-if ! pairing=$(ci_tools_check_quint_pairing "$CI_TOOLS_MANIFEST" 2>"$pairing_stderr"); then
-  printf 'install-model-tools: cannot check the Quint release pairing\n' >&2
-  cat -- "$pairing_stderr" >&2
+source "$root/.github/scripts/ci-tools.sh"
+if [[ ${CI_TOOLS_CONFTEST:-} != /* || ! -f ${CI_TOOLS_CONFTEST:-} || ! -x ${CI_TOOLS_CONFTEST:-} ]]; then
+  printf 'install-model-tools: CI_TOOLS_CONFTEST must name the absolute executable from prepare-conftest.sh\n' >&2
   exit 1
 fi
-rm -f -- "$pairing_stderr"
+pairing_work=$(mktemp -d)
+trap 'rm -rf -- "$pairing_work"' EXIT
+pairing_status=0
+# Keep native path identities canonical without changing caller-relative target resolution.
+(
+  cd -- "$root"
+  "$CI_TOOLS_CONFTEST" test --combine --no-color --show-builtin-errors --output json \
+    --namespace ci_tools.pairing --policy rules/conftest/quint-pairing .github/ci-tools.yaml
+) > "$pairing_work/verdict.json" 2> "$pairing_work/stderr" || pairing_status=$?
+cat -- "$pairing_work/stderr" >&2
+if ! jq -e '
+  type == "array" and length > 0 and
+  all(.[]; type == "object" and .namespace == "ci_tools.pairing" and
+    (.successes | type == "number" and . >= 0 and floor == .) and
+    ((.failures // []) | type == "array" and all(.[]; type == "object" and (.msg | type == "string"))) and
+    ((.warnings // []) | type == "array" and all(.[]; type == "object" and (.msg | type == "string"))) and
+    ((.exceptions // []) | type == "array" and length == 0)) and
+  ([.[] | .successes + ((.failures // [])|length) + ((.warnings // [])|length)] | add) > 0
+' "$pairing_work/verdict.json" > /dev/null 2>&1; then
+  printf 'install-model-tools: pairing evaluation failed (status %s): unreadable input/policy, malformed report, wrong ci_tools.pairing namespace, builtin error or zero evaluated rules\n' "$pairing_status" >&2
+  exit 1
+fi
+pairing_problems=$(jq '[.[].failures[]?] | length' "$pairing_work/verdict.json")
+if [[ ( $pairing_status != 0 && ! ( $pairing_status == 1 && $pairing_problems -gt 0 ) ) ||
+      ( $pairing_status == 0 && $pairing_problems -gt 0 ) ]]; then
+  printf 'install-model-tools: pairing evaluation failed with process status %s, not a domain denial\n' "$pairing_status" >&2
+  exit 1
+fi
+jq -r '.[].warnings[]?.msg' "$pairing_work/verdict.json" >&2
+if [[ $pairing_problems -gt 0 ]]; then
+  jq -r '.[].failures[].msg' "$pairing_work/verdict.json" >&2
+  printf 'install-model-tools: Quint release pairing denied by ci_tools.pairing\n' >&2
+  exit 1
+fi
+rm -rf -- "$pairing_work"
 trap - EXIT
-if [[ -n $pairing ]]; then
-  while IFS=$'\t' read -r _ _ problem; do
-    printf 'install-model-tools: %s: %s\n' "$CI_TOOLS_MANIFEST" "$problem" >&2
-  done <<<"$pairing"
-  exit 1
-fi
 
+# Only a newly created leaf gets mode 0755; existing directories retain their modes.
+# shellcheck disable=SC2174
 mkdir -p -m 0755 -- "$1"
 tools_dir=$(cd -- "$1" && pwd -P)
 quint_home="$tools_dir/quint-home"

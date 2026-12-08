@@ -36,12 +36,17 @@ The pin policy compares twelve manifest rows with native combined TOML input fro
 `check:golangci-boundaries` checks Dispatch's public-package boundaries using the pinned golangci-lint and the Envoy module's configuration.
 
 `mise run check:ci-tools` runs the manifest policy's self-tests and `.github/scripts/check-ci-tools.sh`.
-The entry collects one parser-backed JSON document with PyYAML node types, normalized values, source coordinates, raw text, file identities and subprocess results.
-The collector contains no policy.
-`jv` applies `.github/ci-tools.schema.json` to the manifest view, and Conftest applies `rules/conftest/ci-tools` to the complete document.
+`jv` validates the native manifest against `.github/ci-tools.schema.json`.
+Conftest combines that manifest with the native worker Dockerfile and evaluates `rules/conftest/ci-tools` with `rules/conftest/quint-pairing`.
+The separate checked `ci-tools-inputs.sh` process supplies original base64 file bytes, independent NUL-framed scan inventories, successful repository-identity output and model-installer directory presence.
 Rego checks relationships, external pins, source declarations, scan reach and required input identities.
-Missing inputs, failed collection, malformed pairing records or missing policy evaluation refuse the check.
-The model installer and gate share one Quint pairing helper.
+Required read/process failures, malformed reports, wrong namespaces and zero evaluated rules refuse the check.
+The model installer queries that same `ci_tools.pairing` namespace before creating its target or downloading model payloads.
+The composite action and public models commands first run `prepare-conftest.sh`, which uses the architecture's existing Conftest row through the shared fetcher.
+It caches only a checksum-verified archive, rechecks it before reuse and atomically publishes an executable derived from those verified bytes.
+Only the installer receives the resulting `CI_TOOLS_CONFTEST` path; the action's environment output remains the ordered model-tool settings.
+Direct script users prepare and pass that path explicitly.
+The digest-pinned Debian model Job follows the public command's same self-contained route without mise.
 
 ## Fetching and publication
 

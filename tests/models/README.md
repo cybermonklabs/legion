@@ -340,7 +340,8 @@ Unknown names exit `2`. No matching models print `[]` and exit `0`.
 `select` and `run` both accept `--changed-since <rev>` to compare the named commit with `HEAD`, not with uncommitted changes.
 The comparison also applies to named models.
 Changes to the runner or shared tool pins select every model that matches the stage and property filters.
-Changes under `.github/actions/install-elan` select Lean models. Changes under `.github/actions/install-model-tools` select Quint models.
+Changes under `.github/actions/install-elan` select Lean models.
+Changes under `.github/actions/install-model-tools` or `rules/conftest/quint-pairing` select Quint models.
 Changes to `.bun-version` or under `.github/actions/setup-bun` select models with a family whose generator is pinned Bun.
 Other changes select models whose model, code, fault, input or axioms script paths match.
 A path that is a symlink, or passes through one, also matches at every repository path its resolution passes through: each link it follows and the path it ends at, since validation and the scratch copy follow the whole chain, so retargeting a link in the middle changes what they read.
@@ -383,8 +384,18 @@ The runner removes its scratch trees after the checks.
 
 `tools` uses [the pinned installer](../../.github/actions/install-model-tools/install.sh) to install Quint and its Rust evaluator.
 `run` installs these tools only if it selects a Quint model.
-The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
-It refuses with one line that names the missing prerequisites.
+The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, jq and Python 3 with PyYAML.
+The public `tools` and `run` commands first prepare the architecture's checksum-verified Conftest through the same shared fetcher, without mise or an OCI client.
+Preparation caches only a verified archive under the private tools directory, rechecks it on each use and derives the executable from those bytes.
+The installer then evaluates the native manifest with the same `ci_tools.pairing` policy as the CI tool gate, before downloading any model payload.
+Missing prerequisites, preparation failures and policy denials print diagnostics only to stderr.
+For direct script use, prepare Conftest explicitly:
+
+```sh
+conftest=$(bash .github/actions/install-model-tools/prepare-conftest.sh "$HOME/.cache/legion-model-prerequisites") &&
+  CI_TOOLS_CONFTEST="$conftest" bash .github/actions/install-model-tools/install.sh <tools dir>
+```
+
 Set `MODELS_TOOLS_DIR` to choose an install directory.
 A relative `MODELS_TOOLS_DIR` is relative to the repository root.
 If it is unset or empty, `tools` uses `legion-models-tools` in the system temporary directory (`$TMPDIR` when set).
@@ -441,6 +452,7 @@ go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive 
 Replace `<the build namespace>` with your build namespace before submitting the Job.
 The Job installs `python3 python3-yaml git curl ca-certificates patch jq` from signed distribution packages.
 It fetches the specified commit, installs the Go version named in that commit's `tools/go.mod` after checking the archive against Go's published SHA-256, and builds the command.
+The command then prepares the pinned, checksum-verified Conftest without mise, evaluates the shared native pairing policy and installs the model tools.
 It runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`.
 `--commit SHA` requires a full commit SHA and defaults to `git rev-parse HEAD`.
 The Job provides no credentials and does not mount a service-account token.

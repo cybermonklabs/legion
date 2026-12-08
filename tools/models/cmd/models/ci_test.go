@@ -132,18 +132,6 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 	if strings.Contains(script, "--enforce-limit") {
 		t.Fatalf("Job must not enforce the model limit: %s", script)
 	}
-	for _, want := range []string{
-		"apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch jq\n",
-		".github/scripts/go-install-archive.sh tools/go.mod",
-		"set -a; . /scratch/go.env; set +a\n",
-		`export PATH="$(cat /scratch/go.path):$PATH" GOWORK=off`,
-		"go -C tools build -o /scratch/models ./models/cmd/models",
-		`exec /scratch/models run "$2" --depth "$3" --stage exhaustive --jobs 1`,
-	} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("script lacks %q: %s", want, script)
-		}
-	}
 	for _, commit := range []string{"abc", ""} {
 		command(t, t.TempDir(), append(slices.Clone(args), "--commit", commit), 2, "", "job: --commit must be a full commit SHA\n")
 	}

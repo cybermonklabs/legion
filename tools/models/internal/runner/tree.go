@@ -89,7 +89,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 				paths = append(paths, directory)
 			}
 		}
-		paths = append(paths, manifest.Path, manifest.ToolRows, ".github/actions/install-model-tools", ".github/scripts/ci-tools.sh", "go.work", "go.work.sum")
+		paths = append(paths, manifest.Path, manifest.ToolRows, ".github/actions/install-model-tools", ".github/scripts/ci-tools.sh", "rules/conftest/quint-pairing", "go.work", "go.work.sum")
 		if manifest.RegularFile(filepath.Join(s.Root, manifest.Path)) {
 			inputs, err := manifest.ValidationInputs(ctx, s.Root)
 			if err != nil {

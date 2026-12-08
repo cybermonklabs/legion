@@ -464,6 +464,7 @@ def install_model_tools(job, workflow="", step="Install pinned Quint for model r
         (".github/actions/install-model-tools/**", at(job, step, workflow)),
         (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the Quint and evaluator pins"),
         (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#source` loads ci_tools_fetch to fetch and verify the assets"),
+        ("rules/conftest/quint-pairing/**", "`.github/actions/install-model-tools/install.sh#ci_tools.pairing` evaluates the native manifest before any model download"),
     )
 
 

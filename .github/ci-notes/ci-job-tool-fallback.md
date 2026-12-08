@@ -147,9 +147,8 @@ does not prove a tuple.
 
 ## Model actions and their consumers
 
-Both jobs clear the model tools directory before each real Java/non-Java composite action,
-once healthy and once under the release-host fault.
-Staging fetches each architecture's verified model payloads once.
+Both jobs clear the model tools and private Conftest prerequisite directories before each real Java/non-Java composite action, once healthy and once under the release-host fault.
+Staging fetches each architecture's verified model and Conftest payloads once.
 Healthy actions exercise the primary through the origin's github route.
 Faulted actions, direct installer runs and models consumers use its ghcr route.
 Neither route repeats network preparation.
@@ -165,11 +164,16 @@ Each job prepares Go once through actions/setup-go, using the model replay job's
 route, and builds the models command once.
 The real `models tools` consumer runs with and without Java in fresh directories.
 The direct installer is held to the same exact assignments for each directory.
-A warm rerun must reuse every marker and make no origin request.
-A disposable checkout appends a diagnostic to the real installer's stdout; the real consumer
-must reject it and print no assignments.
-The proof harness also runs the real installer against a mismatched Quint pairing and confirms
-it refuses before creating an install directory or calling curl.
+A warm model rerun must reuse every marker without fetching a model payload.
+Prerequisite preparation rechecks its cached archive and atomically re-derives Conftest, without accepting a host binary or a stale executable marker.
+The actions and public models commands prepare the prerequisite themselves; the proof's direct `--run` form prepares it explicitly.
+Both architectures record the prepared executable against the actual pinned archive member as well as the model payloads.
+The model cases run while Conftest's origin payload is healthy, before its separate deliberate corruption or absence controls.
+A disposable checkout appends a diagnostic to the real installer's stdout, then separately omits its actual `QUINT` assignment; the real consumer must reject each and print no assignments.
+Those fixtures copy both the preparation helper and the shared native policy.
+The same real consumer control starts with an absent prerequisite cache, verifies preparation, refuses missing and corrupt direct-use executables before model target creation, and refuses a corrupt cached archive at the preparation stage without a model download.
+It restores Conftest through verified preparation before testing consumer outputs.
+The proof harness also runs the real installer with prepared Conftest against a mismatched Quint pairing and confirms it refuses before creating an install directory or calling curl.
 
 ## Baseline Bun, single-source tools and zsh
 

@@ -365,7 +365,7 @@ func TestRepositoryReadsAreCurrent(t *testing.T) {
 		t.Fatalf("%s is stale; from the repository root run: go -C tools run ./models/cmd/models reads > %s", readsPath, readsPath)
 	}
 	globs := strings.Split(want, "\n")
-	for _, path := range []string{"go.work", "go.work.sum", "packages/daemon/go.mod", "packages/daemon/go.sum", "packages/envoy/go.mod", "packages/envoy/go.sum"} {
+	for _, path := range []string{"go.work", "go.work.sum", "packages/daemon/go.mod", "packages/daemon/go.sum", "packages/envoy/go.mod", "packages/envoy/go.sum", ".github/actions/install-model-tools/**", ".github/scripts/ci-tools.sh", "rules/conftest/quint-pairing/**"} {
 		if !slices.Contains(globs, path) {
 			t.Errorf("repository reads lack workspace pin %s", path)
 		}

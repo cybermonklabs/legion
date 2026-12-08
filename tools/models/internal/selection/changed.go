@@ -83,7 +83,7 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 		case "lean":
 			keys = append(keys, model.Lean.AxiomsScript, ".github/actions/install-elan")
 		case "quint":
-			keys = append(keys, ".github/actions/install-model-tools")
+			keys = append(keys, ".github/actions/install-model-tools", "rules/conftest/quint-pairing")
 		}
 		if model.usesPinnedBun {
 			keys = append(keys, ".bun-version", ".github/actions/setup-bun")

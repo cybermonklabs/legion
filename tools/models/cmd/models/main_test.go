@@ -106,6 +106,7 @@ func TestListingAndToolsCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	fakePreparation(t, root)
 	for _, row := range []struct {
 		args []string
 		out  string
@@ -171,7 +172,18 @@ func runRepo(t *testing.T, catalog string) string {
 			t.Fatal(err)
 		}
 	}
+	fakePreparation(t, root)
 	return root
+}
+
+// Output-contract fixtures prepare explicitly; preparation failure must not impersonate an
+// installer failure or a runner ordering control.
+func fakePreparation(t *testing.T, root string) {
+	t.Helper()
+	path := filepath.Join(root, ".github/actions/install-model-tools/prepare-conftest.sh")
+	if err := os.WriteFile(path, []byte("printf '%s\\n' /bin/true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRunRequiresModelsOrAll(t *testing.T) {
@@ -441,7 +453,7 @@ func TestDeepFamilyNeedsRunNumberBeforeStartingTools(t *testing.T) {
 	t.Setenv("MODELS_TOOLS_DIR", t.TempDir())
 	var stdout, stderr bytes.Buffer
 	args := []string{"run", "lock", "--depth", "deep", "--stage", "simulate", "--run-number=-1"}
-	if code := execute(root, args, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "NORESULT lock tools:") ||
+	if code := execute(root, args, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "NORESULT lock tools: model tools installer exited 29") ||
 		strings.Contains(stdout.String(), "family approved") || stderr.Len() != 0 {
 		t.Fatalf("%v = (%d, %q, %q)", args, code, &stdout, &stderr)
 	}

@@ -3,8 +3,8 @@
 # refusal cannot stand in for a source, member, pin, scan or pairing refusal.
 # Native unit fixtures cover identity/type permutations and all 26 measured URL guards.
 # The preparation hook changes raw streams before validation, never a removed collector.
-# No case downloads anything. Install-model-tools controls still exercise its current caller;
-# its prerequisite migration is separate from the manifest gate.
+# No case downloads anything from the network. Installer controls reuse the same native
+# pairing fixtures and prepare the real Conftest bytes through a disposable local source.
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -453,13 +453,16 @@ quint_fixture() {
 echo 'case: N-pairing — matching bundle and native denials'
 root=$(quint_fixture quint-green)
 passes "$root" 'native Quint bundle agrees'
-for spec in \
-  'version|.tools[6].version="999.0.0"|pairing_read_from pins 0.35.0' \
-  'evaluator|.tools[8].version="999.0.0"|evaluator_version pins 0.8.0' \
-  'apalache|.tools[10].version="999.0.0"|apalache_version pins 0.62.4' \
-  'arm|.tools[9].version="999.0.0"|quint-evaluator-aarch64' \
-  'missing|del(.tools[9])|row is missing' \
-  'bad-release|.tools[6].pairing_read_from="bad"|must be a release version'; do
+pairing_faults=(
+  'version|.tools[6].version="999.0.0"|pairing_read_from pins 0.35.0'
+  'evaluator|.tools[8].version="999.0.0"|evaluator_version pins 0.8.0'
+  'apalache|.tools[10].version="999.0.0"|apalache_version pins 0.62.4'
+  'arm|.tools[9].version="999.0.0"|quint-evaluator-aarch64'
+  'missing|del(.tools[9])|row is missing'
+  'bad-release|.tools[6].pairing_read_from="bad"|must be a release version'
+  'duplicate|.tools += [.tools[6]]|also the name'
+)
+for spec in "${pairing_faults[@]}"; do
   IFS='|' read -r label filter expected <<< "$spec"
   root=$(quint_fixture "quint-$label")
   change "$root" "$filter"
@@ -480,7 +483,7 @@ for kind in missing empty wrong; do
   check "$kind pairing policy refuses" "$(is "$status" 1)"
 done
 
-# Gate-side report/process prerequisites. The installer adopts this namespace in its own slice.
+# Gate-side report/process prerequisites.
 echo 'case: N-process — engine status, report shape, namespace and evaluated count'
 for kind in missing empty wrong builtin; do
   root=$(fixture "main-policy-$kind")
@@ -516,30 +519,139 @@ for kind in malformed zero namespace failed stderr; do
   else check "$kind report refuses" "$(is "$status" 1)"; check "$kind report is an evaluation failure" "$(holds "$out" 'evaluation')"; fi
 done
 
-# Preserve existing installer controls until its native prerequisite/caller migration.
-echo 'case: existing installer causal controls'
-root=$(quint_fixture installer-mismatch)
-ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
-mkdir -p "$root/$model_tools"
-ln -s "$repo_root/$model_tools/install.sh" "$root/$model_tools/install.sh"
-change "$root" '.tools[8].version="999.0.0"'
-printf '#!/bin/sh\necho unexpected-curl >&2\nexit 99\n' > "$root/bin/curl"
-chmod +x "$root/bin/curl"
-status=0
-out=$(PATH="$root/bin:$PATH" bash "$root/$model_tools/install.sh" "$root/not-installed" 2> "$root/stderr") || status=$?
-err=$(< "$root/stderr")
-check 'current installer refuses actual evaluator mismatch' "$(is "$status" 1)"
-check 'current installer stdout stays empty' "$(is "$out" '')"
-check 'current installer names the pairing mismatch' "$(holds "$err" 'evaluator_version pins 0.8.0')"
-check 'current installer creates no destination' "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
-check 'current installer makes no download' "$(is "$(holds "$err" unexpected-curl)" false)"
-rm "$root/.github/ci-tools.yaml"
-status=0
-out=$(PATH="$root/bin:$PATH" bash "$root/$model_tools/install.sh" "$root/not-installed" 2> "$root/stderr") || status=$?
-check 'current installer refuses manifest read failure' "$(is "$status" 1)"
-check 'current installer names read-stage pairing failure' "$(holds "$(< "$root/stderr")" 'cannot check the Quint release pairing')"
+# N-callers: healthy real policy first, then independent prerequisite and policy failures.
+installer_fixture() {
+  local root
+  root=$(quint_fixture "$1")
+  ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
+  mkdir -p "$root/$model_tools"
+  ln -s "$repo_root/$model_tools/install.sh" "$root/$model_tools/install.sh"
+  ln -s "$repo_root/$model_tools/prepare-conftest.sh" "$root/$model_tools/prepare-conftest.sh"
+  printf '#!/bin/sh\necho unexpected-model-download >&2\nexit 99\n' > "$root/bin/curl"
+  chmod +x "$root/bin/curl"
+  printf '%s\n' "$root"
+}
+warm_installer() {
+  local root=$1 quint="$1/tools/quint-0.35.0" evaluator="$1/tools/quint-home/rust-evaluator-v0.8.0" name
+  mkdir -p "$quint" "$evaluator"
+  touch "$quint/quint" "$evaluator/quint_evaluator"
+  chmod 755 "$quint/quint" "$evaluator/quint_evaluator"
+  for name in quint quint-aarch64; do printf '%s\n' "$TOOL" > "$quint/.ci-tools-$name"; done
+  for name in quint-evaluator quint-evaluator-aarch64; do printf '%s\n' "$TOOL" > "$evaluator/.ci-tools-$name"; done
+  printf 'QUINT=%s/quint\nQUINT_VERSION=0.35.0\nQUINT_HOME=%s/tools/quint-home\nQUINT_EVALUATOR_VERSION=0.8.0\n' \
+    "$quint" "$root" > "$root/expected"
+}
+run_installer() {
+  local root=$1 executable=$2 target=$3
+  status=0
+  out=$(cd "$work" && CI_TOOLS_CONFTEST="$executable" PATH="$root/bin:$PATH" \
+    bash "$root/$model_tools/install.sh" "$target" 2> "$root/stderr") || status=$?
+  err=$(< "$root/stderr")
+}
+installer_refuses() {
+  local root=$1 executable=$2 label=$3 expected=$4
+  run_installer "$root" "$executable" "$root/not-installed"
+  check "$label refuses" "$(is "$status" 1)"
+  check "$label keeps stdout empty" "$(is "$out" '')"
+  check "$label names its cause" "$(holds "$err" "$expected")"
+  check "$label creates no model target" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
+  check "$label makes no model download" "$(is "$(holds "$err" unexpected-model-download)" false)"
+}
 
-echo 'case: existing installer prerequisites and non-Linux refusal'
+echo 'case: N-callers — verified preparation, warm reuse and caller-relative destination'
+root=$(installer_fixture installer-green)
+warm_installer "$root"
+mkdir "$root/archive"
+cp "$real_conftest" "$root/archive/conftest"
+tar -czf "$root/conftest.tar.gz" -C "$root/archive" conftest
+archive_digest=$(sha256sum "$root/conftest.tar.gz"); archive_digest=${archive_digest%% *}
+change "$root" ".tools += [(.tools[0] + {name:\"conftest\",digest:\"$archive_digest\"}), (.tools[0] + {name:\"conftest-aarch64\",digest:\"$archive_digest\"})]"
+cat > "$root/bin/curl" <<'BASH'
+#!/usr/bin/env bash
+while [[ $# -gt 0 ]]; do
+  if [[ $1 == -o ]]; then cp "$CONFTEST_ARCHIVE" "$2"; exit; fi
+  shift
+done
+exit 99
+BASH
+chmod 755 "$root/bin/curl"
+prepared=$(CONFTEST_ARCHIVE="$root/conftest.tar.gz" PATH="$root/bin:$PATH" \
+  bash "$root/$model_tools/prepare-conftest.sh" "$root/private cache" 2> "$root/preparation.stderr")
+check 'preparation returns one absolute executable path with spaces' "$(is "$([[ $prepared == "$root/private cache/"* && -x $prepared ]] && echo yes || echo no)" yes)"
+check 'preparation sends the verified source record to stderr' "$(holds "$(< "$root/preparation.stderr")" 'served the bytes, sha256')"
+run_installer "$root" "$prepared" "$root/tools"
+check 'prepared real policy accepts warm model tools' "$(is "$status" 0)"
+check 'prepared installer preserves exact ordered assignments' "$(is "$out" "$(< "$root/expected")")"
+# A changed executable is never a cache hit: re-derive it from the reverified archive.
+printf 'corrupt executable\n' > "$prepared"
+printf '#!/bin/sh\necho unexpected-model-download >&2\nexit 99\n' > "$root/bin/curl"
+again=$(PATH="$root/bin:$PATH" bash "$root/$model_tools/prepare-conftest.sh" "$root/private cache" 2> "$root/reuse.stderr")
+check 'warm preparation returns the same path' "$(is "$again" "$prepared")"
+check 'warm preparation rechecks its archive' "$(holds "$(< "$root/reuse.stderr")" 'verified-cache served the bytes, sha256')"
+check 'warm preparation restores the exact executable bytes' "$(is "$(cmp -s "$real_conftest" "$again" && echo yes || echo no)" yes)"
+run_installer "$root" "$again" "${root#"$work/"}"/tools
+check 'native root subshell keeps caller-relative target resolution' "$(is "$status" 0)"
+installer_refuses "$root" '' 'missing prepared prerequisite' 'CI_TOOLS_CONFTEST'
+printf '#!/bin/sh\nexit 23\n' > "$prepared"
+installer_refuses "$root" "$prepared" 'corrupt prepared engine' 'evaluation failed'
+printf 'corrupt archive\n' > "$prepared.tar.gz"
+status=0
+out=$(PATH="$root/bin:$PATH" bash "$root/$model_tools/prepare-conftest.sh" "$root/private cache" 2> "$root/preparation.stderr") || status=$?
+check 'corrupt cached prerequisite refuses preparation' "$(is "$status" 1)"
+check 'corrupt preparation keeps stdout empty' "$(is "$out" '')"
+check 'corrupt preparation names integrity rather than pairing' "$(holds "$(< "$root/preparation.stderr")" 'not the pinned ones')"
+check 'corrupt preparation never tries another source' "$(is "$(holds "$(< "$root/preparation.stderr")" unexpected-model-download)" false)"
+
+for spec in "${pairing_faults[@]}"; do
+  IFS='|' read -r label filter expected <<< "$spec"
+  root=$(installer_fixture "installer-$label")
+  change "$root" "$filter"
+  installer_refuses "$root" "$real_conftest" "native installer $label pairing" "$expected"
+done
+root=$(installer_fixture installer-native-type)
+change "$root" '.tools[6].evaluator_version=8'
+installer_refuses "$root" "$real_conftest" 'native pairing string type' 'must be a release version'
+root=$(installer_fixture installer-manifest-read)
+rm "$root/.github/ci-tools.yaml"
+installer_refuses "$root" "$real_conftest" 'manifest read failure' 'evaluation failed'
+for kind in missing empty wrong builtin; do
+  root=$(installer_fixture "installer-policy-$kind")
+  rm "$root/rules/conftest/quint-pairing"
+  if [[ $kind != missing ]]; then
+    mkdir "$root/rules/conftest/quint-pairing"
+    case $kind in
+      empty) printf 'package ci_tools.pairing\n' > "$root/rules/conftest/quint-pairing/pairing.rego" ;;
+      wrong) printf 'package other\nimport rego.v1\ndeny contains "x" if false\n' > "$root/rules/conftest/quint-pairing/pairing.rego" ;;
+      builtin) printf 'package ci_tools.pairing\nimport rego.v1\ndeny contains x if x := to_number("not-a-number")\n' > "$root/rules/conftest/quint-pairing/pairing.rego" ;;
+    esac
+  fi
+  installer_refuses "$root" "$real_conftest" "$kind installer policy" 'evaluation failed'
+done
+for kind in malformed zero namespace failed stderr; do
+  root=$(installer_fixture "installer-report-$kind")
+  {
+    printf '#!/usr/bin/env bash\n'
+    case $kind in
+      malformed) printf 'echo not-json\n' ;;
+      zero) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":0}]'\''\n' ;;
+      namespace) printf 'echo '\''[{"namespace":"wrong","successes":4}]'\''\n' ;;
+      failed) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":4}]'\''\nexit 7\n' ;;
+      stderr) printf 'echo "successful engine diagnostic" >&2\nexec %q "$@"\n' "$real_conftest" ;;
+    esac
+  } > "$root/bin/conftest"
+  chmod 755 "$root/bin/conftest"
+  if [[ $kind == stderr ]]; then
+    warm_installer "$root"
+    run_installer "$root" "$root/bin/conftest" "$root/tools"
+    check 'successful policy stderr does not deny installation' "$(is "$status" 0)"
+    check 'successful policy diagnostics stay on stderr' "$(holds "$err" 'successful engine diagnostic')"
+    check 'successful policy diagnostics leave assignments unchanged' "$(is "$out" "$(< "$root/expected")")"
+  else
+    installer_refuses "$root" "$root/bin/conftest" "$kind installer report" 'evaluation failed'
+  fi
+done
+
+echo 'case: installer prerequisites and non-Linux refusal'
 for kind in prerequisites non-linux; do
   root="$work/installer-$kind"
   mkdir -p "$root/bin" "$root/$model_tools" "$root/.github/scripts"
@@ -551,7 +663,7 @@ for kind in prerequisites non-linux; do
   if [[ $kind == prerequisites ]]; then
     ln -s "$(command -v python3)" "$root/bin/python3"
     ln -s "$(command -v tar)" "$root/bin/tar"
-    expected='missing prerequisites: curl sha256sum'
+    expected='missing prerequisites: curl sha256sum jq'
   else expected='Linux is required'; fi
   status=0
   out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" "$root/not-installed" 2>&1) || status=$?
@@ -559,35 +671,5 @@ for kind in prerequisites non-linux; do
   check "installer $kind diagnostic" "$(holds "$out" "$expected")"
   check "installer $kind creates no destination" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
 done
-
-echo 'case: existing installer successful pairing stderr'
-root=$(quint_fixture installer-success-stderr)
-ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
-mkdir -p "$root/$model_tools"
-ln -s "$repo_root/$model_tools/install.sh" "$root/$model_tools/install.sh"
-{
-  printf '#!/usr/bin/env bash\npython=%q\nwarned=%q\n' "$(command -v python3)" "$root/warned"
-  cat <<'BASH'
-if [[ $# == 3 && $1 == -B && $2 == - && $3 == "$CI_TOOLS_MANIFEST" ]]; then
-  echo 'pairing warning' >&2
-  : > "$warned"
-fi
-exec "$python" "$@"
-BASH
-} > "$root/bin/python3"
-chmod +x "$root/bin/python3"
-quint_install="$root/tools/quint-0.35.0"
-evaluator_install="$root/tools/quint-home/rust-evaluator-v0.8.0"
-mkdir -p "$quint_install" "$evaluator_install"
-touch "$quint_install/quint" "$evaluator_install/quint_evaluator"
-chmod +x "$quint_install/quint" "$evaluator_install/quint_evaluator"
-for name in quint quint-aarch64; do printf '%s\n' "$TOOL" > "$quint_install/.ci-tools-$name"; done
-for name in quint-evaluator quint-evaluator-aarch64; do printf '%s\n' "$TOOL" > "$evaluator_install/.ci-tools-$name"; done
-status=0
-out=$(PATH="$root/bin:$PATH" bash "$root/$model_tools/install.sh" "$root/tools" 2> "$root/stderr") || status=$?
-check 'current installer succeeds with warm real rows' "$(is "$status" 0)"
-check 'current installer emits environment assignments on stdout' "$(holds "$out" 'QUINT_VERSION=0.35.0')"
-check 'real pairing process emitted successful stderr' "$(is "$([[ -f $root/warned ]] && echo yes || echo no)" yes)"
-check 'successful pairing stderr is not an installer denial' "$(is "$(holds "$(< "$root/stderr")" 'pairing warning')" false)"
 
 summary 'check-ci-tools.sh native gate'

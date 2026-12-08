@@ -14,6 +14,7 @@ GATE = gate("tool_fallback", "tool-fallback-arm", exact=[
                                         "installs mise for each install-jj of this job"),
     (".github/actions/install-elan/**", at("tool-fallback-arm", "./.github/actions/install-elan")),
     (".github/actions/install-model-tools/**", at("tool-fallback-arm", "./.github/actions/install-model-tools")),
+    ("rules/conftest/quint-pairing/**", "`.github/actions/install-model-tools/install.sh#ci_tools.pairing` checks the native manifest for the action, direct installer and models consumers"),
     (".github/actions/install-zsh/**", at("tool-fallback-arm", "./.github/actions/install-zsh")),
     (".github/scripts/tool-fallback-installed-versions.sh", at("tool-fallback-arm", TOOL_ARM_ROWS_STEP)),
     ("tools/models/**", f"{at('tool-fallback-arm', 'Read the real installer and models consumer with separate output streams')} "

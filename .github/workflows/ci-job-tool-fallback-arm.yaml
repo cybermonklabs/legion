@@ -94,7 +94,7 @@ jobs:
         run: .github/scripts/ci-tools-proof.sh installed-zsh --existing
 
       - name: Empty the model tools directory for the healthy non-Java action
-        run: rm -rf "$RUNNER_TEMP/model-tools"
+        run: rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
 
       - id: healthy-models
         timeout-minutes: 11
@@ -108,7 +108,7 @@ jobs:
         run: .github/scripts/ci-tools-proof.sh model-tools "$RUNNER_TEMP/model-tools" --outcome '${{ steps.healthy-models.outcome }}' --expect-source github-release
 
       - name: Empty the model tools directory for the healthy Java action
-        run: rm -rf "$RUNNER_TEMP/model-tools"
+        run: rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
 
       - id: healthy-java-models
         timeout-minutes: 11
@@ -414,7 +414,7 @@ jobs:
       - name: Empty the model tools directory for the faulted non-Java action
         run: |
           .github/scripts/ci-tools-proof.sh corrupt
-          rm -rf "$RUNNER_TEMP/model-tools"
+          rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
 
       - id: fallback-models
         timeout-minutes: 11
@@ -428,7 +428,7 @@ jobs:
         run: .github/scripts/ci-tools-proof.sh model-tools "$RUNNER_TEMP/model-tools" --outcome '${{ steps.fallback-models.outcome }}' --expect-source ghcr-mirror
 
       - name: Empty the model tools directory for the faulted Java action
-        run: rm -rf "$RUNNER_TEMP/model-tools"
+        run: rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
 
       - id: fallback-java-models
         timeout-minutes: 11

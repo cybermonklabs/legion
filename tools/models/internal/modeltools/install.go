@@ -96,7 +96,28 @@ func tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[s
 	args = append(args, dir)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
+	preparation := exec.CommandContext(ctx, "bash", filepath.Join(root, ".github/actions/install-model-tools/prepare-conftest.sh"), filepath.Join(dir, ".prerequisites"))
+	preparation.Dir = root
+	preparation.Stderr = stderr
+	preparation.WaitDelay = time.Second
+	prepared, err := preparation.Output()
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	var preparationExit *exec.ExitError
+	if errors.As(err, &preparationExit) {
+		return nil, nil, fmt.Errorf("model tools prerequisite preparation exited %d", preparationExit.ExitCode())
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	conftest := strings.TrimSuffix(string(prepared), "\n")
+	info, statErr := os.Stat(conftest)
+	if !filepath.IsAbs(conftest) || strings.ContainsAny(conftest, "\r\n") || statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return nil, nil, fmt.Errorf("unexpected model tools prerequisite output: %s", strconv.Quote(string(prepared)))
+	}
 	cmd := exec.CommandContext(ctx, "bash", args...)
+	cmd.Env = append(os.Environ(), "CI_TOOLS_CONFTEST="+conftest)
 	cmd.Dir = root
 	cmd.Stderr = stderr
 	cmd.WaitDelay = time.Second

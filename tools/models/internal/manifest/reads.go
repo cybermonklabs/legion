@@ -353,6 +353,11 @@ func DerivedReads(ctx context.Context, root string) (string, error) {
 	for _, path := range rootMarkers {
 		globs[path] = true
 	}
+	// Go replay scratch trees carry the installer, its verified prerequisite preparation and
+	// the same native pairing policy that selects Quint models.
+	for _, path := range []string{".github/actions/install-model-tools/**", ".github/scripts/ci-tools.sh", "rules/conftest/quint-pairing/**"} {
+		globs[path] = true
+	}
 	for _, entry := range entries {
 		globs[entry.glob] = true
 	}
