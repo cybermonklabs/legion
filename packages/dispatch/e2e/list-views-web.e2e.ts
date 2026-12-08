@@ -845,11 +845,11 @@ test("web: an older build's list refusals on an issue page, the Inbox and the De
     const onIssue = await openRefused(issuePath, () =>
       expect(page.getByRole("form", { name: "Comment composer" })).toBeVisible()
     );
+    await expect(page.locator(NOT_CURRENT)).toHaveCount(0);
+    await quietMinute(issuePath, onIssue);
     expect(due(onIssue.socket), `${issuePath}: the states read among its route reads`).toContain(
       STATES
     );
-    await expect(page.locator(NOT_CURRENT)).toHaveCount(0);
-    await quietMinute(issuePath, onIssue);
     // Here and not before the minute: `openRefused` returns once the states read is sent, and the
     // name reads unknown while that read is out too. `quietMinute` has settled its answer, whose
     // rows list the session but are not current, so the name still reads unknown.

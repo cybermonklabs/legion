@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Keep Send in place while the composer's reference pills, notices and send state redraw.
+  Keep reference choices open through a pointer press that moves focus, until its click or cancellation.
+  A drag's end, a context menu and loss of window focus also end that press.
+  A later keyboard focus change closes the choices immediately.
+time: 2026-12-08T01:32:25Z
+custom:
+  Issue: INFRA-7334
