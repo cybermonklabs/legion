@@ -39,6 +39,7 @@ type View struct {
 // PullRequest includes a pull once its creation is observed, and retains its recorded close or
 // merge at that boundary. Open is nil where creation or lifecycle coverage is unknown.
 // RecordedBase is metadata only: the window has base-change moments but no old/new values.
+// A reached review keeps its recorded state; its dismissal time appears only from that time.
 type PullRequest struct {
 	Number       int               `json:"number"`
 	Created      *time.Time        `json:"created,omitempty"`
@@ -219,13 +220,16 @@ func (f *Feed) At(at time.Time) ([]View, error) {
 		if r.BaseBranch == "" {
 			v.Missing = append(v.Missing, Missing{"base_branch", "not recorded"})
 		}
-		// BaseAt is the window's reader. A base commit with an unqualified or mismatched branch
-		// is named missing; no replacement commit is searched for.
-		place := r.BaseAt(at)
+		// BaseAt is the window's canonical reader: it selects the last commit merged by at that is
+		// on the recorded default branch, and skips every commit labeled with another branch. It
+		// also accepts a commit that names no branch. Such a selection is the only one that fails
+		// the check below, and its SHA stays missing: the record does not say the commit is on the
+		// default branch. No earlier commit is searched for in its place, and no branch is inferred.
+		place := r.BaseAt(r.BaseBranch, at)
 		if place < 0 {
-			v.Missing = append(v.Missing, Missing{"base_sha", "no base commit observed by this moment"})
+			v.Missing = append(v.Missing, Missing{"base_sha", "no default-branch base commit observed by this moment"})
 		} else if c := r.BaseCommits[place]; r.BaseBranch == "" || c.Branch != r.BaseBranch {
-			v.Missing = append(v.Missing, Missing{"base_sha", "base commit branch missing or mismatched"})
+			v.Missing = append(v.Missing, Missing{"base_sha", "the selected base commit names no branch"})
 		} else if v.BaseSHA = r.BaseSHA(place); v.BaseSHA == "" {
 			v.Missing = append(v.Missing, Missing{"base_sha", "base commit SHA not recorded"})
 		}
@@ -350,8 +354,10 @@ func (f *Feed) indexMoments() {
 	issues := make(map[string]bool)
 	for _, selected := range f.repos {
 		r := selected.record
+		// A base commit changes the view only where the canonical reader can select it for the
+		// recorded default branch: a commit of that branch, or one that names no branch.
 		for _, c := range r.BaseCommits {
-			if r.BaseBranch != "" && c.Branch == r.BaseBranch {
+			if c.OnBranch(r.BaseBranch) {
 				add(c.At)
 			}
 		}
@@ -372,6 +378,7 @@ func (f *Feed) indexMoments() {
 			}
 			for _, review := range p.Reviews {
 				add(review.At)
+				add(review.Dismissed)
 			}
 			addRuns(p.Checks)
 			for _, stay := range p.QueueStays {
@@ -443,6 +450,10 @@ func (f *Feed) pullAt(p *window.PullRequest, base string, at time.Time, issues m
 	untimedReview := false
 	for _, review := range p.Reviews {
 		if observed(review.At, at) {
+			// A dismissal recorded for a later time stays unread until it happens.
+			if !observed(review.Dismissed, at) {
+				review.Dismissed = time.Time{}
+			}
 			out.Reviews = append(out.Reviews, review)
 		} else if review.At.IsZero() {
 			untimedReview = true

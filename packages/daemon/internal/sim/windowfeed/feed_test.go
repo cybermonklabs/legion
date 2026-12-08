@@ -270,6 +270,11 @@ func TestFeedNamesUnknownTerminalMetadataOnceReached(t *testing.T) {
 func TestFeedKeepsRawReviewsAndTimedWorkflowObservations(t *testing.T) {
 	t.Parallel()
 	w := fixture(t)
+	// A review dismissed later keeps the state it was given, and its dismissal stays unread
+	// until it happens.
+	dismissal := moment(t, "11:10:00")
+	second := &w.Repositories["acme/repo-1"].PullRequests[1]
+	second.Reviews = []window.Review{{ID: 4, At: moment(t, "10:40:00"), Actor: "person-2", Head: "h0000002", State: "APPROVED", Dismissed: dismissal}}
 	f := newFeed(t, &w)
 	before := viewAt(t, f, "10:39:59").PullRequests[0]
 	if len(before.Runs) != 0 || len(before.Reviews) != 1 {
@@ -287,6 +292,27 @@ func TestFeedKeepsRawReviewsAndTimedWorkflowObservations(t *testing.T) {
 	if len(dismissed.Reviews) != 2 || dismissed.Reviews[0].State != "APPROVED" || dismissed.Reviews[1].State != "DISMISSED" {
 		t.Fatalf("raw reviews = %+v", dismissed.Reviews)
 	}
+	given := `{"id":4,"at":"2001-03-05T10:40:00Z","actor":"person-2","head":"h0000002","state":"APPROVED"`
+	for _, row := range []struct {
+		clock     string
+		dismissed time.Time
+		body      string
+	}{
+		{"11:09:59", time.Time{}, given + `}`},
+		{"11:10:00", dismissal, given + `,"dismissed":"2001-03-05T11:10:00Z"}`},
+		{"11:10:01", dismissal, given + `,"dismissed":"2001-03-05T11:10:00Z"}`},
+	} {
+		reviews := viewAt(t, f, row.clock).PullRequests[1].Reviews
+		if len(reviews) != 1 || reviews[0].State != "APPROVED" || !reviews[0].Dismissed.Equal(row.dismissed) {
+			t.Fatalf("dismissed review at %s = %+v", row.clock, reviews)
+		}
+		if got := encoded(t, reviews[0]); !bytes.Equal(got, []byte(row.body)) {
+			t.Fatalf("dismissed review at %s encodes as %s", row.clock, got)
+		}
+	}
+	if !second.Reviews[0].Dismissed.Equal(dismissal) {
+		t.Fatalf("projection cleared the recorded dismissal: %+v", second.Reviews[0])
+	}
 	ended := viewAt(t, f, "11:05:00").PullRequests[0].Runs[0]
 	if ended.Name != "build workflow" || ended.Status != "completed" || ended.Conclusion != "failure" || ended.Ended.IsZero() {
 		t.Fatalf("ended = %+v", ended)
@@ -303,7 +329,13 @@ func TestFeedKeepsRawReviewsAndTimedWorkflowObservations(t *testing.T) {
 func TestFeedMomentsAreRecordedSortedDeduplicatedAndSelected(t *testing.T) {
 	t.Parallel()
 	w := fixture(t)
-	w.Repositories["acme/repo-2"] = &window.Repository{BaseBranch: "main", BaseCommits: []window.BaseCommit{{SHA: "c1", Branch: "main", At: moment(t, "10:55:00")}}}
+	// Another branch's base commit never changes the second repository's view, so 11:40 is no
+	// moment; a commit that names no branch (11:45) and a review's dismissal (11:50) are.
+	w.Repositories["acme/repo-2"] = &window.Repository{BaseBranch: "main",
+		BaseCommits: []window.BaseCommit{{SHA: "c1", Branch: "main", At: moment(t, "10:55:00")},
+			{SHA: "c2", Branch: "release", At: moment(t, "11:40:00")}, {SHA: "c3", At: moment(t, "11:45:00")}},
+		PullRequests: []window.PullRequest{{Number: 1, State: "open", Base: "main",
+			Reviews: []window.Review{{ID: 5, At: moment(t, "10:55:00"), Head: "h1", State: "CHANGES_REQUESTED", Dismissed: moment(t, "11:50:00")}}}}}
 	f := newFeed(t, &w, "acme/repo-2", "acme/repo-1", "acme/repo-2")
 	if got := f.Repositories(); !slices.Equal(got, []string{"acme/repo-1", "acme/repo-2"}) {
 		t.Fatalf("repositories = %v", got)
@@ -314,7 +346,7 @@ func TestFeedMomentsAreRecordedSortedDeduplicatedAndSelected(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []time.Time{start}
-	for _, clock := range []string{"10:35:00", "10:40:00", "10:45:00", "10:50:00", "10:55:00", "11:00:00", "11:05:00", "11:10:00", "11:15:00", "11:20:00", "11:25:00", "11:30:00", "12:00:00"} {
+	for _, clock := range []string{"10:35:00", "10:40:00", "10:45:00", "10:50:00", "10:55:00", "11:00:00", "11:05:00", "11:10:00", "11:15:00", "11:20:00", "11:25:00", "11:30:00", "11:45:00", "11:50:00", "12:00:00"} {
 		want = append(want, moment(t, clock))
 	}
 	if !slices.Equal(got, want) {
@@ -326,7 +358,7 @@ func TestFeedMomentsAreRecordedSortedDeduplicatedAndSelected(t *testing.T) {
 	}
 	onlySecond := newFeed(t, &w, "acme/repo-2")
 	got, err = onlySecond.Moments(start, end)
-	if err != nil || !slices.Equal(got, []time.Time{start, moment(t, "10:55:00")}) {
+	if err != nil || !slices.Equal(got, []time.Time{start, moment(t, "10:55:00"), moment(t, "11:45:00"), moment(t, "11:50:00")}) {
 		t.Fatalf("selected moments = %v, %v", got, err)
 	}
 	got, err = f.Moments(moment(t, "11:10:00"), moment(t, "11:10:00"))
@@ -385,6 +417,43 @@ func TestFeedNamesUnknownFactsWithoutInventingCleanValues(t *testing.T) {
 			t.Fatalf("base branch %q silently substituted: %+v", branch, v)
 		}
 	}
+	// The reader skips another branch's commit, so an earlier commit of the default branch stands.
+	onMain := window.BaseCommit{SHA: "m1", Branch: "main", At: moment(t, "10:30:00")}
+	r.BaseCommits = []window.BaseCommit{onMain, {SHA: "r1", Branch: "release", At: moment(t, "11:00:00")}}
+	f = newFeed(t, &w)
+	for _, clock := range []string{"11:00:00", "11:00:01"} {
+		if v := viewAt(t, f, clock); v.BaseSHA != "m1" || hasMissing(v.Missing, "base_sha") {
+			t.Fatalf("at %s, a release commit hid the main base: %+v", clock, v)
+		}
+	}
+	// A later commit that names no branch is selected and stays missing: the earlier main commit
+	// is not substituted for it.
+	r.BaseCommits = []window.BaseCommit{onMain, {SHA: "u1", At: moment(t, "11:00:00")}}
+	f = newFeed(t, &w)
+	if v := viewAt(t, f, "10:59:59"); v.BaseSHA != "m1" || hasMissing(v.Missing, "base_sha") {
+		t.Fatalf("main base before the unlabeled commit = %+v", v)
+	}
+	for _, clock := range []string{"11:00:00", "11:00:01"} {
+		if v := viewAt(t, f, clock); v.BaseSHA != "" || !slices.Contains(v.Missing, Missing{"base_sha", "the selected base commit names no branch"}) {
+			t.Fatalf("at %s, unlabeled base commit = %+v", clock, v)
+		}
+	}
+	// A main commit merged later is not read before its merge.
+	r.BaseCommits = []window.BaseCommit{onMain, {SHA: "m2", Branch: "main", At: moment(t, "11:00:00")}}
+	f = newFeed(t, &w)
+	for _, row := range []struct{ clock, base string }{{"10:29:59", ""}, {"10:59:59", "m1"}, {"11:00:00", "m2"}} {
+		if v := viewAt(t, f, row.clock); v.BaseSHA != row.base || hasMissing(v.Missing, "base_sha") != (row.base == "") {
+			t.Fatalf("at %s, base = %+v; want %q", row.clock, v, row.base)
+		}
+	}
+	// With no recorded default branch, no labeled commit is attributed to one.
+	r.BaseBranch = ""
+	r.BaseCommits = []window.BaseCommit{onMain, {SHA: "r1", Branch: "release", At: moment(t, "10:40:00")}}
+	v = viewAt(t, newFeed(t, &w), "11:00:00")
+	if v.BaseSHA != "" || !hasMissing(v.Missing, "base_sha") || !hasMissing(v.Missing, "base_branch") {
+		t.Fatalf("base without a default branch = %+v", v)
+	}
+	r.BaseBranch = "main"
 	r.BaseCommits = nil
 	v = viewAt(t, newFeed(t, &w), "11:00:00")
 	if v.BaseSHA != "" || !hasMissing(v.Missing, "base_sha") {

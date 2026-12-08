@@ -574,13 +574,16 @@ Each omitted unknown fact has a named `missing` declaration, either on the fact 
 An empty priority/rank course means no observation has been reached, not a known no-priority or lowest-rank value.
 A recorded empty priority value remains in the course.
 Another project's marker or an unknown issue attribution never becomes a known lowest rank.
-Reviews are raw observations, including any dismissal the window represents, not standing approvals or reviewer permission.
+Reviews are raw observations, not standing approvals or reviewer permission: a review's recorded dismissal time appears only from that time, and a review the window records as dismissed with no time stays as recorded.
 Workflow names are not required-check context names; final workflow status and conclusion appear only at the recorded end.
 A reached merge with no recorded merge commit names `merge_commit` missing, and a reached queue exit with no recorded cause names `queue_exit_cause` missing; the source of an exit cause stays optional.
 A reached queue exit marked merged with no recorded merge commit names `queue_merge_commit` missing, whether or not the pull's own merge time has been reached or recorded.
 `baseBranch` and a pull request's `recordedBase` are recorded metadata, not a historical ref-name course.
-The base SHA uses the window's `Repository.BaseAt`/`BaseSHA` reader and the current pull head uses `PullRequest.HeadAt`.
-A missing or mismatched base-commit branch is named missing; the feed does not choose a replacement branch or commit.
+The base SHA is the commit the window's reader `Repository.BaseAt` selects on the recorded default branch at that moment, and the current pull head uses `PullRequest.HeadAt`.
+That reader skips a commit recorded on another branch, so a real earlier commit labeled with the default branch is exported when a later commit belongs to another branch.
+A selected commit that names no branch, which the reader accepts from windows written by hand, stays unknown: the view omits `baseSha` and names `base_sha` missing, and the feed infers no branch and searches for no replacement commit.
+With no default branch recorded, or no selectable commit by that moment, `base_sha` is named missing too.
+Each time the reader can select a new commit is a moment of the index.
 
 Evaluator-side consumers must keep these unsupported inputs unknown:
 
