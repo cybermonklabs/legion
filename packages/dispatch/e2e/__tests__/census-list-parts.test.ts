@@ -701,6 +701,110 @@ const cases: {
     source: "const {wrong: PriorityTag} = values;",
     hits: ["second-definition priority"],
   },
+  {
+    name: "a primitive copy of a field overwritten with status words is no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: "plain"}; let copied = box.text; copied = statusLabel(status); return <span>{box.text}</span>; }',
+  },
+  {
+    name: "status words a discarded string replace returns are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const label = "plain"; label.replace("x", statusLabel(status)); return <span>{label}</span>; }',
+  },
+  {
+    name: "status words written to a field through an object alias fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: "plain"}; const alias = box; alias.text = statusLabel(status); return <span>{box.text}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "status words written to a field of a drawn local fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: "plain"}; box["text"] = statusLabel(status); return <span>{box.text}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "status words a shorthand default of a destructuring assignment writes fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status, source}) { let label; ({label = statusLabel(status)} = source); return <span>{label}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "status words a shorthand property of a drawn object holds fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const label = statusLabel(status); const box = {label}; return <span>{box.label}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "status words written into an object a shorthand destructuring assignment aliases fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {alias: {text: "plain"}}; let alias; ({alias} = box); alias.text = statusLabel(status); return <span>{box.alias.text}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "status words a for-of declaration iterates fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { for (const label of [statusLabel(status)]) return <span>{label}</span>; return null; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "status words a parameter's default holds fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status, label = statusLabel(status)}) { return <span>{label}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "status words written to another field of an object holding a drawn string are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const label = "plain"; const box = {text: label}; box.other = statusLabel(status); return <span>{label}</span>; }',
+  },
+  {
+    name: "status words written to another field of an object holding a drawn object are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const inner = {text: "plain"}; const box = {inner}; box.other = statusLabel(status); return <span>{inner.text}</span>; }',
+  },
+  {
+    name: "status words written inside a drawn object through an object holding it fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const inner = {text: "plain"}; const box = {inner}; box.inner.text = statusLabel(status); return <span>{inner.text}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "status words written to a field through a parameter default alias fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: "plain"}; function change(alias = box) { alias.text = statusLabel(status); } change(); return <span>{box.text}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "status words written to a field through a for-of alias fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: "plain"}; for (const alias of [box]) alias.text = statusLabel(status); return <span>{box.text}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
 ];
 for (const row of cases)
   test(

@@ -33,6 +33,7 @@ import {
   modOf,
   moduleRefs,
   type Program,
+  readIdentifiers,
   referencesOf,
   resolveLocal,
   spreads,
@@ -506,7 +507,7 @@ function followRegistered(walk: Walk, hook: string, index: number, depth: number
       if (fn === undefined || uses.length === 0) {
         const why =
           fn === undefined
-            ? `is handed no function the census reads (hand it a function written there, or a local of ${owner.name} holding one or its useCallback)`
+            ? `is handed no function the census reads (hand it a function written there, or a local of ${owner.name} holding one or its useCallback and assigned nowhere else)`
             : "registers a function that draws what it is handed nowhere the census can see";
         unreadAt(walk, call, `${name}(…) ${why}, so the call drawing what it registers is unread`);
         continue;
@@ -597,16 +598,13 @@ function followCalled(
       );
       continue;
     }
-    const value =
-      passed?.initializer !== undefined && ts.isJsxExpression(passed.initializer)
-        ? passed.initializer.expression
-        : undefined;
+    const value = attributeExpression(passed);
     const fn = registeredFunction(value, at.unit);
     const uses = fn === undefined ? [] : paramUses(fn, index, at.unit);
     if (fn === undefined || uses.length === 0) {
       const why =
         fn === undefined
-          ? `is handed no function the census reads (hand it a function written there, or a local of ${at.unit.name} holding one or its useCallback)`
+          ? `is handed no function the census reads (hand it a function written there, or a local of ${at.unit.name} holding one or its useCallback and assigned nowhere else)`
           : "is handed a function that draws what it is handed nowhere the census can see";
       unreadAt(
         walk,
@@ -629,9 +627,16 @@ function drawingsOf(program: Program, comp: Comp): Drawing[] {
   );
 }
 
+/** The expression a JSX attribute passes, or undefined for a string, a boolean or no attribute. */
+function attributeExpression(passed: ts.JsxAttribute | undefined): ts.Expression | undefined {
+  const value = passed?.initializer;
+  return value !== undefined && ts.isJsxExpression(value) ? value.expression : undefined;
+}
+
 /** The function `value` is in `comp`, where a hook is handed it to register or an element as a
- *  prop: one written there, a function of `comp`'s own, or a local of `comp`'s holding one, as it
- *  is or through `useCallback`. */
+ *  prop: one written there, or a function or a local of `comp`'s own holding one, as it is or
+ *  through `useCallback`, that no assignment writes again (`reassigned`). A binding written after
+ *  its declaration may hold another function by the time the call runs, so it is none. */
 function registeredFunction(
   value: ts.Expression | undefined,
   comp: Comp
@@ -639,9 +644,17 @@ function registeredFunction(
   let node = value;
   if (node !== undefined && ts.isIdentifier(node)) {
     const found = lookup(node, comp);
-    if (found.kind === "function") return found.node as ts.FunctionDeclaration;
+    if (found.kind === "function") {
+      return reassigned(node.text, found.node, comp)
+        ? undefined
+        : (found.node as ts.FunctionDeclaration);
+    }
     node =
-      found.kind === "local" && found.element === undefined ? found.decl.initializer : undefined;
+      found.kind === "local" &&
+      found.element === undefined &&
+      !reassigned(node.text, found.decl, comp)
+        ? found.decl.initializer
+        : undefined;
   }
   if (node !== undefined && ts.isCallExpression(node) && calleeName(node) === "useCallback") {
     node = node.arguments[0];
@@ -649,6 +662,97 @@ function registeredFunction(
   return node !== undefined && (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
     ? node
     : undefined;
+}
+
+const reassignedMemo = new WeakMap<Comp, Map<string, WeakMap<ts.Node, boolean>>>();
+
+/** Whether an assignment writes the binding `decl` declares as `name` again (`assignedAt`): a
+ *  local or a function of `comp`, where `comp` reads it (`referencesOf`), or a top-level one of its
+ *  module, anywhere in that module. A `const` is never written again. */
+function reassigned(
+  name: string,
+  decl: ts.Node,
+  comp: Comp,
+  references?: readonly ts.Identifier[]
+): boolean {
+  if (
+    ts.isVariableDeclaration(decl) &&
+    (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) !== 0
+  ) {
+    return false;
+  }
+  const saved = reassignedMemo.get(comp)?.get(name)?.get(decl);
+  if (saved !== undefined) return saved;
+  let found = false;
+  if (!isModuleHelper(decl)) {
+    found = (references ?? referencesOf(name, decl, comp)).some(assignedAt);
+  } else {
+    const visit = (node: ts.Node) => {
+      if (found) return;
+      if (ts.isIdentifier(node)) {
+        if (node.text === name && assignedAt(node)) {
+          const at = lookup(node, { mod: comp.mod });
+          found = at.kind === "module" && at.node === decl;
+        }
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(comp.mod.sf);
+  }
+  const byName = reassignedMemo.get(comp) ?? new Map<string, WeakMap<ts.Node, boolean>>();
+  const byDeclaration = byName.get(name) ?? new WeakMap<ts.Node, boolean>();
+  byDeclaration.set(decl, found);
+  byName.set(name, byDeclaration);
+  reassignedMemo.set(comp, byName);
+  return found;
+}
+
+/** Whether `ident` is a place an assignment writes: the target of `=` or of a compound
+ *  assignment, a name inside a destructuring assignment's pattern, the head of a for-in or
+ *  for-of, or the operand of `++` or `--`. */
+function assignedAt(ident: ts.Identifier): boolean {
+  for (let node: ts.Node = ident; ; node = node.parent) {
+    const parent = node.parent;
+    if (ts.isBinaryExpression(parent)) return parent.left === node && isAssignment(parent);
+    if (ts.isForInStatement(parent) || ts.isForOfStatement(parent)) {
+      return parent.initializer === node;
+    }
+    if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) {
+      return isUpdate(parent);
+    }
+    if (
+      !(
+        ts.isParenthesizedExpression(parent) ||
+        ts.isAsExpression(parent) ||
+        ts.isNonNullExpression(parent) ||
+        ts.isSatisfiesExpression(parent) ||
+        ts.isArrayLiteralExpression(parent) ||
+        ts.isObjectLiteralExpression(parent) ||
+        ts.isSpreadElement(parent) ||
+        ts.isSpreadAssignment(parent) ||
+        (ts.isShorthandPropertyAssignment(parent) && parent.name === node) ||
+        (ts.isPropertyAssignment(parent) && parent.initializer === node)
+      )
+    ) {
+      return false;
+    }
+  }
+}
+
+/** Whether `node` is an assignment: `=`, or a compound one such as `+=` or `??=`. */
+function isAssignment(node: ts.BinaryExpression): boolean {
+  return (
+    node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+    node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+  );
+}
+
+/** Whether a unary expression writes its operand: `++` or `--`, before or after it. */
+function isUpdate(node: ts.PrefixUnaryExpression | ts.PostfixUnaryExpression): boolean {
+  return (
+    node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken
+  );
 }
 
 /** The places `fn`, a function inside `comp`, draws its parameter `index` whole, where that
@@ -673,40 +777,50 @@ function paramUses(fn: ts.FunctionLikeDeclaration, index: number, comp: Comp): t
 /** A helper `current` is, which the walk, coming up from `child`, follows to each place `comp`
  *  draws what the helper holds: a helper of its module, a local holding the JSX or a function
  *  returning it, or a helper of `comp`'s own that `child` is handed to, by its parameter. Answers
- *  its name, those places, and what it is, for the line saying the census can see none of them. */
+ *  its name, those places, and what it is, for the line saying the census can see none of them.
+ *  A helper an assignment writes again may hold something else where it is used, so it has no
+ *  such places. For a module helper, `moduleRefs` includes writes in its declaring module. */
 function helperAt(
   program: Program,
   current: ts.Node,
   child: ts.Node,
   comp: Comp
 ): { readonly name: string; readonly uses: readonly ts.Node[]; readonly what: string } | undefined {
+  const again = " that an assignment writes again";
   if (isModuleHelper(current) && current !== comp.fn) {
     // A helper of its module, outside every component: follow each place a component it is
     // drawn in reads it, `comp` here, directly or through another helper of a module.
     const name = helperName(current);
+    const refs = moduleRefs(program, helperId(program, current));
+    const written =
+      !(
+        ts.isVariableDeclaration(current) &&
+        (ts.getCombinedNodeFlags(current) & ts.NodeFlags.Const) !== 0
+      ) && refs.some(assignedAt);
     return {
       name,
-      uses: moduleRefs(program, helperId(program, current)).filter(
-        (ref) => drawsWhole(ref, comp) && drawnIn(program, ref).includes(comp)
-      ),
-      what: `${name}, a helper of its module, is drawn in ${comp.name}`,
+      uses: written
+        ? []
+        : refs.filter((ref) => drawsWhole(ref, comp) && drawnIn(program, ref).includes(comp)),
+      what: `${name}, a helper of its module${written ? again : ""}, is drawn in ${comp.name}`,
     };
   }
-  if (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) {
+  if (
+    (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) ||
+    (ts.isFunctionDeclaration(current) && current !== comp.fn)
+  ) {
     // A local holding the JSX, or a helper returning it: follow each place it is used.
-    const name = current.name.text;
+    const name =
+      current.name !== undefined && ts.isIdentifier(current.name)
+        ? current.name.text
+        : "(anonymous)";
+    const refs = referencesOf(name, current, comp);
+    const written = reassigned(name, current, comp, refs);
+    const kind = ts.isVariableDeclaration(current) ? "a local" : "a helper";
     return {
       name,
-      uses: referencesOf(name, current, comp).filter((use) => drawsWhole(use, comp)),
-      what: `${name}, a local of ${comp.name}, is drawn`,
-    };
-  }
-  if (ts.isFunctionDeclaration(current) && current !== comp.fn) {
-    const name = current.name?.text ?? "(anonymous)";
-    return {
-      name,
-      uses: referencesOf(name, current, comp).filter((use) => drawsWhole(use, comp)),
-      what: `${name}, a helper of ${comp.name}, is drawn`,
+      uses: written ? [] : refs.filter((use) => drawsWhole(use, comp)),
+      what: `${name}, ${kind} of ${comp.name}${written ? again : ""}, is drawn`,
     };
   }
   if (
@@ -719,6 +833,8 @@ function helperAt(
   // Handed to a helper of the component's own (`page(list, row)`): follow its parameter to
   // where the helper draws it, and from there to where the helper is called.
   const callee = lookup(current.expression, comp);
+  const decl =
+    callee.kind === "local" ? callee.decl : callee.kind === "function" ? callee.node : undefined;
   const init = callee.kind === "local" ? callee.decl.initializer : undefined;
   const fn =
     init !== undefined && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))
@@ -726,13 +842,21 @@ function helperAt(
       : callee.kind === "function"
         ? (callee.node as ts.FunctionDeclaration)
         : undefined;
+  const name = current.expression.text;
+  if (fn !== undefined && decl !== undefined && reassigned(name, decl, comp)) {
+    return {
+      name,
+      uses: [],
+      what: `${name}, a helper of ${comp.name}${again}, draws what it is handed`,
+    };
+  }
   const index = current.arguments.indexOf(child as ts.Expression);
   const param = fn?.parameters[index];
   if (fn === undefined || param === undefined || !ts.isIdentifier(param.name)) return undefined;
   return {
     name: param.name.text,
     uses: paramUses(fn, index, comp),
-    what: `${current.expression.text}, a helper of ${comp.name}, draws its ${param.name.text}`,
+    what: `${name}, a helper of ${comp.name}, draws its ${param.name.text}`,
   };
 }
 
@@ -1088,7 +1212,7 @@ type Literal = string | number | boolean | null | undefined;
 
 /** A value an expression of a receiver holds while one element draws it, as the census reads it:
  *  a literal; an object literal, its fields read where it is written (in `unit`, drawn by
- *  `drawing`); or the receiver's props, as the element `props` passes them. */
+ *  `drawing`); or the props of `receiver`, as the element `props` passes them. */
 type Known =
   | { readonly literal: Literal }
   | {
@@ -1096,7 +1220,7 @@ type Known =
       readonly unit: Comp;
       readonly drawing: Drawing | undefined;
     }
-  | { readonly props: Drawing };
+  | { readonly props: Drawing; readonly receiver: Comp };
 
 /** How many steps `known` takes for one value: each local followed to its value, each prop to
  *  what the element drawing the receiver passes, each field to its object. A value further away
@@ -1109,7 +1233,8 @@ const writesMemo = new WeakMap<ts.Node, boolean>();
  *  in nested functions and a class's methods. The census does not track which object a write
  *  reaches through aliases, so any such write makes the component's props and local object
  *  values unread for constant decisions. Inline object literals remain readable at their own
- *  expression; their receiver applies this same guard before reading them through its props. */
+ *  expression; their receiver applies this same guard before reading them through its props.
+ *  A value the component's code hands on may be changed too (`changesOf`). */
 function hasWrites(comp: Comp): boolean {
   const root = comp.cls ?? comp.fn;
   const saved = writesMemo.get(root);
@@ -1118,12 +1243,8 @@ function hasWrites(comp: Comp): boolean {
   const visit = (node: ts.Node) => {
     if (written || ts.isTypeNode(node)) return;
     if (
-      (ts.isBinaryExpression(node) &&
-        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
-      ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-        (node.operator === ts.SyntaxKind.PlusPlusToken ||
-          node.operator === ts.SyntaxKind.MinusMinusToken)) ||
+      (ts.isBinaryExpression(node) && isAssignment(node)) ||
+      ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && isUpdate(node)) ||
       ts.isDeleteExpression(node)
     ) {
       written = true;
@@ -1134,6 +1255,464 @@ function hasWrites(comp: Comp): boolean {
   visit(root);
   writesMemo.set(root, written);
   return written;
+}
+
+/** What a component's code may change, beyond its assignments (`hasWrites`), while the element
+ *  `drawing` draws it: its props object itself (`props`), whose fields that element passes, or an
+ *  object constant pruning reads inside its props or its locals (`objects`). Whoever can change
+ *  the props object can reach every object inside it, so `props` holds only with `objects`. */
+interface Changes {
+  readonly props: boolean;
+  readonly objects: boolean;
+}
+
+/** What a value handed on is read for (`holdsObject`): any object constant pruning reads, or the
+ *  props object of one component itself. */
+type Wanted = "objects" | Comp;
+
+const changesMemo = new WeakMap<ts.Node, WeakMap<object, Changes>>();
+
+/** The memo key of a reading with no element known to draw the component. */
+const NO_DRAWING = {};
+
+const NO_CHANGES: Changes = { objects: false, props: false };
+
+/** The components whose code `changesOf` is reading: while it reads one, that component's props
+ *  and local objects read as nothing changed them, so each value handed on is read as the object
+ *  it may be. */
+const readingChanges = new Set<ts.Node>();
+
+/** What the component's code, a nested function's or a class's method's included, may change
+ *  (`Changes`) while the element `drawing` draws it, by handing a value on: to a call, a `new` or
+ *  a tagged template as an argument or in a spread, or as the object a method is called on
+ *  (`Object.assign(options, …)`, `options.push(…)`); and to an element, which is a call of its
+ *  component, as an attribute of a component's element, in the fields of a spread there
+ *  (`spreadHolds`) or as what it wraps, or as any element's `ref`, whose `current` React writes.
+ *  A value handed on changes the objects it holds (`holdsObject`), and the props object where it
+ *  holds that object itself. A function the census reads (`calleeFunction`) that takes an argument
+ *  apart in its parameter's object pattern is handed only the fields that pattern names. A method
+ *  reaches the value it is called on unless `reachesThis` says it cannot; a class component's own
+ *  method called on `this` is code this reading visits. Like `hasWrites`, which object is changed
+ *  is not tracked: a change to the props object makes the props unread (`propsOf`), and a change to
+ *  an object inside makes each object read out of the props (`field`) or held by a local
+ *  (`knownName`) unread. */
+function changesOf(comp: Comp, drawing: Drawing | undefined): Changes {
+  const root = comp.cls ?? comp.fn;
+  if (readingChanges.has(root)) return NO_CHANGES;
+  const byDrawing = changesMemo.get(root) ?? new WeakMap<object, Changes>();
+  changesMemo.set(root, byDrawing);
+  const saved = byDrawing.get(drawing ?? NO_DRAWING);
+  if (saved !== undefined) return saved;
+  const seenObjects = new Set<ts.Node>();
+  const seenProps = new Set<ts.Node>();
+  const passesOn = (
+    node:
+      | ts.CallExpression
+      | ts.NewExpression
+      | ts.TaggedTemplateExpression
+      | ts.JsxOpeningElement
+      | ts.JsxSelfClosingElement,
+    want: Wanted
+  ): boolean => {
+    const seen = want === "objects" ? seenObjects : seenProps;
+    const holds = (value: ts.Node) => holdsObject(value, comp, drawing, seen, want);
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const plain = isPlainTag(node.tagName);
+      return (
+        node.attributes.properties.some((property) => {
+          if (ts.isJsxSpreadAttribute(property)) {
+            return !plain && spreadHolds(property.expression, comp, drawing, seen, want);
+          }
+          const name = property.name.getText();
+          const value = attributeExpression(property);
+          return (
+            value !== undefined && name !== "key" && (!plain || name === "ref") && holds(value)
+          );
+        }) ||
+        (!plain &&
+          ts.isJsxOpeningElement(node) &&
+          node.parent.children.some(
+            (child) =>
+              ts.isJsxExpression(child) && child.expression !== undefined && holds(child.expression)
+          ))
+      );
+    }
+    const callee = ts.isTaggedTemplateExpression(node) ? node.tag : node.expression;
+    const handed: readonly ts.Expression[] = ts.isTaggedTemplateExpression(node)
+      ? ts.isTemplateExpression(node.template)
+        ? node.template.templateSpans.map((span) => span.expression)
+        : []
+      : (node.arguments ?? []);
+    const fn = handed.length === 0 ? undefined : calleeFunction(callee, comp);
+    // A spread at or before an argument leaves which parameter takes it unknown.
+    const spread = handed.findIndex((argument) => ts.isSpreadElement(argument));
+    if (
+      handed.some((argument, index) => {
+        const keys =
+          fn === undefined || (spread >= 0 && spread <= index) ? undefined : fieldsTaken(fn, index);
+        const owner = keys === undefined ? undefined : known(argument, comp, drawing, 0);
+        return keys === undefined || owner === undefined
+          ? holds(argument)
+          : keys.some((key) =>
+              key === undefined ? holds(argument) : fieldHolds(owner, key, seen, want)
+            );
+      })
+    ) {
+      return true;
+    }
+    const method = unwrap(callee);
+    return (
+      (ts.isPropertyAccessExpression(method) || ts.isElementAccessExpression(method)) &&
+      method.expression.kind !== ts.SyntaxKind.ThisKeyword &&
+      method.expression.kind !== ts.SyntaxKind.SuperKeyword &&
+      holds(method.expression) &&
+      reachesThis(method, comp, drawing)
+    );
+  };
+  let objects = false;
+  let props = false;
+  const visit = (node: ts.Node) => {
+    if (props || ts.isTypeNode(node)) return;
+    if (
+      ts.isCallExpression(node) ||
+      ts.isNewExpression(node) ||
+      ts.isTaggedTemplateExpression(node) ||
+      ts.isJsxOpeningElement(node) ||
+      ts.isJsxSelfClosingElement(node)
+    ) {
+      // Whatever hands on the props object hands on every object inside it.
+      if (!objects) objects = passesOn(node, "objects");
+      if (objects) props = passesOn(node, comp);
+    }
+    ts.forEachChild(node, visit);
+  };
+  readingChanges.add(root);
+  try {
+    visit(root);
+  } finally {
+    readingChanges.delete(root);
+  }
+  const changes = { objects, props };
+  byDrawing.set(drawing ?? NO_DRAWING, changes);
+  return changes;
+}
+
+/** The function a call of `callee` runs, where the census reads it: a function of `comp`'s own
+ *  or of its module, or a local or a top-level binding of the module holding one written there,
+ *  that no assignment writes again (`reassigned`). */
+function calleeFunction(callee: ts.Expression, comp: Comp): ts.FunctionLikeDeclaration | undefined {
+  if (!ts.isIdentifier(callee)) return undefined;
+  const found = lookup(callee, comp);
+  const node =
+    found.kind === "function" || found.kind === "module"
+      ? found.node
+      : found.kind === "local" && found.element === undefined
+        ? found.decl
+        : undefined;
+  if (node === undefined || reassigned(callee.text, node, comp)) return undefined;
+  if (ts.isFunctionDeclaration(node)) return node;
+  const init = ts.isVariableDeclaration(node) ? node.initializer : undefined;
+  return init !== undefined && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))
+    ? init
+    : undefined;
+}
+
+/** The fields of its argument `index` that `fn` reads, where it takes that argument apart in its
+ *  parameter's object pattern and keeps nothing else of it: each a field's name, or undefined
+ *  for a computed one. Undefined where it may keep the whole argument: a parameter that is one
+ *  name, a rest, a pattern with a rest, no parameter there, or a function reading `arguments`. */
+function fieldsTaken(
+  fn: ts.FunctionLikeDeclaration,
+  index: number
+): readonly (string | undefined)[] | undefined {
+  const param = fn.parameters[index];
+  if (
+    param === undefined ||
+    param.dotDotDotToken !== undefined ||
+    !ts.isObjectBindingPattern(param.name) ||
+    param.name.elements.some((element) => element.dotDotDotToken !== undefined) ||
+    (!ts.isArrowFunction(fn) && readIdentifiers(fn).some((ident) => ident.text === "arguments"))
+  ) {
+    return undefined;
+  }
+  return param.name.elements.map((element) => nameText(element.propertyName ?? element.name));
+}
+
+/** Whether the method `callee` names, called on a value that holds an object constant pruning
+ *  reads, can reach that value, or hand one back: not where it holds no value at all and no plain
+ *  object inherits one by that name, so that the call throws, or is an arrow function written
+ *  there that reads no value holding such an object (`holdsFunction`), which has no `this` of its
+ *  own and nothing of the kind to return; what such an arrow is handed is read as its arguments. */
+function reachesThis(
+  callee: ts.PropertyAccessExpression | ts.ElementAccessExpression,
+  comp: Comp,
+  drawing: Drawing | undefined
+): boolean {
+  const key = memberKey(callee);
+  const owner = known(callee.expression, comp, drawing, 0);
+  if (key === undefined || owner === undefined || "literal" in owner) return true;
+  const value = field(owner, key, 0);
+  if (value !== undefined) {
+    return !("literal" in value && value.literal === undefined && !(key in Object.prototype));
+  }
+  const written = writtenField(owner, key);
+  if (written === undefined || written.nodes.length !== 1) return true;
+  const method = unwrap(written.nodes[0]);
+  return (
+    !ts.isArrowFunction(method) ||
+    holdsFunction(method, written.unit, written.drawing, new Set(), "objects")
+  );
+}
+
+/** Whether a spread of `node` (`{...node}`, `<Child {...node} />`), which copies its fields, hands
+ *  on a value that holds what `want` names (`holdsObject`): what the fields of an object literal
+ *  hold, as it is written; for a value the census cannot read, anything it holds; and for the
+ *  whole props, which hands on every object inside them but never the props object, any object. A
+ *  literal's fields hold none. */
+function spreadHolds(
+  node: ts.Node,
+  comp: Comp,
+  drawing: Drawing | undefined,
+  seen: Set<ts.Node>,
+  want: Wanted
+): boolean {
+  const owner = known(node, comp, drawing, 0);
+  if (owner === undefined) return holdsObject(node, comp, drawing, seen, want);
+  if ("props" in owner) return want === "objects";
+  return !("literal" in owner) && holdsObject(owner.object, owner.unit, owner.drawing, seen, want);
+}
+
+/** Whether `value`, read by `known`, is what `want` names: any object or props, or the props of
+ *  that one component. */
+function wanted(value: Known, want: Wanted): boolean {
+  return (
+    !("literal" in value) && (want === "objects" || ("props" in value && value.receiver === want))
+  );
+}
+
+/** Whether `node`, an expression of `comp` while the element `drawing` draws it, may hold what
+ *  `want` names (an object constant pruning reads, or one component's props object), which whoever
+ *  is handed it could change: a value `known` reads as one; what an array or an object written
+ *  there holds; either value of a choice or of `&&`, `||` and `??`; a function that reads such a
+ *  value, which whoever is handed it may call to reach it, and a call of one of `comp`'s own; a
+ *  field `known` cannot read, as its object holds it (`fieldHolds`), or of an object it cannot
+ *  read or by a key computed from a value (`memberKey`), as that object; a local holding any of
+ *  these as its initializer or as the values its for-of head iterates; a parameter of a function
+ *  inside `comp` holding one as its default; and `this` in a class component, which reaches its
+ *  props. A value of a module or a package, a literal and an element hold none. */
+function holdsObject(
+  node: ts.Node,
+  comp: Comp,
+  drawing: Drawing | undefined,
+  seen: Set<ts.Node>,
+  want: Wanted
+): boolean {
+  const inner = unwrap(node);
+  const holds = (child: ts.Node) => holdsObject(child, comp, drawing, seen, want);
+  if (ts.isObjectLiteralExpression(inner)) {
+    return inner.properties.some((property) => {
+      if (ts.isPropertyAssignment(property)) return holds(property.initializer);
+      if (ts.isShorthandPropertyAssignment(property)) return holds(property.name);
+      if (ts.isSpreadAssignment(property)) {
+        return spreadHolds(property.expression, comp, drawing, seen, want);
+      }
+      return holdsFunction(property, comp, drawing, seen, want);
+    });
+  }
+  if (ts.isArrayLiteralExpression(inner)) return inner.elements.some(holds);
+  if (ts.isConditionalExpression(inner)) return holds(inner.whenTrue) || holds(inner.whenFalse);
+  if (ts.isBinaryExpression(inner)) {
+    const kind = inner.operatorToken.kind;
+    if (kind === ts.SyntaxKind.CommaToken || isAssignment(inner)) return holds(inner.right);
+    return (
+      (kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+        kind === ts.SyntaxKind.BarBarToken ||
+        kind === ts.SyntaxKind.QuestionQuestionToken) &&
+      (holds(inner.left) || holds(inner.right))
+    );
+  }
+  if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) {
+    return holdsFunction(inner, comp, drawing, seen, want);
+  }
+  if (ts.isCallExpression(inner)) {
+    return ts.isIdentifier(inner.expression) && holds(inner.expression);
+  }
+  if (inner.kind === ts.SyntaxKind.ThisKeyword) {
+    return comp.cls !== undefined && (want === "objects" || want === comp);
+  }
+  if (
+    !ts.isIdentifier(inner) &&
+    !ts.isPropertyAccessExpression(inner) &&
+    !ts.isElementAccessExpression(inner)
+  ) {
+    return false;
+  }
+  const value = known(inner, comp, drawing, 0);
+  if (value !== undefined) return wanted(value, want);
+  if (ts.isIdentifier(inner)) {
+    const found = lookup(inner, comp);
+    if (found.kind === "prop") {
+      const props = propsOf(comp, drawing);
+      return props !== undefined && fieldHolds(props, found.prop, seen, want);
+    }
+    if (found.kind === "function") return holdsFunction(found.node, comp, drawing, seen, want);
+    if (found.kind === "param") {
+      // A parameter holds its default, and a name its pattern binds that element's default.
+      const param = found.fn.parameters[found.index];
+      if (param === undefined || seen.has(param)) return false;
+      seen.add(param);
+      const element = bindingNamed(param.name, inner.text);
+      return (
+        (param.initializer !== undefined && holds(param.initializer)) ||
+        (element !== undefined &&
+          element !== true &&
+          element.initializer !== undefined &&
+          holds(element.initializer))
+      );
+    }
+    if (found.kind !== "local" || seen.has(found.decl)) return false;
+    seen.add(found.decl);
+    // A local holds its initializer, or each value the for-of head declaring it iterates.
+    const head = found.decl.parent.parent;
+    const start =
+      found.decl.initializer ??
+      (ts.isForOfStatement(head) && head.initializer === found.decl.parent
+        ? head.expression
+        : undefined);
+    return start !== undefined && holds(start);
+  }
+  const key = memberKey(inner);
+  const owner = known(inner.expression, comp, drawing, 0);
+  return owner === undefined || key === undefined
+    ? holds(inner.expression)
+    : fieldHolds(owner, key, seen, want);
+}
+
+/** The field a member read names: a property's name, or an element access's literal string or
+ *  number. Undefined for a key computed from a value (`obj[key]`), which may name any field. */
+function memberKey(
+  member: ts.PropertyAccessExpression | ts.ElementAccessExpression
+): string | undefined {
+  if (ts.isPropertyAccessExpression(member)) return member.name.text;
+  const key = member.argumentExpression;
+  return ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : undefined;
+}
+
+/** Whether a function written in `comp`, outside its own parameters, reads a value that holds
+ *  what `want` names (`holdsObject`): each name it reads, with the fields read out of it, and in
+ *  a class component each read through `this`. */
+function holdsFunction(
+  fn: ts.Node,
+  comp: Comp,
+  drawing: Drawing | undefined,
+  seen: Set<ts.Node>,
+  want: Wanted
+): boolean {
+  if (seen.has(fn)) return false;
+  seen.add(fn);
+  const reads: ts.Node[] = [...readIdentifiers(fn)];
+  if (comp.cls !== undefined) {
+    const visit = (node: ts.Node) => {
+      if (node.kind === ts.SyntaxKind.ThisKeyword) reads.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(fn);
+  }
+  return reads.some((read) => {
+    let top = read;
+    while (
+      (ts.isPropertyAccessExpression(top.parent) || ts.isElementAccessExpression(top.parent)) &&
+      top.parent.expression === top
+    ) {
+      top = top.parent;
+    }
+    return holdsObject(top, comp, drawing, seen, want);
+  });
+}
+
+/** Whether the field `key` of `owner`, a value `known` reads, may hold what `want` names: as
+ *  `known` reads the field, or, where it cannot, as what is written there holds it
+ *  (`writtenField`); a field a spread may hold, or one written no plain way, may. */
+function fieldHolds(owner: Known, key: string, seen: Set<ts.Node>, want: Wanted): boolean {
+  if ("literal" in owner) return false;
+  const value = field(owner, key, 0);
+  if (value !== undefined) return wanted(value, want);
+  const written = writtenField(owner, key);
+  return (
+    written === undefined ||
+    written.nodes.some((node) => holdsObject(node, written.unit, written.drawing, seen, want))
+  );
+}
+
+/** What is written as the field `key` of `owner`, with the component it is written in and the
+ *  element drawing that one: the value of the attribute passing that prop, each expression an
+ *  element wraps for its children, nothing where no attribute passes it, or the value of the
+ *  object literal's property. Undefined where a spread may pass or hold it instead, or it is
+ *  written no plain way (a method, a computed name). */
+function writtenField(
+  owner: Exclude<Known, { readonly literal: Literal }>,
+  key: string
+):
+  | {
+      readonly nodes: readonly ts.Node[];
+      readonly unit: Comp;
+      readonly drawing: Drawing | undefined;
+    }
+  | undefined {
+  if ("props" in owner) {
+    const { element, unit, via } = owner.props;
+    const passed = passing(owner.props, key, 0);
+    if (passed === "spread") return undefined;
+    if (passed !== undefined) {
+      const value = attributeExpression(passed);
+      return {
+        drawing: via,
+        nodes: value === undefined ? [] : [value],
+        unit,
+      };
+    }
+    const wrapped =
+      key === "children" && ts.isJsxOpeningElement(element) ? element.parent.children : [];
+    return {
+      drawing: via,
+      nodes: wrapped.flatMap((child) =>
+        ts.isJsxExpression(child) && child.expression !== undefined ? [child.expression] : []
+      ),
+      unit,
+    };
+  }
+  const { drawing, object, unit } = owner;
+  for (let at = object.properties.length - 1; at >= 0; at--) {
+    const property = object.properties[at];
+    if (ts.isSpreadAssignment(property)) return undefined;
+    const name = nameText(property.name);
+    if (name === undefined) return undefined;
+    if (name !== key) continue;
+    if (ts.isPropertyAssignment(property)) {
+      return { drawing, nodes: [property.initializer], unit };
+    }
+    if (ts.isShorthandPropertyAssignment(property)) {
+      return { drawing, nodes: [property.name], unit };
+    }
+    return undefined;
+  }
+  return { drawing, nodes: [], unit };
+}
+
+/** `node` without what leaves its value as it is: parentheses, a cast, `!`, `await` and a spread. */
+function unwrap(node: ts.Node): ts.Node {
+  while (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isAwaitExpression(node) ||
+    ts.isSpreadElement(node)
+  ) {
+    node = node.expression;
+  }
+  return node;
 }
 
 /** Whether the element `drawing` decides, with what it passes, the branch of `comp` whose
@@ -1159,7 +1738,8 @@ function decidedBy(
  *  a field of one, and a test of them (`!`, `&&`, `||`, `??`, `===`, `!==`, `==`, `!=`).
  *  Undefined where the census cannot read it: anything else, a value `steps` steps away past
  *  `MAX_KNOWN_STEPS`, a prop where no element is known to draw `comp`, and a prop or local object
- *  read where writes make its current fields uncertain (`hasWrites`). */
+ *  read where writes or what its code hands on make its current fields uncertain (`hasWrites`,
+ *  `changesOf`). */
 function known(
   node: ts.Node,
   comp: Comp,
@@ -1203,15 +1783,19 @@ function known(
 }
 
 /** `comp`'s props as the element `drawing` passes them. Unread where no element is known to draw
- *  `comp`, where writes may have changed them (`hasWrites`), and for a class with `defaultProps`,
- *  from which React fills a prop left undefined. */
+ *  `comp`, where its writes or what its code hands on may have changed the props object
+ *  (`hasWrites`, `changesOf`), and for a class with `defaultProps`, from which React fills a prop
+ *  left undefined. */
 function propsOf(comp: Comp, drawing: Drawing | undefined): Known | undefined {
   const defaults = comp.cls?.members.some(
     (member) => ts.isPropertyDeclaration(member) && member.name.getText() === "defaultProps"
   );
-  return drawing === undefined || defaults === true || hasWrites(comp)
+  return drawing === undefined ||
+    defaults === true ||
+    hasWrites(comp) ||
+    changesOf(comp, drawing).props
     ? undefined
-    : { props: drawing };
+    : { props: drawing, receiver: comp };
 }
 
 /** Whether a value is truthy: a literal as JavaScript reads it, an object always. */
@@ -1300,7 +1884,13 @@ function knownName(
   // A `let` may hold another value by the time the branch reads it.
   if ((ts.getCombinedNodeFlags(found.decl) & ts.NodeFlags.Const) === 0) return undefined;
   const value = known(found.decl.initializer, comp, drawing, steps);
-  if (value !== undefined && !("literal" in value) && hasWrites(comp)) return undefined;
+  if (
+    value !== undefined &&
+    "object" in value &&
+    (hasWrites(comp) || changesOf(comp, drawing).objects)
+  ) {
+    return undefined;
+  }
   return value === undefined || found.element === undefined
     ? value
     : bound(found.element, value, comp, drawing, steps);
@@ -1349,10 +1939,18 @@ function nameText(name: ts.Node): string | undefined {
 
 /** The field `name` of a value: what the element passes the receiver as that prop
  *  (`passedValue`), or what an object literal holds there, `undefined` where it holds nothing.
- *  Undefined (unread) for a literal's field, and where a spread or a computed name after the
- *  field may hold it instead. */
+ *  Undefined (unread) for a literal's field, where a spread or a computed name after the field
+ *  may hold it instead, and for an object or props a prop holds where the receiver's code may
+ *  change an object inside its props (`changesOf`). */
 function field(value: Known, name: string, steps: number): Known | undefined {
-  if ("props" in value) return passedValue(value.props, name, steps);
+  if ("props" in value) {
+    const passed = passedValue(value.props, name, steps);
+    return passed === undefined ||
+      "literal" in passed ||
+      !changesOf(value.receiver, value.props).objects
+      ? passed
+      : undefined;
+  }
   if ("literal" in value) return undefined;
   const { drawing, object, unit } = value;
   for (let at = object.properties.length - 1; at >= 0; at--) {

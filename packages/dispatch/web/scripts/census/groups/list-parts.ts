@@ -9,8 +9,11 @@
  *  chip-shape props. Canonical labels composition and measurement selectors are not drawings.
  *  In an inventory member held to a part whose drawing names `words` (the status mark), it
  *  refuses a call to one of that part's words sources, or a local name bound to a value that
- *  holds one, drawn as the text of an intrinsic element other than an <option>, whose words its
- *  native control draws; an attribute and a component's children are no such text.
+ *  holds one (what it starts with, what an assignment writes to it, or what is written inside its
+ *  object, also through another name holding that object or a field of it; a write through an
+ *  object that holds the value in one of its fields reaches the value only inside that field),
+ *  drawn as the text of an intrinsic element other than an <option>, whose words its native
+ *  control draws; an attribute and a component's children are no such text.
  *  view-draws-frame refuses intrinsic overflow-auto/overflow-y-auto and ViewportAnchor in a
  *  view; view-draws-control refuses non-checkbox inputs, selects and picker/menu roles;
  *  view-draws-age-words refuses formatter calls in a view, even from the canonical age part.
@@ -317,6 +320,15 @@ function unwrapped(node: ts.Node): ts.Node {
 function literal(node: ts.Node | undefined): string {
   return node && ts.isStringLiteralLike(node) ? node.text : "";
 }
+/** The field a property access, or an element access with a literal key, reads, or that a
+ *  property name (`text` in `{text: …}` or `{text}`) names; undefined where the source computes
+ *  it. */
+function fieldOf(node: ts.Node): string | undefined {
+  if (ts.isIdentifier(node)) return node.text;
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  const key = ts.isElementAccessExpression(node) ? node.argumentExpression : node;
+  return ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : undefined;
+}
 function literalPieces(node: ts.Node | undefined): string {
   const pieces: string[] = [];
   if (node)
@@ -470,18 +482,235 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
     }
     return undefined;
   };
-  /** The expressions a local name may hold: its variable's initializer, or for a name a pattern
-   *  binds, the part of the initializer the pattern picks (the whole value from the first level
-   *  not written out as a literal) and the name's default. A parameter's name holds none. */
-  const bound = (name: ts.Identifier): ts.Expression[] => {
-    const declaration = checker.getSymbolAtLocation(name)?.declarations?.[0];
-    if (declaration && ts.isVariableDeclaration(declaration))
-      return declaration.initializer ? [declaration.initializer] : [];
-    if (!declaration || !ts.isBindingElement(declaration)) return [];
+  /** The symbol `name` stands for: for a shorthand property (`{label}`), the variable it reads or
+   *  writes, never the property. */
+  const symbolOf = (name: ts.Identifier): ts.Symbol | undefined =>
+    ts.isShorthandPropertyAssignment(name.parent) && name.parent.name === name
+      ? checker.getShorthandAssignmentValueSymbol(name.parent)
+      : checker.getSymbolAtLocation(name);
+  const identifiersByText = new Map<ts.SourceFile, Map<string, ts.Identifier[]>>();
+  /** The identifiers of `source` spelled `text`, indexed once per file. */
+  const spelled = (source: ts.SourceFile, text: string): ts.Identifier[] => {
+    let index = identifiersByText.get(source);
+    if (!index) {
+      const built = new Map<string, ts.Identifier[]>();
+      walk(source, (node) => {
+        if (!ts.isIdentifier(node)) return;
+        const bucket = built.get(node.text);
+        if (bucket) bucket.push(node);
+        else built.set(node.text, [node]);
+      });
+      identifiersByText.set(source, built);
+      index = built;
+    }
+    return index.get(text) ?? [];
+  };
+  /** A field of an object, or undefined where the source does not spell it (an array position, a
+   *  computed key, a spread), which stands for every field. */
+  type Key = string | undefined;
+  const same = (one: Key, other: Key): boolean =>
+    one === undefined || other === undefined || one === other;
+  type Writes = {
+    /** What is written to the name itself. */
+    own: ts.Expression[];
+    /** What is written inside the object it holds, with the path of the field written. */
+    into: { path: Key[]; value: ts.Expression }[];
+    /** The names its value is handed to: each holds at `at` what the name holds at `from`, so a
+     *  write inside that value through the holder is a write inside the name's object. */
+    holders: { symbol: ts.Symbol; at: Key[]; from: Key[] }[];
+  };
+  const writesMemo = new Map<ts.Symbol, Writes>();
+  /** The writes of its file to the local `symbol` names, read from each place the name stands,
+   *  through the fields read out of it and the arrays and objects it is written into: the right
+   *  side of `=` or of a compound assignment to it, to a destructuring pattern holding it, or to a
+   *  field inside it (`box.text = …`, `box[key] = …`), a default written in such a pattern, and
+   *  the value a for-in or for-of head writing it iterates. A name its value is handed to, by a
+   *  declaration, a parameter's default, an assignment or a for-of head iterating a value that
+   *  holds it, is a holder, with the paths at which the two hold one value: `const alias = box`
+   *  and `for (const alias of [box])` hold all of box, `({inner: alias} = box)` its field inner,
+   *  and `const box = {inner}` holds inner in its field inner. A call the name is handed is not
+   *  read as a write. */
+  const writesOf = (symbol: ts.Symbol): Writes => {
+    const saved = writesMemo.get(symbol);
+    if (saved) return saved;
+    const found: Writes = { holders: [], into: [], own: [] };
+    writesMemo.set(symbol, found);
+    const declaration = symbol.declarations?.[0];
+    if (!declaration) return found;
+    for (const node of spelled(declaration.getSourceFile(), symbol.name)) {
+      if (symbolOf(node) !== symbol) continue;
+      // The place climbed to holds at `placed` what the name holds at `read`: a field read out of
+      // the name adds to `read`, an object or array literal around the place adds to `placed`, a
+      // field read out of such a literal takes its field back off, and a spread reads each field
+      // and places it anew.
+      const read: Key[] = [];
+      const placed: Key[] = [];
+      // Read `field` out of the place: false where the place holds the name in another field.
+      const take = (field: Key): boolean => {
+        if (placed.length === 0) read.push(field);
+        else if (same(placed[0], field)) placed.shift();
+        else return false;
+        return true;
+      };
+      const write = (value: ts.Expression): void => {
+        if (read.length === 0) found.own.push(value);
+        else found.into.push({ path: [...read], value });
+      };
+      // Each holder `target` binds to the place's value: `picked` is the path of the part of that
+      // value it takes, and `slot` the path inside its own object that the part is written to.
+      const share = (target: ts.Node, picked: Key[], slot: Key[]): void => {
+        const inner = unwrapped(target);
+        if (ts.isIdentifier(inner)) {
+          // Where neither path into the place's value starts the other, the part taken holds
+          // nothing of the name.
+          const holder = symbolOf(inner);
+          const common = Math.min(picked.length, placed.length);
+          if (holder && picked.slice(0, common).every((field, index) => same(field, placed[index])))
+            found.holders.push({
+              symbol: holder,
+              at: [...slot, ...placed.slice(common)],
+              from: [...read, ...picked.slice(common)],
+            });
+        } else if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner))
+          share(inner.expression, picked, [fieldOf(inner), ...slot]);
+        else if (ts.isBinaryExpression(inner)) share(inner.left, picked, slot);
+        else if (ts.isSpreadElement(inner)) share(inner.expression, picked, [undefined, ...slot]);
+        else if (ts.isSpreadAssignment(inner))
+          share(inner.expression, [...picked, undefined], [undefined, ...slot]);
+        else if (ts.isBindingElement(inner)) {
+          // A rest takes every remaining field into an object of its own.
+          const rest = inner.dotDotDotToken !== undefined;
+          const field =
+            rest || ts.isArrayBindingPattern(inner.parent)
+              ? undefined
+              : fieldOf(inner.propertyName ?? inner.name);
+          share(inner.name, [...picked, field], rest ? [undefined, ...slot] : slot);
+        } else if (ts.isObjectBindingPattern(inner) || ts.isArrayBindingPattern(inner))
+          for (const element of inner.elements) share(element, picked, slot);
+        else if (ts.isArrayLiteralExpression(inner))
+          for (const element of inner.elements) share(element, [...picked, undefined], slot);
+        else if (ts.isObjectLiteralExpression(inner))
+          for (const property of inner.properties) share(property, picked, slot);
+        else if (ts.isShorthandPropertyAssignment(inner))
+          share(inner.name, [...picked, fieldOf(inner.name)], slot);
+        else if (ts.isPropertyAssignment(inner))
+          share(inner.initializer, [...picked, fieldOf(inner.name)], slot);
+      };
+      for (let site: ts.Node = node; ; site = site.parent) {
+        const parent = site.parent;
+        const assignment =
+          ts.isBinaryExpression(parent) &&
+          parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+        if (assignment && parent.left === site) write(parent.right);
+        else if (assignment && parent.right === site) share(parent.left, [], []);
+        else if (
+          (ts.isVariableDeclaration(parent) || ts.isParameter(parent)) &&
+          parent.initializer === site
+        ) {
+          share(parent.name, [], []);
+          break;
+        } else if (
+          (ts.isForInStatement(parent) || ts.isForOfStatement(parent)) &&
+          parent.initializer === site
+        ) {
+          write(parent.expression);
+          break;
+        } else if (ts.isForOfStatement(parent) && parent.expression === site) {
+          // Each turn of the loop binds one element of the value.
+          const head = parent.initializer;
+          const targets = ts.isVariableDeclarationList(head)
+            ? head.declarations.map((item) => item.name)
+            : [head];
+          for (const target of targets) share(target, [undefined], []);
+          break;
+        } else if (ts.isShorthandPropertyAssignment(parent) && parent.name === site) {
+          if (parent.objectAssignmentInitializer) write(parent.objectAssignmentInitializer);
+          placed.unshift(fieldOf(parent.name));
+        } else if (ts.isPropertyAssignment(parent) && parent.initializer === site)
+          placed.unshift(fieldOf(parent.name));
+        else if (ts.isArrayLiteralExpression(parent)) placed.unshift(undefined);
+        else if (ts.isSpreadElement(parent)) take(undefined);
+        else if (ts.isSpreadAssignment(parent)) {
+          take(undefined);
+          placed.unshift(undefined);
+        } else if (
+          (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+          parent.expression === site
+        ) {
+          if (!take(fieldOf(parent))) break;
+        } else if (
+          !(
+            ts.isParenthesizedExpression(parent) ||
+            ts.isAsExpression(parent) ||
+            ts.isNonNullExpression(parent) ||
+            ts.isSatisfiesExpression(parent) ||
+            ts.isObjectLiteralExpression(parent)
+          )
+        )
+          break;
+      }
+    }
+    return found;
+  };
+  /** What the writes of its file may put inside the object the local `symbol` holds: each write
+   *  inside it (`writesOf`), with the path of the field written, and each write through a holder
+   *  inside the value the two share. A write through the holder that replaces the field holding
+   *  that value, or that writes another of its fields, does not reach it. `route` holds the names
+   *  on the way here, so a cycle of holders ends and a name reached two ways is read each way. */
+  const writesInto = (symbol: ts.Symbol, route: Set<ts.Symbol>): Writes["into"] => {
+    if (route.has(symbol)) return [];
+    route.add(symbol);
+    const { holders, into } = writesOf(symbol);
+    const found = [...into];
+    for (const { symbol: holder, at, from } of holders)
+      for (const { path, value } of writesInto(holder, route))
+        if (path.length > at.length && at.every((field, index) => same(field, path[index])))
+          found.push({ path: [...from, ...path.slice(at.length)], value });
+    route.delete(symbol);
+    return found;
+  };
+  /** The value a declaration starts with: its initializer, a parameter's default, or the value a
+   *  for-in or for-of head declaring it iterates. */
+  const initial = (
+    declaration: ts.VariableDeclaration | ts.ParameterDeclaration
+  ): ts.Expression[] => {
+    if (declaration.initializer) return [declaration.initializer];
+    const head = declaration.parent.parent;
+    return ts.isVariableDeclarationList(declaration.parent) &&
+      (ts.isForInStatement(head) || ts.isForOfStatement(head)) &&
+      head.initializer === declaration.parent
+      ? [head.expression]
+      : [];
+  };
+  /** The expressions a local name may hold: what its declaration starts with (`initial`), or for a
+   *  name a pattern binds, the part of that value the pattern picks (the whole value from the first
+   *  level not written out as a literal, and the whole iterated value of a for-in or for-of head)
+   *  and the name's default; what is written to it; and what may be written inside its object
+   *  (`writesOf`, `writesInto`). */
+  const boundValues = (symbol: ts.Symbol): ts.Expression[] => {
+    const declaration = symbol.declarations?.[0];
+    if (
+      !declaration ||
+      !(
+        ts.isVariableDeclaration(declaration) ||
+        ts.isParameter(declaration) ||
+        ts.isBindingElement(declaration)
+      )
+    )
+      return [];
+    const assigned = [
+      ...writesOf(symbol).own,
+      ...writesInto(symbol, new Set()).map(({ value }) => value),
+    ];
+    if (ts.isVariableDeclaration(declaration) || ts.isParameter(declaration))
+      return [...initial(declaration), ...assigned];
+    const held = [...(declaration.initializer ? [declaration.initializer] : []), ...assigned];
     const path: ts.BindingElement[] = [];
     let owner: ts.Node = declaration;
     for (; ts.isBindingElement(owner); owner = owner.parent.parent) path.unshift(owner);
-    if (!ts.isVariableDeclaration(owner) || !owner.initializer) return [];
+    if (!ts.isVariableDeclaration(owner) && !ts.isParameter(owner)) return held;
+    if (!owner.initializer) return [...initial(owner), ...held];
     let value: ts.Expression = owner.initializer;
     for (const element of path) {
       const written = unwrapped(value);
@@ -505,7 +734,17 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
       if (!picked) break;
       value = picked;
     }
-    return declaration.initializer ? [value, declaration.initializer] : [value];
+    return [value, ...held];
+  };
+  const boundMemo = new Map<ts.Symbol, ts.Expression[]>();
+  const bound = (name: ts.Identifier): ts.Expression[] => {
+    const symbol = symbolOf(name);
+    if (!symbol) return [];
+    const saved = boundMemo.get(symbol);
+    if (saved !== undefined) return saved;
+    const values = boundValues(symbol);
+    boundMemo.set(symbol, values);
+    return values;
   };
   return { origin, bound };
 }

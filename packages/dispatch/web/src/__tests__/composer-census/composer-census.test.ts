@@ -392,3 +392,136 @@ test("a reassigned render callback retains both wrappers and their boundary or r
     ).toEqual(expect.arrayContaining([expect.stringContaining("props.open")]));
   }
 });
+
+// The receiver is passed a scalar, so no element is handed the object a call changes.
+for (const fixture of [
+  {
+    name: "Object.assign changes a local object whose field is passed as a scalar",
+    host: "const options = { enabled: true }; Object.assign(options, { enabled: globalThis.liveEnabled });",
+  },
+  {
+    name: "a for-of variable hands a local object to Object.assign",
+    host: "const options = { enabled: true }; for (const o of [options]) Object.assign(o, { enabled: globalThis.liveEnabled });",
+  },
+  {
+    name: "a parameter default hands a local object to Object.assign",
+    host: "const options = { enabled: true }; const mutate = (o = options) => Object.assign(o, { enabled: globalThis.liveEnabled }); mutate();",
+  },
+]) {
+  test(`constant pruning retains branches after ${fixture.name}`, () => {
+    const walked = fixtureWalk(`
+      function Field() { return <input />; }
+      function Frame(props) {
+        return props.enabled ? <section>{props.lines}</section> : <div>{props.lines}</div>;
+      }
+      function Host() {
+        ${fixture.host}
+        return <Frame enabled={options.enabled} lines={<Field />} />;
+      }
+    `);
+    expect(walked.unread).toEqual([]);
+    expect(
+      walked.items.filter((item) => item.kind === "conditional").map((item) => item.expression)
+    ).toEqual(["(props.enabled) ? …", "!(props.enabled) ? …"]);
+  });
+}
+
+for (const mutation of ["Object.assign(cfg[k], { on: globalThis.liveOn });", "mutate(cfg[k]);"]) {
+  test(`constant pruning retains branches after a computed key hands on a local object: ${mutation}`, () => {
+    const walked = fixtureWalk(`
+      function Field() { return <input />; }
+      function Frame(props) {
+        const cfg = { a: { on: true } };
+        const k = "a";
+        ${mutation}
+        return props.show && cfg.a.on ? <section>{props.lines}</section> : <div>{props.lines}</div>;
+      }
+      function Host() { return <Frame show lines={<Field />} />; }
+    `);
+    expect(walked.unread).toEqual([]);
+    expect(
+      walked.items.filter((item) => item.kind === "conditional").map((item) => item.expression)
+    ).toEqual(["(props.show && cfg.a.on) ? …", "!(props.show && cfg.a.on) ? …"]);
+  });
+}
+
+for (const [name, components] of [
+  [
+    "a reassigned function declaration handed as a render callback",
+    `function Frame(props) { return <aside>{props.body(props.lines)}</aside>; }
+    function Host(props) {
+      function body(lines) { return <main>{lines}</main>; }
+      if (props.open) body = (lines) => <section>{lines}</section>;
+      return <Frame lines={<Field />} body={body} />;
+    }`,
+  ],
+  [
+    "a reassigned helper the field is handed to",
+    `function Host(props) {
+      let page = (lines) => <main>{lines}</main>;
+      if (props.open) page = (lines) => <section>{lines}</section>;
+      return <aside>{page(<Field />)}</aside>;
+    }`,
+  ],
+] as const) {
+  test(`${name} retains both drawings and their boundary or reports its drawing unread`, () => {
+    const walked = fixtureWalk(`
+      function Field() { return <input />; }
+      ${components}
+    `);
+    if (walked.unread.length > 0) {
+      expect(walked.unread).toHaveLength(1);
+    } else {
+      expect(
+        walked.items.filter((item) => item.kind === "element").map((item) => item.expression)
+      ).toEqual(expect.arrayContaining(["<main>", "<section>"]));
+      expect(
+        walked.items
+          .filter((item) => item.kind === "conditional" || item.kind === "early return")
+          .map((item) => item.expression)
+      ).toEqual(expect.arrayContaining([expect.stringContaining("props.open")]));
+    }
+  });
+}
+
+for (const [name, assignment] of [
+  ["with no reassignment is followed", ""],
+  ["reassigned in its declaring module is unread", "lines = <span />;"],
+] as const) {
+  test(`an imported module helper ${name}`, () => {
+    const root = directory();
+    writeFileSync(
+      join(root, "lines.tsx"),
+      `
+        export function Field() { return <input />; }
+        export let lines = <Field />;
+        ${assignment}
+      `
+    );
+    writeFileSync(
+      join(root, "host.tsx"),
+      `
+        import { lines } from "./lines";
+        export function Host() { return <main>{lines}</main>; }
+      `
+    );
+    const program = readProgram(root);
+    const host = program.comps.get("host.tsx#Host");
+    const field = program.usesById.get("lines.tsx#Field")?.[0]?.element;
+    if (host === undefined || field === undefined) {
+      throw new Error("the fixture needs Host and Field in separate modules");
+    }
+    const walked = walkUp(program, field, host);
+    expect(
+      walked.items.filter((item) => item.kind === "helper").map((item) => item.expression)
+    ).toEqual(["lines"]);
+    if (assignment) {
+      expect(walked.unread).toEqual([expect.stringContaining("lines.tsx:")]);
+    } else {
+      expect(walked.unread).toEqual([]);
+      expect(
+        walked.items.filter((item) => item.kind === "element").map((item) => item.expression)
+      ).toEqual(["<main>"]);
+    }
+  });
+}
