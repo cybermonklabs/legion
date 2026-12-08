@@ -111,7 +111,6 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		t.Fatal(err)
 	}
 	brokerBinary := buildBrokerWithTestTimeUnit(t)
-	cli := buildAgentSecrets(t)
 	renewCLI := buildAgentSecretsWithTestTimeUnit(t)
 	// Started before either broker, so its cleanup runs after theirs and never waits on a
 	// connection to a broker still running.
@@ -176,7 +175,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 
 	t.Log("--- the survivor: a key from keygen, enrolled by the launcher into its key dir, a renewer, and a fetch through the CLI")
 	keyDir := filepath.Join(t.TempDir(), "survivor")
-	keygen := exec.Command(cli, "keygen", "--out", keyDir)
+	keygen := exec.Command(renewCLI, "keygen", "--out", keyDir)
 	keygen.Env = agentSecretsEnv(front.url, keyDir)
 	thumbprint, err := keygen.Output()
 	if err != nil {
@@ -201,7 +200,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	fetch := func(when string) {
 		t.Helper()
 		started := time.Now()
-		command := exec.Command(cli, secretName, "--", "sh", "-c", `printf %s "$`+secretName+`"`)
+		command := exec.Command(renewCLI, secretName, "--", "sh", "-c", `printf %s "$`+secretName+`"`)
 		command.Env = agentSecretsEnv(front.url, keyDir)
 		var stdout, stderr strings.Builder
 		command.Stdout, command.Stderr = &stdout, &stderr
@@ -501,23 +500,31 @@ func firstBeatAfter(t *testing.T, db *pgx.Conn, enrollmentID string, since time.
 // buildBroker builds this command.
 func buildAgentSecrets(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{
+	return cmdtest.BuildCommand(t, agentSecretsCommand())
+}
+
+func agentSecretsCommand() cmdtest.Command {
+	return cmdtest.Command{
 		Name: "agent-secrets",
 		Dir:  filepath.Join("..", "cipher"),
 		Env:  append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
-	})
+	}
 }
 
 // buildAgentSecretsWithTestTimeUnit builds cmd/cipher with the cipher_test_time_unit tag so
 // TestABrokerOutageLongerThanALease can run agent-secrets renew on AGENT_SECRETS_RENEW_TEST_SECOND.
 func buildAgentSecretsWithTestTimeUnit(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{
+	return cmdtest.BuildCommand(t, agentSecretsWithTestTimeUnitCommand())
+}
+
+func agentSecretsWithTestTimeUnitCommand() cmdtest.Command {
+	return cmdtest.Command{
 		Name:  "agent-secrets-test-time-unit",
 		Dir:   filepath.Join("..", "cipher"),
 		Flags: []string{"-tags", "cipher_test_time_unit"},
 		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
-	})
+	}
 }
 
 // agentSecretsEnv is the environment an agent-secrets process of a pod runs with: the test's own,

@@ -6,14 +6,19 @@
 // directory the binaries are written into and removes it once the tests end:
 //
 //	func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+//
+// TestMain may parse the test flags and use SelectedTopLevel to start only selected tests' builds
+// through StartBuild or StartBuildAtOnce. It waits for those builds before Main or Run returns.
 package cmdtest
 
 import (
+	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,6 +71,26 @@ func Run(run func() int) int {
 		}
 	}
 	return code
+}
+
+// SelectedTopLevel reports whether the whole -run and -skip regexps select name, without applying
+// testing's subtest matching rules. It selects nothing for -list or -count=0. TestMain must call
+// flag.Parse before using it.
+func SelectedTopLevel(name string) bool {
+	if flag.Lookup("test.list").Value.String() != "" || flag.Lookup("test.count").Value.String() == "0" {
+		return false
+	}
+	if run := flag.Lookup("test.run").Value.String(); run != "" {
+		matches, err := regexp.MatchString(run, name)
+		if err != nil || !matches {
+			return false
+		}
+	}
+	if skip := flag.Lookup("test.skip").Value.String(); skip != "" {
+		matches, err := regexp.MatchString(skip, name)
+		return err == nil && !matches
+	}
+	return true
 }
 
 // Build builds the main package in the test's working directory, its own command's, into a binary
@@ -154,6 +179,16 @@ func BuildCommand(t testing.TB, c Command) string {
 // or Run removes the build directory. Outside those harnesses, StartBuild logs the refusal
 // and returns a function that does nothing.
 func StartBuild(c Command) func() {
+	return startBuild(c, true)
+}
+
+// StartBuildAtOnce is StartBuild without nice, for a package whose first serial test needs its
+// builds immediately. Both functions share BuildCommand's memo, including failed builds.
+func StartBuildAtOnce(c Command) func() {
+	return startBuild(c, false)
+}
+
+func startBuild(c Command, niced bool) func() {
 	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
@@ -168,7 +203,7 @@ func StartBuild(c Command) func() {
 		binary.once.Do(func() {
 			started := time.Now()
 			fmt.Fprintf(os.Stderr, "cmdtest: early build %s started\n", c.Name)
-			binary.path, binary.failure = runBuild(c, overlay, true)
+			binary.path, binary.failure = runBuild(c, overlay, niced)
 			if binary.path != "" {
 				fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: %s\n", c.Name, time.Since(started), binary.path)
 			} else {

@@ -17,14 +17,19 @@ import (
 // at (docs/testing.md, "A test in the broker's requests, api or cmd/cipherd package runs beside the
 // others").
 //
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
+// TestMain parses the command line after setting this default, so an explicit -parallel wins.
 const cipherdTestParallelism = 4
 
-// TestMain sets the package's default -parallel (cipherdTestParallelism) and removes the binaries
-// the package's tests built (cmdtest.Main).
+// TestMain sets the package's default -parallel (cipherdTestParallelism) and waits for selected
+// early builds before cmdtest.Run removes the binaries the package's tests built.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(cmdtest.Main(m))
+	flag.Parse()
+	os.Exit(cmdtest.Run(func() int {
+		wait := startCipherdEarlyBuilds()
+		defer wait()
+		return m.Run()
+	}))
 }
