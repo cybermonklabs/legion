@@ -479,7 +479,7 @@ func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []b
 type documentOwner struct{ issueKey, projectKey string }
 
 // versionAt is the Markdown of the newest version of the document a.id written at or before $2
-// (no bound where $2 is null), read through the accessor (versions.TextOf), "" where it has none.
+// (no bound where $2 is null), "" where it has none.
 var versionAt = `coalesce((select ` + versions.TextOf("v") + ` from artifact_versions v
 	where v.artifact_id = a.id and ($2::timestamptz is null or v.created_at <= $2)
 	order by v.number desc limit 1), '')`
