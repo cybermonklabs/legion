@@ -1011,6 +1011,61 @@ test.each([
   },
 )
 
+// Claude Code's own view reads a value that starts with a pasted block for each whole block in
+// it, and leaves the rest as written (`withoutPastedContent`): an open tag whose id is not four
+// lowercase hex digits, or that no line break follows, is read on past; a block with no close
+// tag ends the reading; and each whole block stands as its words, with up to two line breaks
+// on either side of it taken off, so blocks and the words between them join.
+test.each([
+  [
+    "an open tag whose id is not four hex digits, before a whole block",
+    '\n\n<pasted_content id="12g4">\nbuilt\n</pasted_content id="12g4">\n\n\n<pasted_content id="1a2b">\ntested\n</pasted_content id="1a2b">\n',
+    '<pasted_content id="12g4">\nbuilt\n</pasted_content id="12g4">\ntested',
+  ],
+  [
+    "an open tag that no line break follows",
+    '\n\n<pasted_content id="1a2b">built\n</pasted_content id="1a2b">\n',
+    '<pasted_content id="1a2b">built\n</pasted_content id="1a2b">',
+  ],
+  [
+    "a block with no close tag, before a whole block",
+    '\n\n<pasted_content id="1a2b">\nbuilt\n\n\n<pasted_content id="3c4d">\ntested\n</pasted_content id="3c4d">\n',
+    '<pasted_content id="1a2b">\nbuilt\n\n\n<pasted_content id="3c4d">\ntested\n</pasted_content id="3c4d">',
+  ],
+  [
+    "two whole blocks",
+    '\n\n<pasted_content id="1a2b">\nbuilt\n</pasted_content id="1a2b">\n\n<pasted_content id="3c4d">\ntested\n</pasted_content id="3c4d">\n',
+    "builttested",
+  ],
+  [
+    "two whole blocks with words between them",
+    '\n\n<pasted_content id="1a2b">\nbuilt\n</pasted_content id="1a2b">\n\nand then\n\n<pasted_content id="3c4d">\ntested\n</pasted_content id="3c4d">\n',
+    "builtand thentested",
+  ],
+] as const)(
+  "the pasted output of a `!` command with %s shows as Claude Code's own view reads it",
+  (_label, stdout, words) => {
+    const live = harness()
+    live.feed(
+      bashRow(
+        `<bash-stdout>${stdout}</bash-stdout><bash-stderr></bash-stderr>`,
+        "row-pasted-output",
+        "composer",
+      ),
+    )
+
+    expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+      [
+        "e:row-pasted-output",
+        [
+          { text: "Claude Code bash output:", type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+    ])
+  },
+)
+
 // A `!` command can print far more than a row of the page holds, and the row Claude Code writes
 // of it is as long. It is still that command's output, shown under Claude Code up to the page's
 // limit, and never drawn as a message of the person's; and the reader runs in the session's Envoy
@@ -1045,11 +1100,43 @@ test("a `!` command's output of 1,500,000 characters shows under Claude Code wit
   expect(took).toBeLessThan(1_000)
 })
 
+// The pasted blocks of a `!` command's output are read in one pass, each search starting where
+// the last one ended, so an output of many blocks is read in time that grows with its length.
+test("a `!` command's output of 1,000,002 characters in 10,000 pasted blocks shows under Claude Code within 1,000 ms", () => {
+  const live = harness()
+  const words = "y".repeat(44)
+  const printed = `\n\n${`<pasted_content id="1a2b">\n${words}\n</pasted_content id="1a2b">\n`.repeat(10_000)}`
+  expect(printed).toHaveLength(1_000_002)
+  const started = performance.now()
+  live.feed(
+    bashRow(
+      `<bash-stdout>${printed}</bash-stdout><bash-stderr></bash-stderr>`,
+      "row-pasted-blocks",
+      "composer",
+    ),
+  )
+  const shown = messages(live.replay())
+  const took = performance.now() - started
+
+  expect(shown.map((message) => [message.id, message.parts])).toEqual([
+    [
+      "e:row-pasted-blocks",
+      [
+        { text: "Claude Code bash output:", type: "text" },
+        {
+          text: capAgentStreamText(words.repeat(10_000), AGENT_STREAM_LIMITS.partChars),
+          type: "text",
+        },
+      ],
+    ],
+  ])
+  expect(took).toBeLessThan(1_000)
+})
+
 // The reader of a `!` command's output runs in the session's Envoy server, live and again at each
 // replay, over every row of the `command` door, so its time grows with the row's length and no
 // faster. Words a person pastes that start with `<bash-stdout>` and hold its close tag, each
-// followed by `<bash-stderr>`, many times over are no output of Claude Code's
-// (dispatch://LINUX-2501/comment/5d815b54-b7fe-43f0-8e54-3c142503755d).
+// followed by `<bash-stderr>`, many times over are no output of Claude Code's.
 test("a pasted row of 656,014 characters of nested output tags is read within 1,000 ms", () => {
   const live = harness()
   const pasted = `<bash-stdout>${"</bash-stdout><bash-stderr>".repeat(16_000)}${"</bash-stderr>".repeat(16_000)}x`
@@ -1067,13 +1154,12 @@ test("a pasted row of 656,014 characters of nested output tags is read within 1,
 
 // The escape-code strip runs over every word of a command's output, so its time grows with the
 // output's length and no faster: an output that opens many 8-bit device control strings (U+0090)
-// and ends none is read as fast as one that opens one
-// (dispatch://LINUX-2501/comment/5d815b54-b7fe-43f0-8e54-3c142503755d, item 3).
-test("a command output of 510,000 characters that opens 10,000 control strings is read within 1,000 ms", () => {
+// and ends none is read as fast as one that opens one.
+test("a command output of 1,020,045 characters that opens 20,000 control strings is read within 1,000 ms", () => {
   const live = harness()
-  const printed = `\u0090${"x".repeat(50)}`.repeat(10_000)
+  const printed = `\u0090${"x".repeat(50)}`.repeat(20_000)
   const row = `<local-command-stdout>${printed}</local-command-stdout>`
-  expect(row).toHaveLength(510_045)
+  expect(row).toHaveLength(1_020_045)
   const started = performance.now()
   live.feed(bashRow(row, "row-open-strings", "composer"))
   const shown = messages(live.replay())
@@ -1085,7 +1171,7 @@ test("a command output of 510,000 characters that opens 10,000 control strings i
       [
         { text: "Claude Code command output:", type: "text" },
         {
-          text: capAgentStreamText("x".repeat(500_000), AGENT_STREAM_LIMITS.partChars),
+          text: capAgentStreamText("x".repeat(1_000_000), AGENT_STREAM_LIMITS.partChars),
           type: "text",
         },
       ],

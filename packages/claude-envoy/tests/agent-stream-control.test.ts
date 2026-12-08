@@ -19,6 +19,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ClaudeStop, ClaudeStopOutcome } from "../src/claude-stop"
+import { readClaudeTranscriptEvent } from "../src/claude-transcript-events"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { waitForTranscript } from "../src/legion-claim"
 import { type BridgeTurn, trackPaneCards } from "../src/legion-inbox"
@@ -478,6 +479,101 @@ test("Claude transcript rows follow host time and task UUIDs on live and replay"
     live.mod.close()
   }
 })
+
+/** The row Claude Code writes of a task notification it hands the model as the next turn's
+ *  input, holding `content` (`readClaudeTranscriptEvent`). */
+function taskNotificationRow(content: string): Record<string, unknown> {
+  return {
+    message: { content, role: "user" },
+    origin: { kind: "task-notification" },
+    promptSource: "system",
+    turnOrigin: "task_notification",
+    type: "user",
+  }
+}
+
+// A task notification's row shows its summary alone: the words after the first line that starts
+// with `<summary>`, up to the first `</summary>` after them that ends a line or the text, across
+// lines. The rest of the wrapper is task bookkeeping, including a local output path.
+test.each([
+  [
+    "the task notification Claude Code writes",
+    "<task-notification>\n<task-id>task-1</task-id>\n<output-file>private-task-path</output-file>\n<summary>The sample job finished.</summary>\n<status>completed</status>\n</task-notification>",
+    "The sample job finished.",
+  ],
+  [
+    "a summary of two lines, each line ended by a carriage return and a line feed",
+    "<task-notification>\r\n<summary>The sample job finished.\r\n  It kept both lines.</summary>\r\n<status>completed</status>\r\n</task-notification>",
+    "The sample job finished.\r\n  It kept both lines.",
+  ],
+  ["a summary that ends the text", "<task-notification>\n<summary>Done.</summary>", "Done."],
+  [
+    "a summary between a line a carriage return ends and one a line separator ends",
+    "<status>completed</status>\r<summary>Done.</summary>\u2028<status>completed</status>",
+    "Done.",
+  ],
+  [
+    "a summary after a `<summary>` that starts no line",
+    "<task-id>a <summary>quoted</summary></task-id>\n<summary>Done.</summary>\n",
+    "Done.",
+  ],
+  [
+    "a summary that holds its close tag before other words",
+    "<summary>Wrote </summary> in the log.\nDone.</summary>\n",
+    "Wrote </summary> in the log.\nDone.",
+  ],
+  ["an empty summary", "<task-notification>\n<summary></summary>\n</task-notification>", ""],
+] as const)("a task notification shows the words of %s", (_label, content, summary) => {
+  expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual({
+    content: summary,
+    id: "task",
+    origin: "Claude Code task notification",
+    role: "event",
+    timestamp: 1_000,
+  })
+})
+
+const wordlessTask = {
+  id: "task",
+  origin: "Claude Code task notification",
+  role: "event",
+  timestamp: 1_000,
+} as const
+
+test.each([
+  ["no summary", "<task-notification>\n<status>completed</status>\n</task-notification>"],
+  [
+    "a summary that never closes",
+    "<task-notification>\n<summary>Still running.\n</task-notification>",
+  ],
+  ["a summary whose close tag ends no line", "<summary>Done.</summary> and more"],
+] as const)("a task notification that holds %s shows no words", (_label, content) => {
+  expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual(
+    wordlessTask,
+  )
+})
+
+// The reader runs over each task notification of the journal, live and again at each replay, so
+// it reads a row in time that grows with the row's length and no faster: a pattern that tries
+// each line that starts with `<summary>` scans to the text's end again from each one.
+test.each([
+  ["10,000 summary lines that never close", `<summary>${"x".repeat(90)}\n`.repeat(10_000)],
+  [
+    "10,000 summary lines whose close tags end no line",
+    `<summary>${"x".repeat(79)}</summary>y\n`.repeat(10_000),
+  ],
+] as const)(
+  "a task notification of 1,000,000 characters in %s is read within 1,000 ms",
+  (_label, content) => {
+    expect(content).toHaveLength(1_000_000)
+    const started = performance.now()
+    const event = readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)
+    const took = performance.now() - started
+
+    expect(event).toEqual(wordlessTask)
+    expect(took).toBeLessThan(1_000)
+  },
+)
 
 test("Claude renders native context and one compaction summary in live and replay order", async () => {
   const configDir = await transcriptState()

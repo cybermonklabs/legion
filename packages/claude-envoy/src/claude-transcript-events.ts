@@ -380,6 +380,38 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
   }
 }
 
+/** The tags a task notification's summary stands between (`taskSummary`). */
+const SUMMARY_OPEN = "<summary>"
+const SUMMARY_CLOSE = "</summary>"
+
+/** Whether the character at `at` ends a line: `\n`, `\r`, U+2028 or U+2029, the characters a
+ *  pattern's `^` and `$` take for a line's end under its `m` flag. */
+function endsLine(text: string, at: number): boolean {
+  const code = text.charCodeAt(at)
+  return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029
+}
+
+/** The summary a task notification's text holds: the words after the first line that starts with
+ *  `<summary>`, up to the first `</summary>` after them that a line's end or the text's end
+ *  follows, across lines; `undefined` where no such close follows. Each search starts where the
+ *  last one ended, so the time grows with the text's length. No later `<summary>` line is tried,
+ *  since a close that would end its summary is after the first line too. */
+function taskSummary(text: string): string | undefined {
+  let open = text.indexOf(SUMMARY_OPEN)
+  while (open > 0 && !endsLine(text, open - 1)) {
+    open = text.indexOf(SUMMARY_OPEN, open + SUMMARY_OPEN.length)
+  }
+  if (open === -1) return undefined
+  const start = open + SUMMARY_OPEN.length
+  let close = text.indexOf(SUMMARY_CLOSE, start)
+  while (close !== -1) {
+    const end = close + SUMMARY_CLOSE.length
+    if (end === text.length || endsLine(text, end)) return text.slice(start, close)
+    close = text.indexOf(SUMMARY_CLOSE, end)
+  }
+  return undefined
+}
+
 /** Project only main-loop events whose conversation record is not supplied by the mod. */
 export function readClaudeTranscriptEvent(
   row: Record<string, unknown>,
@@ -400,7 +432,7 @@ export function readClaudeTranscriptEvent(
       typeof message["content"] === "string"
     ) {
       // The other fields in this wrapper are task bookkeeping, including a local output path.
-      const summary = /^<summary>([\s\S]*?)<\/summary>\r?$/m.exec(message["content"])?.[1]
+      const summary = taskSummary(message["content"])
       return {
         ...base,
         origin: "Claude Code task notification",

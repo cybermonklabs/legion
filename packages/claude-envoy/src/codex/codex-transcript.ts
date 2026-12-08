@@ -178,6 +178,60 @@ function contextOrigin(kind: string): string {
   }
 }
 
+/** A hook prompt's tags and the attribute that opens it (`isHookPrompt`). */
+const HOOK_PROMPT_OPEN = "<hook_prompt"
+const HOOK_PROMPT_RUN_ID = 'hook_run_id="'
+const HOOK_PROMPT_CLOSE = "</hook_prompt>"
+
+/** An internal context item's tags (`isInternalContext`). */
+const INTERNAL_CONTEXT_OPEN = '<codex_internal_context source="'
+const INTERNAL_CONTEXT_CLOSE = "</codex_internal_context>"
+
+/** Whether the character at `at` is whitespace as a pattern's `\s` reads it: `trim` takes off
+ *  the same characters. */
+function isWhitespace(text: string, at: number): boolean {
+  return text[at]?.trim() === ""
+}
+
+/** Whether the code unit `code` is a lowercase ASCII letter, or with `rest`, also a digit or
+ *  `_`: the first character of an internal context's source, and each one after it. */
+function isSourceCharacter(code: number, rest: boolean): boolean {
+  return (
+    (code >= 0x61 && code <= 0x7a) || (rest && ((code >= 0x30 && code <= 0x39) || code === 0x5f))
+  )
+}
+
+/** Whether `trimmed` is one whole hook prompt: `<hook_prompt`, whitespace, `hook_run_id="`, a run
+ *  id that holds no `"` and not only whitespace, `">`, the prompt, and `</hook_prompt>` at its
+ *  end. The open tag is read forward once and the close is only the text's end, so the time
+ *  grows with the text's length and no faster; the close holds no `"`, so it cannot overlap the
+ *  open tag's `">`. */
+function isHookPrompt(trimmed: string): boolean {
+  if (!trimmed.startsWith(HOOK_PROMPT_OPEN) || !trimmed.endsWith(HOOK_PROMPT_CLOSE)) return false
+  let at = HOOK_PROMPT_OPEN.length
+  while (isWhitespace(trimmed, at)) at += 1
+  if (at === HOOK_PROMPT_OPEN.length || !trimmed.startsWith(HOOK_PROMPT_RUN_ID, at)) return false
+  at += HOOK_PROMPT_RUN_ID.length
+  const idEnd = trimmed.indexOf('"', at)
+  if (idEnd === -1 || trimmed[idEnd + 1] !== ">") return false
+  while (at < idEnd && isWhitespace(trimmed, at)) at += 1
+  return at < idEnd
+}
+
+/** Whether `trimmed` is one whole internal context item: `<codex_internal_context source="`, a
+ *  source of a lowercase letter and then lowercase letters, digits or `_`, `">`, the context, and
+ *  `</codex_internal_context>` at its end, read as `isHookPrompt` reads its tags. */
+function isInternalContext(trimmed: string): boolean {
+  if (!trimmed.startsWith(INTERNAL_CONTEXT_OPEN) || !trimmed.endsWith(INTERNAL_CONTEXT_CLOSE)) {
+    return false
+  }
+  let at = INTERNAL_CONTEXT_OPEN.length
+  if (!isSourceCharacter(trimmed.charCodeAt(at), false)) return false
+  at += 1
+  while (isSourceCharacter(trimmed.charCodeAt(at), true)) at += 1
+  return trimmed.startsWith('">', at)
+}
+
 /** The legacy text matchers in Codex core/src/context/contextual_user_message.rs (0.154.0).
  *  Unmatched text is left to item_completed/UserMessage, not guessed to be context. */
 function legacyContextOrigin(words: string): string | undefined {
@@ -195,19 +249,11 @@ function legacyContextOrigin(words: string): string | undefined {
   for (const [start, end, origin] of marked) {
     if (lower.startsWith(start) && lower.endsWith(end)) return origin
   }
-  // A run id that is not all whitespace is read as its leading whitespace, its first other
-  // character and the rest, which is one way to read each id: a pattern that lets any of its
-  // characters be the one that is not whitespace tries each in turn, in time growing with the
-  // square of the id's length.
-  if (/^<hook_prompt\s+hook_run_id="\s*[^\s"][^"]*">[\s\S]*<\/hook_prompt>$/.test(trimmed)) {
-    return "Codex hook prompt"
-  }
+  if (isHookPrompt(trimmed)) return "Codex hook prompt"
   const external = /^<external_([^>]+)>/.exec(trimmed)
   if (external !== null && trimmed.endsWith(`</external_${external[1]}>`)) return "Codex context"
   if (
-    /^<codex_internal_context source="[a-z][a-z0-9_]*">[\s\S]*<\/codex_internal_context>$/.test(
-      trimmed,
-    ) ||
+    isInternalContext(trimmed) ||
     (trimmed.startsWith("<goal_context>") && trimmed.endsWith("</goal_context>")) ||
     trimmed.startsWith(
       "Warning: The maximum number of unified exec processes you can keep open is",

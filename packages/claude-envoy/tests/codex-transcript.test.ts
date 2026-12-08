@@ -116,8 +116,8 @@ describe("transcriptEvents", () => {
 
   // The reader runs in the session's Envoy server over each line of the rollout, live and again
   // at each replay, so it reads a line in time that grows with the line's length and no faster.
-  // Each line below is a context item of Codex's shape that holds what would make one of its
-  // patterns try many readings.
+  // Each line below is a context item of Codex's shape that holds what would make a pattern try
+  // many readings of it.
   const contextLine = (role: "developer" | "user", words: string): string =>
     JSON.stringify({
       payload: {
@@ -131,8 +131,10 @@ describe("transcriptEvents", () => {
     })
   const at = Date.parse("2026-11-14T00:00:00.000Z")
 
-  test("a hook prompt whose run id of 200,000 characters never closes is read within 1,000 ms", () => {
-    const line = contextLine("user", `<hook_prompt hook_run_id="${"a".repeat(200_000)}`)
+  test("a hook prompt of 1,000,040 characters whose run id never closes is read within 1,000 ms", () => {
+    const words = `<hook_prompt hook_run_id="${"a".repeat(1_000_000)}</hook_prompt>`
+    expect(words).toHaveLength(1_000_040)
+    const line = contextLine("user", words)
     const started = performance.now()
     const events = transcriptEvents(line)
     const took = performance.now() - started
@@ -141,8 +143,9 @@ describe("transcriptEvents", () => {
     expect(took).toBeLessThan(1_000)
   })
 
-  test("an environment item that opens 30,000 workspace roots and closes none is read within 1,000 ms", () => {
-    const words = `<environment_context>${"<workspace_roots>".repeat(30_000)}</environment_context>`
+  test("an environment item of 1,020,043 characters that opens 60,000 workspace roots and closes none is read within 1,000 ms", () => {
+    const words = `<environment_context>${"<workspace_roots>".repeat(60_000)}</environment_context>`
+    expect(words).toHaveLength(1_020_043)
     const line = contextLine("user", words)
     const started = performance.now()
     const events = transcriptEvents(line)
@@ -152,6 +155,86 @@ describe("transcriptEvents", () => {
       { at, content: words, id: "long", kind: "event", origin: "Codex environment" },
     ])
     expect(took).toBeLessThan(1_000)
+  })
+
+  test("an internal context item of 1,000,063 characters whose source runs 1,000,000 characters is read within 1,000 ms", () => {
+    const words = `<codex_internal_context source="${"a".repeat(1_000_000)}">goal</codex_internal_context>`
+    expect(words).toHaveLength(1_000_063)
+    const line = contextLine("user", words)
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, content: words, id: "long", kind: "event", origin: "Codex context" },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  // A hook prompt's open tag and an internal context item's are read forward once, as Codex's
+  // own matchers in core/src/context/contextual_user_message.rs (0.154.0) read them.
+  test.each([
+    ["a hook prompt", '<hook_prompt hook_run_id="hook-1">Retry</hook_prompt>', "Codex hook prompt"],
+    [
+      "a hook prompt whose tag and run id hold other whitespace",
+      '<hook_prompt\n\thook_run_id=" hook 1 "></hook_prompt>',
+      "Codex hook prompt",
+    ],
+    [
+      "a hook prompt whose run id is only whitespace",
+      '<hook_prompt hook_run_id=" \u00a0 ">Retry</hook_prompt>',
+      undefined,
+    ],
+    ["a hook prompt with no run id", '<hook_prompt hook_run_id="">Retry</hook_prompt>', undefined],
+    [
+      "a hook prompt with no whitespace before its run id",
+      '<hook_prompthook_run_id="hook-1">Retry</hook_prompt>',
+      undefined,
+    ],
+    [
+      "a hook prompt whose open tag goes on after its run id",
+      '<hook_prompt hook_run_id="hook-1" >Retry</hook_prompt>',
+      undefined,
+    ],
+    [
+      "a hook prompt with words after its close tag",
+      '<hook_prompt hook_run_id="hook-1">Retry</hook_prompt> and more',
+      undefined,
+    ],
+    [
+      "an internal context item whose source holds a digit and `_`",
+      '<codex_internal_context source="goal_2">goal</codex_internal_context>',
+      "Codex context",
+    ],
+    [
+      "an empty internal context item",
+      '<codex_internal_context source="goal"></codex_internal_context>',
+      "Codex context",
+    ],
+    [
+      "an internal context item whose source holds a capital",
+      '<codex_internal_context source="Goal">goal</codex_internal_context>',
+      undefined,
+    ],
+    [
+      "an internal context item whose source starts with a digit",
+      '<codex_internal_context source="2goal">goal</codex_internal_context>',
+      undefined,
+    ],
+    [
+      "an internal context item with no source",
+      '<codex_internal_context source="">goal</codex_internal_context>',
+      undefined,
+    ],
+    [
+      "an internal context item whose source holds `-`",
+      '<codex_internal_context source="goal-2">goal</codex_internal_context>',
+      undefined,
+    ],
+  ] as const)("%s is read as Codex's own matchers read it", (_label, words, origin) => {
+    expect(transcriptEvents(contextLine("user", words))).toEqual(
+      origin === undefined ? [] : [{ at, content: words, id: "long", kind: "event", origin }],
+    )
   })
 
   test("a person's message a hook delivered, cut at 100,000 card-like lines, is read whole within 1,000 ms", () => {
