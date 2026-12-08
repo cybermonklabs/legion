@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,6 +45,7 @@ func TestRankAcrossProjects(t *testing.T) {
 	t.Run("l", testCrossRankHiddenRun)
 	t.Run("m", testCrossRankEarlierProcess)
 	t.Run("n", testCrossRankContention)
+	t.Run("o", testCrossRankOwnPrivateProject)
 	t.Run("j", func(t *testing.T) {
 		handler, database, settle := newIssueAtCutServer(t)
 		priority := createTestPriority(t, handler, map[string]any{
@@ -1493,6 +1495,81 @@ func testCrossRankHiddenRun(t *testing.T) {
 	}
 	if !sawHidden {
 		t.Fatal("hidden issue got no cause event")
+	}
+}
+
+// An agent credential that lists no project sees no private project under the access rule, yet
+// withinProjectScope lets it write every project. The owner's personal token still moves an issue
+// next to a neighbour of its own private project, and is refused a self neighbour as before, while
+// an issue of another private project it may not see answers as a key that does not exist.
+func testCrossRankOwnPrivateProject(t *testing.T) {
+	const sealed = "SEALED"
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	createTestProject(t, rig.handler, sealed)
+	first := rig.issue(t, privateTestProject, "Own neighbour", nil)
+	moved := rig.issue(t, privateTestProject, "Own move", nil)
+	later := rig.issue(t, privateTestProject, "Own later issue", nil)
+	public := rig.issue(t, brokerTestProject, "Public issue next to the neighbour", nil)
+	hidden := rig.issue(t, sealed, "Another private project's issue", nil)
+	rig.makePrivate(t)
+	// The token's owner owns both private projects, so only the token's empty list hides them.
+	seedExec(t, rig.database, "make another project private", `update projects set owner = $2, visibility = 'private' where key = $1`, sealed, brokerTestPerson)
+	r := &crossRankRig{t: t, h: rig.handler, db: rig.database}
+	for _, seed := range []struct{ key, rank string }{{first, "M"}, {public, "N"}, {later, "P"}, {hidden, "Q"}} {
+		seedExec(t, r.db, "own-project board", `update issues set rank = $2 where key = $1`, seed.key, seed.rank)
+	}
+	token := personalTokenOwnedBy(t, rig.database, brokerTestPerson)
+	// Resolve the writer as writeIssue does before its move, so no row below passes on a
+	// credential that the access rule lets see the private project.
+	resolving := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/v1/issues/"+moved, nil)
+	resolving.Header.Set("Authorization", "Bearer "+token)
+	writer, err := rig.served.requestWriter(resolving, &model.Actor{Kind: "session", ID: actingSession})
+	if err != nil {
+		t.Fatalf("resolve the owner's personal token: %v", err)
+	}
+	caller := writer.actor
+	caller.Credential = writer.credential
+	viewer, err := access.Resolve(t.Context(), rig.database.Pool, caller)
+	if err != nil {
+		t.Fatalf("resolve what the owner's personal token sees: %v", err)
+	}
+	if writer.credential == nil || len(writer.credential.Projects) != 0 || writer.callerProject != "" || viewer.Person != brokerTestPerson ||
+		viewer.All || slices.Contains(viewer.Sees, privateTestProject) || slices.Contains(viewer.Sees, sealed) || !slices.Contains(viewer.Sees, brokerTestProject) {
+		t.Fatalf("the owner's personal token resolves as credential %+v and viewer %+v; want a list of no project that sees %s and neither private project",
+			writer.credential, viewer, brokerTestProject)
+	}
+	patch := func(version string, place map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		return agentRequest(t, rig.handler, http.MethodPatch, "/api/"+version+"/issues/"+moved, personalTokenActorBody(map[string]any{"rank": place}), token)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		seedExec(t, r.db, "move from the end of the board", `update issues set rank = 'y' where key = $1`, moved)
+		before := r.snapshot()
+		if keys := crossRankKeys(before.cards); slices.Index(keys, moved) == slices.Index(keys, first)+1 {
+			t.Fatalf("%s: %s already stands right after %s: %v", version, moved, first, keys)
+		}
+		answer := patch(version, map[string]string{"after": first})
+		if answer.Code != http.StatusOK {
+			t.Fatalf("%s: the owner's token moves %s after %s of its own private project: %d %s, want 200", version, moved, first, answer.Code, answer.Body)
+		}
+		r.between(moved, first, "", true)
+		r.keepsOthers(before, moved)
+		r.events(before, moved)
+		self := patch(version, map[string]string{"after": moved})
+		if code, text := refusalOf(t, self); self.Code != http.StatusBadRequest || code != "RANK_INPUT" || text != "rank neighbor must name another issue" {
+			t.Fatalf("%s: the owner's token names %s itself: %d %s, want 400 RANK_INPUT rank neighbor must name another issue", version, moved, self.Code, self.Body)
+		}
+		for _, side := range []string{"after", "before"} {
+			unseen := patch(version, map[string]string{side: hidden})
+			missing := patch(version, map[string]string{side: missingIssue})
+			if code, text := refusalOf(t, missing); missing.Code != http.StatusBadRequest || code != "RANK_INPUT" || text != "rank neighbor does not exist" {
+				t.Fatalf("%s %s: a key that does not exist: %d %s, want 400 RANK_INPUT rank neighbor does not exist", version, side, missing.Code, missing.Body)
+			}
+			if unseen.Code != missing.Code || unseen.Body.String() != missing.Body.String() {
+				t.Fatalf("%s %s: another private project's issue answers %d %s, and a key that does not exist %d %s, want one answer",
+					version, side, unseen.Code, unseen.Body, missing.Code, missing.Body)
+			}
+		}
 	}
 }
 

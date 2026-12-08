@@ -389,9 +389,7 @@ var (
 	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
 	// RankContended refuses an equal-path move with nothing applied after three changed
-	// placements or the early older-live-process probe (processes.EarlierRankLockOrder).
-	// Rank-lock contention alone never causes this refusal: the attempt rolls back before a
-	// separate transaction waits with no owner or dependency locks, then releases and retries.
+	// placements, or while an earlier release still serves (processes.EarlierRankLockOrder).
 	RankContended = both("RANK_CONTENDED", http.StatusConflict)
 	// RankInput refuses a move to a place the order does not have, which is the code and the
 	// wording the issue board's own drag is refused with (the api package's issue_rank.go).

@@ -460,8 +460,7 @@ var (
 	// or one it cannot land beside.
 	RankInvalid = Condition{"rank invalid"}
 	// RankPlacementContended is the early older-live-process rollout refusal or three changed
-	// placements, with nothing applied. Rank-lock contention alone rolls back, waits in a
-	// separate transaction with no owner or dependency locks, releases it, and retries.
+	// placements, with nothing applied.
 	RankPlacementContended = Condition{"rank placement contended"}
 	IssueRouteInvalid      = Condition{"issue route invalid"}
 	AdvancesFilterInvalid  = Condition{"advances filter invalid"}

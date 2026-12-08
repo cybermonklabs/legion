@@ -557,7 +557,6 @@ func LockPlacement(ctx context.Context, tx pgx.Tx, placement Placement) (Held, e
 // WaitRankLock waits only for contended's existing issue-rank key in its own transaction, with
 // no owner or dependency locks. The write attempt must already have rolled back. The request
 // context bounds the wait; rollback releases the waiting transaction before the caller retries.
-// This changes neither ordinary moves' nor creates' blocking lock behaviour.
 func WaitRankLock(ctx context.Context, pool *store.Pool, contended *ContendedError) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

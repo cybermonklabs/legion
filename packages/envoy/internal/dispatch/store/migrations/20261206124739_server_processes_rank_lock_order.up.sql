@@ -8,10 +8,7 @@
 -- 0, the default, records no order. EarlierRankLockOrder is the early rollout refusal:
 -- a live row at 0 causes 409 RANK_CONTENDED before any lock on an equal-rank move.
 -- The probe is not the lock-safety guarantee: an older process can register later or serve
--- with a lapsed heartbeat. Equal-rank rewrites try distinct rank keys in ascending numeric
--- order. Contention rolls back the entire attempt, then waits only for that key in a separate
--- transaction holding no owner or dependency locks, released before retrying.
--- Ordinary moves and creates keep their existing blocking locks and mixed-build deadlock risk.
+-- with a lapsed heartbeat.
 --
 -- One column with a constant default: Postgres records the default in the catalog and rewrites no
 -- row, so the ALTER takes ACCESS EXCLUSIVE on server_processes only for the catalog write. The

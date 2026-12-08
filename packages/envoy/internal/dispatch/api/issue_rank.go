@@ -68,8 +68,10 @@ func readBoardPlacement(ctx context.Context, tx pgx.Tx, key string, input rankIn
 		key, input.After, input.Before).Scan(&project, &afterProject, &beforeProject); err != nil {
 		return read, err
 	}
-	visible := func(project string) bool {
-		return project != "" && (viewer.All || slices.Contains(viewer.Sees, project))
+	// A neighbour of the moved issue's own project counts as seen: the write gate has already
+	// admitted the writer to that project. The access rule judges only another project's.
+	visible := func(neighbourProject string) bool {
+		return neighbourProject != "" && (neighbourProject == project || viewer.All || slices.Contains(viewer.Sees, neighbourProject))
 	}
 	missingAfter := input.After != nil && *input.After != "" && !visible(afterProject)
 	missingBefore := input.Before != nil && *input.Before != "" && !visible(beforeProject)
@@ -105,8 +107,7 @@ func readBoardPlacement(ctx context.Context, tx pgx.Tx, key string, input rankIn
 	read.placement = placement
 	if placement.Equal() {
 		// This is the early rollout refusal, not a lock-safety guarantee: an older process
-		// can register later or keep serving with a lapsed heartbeat. LockPlacement tries
-		// rank keys without blocking; a failed attempt releases its owners before waiting.
+		// can register later or keep serving with a lapsed heartbeat.
 		earlier, err := processes.EarlierRankLockOrder(ctx, tx)
 		if err != nil {
 			return read, err

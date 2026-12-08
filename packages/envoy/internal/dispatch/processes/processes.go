@@ -260,10 +260,7 @@ func earlierInFleet(ctx context.Context, db RowQuerier, query, what string) (boo
 // migration 20261206124739_server_processes_rank_lock_order; admit): 1, owner locks before rank
 // locks. A row at the default 0 records no order. EarlierRankLockOrder is the early rollout
 // refusal, not a lock-safety guarantee: an older process can register after the probe or keep
-// serving with a lapsed heartbeat. Equal-rank rewrites try distinct rank keys in ascending numeric
-// order, roll back the entire attempt on contention, then wait only for the contended key in a
-// separate transaction holding no owner or dependency locks. That transaction ends before retry.
-// Ordinary moves and creates retain their existing blocking lock behaviour.
+// serving with a lapsed heartbeat.
 const RankLockOrder = 1
 
 // selectEarlierRankLockOrder finds a row at rank_lock_order 0 whose heartbeat is within $1
