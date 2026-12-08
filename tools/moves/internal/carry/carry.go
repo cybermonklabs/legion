@@ -20,23 +20,20 @@ import (
 )
 
 // splitSides is what the steps after the merge read besides the merge: the entries each split of
-// T(B) and of T(H) wrote, for the settle rules; the shared file each map with a joiner split there,
-// for the whole-file merge; U, the target commit; and whole, the maps the whole-file merge merged
-// whole, which it fills in.
+// T(B) and of T(H) wrote, for the settle rules; the whole shared file each map with a joiner split
+// there, for the whole-file merge; and U, the target commit.
 type splitSides struct {
 	base, branch           transform.SplitEntries
 	baseJoins, branchJoins transform.SplitJoins
 	upstream               string
-	whole                  map[string]bool
 }
 
-// afterMerge are the steps run in this order on the one merge-tree result before anything is
-// written: the whole-file merge of a file_split map whose entry boundaries moved (whole.go), then
-// file_split's settle rules, which leave alone a map merged whole (settle.go). Each returns the
-// result to write and may print what it changed; a step that settles every conflicted path
-// returns Clean true and no Stages.
+// afterMerge are the steps run in this order on the one merge-tree result, after the whole-file
+// merge of a file_split map whose entry boundaries moved (whole.go) and before anything is
+// written: file_split's settle rules (settle.go). Each returns the result to write and may print
+// what it changed; a step that settles every conflicted path returns Clean true and no Stages.
 var afterMerge = []func(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, sides splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error){
-	mergeWhole, settle,
+	settle,
 }
 
 // Options is one carry: the checkout (Dir, default the working directory), the target U (default
@@ -117,7 +114,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	sides := splitSides{
 		base: transform.SplitEntries{}, branch: transform.SplitEntries{},
 		baseJoins: transform.SplitJoins{}, branchJoins: transform.SplitJoins{},
-		upstream: upstream, whole: map[string]bool{},
+		upstream: upstream,
 	}
 	baseSide, headSide := base, head
 	if len(moves) > 0 {
@@ -134,6 +131,10 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		return result, err
 	}
 	merged, err := r.MergeTree(ctx, baseSide, upstream, headSide)
+	if err != nil {
+		return result, err
+	}
+	merged, unsplit, err := mergeWhole(ctx, r, moves, sides, merged, stdout)
 	if err != nil {
 		return result, err
 	}
@@ -155,7 +156,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		}
 		return result, nil
 	}
-	m.Stages = merged.Stages
+	m.Stages, m.Unsplit = merged.Stages, unsplit
 	if err := co.WriteConflict(ctx, m); err != nil {
 		return result, err
 	}

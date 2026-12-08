@@ -458,8 +458,12 @@ func (j *jjCheckout) Next(o Outcome, m Merge) string {
 		return fmt.Sprintf("the merge is @, the working-copy commit: change it as you need, then `jj -R %s new`, set your bookmark to it and push it", root)
 	case Conflicted:
 		paths := m.Paths()
-		return fmt.Sprintf("@ is the merge, with jj conflicts in %s; in jj's markers the target is the side labelled %q, and your branch with the moves applied is the side labelled %q or with @'s own description %q (restore destination); jj picks per conflict which side it shows as the +++++++ snapshot and which as the %%%%%%%%%%%%%% diff; `jj -R %s resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's, or edit the markers; `jj -R %s resolve --list` lists what is left, then `jj -R %s new`; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`",
-			refuse.Paths(paths), targetLabel(m), branchLabel, mergeTitle(m), root, root, root, root, root, gitx.Short(m.Head))
+		var split strings.Builder
+		for _, id := range m.Unsplit {
+			fmt.Fprintf(&split, " && legion-carry -C %s apply %s && jj -R %s describe -m 'legion-carry apply %s' && jj -R %s new", root, id, root, id, root)
+		}
+		return fmt.Sprintf("@ is the merge, with jj conflicts in %s; in jj's markers the target is the side labelled %q, and your branch with the moves applied is the side labelled %q or with @'s own description %q (restore destination); jj picks per conflict which side it shows as the +++++++ snapshot and which as the %%%%%%%%%%%%%% diff; `jj -R %s resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's, or edit the markers; `jj -R %s resolve --list` lists what is left, then `jj -R %s new%s`%s; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`",
+			refuse.Paths(paths), targetLabel(m), branchLabel, mergeTitle(m), root, root, root, split.String(), unsplitNote(m), root, root, gitx.Short(m.Head))
 	case Applied:
 		return fmt.Sprintf("review the moved files in @, then `jj -R %s describe -m <message>` and `jj -R %s new`", root, root)
 	case ByHand:

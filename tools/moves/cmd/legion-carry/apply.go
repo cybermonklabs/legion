@@ -64,8 +64,6 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) (err err
 			}
 		}
 	}
-	// A tree that holds the map's entry files is joined back first, so the split makes them again
-	// from the whole file they make; a tree that holds the whole shared file splits as it is.
 	tree, err := transform.Rejoin(ctx, r, target+"^{tree}", loaded.Manifest)
 	if err != nil {
 		return err

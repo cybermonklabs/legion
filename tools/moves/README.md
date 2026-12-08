@@ -37,7 +37,8 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 Its first run installs TypeScript from the `bun.lock` embedded in the binary into `legion-carry/` under your user cache directory, with `bun install --frozen-lockfile`, which checks it against the hash the lock records and reads npm's registry once.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
 In a Git checkout, the carry writes and commits with your Git configuration, including signing, hooks and filters.
-In a jj workspace, it uses the name and email from jj for the merge commit. It does not run Git commit hooks or use jj's signing configuration.
+In a jj workspace, it uses the name and email from jj for the merge commit.
+It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
 ## The map
@@ -138,7 +139,8 @@ The start line is the line of the shared file, counted from 1 and written in dec
 It is deterministic, and the skeleton it reads keeps the real syntax of its file: a Python skeleton, for one, keeps its `import` lines.
 `tools/moves/internal/splittest/testdata/join.go` is one: it puts each entry back at the skeleton line that names it.
 
-Where the map names a joiner, the carry joins each split that writes entries, of the merge base's copy and of the branch's.
+Where the map names a joiner, the carry joins each split of the merge base's copy and of the branch's, a split of a file with no entry included.
+A split that writes the skeleton alone beside files under the destinations finds a tree that is split already: the carry leaves that tree as it is and does not join it.
 It refuses the split as `malformed-split` unless the join gives back the copy's bytes and names the split's entries in their order; a joiner that exits non-zero, or writes output of another form, fails the join.
 The map test and `legion-carry apply` check each split they make the same way.
 Before it splits, `apply` joins a tree that holds the map's entry files: the skeleton and every file under the destinations, in path order.
@@ -165,7 +167,7 @@ So after the merge, and before the settle rules, the carry merges the shared fil
    A conflicted result goes to the shared file's path as one conflicted file, whose stages are the three whole files, and every file under the destinations leaves the tree, so the file stands as it did before the move.
 
 The carry prints `legion-carry: MERGED WHOLE [clean]: map <id>: <shared path>: base lines <lo>-<hi>`, or `[conflict]`, for each map it merges whole, where `<lo>-<hi>` is the first run of the merge base's lines between two anchors that decided it, or `before base line 1` where that run holds only lines added at the top of the file.
-A conflict adds `Next: resolve <shared path>, commit, run legion-carry apply <id>, and commit what it writes` ("Carry a branch across the moves", below).
+For a conflict, the last `Next:` line gives the command that finishes the merge once you have resolved it and then splits the shared file ("Carry a branch across the moves", below).
 A map that merges its entries one by one for a reason prints `legion-carry: NOT MERGED WHOLE: map <id>: <reason>`: it names no joiner, a later map of the moves writes its shared file or its destinations, a side holds no copy of the shared file that its split read whole, the target does not join or does not split back to itself, or the clean merge does not split.
 A map whose entry boundaries agree wherever both sides change lines merges its entries one by one and prints nothing.
 The settle rules leave a map merged whole alone.
@@ -344,14 +346,17 @@ Outside the Legion procedure, `legion-carry` also makes an ordinary merge if the
 
 | Exit | Meaning | What to do |
 | --- | --- | --- |
-| 0 | Clean: the merge is made with parents H then U (under jj, the merge is `@-` by default) | If you used `--no-commit`, finish the merge. Then push it as you push the branch. |
+| 0 | Clean: the merge is made with parents H then U (under jj, the merge is `@-` by default) | If you used `--no-commit`, finish the merge; then push it as you push the branch. |
 | 1 | Refused or failed before anything was written | Do what the `Next:` line says, and run it again. |
 | 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's. |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
 
 A file split merged whole that conflicts (`legion-carry: MERGED WHOLE [conflict]: map <id>: <shared path>: ...`, "A file split", above) leaves one conflicted file at the shared file's path, as the merge before the move does, and none of the map's entry files.
-Resolve that file whole and commit the merge (`git add <shared path> && git commit --no-edit`, or in jj `jj new`).
-Then run `"$bin" apply <id>` with the map's ID from that line, and commit what it writes (`git commit`, or `jj describe` and `jj new`): `apply` splits the resolved file into the move's layout.
+Resolve that file whole, and under git `git add` it.
+The last `Next:` line then gives one command that finishes the merge and, for each map merged whole, runs `legion-carry apply <id>` and commits what it writes, so the resolved file is split into the move's layout: `git -C <root> commit --no-edit && legion-carry -C <root> apply <id> && git -C <root> commit --allow-empty -m 'legion-carry apply <id>'`, or in jj `jj -R <root> new && legion-carry -C <root> apply <id> && jj -R <root> describe -m 'legion-carry apply <id>' && jj -R <root> new`.
+Under git that commit may be empty: a resolution that keeps no entry leaves `apply` nothing to write.
+In a Legion merge-forward, run it with `"$bin"` in place of `legion-carry`.
+Push nothing before it has run: the merge alone holds the shared file whole, as before the move.
 
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
 Otherwise, handle it as a failure and read the last `Next:` line.

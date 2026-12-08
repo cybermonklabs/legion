@@ -20,32 +20,13 @@ import (
 // mergeWhole merges whole the shared file of each file_split map, in the order of the moves,
 // whose three versions do not share their entry boundaries where both sides change lines: there
 // the merge of the map's entries one by one moves lines between entry files, or between an entry
-// and the skeleton, and adds conflicts that the merge before the move does not have.
-//
-//   - A map with no joiner, one whose shared file or destinations a later map of the moves writes,
-//     and one whose T(B) or T(H) holds no shared file that its split read whole, keep the merge of
-//     their entries one by one that the merge-tree run made.
-//   - U's whole file is the joiner's join of U's skeleton and every file under the map's
-//     destinations, in path order. A U that does not join keeps the merge entry by entry.
-//   - An anchor is a base entry start that U and T(H) both keep: its line is unchanged in each
-//     side's histogram diff from T(B)'s whole file, and the side has an entry start of the same
-//     path at that line, as the joiner gives the starts. The start and the end of the file are
-//     anchors too. The map merges whole where, between two adjacent anchors, U or T(H) has an entry
-//     start that is not one of the base's or lacks one of the base's, and U and T(H) both change
-//     lines; every other map keeps the merge entry by entry.
-//   - Splitting U's whole file must give back U's paths under the map, with their bytes and modes,
-//     or the map keeps the merge entry by entry: a layout change main made, such as a renamed
-//     entry file or an entry made executable, would otherwise be undone with no conflict to show.
-//   - The three whole files merge as one-file trees in one git merge-tree run, T(B) the base, U
-//     ours and T(H) theirs, as the carry's own merge numbers them. A clean result is split with the
-//     map's splitter, and the split takes the place of the map's paths. A conflicted result goes to
-//     the shared path with the three whole files as its stages, and every file under the
-//     destinations leaves the tree. Every stage the carry's own merge gave the map's paths goes.
-//
-// A map that keeps the merge entry by entry for a reason prints a NOT MERGED WHOLE line with it.
-// A map merged whole prints a MERGED WHOLE line naming the first run of base lines that decided
-// it, and, for a conflict, the Next line that ends in legion-carry apply.
-func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, sides splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error) {
+// and the skeleton, and adds conflicts that the merge before the move does not have. It prints a
+// NOT MERGED WHOLE line for each map that keeps the merge entry by entry for a reason, and a
+// MERGED WHOLE line for each map merged whole, naming the first run of base lines that decided it.
+// It returns the merge and the ID of each map whose whole files conflicted, in the order of the
+// moves: the merge holds that map's shared file whole, and none of its entry files.
+func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, sides splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, []string, error) {
+	var unsplit []string
 	for i := range moves {
 		m := &moves[i]
 		if m.Kind != manifest.FileSplit {
@@ -54,29 +35,25 @@ func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, side
 		w, reason, err := mergeMapWhole(ctx, r, m, moves[i+1:], sides, merged)
 		switch {
 		case err != nil:
-			return merged, fmt.Errorf("the whole-file merge of map %s: %w", m.ID, err)
+			return merged, nil, fmt.Errorf("the whole-file merge of map %s: %w", m.ID, err)
 		case reason != "":
 			_, _ = fmt.Fprintf(stdout, "legion-carry: NOT MERGED WHOLE: map %s: %s\n", m.ID, reason)
 		case w != nil:
 			merged = w.result
-			sides.whole[m.ID] = true
-			shared := m.Sources[0]
 			outcome := "clean"
 			if w.conflict {
 				outcome = "conflict"
+				unsplit = append(unsplit, m.ID)
 			}
 			at := fmt.Sprintf("base lines %d-%d", w.lo, w.hi)
 			if w.hi < w.lo {
 				// The run holds only lines added before the base's first line.
 				at = fmt.Sprintf("before base line %d", w.lo)
 			}
-			_, _ = fmt.Fprintf(stdout, "legion-carry: MERGED WHOLE [%s]: map %s: %s: %s\n", outcome, m.ID, shared, at)
-			if w.conflict {
-				_, _ = fmt.Fprintf(stdout, "Next: resolve %s, commit, run legion-carry apply %s, and commit what it writes\n", shared, m.ID)
-			}
+			_, _ = fmt.Fprintf(stdout, "legion-carry: MERGED WHOLE [%s]: map %s: %s: %s\n", outcome, m.ID, m.Sources[0], at)
 		}
 	}
-	return merged, nil
+	return merged, unsplit, nil
 }
 
 // wholeMerge is a map merged whole: the merge result with its paths replaced, the first run of
@@ -359,7 +336,10 @@ func firstMovedRun(baseLines int, base []transform.EntryStart, sides [2]alignedS
 }
 
 // splitsBack says why splitting target, U's whole file, does not give back U's paths under m,
-// skeleton and files, with their bytes and modes, or "" where it does.
+// skeleton and files, with their bytes and modes, or "" where it does. A map whose target does not
+// split back keeps the merge entry by entry: splitting its merged whole file would undo a layout
+// change main made, such as a renamed entry file or an entry made executable, with no conflict to
+// show it.
 func splitsBack(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, target wholeFile, skeleton gitx.Entry, files []gitx.Entry) (string, error) {
 	shared := m.Sources[0]
 	records, err := transform.SplitRecords(ctx, r, m.Manifest, target.OID)
@@ -412,9 +392,9 @@ func splitsBack(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, target wh
 }
 
 // mergeShared merges the whole files of m, sides T(B), U and T(H), as three one-file trees in one
-// git merge-tree run, and returns merged with that merge in place of m's paths, whether it
-// conflicted, or the reason m keeps the merge entry by entry: a clean merge whose split the
-// splitter refuses.
+// git merge-tree run, T(B) the base and U first, so its stages number as the carry's own merge
+// numbers them. It returns merged with that merge in place of m's paths, whether it conflicted, or
+// the reason m keeps the merge entry by entry: a clean merge whose split the splitter refuses.
 func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3]wholeFile, merged gitx.MergeResult) (gitx.MergeResult, bool, string, error) {
 	shared := m.Sources[0]
 	empty, err := r.Line(ctx, "mktree")

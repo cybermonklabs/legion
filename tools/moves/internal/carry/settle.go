@@ -13,9 +13,8 @@ import (
 )
 
 // settle applies the settle rules a file_split map declares to each per-entry file of that map
-// that the merge left in conflict: a path under the map's destinations, never its skeleton, and
-// never a path of a map the whole-file merge merged whole (entries.whole). The map that owns a
-// path is the first of the moves, in their order, whose destinations hold it.
+// that the merge left in conflict: a path under the map's destinations, never its skeleton. The
+// map that owns a path is the first of the moves, in their order, whose destinations hold it.
 // Each such path is settled by the first declared rule, in transform.SettleRules' order, that
 // applies, and is then written as the rule says and is no longer unmerged; every other conflict
 // stays. A comment line is one whose first byte is #, as in the shell, Python and YAML entries
@@ -44,7 +43,7 @@ func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, entries 
 	byPath := map[string]*candidate{}
 	var candidates []*candidate
 	for _, p := range merged.Conflicted {
-		if m := settleOwner(moves, p); m != nil && len(m.Settle) > 0 && !entries.whole[m.ID] {
+		if m := settleOwner(moves, p); m != nil && len(m.Settle) > 0 {
 			c := &candidate{path: p, owner: m}
 			byPath[p] = c
 			candidates = append(candidates, c)

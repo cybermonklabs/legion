@@ -306,8 +306,14 @@ func (g *gitCheckout) Next(o Outcome, m Merge) string {
 	case Staged:
 		return fmt.Sprintf("the merge is staged: commit it with `git -C %s commit --no-edit`", root)
 	case Conflicted:
-		return fmt.Sprintf("in each file's markers the first side (<<<<<<<) is %s, the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied (in the index, stage 2 is your branch and stage 3 is %s); resolve the listed paths, `git -C %s add` each one, then `git -C %s commit --no-edit`; to drop the carry, `git -C %s merge --abort`",
-			m.Target, m.Target, root, root, root)
+		var split strings.Builder
+		for _, id := range m.Unsplit {
+			// A resolution that holds no entry leaves apply nothing to write, and git commit refuses
+			// to commit nothing unless it is told it may.
+			fmt.Fprintf(&split, " && legion-carry -C %s apply %s && git -C %s commit --allow-empty -m 'legion-carry apply %s'", root, id, root, id)
+		}
+		return fmt.Sprintf("in each file's markers the first side (<<<<<<<) is %s, the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied (in the index, stage 2 is your branch and stage 3 is %s); resolve the listed paths, `git -C %s add` each one, then `git -C %s commit --no-edit%s`%s; to drop the carry, `git -C %s merge --abort`",
+			m.Target, m.Target, root, root, split.String(), unsplitNote(m), root)
 	case Applied:
 		return fmt.Sprintf("review the moved files, then commit them with `git -C %s commit`", root)
 	case ByHand:

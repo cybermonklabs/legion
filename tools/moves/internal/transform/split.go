@@ -97,21 +97,21 @@ type EntryStart struct {
 	Line int
 }
 
-// Joined is a shared file that a map with a joiner split into entries: the blob and the mode the
-// splitter read, and the start of each entry in it, in the split's order, as the join check read
-// them from the joiner.
+// Joined is a whole shared file that a map with a joiner split: the blob and the mode the splitter
+// read, and the start of each entry in it, in the split's order, as the join check read them from
+// the joiner; none where the file holds no entry.
 type Joined struct {
 	OID, Mode string
 	Starts    []EntryStart
 }
 
-// SplitJoins holds, by map ID, the shared file each map with a joiner split into entries.
+// SplitJoins holds, by map ID, the whole shared file each map with a joiner split.
 type SplitJoins map[string]Joined
 
 type splitJoinsKey struct{}
 
-// WithSplitJoins records, during transformation, the shared file each map with a joiner splits
-// into entries, for the carry's whole-file merge after the merge.
+// WithSplitJoins records, during transformation, the whole shared file each map with a joiner
+// splits, for the carry's whole-file merge after the merge.
 func WithSplitJoins(ctx context.Context, joins SplitJoins) context.Context {
 	return context.WithValue(ctx, splitJoinsKey{}, joins)
 }
@@ -124,12 +124,13 @@ func WithSplitJoins(ctx context.Context, joins SplitJoins) context.Context {
 // GOTOOLCHAIN=local, GOPROXY=off, GOSUMDB=off and GOWORK=off, so a Go splitter builds from what
 // the machine already has and downloads nothing, and with -trimpath added to GOFLAGS, so a Go
 // splitter's build is cached across the scratch directories it runs from. Where the map names a
-// joiner and the split writes entries, the joiner must join them back into the file's own bytes
-// (checkJoin). A tree with no shared file is left as it is. A shared file that is not a regular
-// file, a splitter that fails, output that is not the protocol's, a split its joiner does not
-// join back, an entry outside the map's destinations or writes, and an entry where the tree holds
-// other bytes, a directory, or a file where the entry needs a directory are refused, each listing
-// every offending line or path in one refusal.
+// joiner, the joiner must join the split back into the file's own bytes (checkJoin), unless the
+// split writes the skeleton alone beside files under the map's destinations: the tree is split
+// already, and its skeleton joins only with those files. A tree with no shared file is left as it
+// is. A shared file that is not a regular file, a splitter that fails, output that is not the
+// protocol's, a split its joiner does not join back, an entry outside the map's destinations or
+// writes, and an entry where the tree holds other bytes, a directory, or a file where the entry
+// needs a directory are refused, each listing every offending line or path in one refusal.
 func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	if err := checkSplitMap(m); err != nil {
 		return "", err
@@ -157,11 +158,17 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 	if err != nil {
 		return "", err
 	}
+	joined := m.Joiner != nil && (len(records) > 1 || !slices.ContainsFunc(entries, func(e gitx.Entry) bool {
+		return e.Path != shared && manifest.MatchAny(m.Destinations, e.Path)
+	}))
 	var starts []EntryStart
-	if m.Joiner != nil && len(records) > 1 {
+	if joined {
 		if starts, err = checkJoin(ctx, r, m, source.OID, records); err != nil {
 			return "", err
 		}
+	}
+	if joins, _ := ctx.Value(splitJoinsKey{}).(SplitJoins); joins != nil && joined {
+		joins[m.ID] = Joined{OID: source.OID, Mode: source.Mode, Starts: starts}
 	}
 
 	files := make(map[string]gitx.Entry, len(entries))
@@ -218,9 +225,6 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 		}
 		if tracked, _ := ctx.Value(splitEntriesKey{}).(SplitEntries); tracked != nil && len(m.Settle) > 0 {
 			tracked[m.ID] = written
-		}
-		if joins, _ := ctx.Value(splitJoinsKey{}).(SplitJoins); joins != nil && m.Joiner != nil {
-			joins[m.ID] = Joined{OID: source.OID, Mode: source.Mode, Starts: starts}
 		}
 	}
 	if len(clashes) > 0 {
