@@ -270,8 +270,15 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * where there is none, so the document requires them; the bus reads them as optional, because a
  * Dispatch older than that walk sends neither priority field, one older than due dates sends no
  * due date, and a reader of its answers and its retained events must still parse them.
+ *
+ * Another is `ArtifactApproval.carries_version`, the version of the person's approval that
+ * Dispatch carried to the document's latest version (the version the person approved, however
+ * many carries stand between), null where the latest review is no carry. The server writes it on
+ * every approval, so the document requires it; the bus reads it as optional, because a Dispatch
+ * older than that field sends none, and the key's absence is how a reader tells that Dispatch
+ * from one that records the carry.
  */
-const TOLERATED_ABSENCES = 24;
+const TOLERATED_ABSENCES = 25;
 
 /**
  * How many fields the bus reading requires and the document declares optional. That is the
