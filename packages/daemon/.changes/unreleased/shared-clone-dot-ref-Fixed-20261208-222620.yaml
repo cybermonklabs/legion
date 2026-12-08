@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-    The shared-clone proof excludes dot-prefixed files and lock files from its loose-ref count,
-    matching the launcher and Git. The `.keep` marker remains in place to prevent a prune/lock
-    race. Real loose refs still fail the initial-pack and clock-pass checks.
-time: 2026-12-08T22:26:20Z
-custom:
-    Issue: shared-clone-dot-ref
