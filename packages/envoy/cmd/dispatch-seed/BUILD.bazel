@@ -10,6 +10,7 @@ go_library(
         "report.go",
         "run.go",
         "settle.go",
+        "shape.go",
         "sizes.go",
         "term_statistics.go",
         "text.go",
@@ -20,6 +21,7 @@ go_library(
         "write_events.go",
         "write_items.go",
         "write_priorities.go",
+        "write_shape.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-seed",
     visibility = ["//visibility:private"],
@@ -57,7 +59,9 @@ go_test(
     name = "dispatch-seed_test",
     srcs = [
         "ask_nodes_test.go",
+        "counts_test.go",
         "decision_step_tick_test.go",
+        "expert_press_test.go",
         "keyword_fill_test.go",
         "refusal_test.go",
         "seed_shapes_test.go",
@@ -73,6 +77,7 @@ go_test(
     ],
     embed = [":dispatch-seed_lib"],
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asks",
