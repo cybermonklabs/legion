@@ -367,8 +367,8 @@ def setup_bun(job, workflow=""):
     )
 
 
-def bun_job(job, workflow="", *, install_step="bun install --frozen-lockfile"):
-    """setup_bun and a frozen `bun install`. No .npmrc anywhere, and one Bun configuration file,
+def bun_job(job, workflow="", *, install_step="bun install --frozen-lockfile --ignore-scripts"):
+    """setup_bun and a frozen, scriptless `bun install`. No .npmrc anywhere, and one Bun configuration file,
     packages/dispatch/bunfig.toml, which holds `[test]` alone and so changes no install: an
     install runs at the repository root, and Bun reads bunfig.toml from the working directory.
     Pass the step's name if its run text is not the bare install command."""
@@ -522,25 +522,22 @@ TEST_FIXTURES_SRC = "packages/test-fixtures/src/**"
 E2E_LIB_TESTS = "e2e-lib-tests"
 
 
-def dispatch_api_types(step):
-    """What a typecheck that compiles packages/contracts/src/dispatch-api.generated.ts reads in its
-    place: git ignores that module, and the job's own `bun install` renders it (the root
-    package.json's postinstall runs packages/contracts/scripts/gen-api.ts over the OpenAPI
-    document), so a change to either file changes what `step` compiles, and no change carries the
-    module itself. ci_ts_listing.py's RENDERED lists the same two files in the module's place, so
-    check-ts-filters.sh holds the gate's filter to them. The same run of gen-api.ts renders the
-    /api/v2 document into dispatch-api-v2.generated.ts, and the postinstall removes both modules
-    when that render fails, so that document is read too."""
+def dispatch_api_types(step, *, producer=None):
+    """The committed inputs of the API modules explicitly rendered before `step` compiles them.
+    Package typecheck scripts run gen-api.ts first; standalone readers name their producer step.
+    No change carries either ignored output. RENDERED gives the same committed inputs in their
+    place, so check-ts-filters.sh holds the gate to them. One generator run reads both documents,
+    and its failure refuses the reader rather than compiling against an incomplete render."""
+    producer = producer or f"{step}'s explicit gen-api.ts prerequisite"
     return reads(
         ("packages/contracts/schemas/dispatch-openapi.json",
-         f"{step} compiles packages/contracts/src/dispatch-api.generated.ts, which the job's bun install renders "
-         "from this document (package.json postinstall)"),
+         f"{producer} runs `packages/contracts/scripts/gen-api.ts` before {step} compiles "
+         "packages/contracts/src/dispatch-api.generated.ts, rendered from this document"),
         ("packages/contracts/schemas/dispatch-openapi-v2.json",
-         "the job's bun install renders packages/contracts/src/dispatch-api-v2.generated.ts from this document too "
-         "(package.json postinstall), and on one it cannot render removes "
-         f"packages/contracts/src/dispatch-api.generated.ts, which {step} compiles"),
+         f"the same producer, {producer}, renders packages/contracts/src/dispatch-api-v2.generated.ts "
+         f"from this document before {step}"),
         ("packages/contracts/scripts/gen-api.ts",
-         f"the job's bun install runs it (package.json postinstall) to render the module {step} compiles"),
+         f"{producer} runs it explicitly to render both API modules before {step}"),
     )
 
 
@@ -3180,7 +3177,9 @@ def browser_gate(filter, job):
         (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/run-broker.sh#$e2e_dir/../../envoy/scripts/lib/pg-url.sh` sources it, and `packages/dispatch/e2e/harness-listeners.ts#realBrokerListeners` "
                                            f"starts that script in a one-process run on the fake broker: {at_browser(BROWSER_SHARD_SPECS)} and "
                                            f"{at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}"),
-        (".github/scripts/install-frozen-bun.sh", at_browser("Run bun install --frozen-lockfile", BROWSER_DASHBOARD)),
+        (".github/scripts/install-frozen-bun.sh",
+         f"{at_browser('Run bun install --frozen-lockfile', BROWSER_DASHBOARD)} and "
+         f"{at_browser('Run bun install --frozen-lockfile', BROWSER_MERGE)}"),
         (".github/scripts/dispatch-browser-samples.sh",
          f"{at_browser(BROWSER_SHARD_SPECS)} and {at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)} "
          "start it and read its two summaries"),

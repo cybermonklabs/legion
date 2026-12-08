@@ -25,14 +25,35 @@ import (
 // status, with no Bun installed and no script file written.
 const prepareJSFakeBunExit = "QUALITY_TEST_FAKE_BUN_EXIT"
 
+// prepareJSFakeRender, when set beside prepareJSFakeBunExit, is what that fake bun does when it is
+// asked to run prepareJSGenerator in its working directory: "render" writes the generated module
+// there, as the generator does, and exits 0; "fail" writes nothing and exits 1.
+const prepareJSFakeRender = "QUALITY_TEST_FAKE_RENDER"
+
 func init() {
 	if code, ok := os.LookupEnv(prepareJSFakeBunExit); ok {
+		if render, ok := os.LookupEnv(prepareJSFakeRender); ok && len(os.Args) == 2 && os.Args[1] == prepareJSGenerator {
+			os.Exit(prepareJSFakeGenerator(render))
+		}
 		n, err := strconv.Atoi(code)
 		if err != nil {
 			os.Exit(125)
 		}
 		os.Exit(n)
 	}
+}
+
+// prepareJSFakeGenerator is the fake bun's run of prepareJSGenerator: its exit status.
+func prepareJSFakeGenerator(render string) int {
+	if render != "render" {
+		return 1
+	}
+	generated := filepath.FromSlash(prepareJSGeneratedAPI)
+	if os.MkdirAll(filepath.Dir(generated), 0o755) != nil ||
+		os.WriteFile(generated, []byte("export type Rendered = {};\n"), 0o644) != nil {
+		return 125
+	}
+	return 0
 }
 
 // prepareJSFakeBun puts this test binary first on PATH as `bun`, exiting with code.
@@ -71,6 +92,44 @@ func TestPrepareJSWithTheGeneratedAPIIsReady(t *testing.T) {
 	})
 	if err := PrepareJS(context.Background(), root); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A tree that holds the generator commits no generated module: the scriptless install leaves none,
+// and PrepareJS renders the one its readers then check and build against.
+func TestPrepareJSRendersTheGeneratedAPIItsReadersNeed(t *testing.T) {
+	prepareJSFakeBun(t, 0)
+	t.Setenv(prepareJSFakeRender, "render")
+	root := t.TempDir()
+	testgit.Write(t, root, map[string]string{
+		"package.json":                    "{}\n",
+		"packages/contracts/package.json": "{}\n",
+		prepareJSGenerator:                "// the fake bun renders the module in this generator's place\n",
+	})
+	if err := PrepareJS(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	if !prepareJSFileExists(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))) {
+		t.Fatalf("PrepareJS was ready, but %s does not exist", prepareJSGeneratedAPI)
+	}
+}
+
+// A render that fails leaves the tree unreadable, though an earlier render's module is still there:
+// those types need not be the ones the tree's document declares.
+func TestPrepareJSFailedRenderIsUnreadableDespiteAnEarlierModule(t *testing.T) {
+	prepareJSFakeBun(t, 0)
+	t.Setenv(prepareJSFakeRender, "fail")
+	root := t.TempDir()
+	testgit.Write(t, root, map[string]string{
+		"package.json":                    "{}\n",
+		"packages/contracts/package.json": "{}\n",
+		prepareJSGenerator:                "// the fake bun fails in this generator's place\n",
+		prepareJSGeneratedAPI:             "export type Earlier = {};\n",
+	})
+	err := PrepareJS(context.Background(), root)
+	var u *run.Unreadable
+	if !errors.As(err, &u) {
+		t.Fatalf("err = %v, want *run.Unreadable", err)
 	}
 }
 

@@ -55,8 +55,9 @@
 # pgvector extension, which Dispatch's migrations create). That server must be this machine's:
 # lib/loopback-dsn.sh's require_loopback_dsn refuses a host that is not 127.0.0.1, localhost or
 # ::1 with exit 2, before anything builds or starts. This script starts no database. It runs
-# `bun install` at the checkout's root when node_modules is missing, and builds with GOCACHE when
-# it is set, else a cache under TMPDIR. Nothing reaches a deployed broker, Dispatch or GitHub.
+# `bun install --ignore-scripts` at the checkout's root when node_modules is missing, and builds
+# with GOCACHE when it is set, else a cache under TMPDIR. Nothing reaches a deployed broker,
+# Dispatch or GitHub.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -85,7 +86,7 @@ require_loopback_dsn db_host LEGION_TEST_PG_DSN "$LEGION_TEST_PG_DSN" "this run 
 echo "PostgreSQL at $db_host (LEGION_TEST_PG_DSN, not printed); BROKER_TEST_DATABASE_URL is set to it"
 if [ ! -d "$root/node_modules" ]; then
   echo "$root/node_modules is missing; running bun install at the checkout's root"
-  (cd "$root" && bun install) || fail "bun install at $root failed"
+  (cd "$root" && bun install --ignore-scripts) || fail "bun install at $root failed"
 fi
 
 export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN

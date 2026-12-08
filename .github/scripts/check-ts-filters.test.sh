@@ -669,4 +669,46 @@ set -e
 check "exits 0" "$(is "$status" 0)"
 check "counts the three files the stand-in bunx listed" "$(contains "$out" '^pkg/app: 3 files, 0 uncovered (filter app)$')"
 
+echo "case: concurrent compiler listings read the generated API modules after one render"
+root=$(fixture generated-api)
+listed "$root"
+mkdir -p "$root/packages/contracts/scripts" "$root/pkg/second"
+cp "$root/pkg/app/tsconfig.json" "$root/pkg/second/tsconfig.json"
+cp "$root/pkg/app/listed" "$root/pkg/second/listed"
+replace "$root/.github/scripts/ci_ts_programs.py" \
+  'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]' \
+  'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app"), ("app", "pkg/second", "app: Typecheck the second program")]'
+cat > "$root/packages/contracts/scripts/gen-api.ts" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+echo render >> renders
+[ ! -f generator-fails ] || { cat generator-fails >&2; exit 39; }
+mkdir -p packages/contracts/src
+printf 'export type API = {};\n' > packages/contracts/src/dispatch-api.generated.ts
+printf 'export type APIv2 = {};\n' > packages/contracts/src/dispatch-api-v2.generated.ts
+SH
+cat > "$root/bin/bun" <<'SH'
+#!/usr/bin/env bash
+exec bash "$@"
+SH
+chmod +x "$root/bin/bun"
+replace "$root/bin/bunx" 'project=$4' \
+  $'test -s packages/contracts/src/dispatch-api.generated.ts || exit 38\ntest -s packages/contracts/src/dispatch-api-v2.generated.ts || exit 38\nproject=$4'
+out=$(listing "$root")
+check "both programs can read the rendered modules" "$(is "$out" "consumer: pkg/lib/lib.ts")"
+check "the concurrent programs share one render" "$(is "$(wc -l < "$root/renders" | tr -d ' ')" 1)"
+run_check "$root"
+check "the lint listing also has its producer" "$(is "$status" 0)"
+check "its two programs share one new render" "$(is "$(wc -l < "$root/renders" | tr -d ' ')" 2)"
+printf 'api-fixture-render-denied\n' > "$root/generator-fails"
+out=$(listing "$root")
+check "a failed render gives no listed block, rather than reading the previous outputs" \
+  "$(is "$(contains "$out" '^consumer:')" false)"
+check "the failed result is shared by both programs too" "$(is "$(wc -l < "$root/renders" | tr -d ' ')" 3)"
+run_check "$root"
+check "the lint check refuses the failed render" "$(is "$status" 1)"
+check "the refusal identifies the producer" "$(contains "$out" 'packages/contracts/scripts/gen-api.ts')"
+check "the refusal carries the producer's exit status" "$(contains "$out" '\b39\b')"
+check "the refusal carries the producer's diagnostic" "$(contains "$out" "$(<"$root/generator-fails")")"
+
 summary "check-ts-filters.sh holds each Bun gate's filter to every file its tsc programs compile and its bundles load"

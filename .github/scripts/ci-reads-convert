@@ -839,10 +839,11 @@ INSTALL_SECONDS = 900
 def filters_computed_at(rev: str) -> tuple:
     """(the filters `rev`'s own tree computes, by name; None where they cannot be computed, and why):
     `check-ci-filters.sh generate` run in a checkout of `rev`, as the changes job runs it on that tree,
-    after a frozen `bun install` there gives the listed blocks that tree's own node_modules, whose
-    workspace links point into it (ci-filters-generate.sh computes a base tree's filters the same
-    way). Another tree's node_modules would link its workspace packages into that tree, and the
-    listing leaves out every file outside the tree it lists. An install that fails or runs past
+    after a frozen, scriptless `bun install` there gives the listed blocks that tree's own
+    node_modules, whose workspace links point into it, and an explicit gen-api.ts run supplies the
+    generated modules even for older listing code (ci-filters-generate.sh does the same).
+    Another tree's node_modules would link its packages into that tree, and the listing
+    leaves out every file outside the tree it lists. An install that fails or runs past
     INSTALL_SECONDS gives no filters: a listing can succeed over a node_modules missing a link, and
     the file it then leaves out would read as one main's filter does not select."""
     import yaml
@@ -850,13 +851,21 @@ def filters_computed_at(rev: str) -> tuple:
     try:
         if (tree / "package.json").is_file() and shutil.which("bun"):
             try:
-                install = subprocess.run(["bun", "install", "--frozen-lockfile"], cwd=tree, capture_output=True,
+                install = subprocess.run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], cwd=tree, capture_output=True,
                                          text=True, timeout=INSTALL_SECONDS)
             except subprocess.TimeoutExpired:
-                return None, f"`bun install --frozen-lockfile` ran past {INSTALL_SECONDS} s in a checkout of {rev}"
+                return None, f"`bun install --frozen-lockfile --ignore-scripts` ran past {INSTALL_SECONDS} s in a checkout of {rev}"
             if install.returncode != 0:
-                return None, (f"`bun install --frozen-lockfile` exited {install.returncode} in a checkout of {rev}:\n"
+                return None, (f"`bun install --frozen-lockfile --ignore-scripts` exited {install.returncode} in a checkout of {rev}:\n"
                               + (install.stdout + install.stderr)[-2000:])
+            # A tree whose own listing predates its render of the Dispatch API modules needs them
+            # rendered before its generation, and its scriptless install ran no postinstall.
+            generator = "packages/contracts/scripts/gen-api.ts"
+            if (tree / generator).is_file():
+                generated = subprocess.run(["bun", generator], cwd=tree, capture_output=True, text=True)
+                if generated.returncode != 0:
+                    return None, (f"`bun {generator}` exited {generated.returncode} in a checkout of {rev}:\n"
+                                  + (generated.stdout + generated.stderr)[-2000:])
         out = tree.parent / "ci-filters.yaml"
         result = subprocess.run([".github/scripts/check-ci-filters.sh", "generate", str(out)], cwd=tree,
                                 capture_output=True, text=True)

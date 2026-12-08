@@ -59,7 +59,10 @@ steps and not on the job alone, because a step the runner cancels at its own bud
 step and names it (`The action '<step name>' has timed out after <N> minutes.`), where a job
 budget cancels the job. So the `if: always()` and `if: failure()` upload steps still run and the
 report, the memory samples and the CPU samples still reach the run, which a cancelled job loses.
-A job budget is the backstop above the sum of its step budgets, so it never fires first.
+A job budget is the backstop above the sum of its step budgets, so it never fires first, with
+one exception: the merge job's install bound and its first reading's step budget together exceed
+its five-minute limit ([its section](#the-merge-jobs-measured-steps-and-its-budget)), so there the
+job's limit can fire first.
 
 One step follows another rule: the shard job's browser step, whose budget is a hang guard set
 from the runners' spread rather than from the maximum, because on that step the maximum was a
@@ -1919,13 +1922,16 @@ reads the jobs again. A secondary rate limit is not waited for on this read: Git
 wait in the answer's retry-after, which a paginated read leaves unread, so it is one of the
 ladder's failed attempts.
 
-So by the rule in this file's head the job's budget is the sum of its step budgets, that
-one step's 240 s, plus the measured maximum of every step without one: 40 s less reading
-one's 4 s is 36 s, and 1 s for "Report a refused blob download as a refused read", which
-runs one `echo` and has no measurement of its own - 1 s is what this job's other
-one-command steps measure. 240 + 37 = 277 s, which is 4 min 37 s, so 5 min. The job's
-budget is above the step's, so the step's own budget fires first and names the step,
-which is the reason this file's head gives for putting budgets on steps.
+The five-minute limit comes from that sample: the read step's 240 s plus 37 s for the other
+steps is 277 s, rounded up to five minutes.
+The install runs `.github/scripts/install-frozen-bun.sh 90`, the 90 s per-attempt policy of the
+Claude Envoy job.
+Its two attempts, each with a 5 s kill grace, take up to 190 s, plus shell and logging overhead,
+so a stalled install fails by name within the job's 300 s limit.
+That bound and the read step's four minutes do not fit in the limit together, so the job's limit
+can end the job before the read step's own limit does.
+The always-run readings keep their conditions and limits, and gh-read.sh's wait stays within the
+time the job has left.
 
 What that sample does not hold: no browser step failed in any of those runs, so no blob
 report in them carries a failed row's trace, and the download, the merge and reading

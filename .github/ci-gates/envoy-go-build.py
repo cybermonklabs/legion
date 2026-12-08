@@ -173,7 +173,8 @@ GATE = gate("envoy_go_build", "envoy-go-build", exact=[
              "spec-check guard reads every file under it")
       for glob in (".github/workflows/**", ".github/actions/**", ".github/scripts/**", "scripts/**")],
 ) + setup_go("envoy-go-build", f"{ENVOY}/go.mod") + bun_job("envoy-go-build")
-  + dispatch_api_types(at("envoy-go-build", PMDOC_TYPECHECK_STEP))
+  + dispatch_api_types(at("envoy-go-build", PMDOC_TYPECHECK_STEP),
+                       producer=at("envoy-go-build", "Generate Dispatch API types"))
   + darwin_vet_reads("envoy-go-build", ENVOY_DARWIN_VET, ENVOY)
   + install_gotestsum("envoy-go-build") + go_test_events("envoy-go-build")
   + harness_pool_reads("envoy-go-build"))

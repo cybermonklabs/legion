@@ -22,17 +22,18 @@ import re
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
+from threading import Lock
 
 from ci_filter_coverage import REPO, background_priority, error
 
 # The files a program lists that no commit holds, each with the committed files it is rendered
-# from: git ignores the file and every `bun install` writes it (the root package.json's
-# postinstall), so no change ever carries it, and a filter holding it would select nothing. What
-# changes it is a change to its sources, so the listing gives those in its place: the changes job's
-# generation and check-ts-filters.sh hold a program's filter to them, and a listed block lists the
-# sources under its tree, never the file. Each entry is generated file: (source, ...), every path
-# repository-relative.
+# from. Before listing any program, render_api_types() runs the explicit producer once for this
+# process; CI installs skip lifecycle scripts. A filter holding a generated file would select
+# nothing, so the listing gives its sources instead. The changes job's generation and
+# check-ts-filters.sh hold a program's filter to them. Each entry is generated file: (source, ...),
+# every path repository-relative.
 RENDERED = {
     "packages/contracts/src/dispatch-api.generated.ts": (
         "packages/contracts/schemas/dispatch-openapi.json",
@@ -56,6 +57,26 @@ COMPILER = "tsc"
 # cause, where a bare bunx would download the npm package of the compiler's name, which for tsgo
 # and for tsc is not the pinned one.
 BUNX = ("bunx", "--no-install")
+
+# start() lists programs concurrently; the first one renders both API modules before any
+# compiler runs, and every other program shares that result, including a failed render.
+API_TYPES_LOCK = Lock()
+
+
+@cache
+def render_api_types():
+    """The run of packages/contracts/scripts/gen-api.ts that renders the modules RENDERED names
+    before a compiler lists a program that compiles them: CI's installs run no postinstall. None
+    where the tree holds no generator, as one from before it committed the modules."""
+    generator = "packages/contracts/scripts/gen-api.ts"
+    if not (REPO / generator).is_file():
+        return None
+    # The run reads the generator and both OpenAPI documents even for a program that imports
+    # neither module, and a document it cannot render fails every listing (program_files), so
+    # each is an input of the computation.
+    RESOLVED.update(source for sources in RENDERED.values() for source in sources)
+    return subprocess.run(["bun", generator], cwd=REPO, capture_output=True, text=True)
+
 
 # The files of this repository the listings resolve with besides the sources they list, which a
 # change can edit to move a listing while none of the files it lists changes: each program's
@@ -139,8 +160,9 @@ def record_resolution(kind: str, path: str, files: list) -> None:
 def kept(paths) -> list:
     """The paths inside the repository and outside node_modules, repository-relative and sorted.
     A relative path is read against the repository root, which is where both commands run and
-    what each prints a relative path against. A file no commit holds, which every `bun install`
-    renders, stands for the committed files it is rendered from (RENDERED)."""
+    what each prints a relative path against. A file no commit holds, which
+    packages/contracts/scripts/gen-api.ts renders (render_api_types), stands for the committed
+    files it is rendered from (RENDERED)."""
     files = set()
     for line in paths:
         if not line.strip():
@@ -189,7 +211,13 @@ def listed_paths(text: str) -> list:
 
 def program_files(project: str, problems: list) -> list | None:
     """Every file of the project's program, as the compiler (COMPILER) lists it, that is inside the
-    repository and outside node_modules, repository-relative. None when the command fails."""
+    repository and outside node_modules, repository-relative. None when the render of the API
+    modules (render_api_types) or the command fails."""
+    with API_TYPES_LOCK:
+        generated = render_api_types()
+    if generated is not None and generated.returncode != 0:
+        failed(project, "bun packages/contracts/scripts/gen-api.ts", generated, "program holds", problems)
+        return None
     command = [*BUNX, COMPILER, "-p", project, "--noEmit", "--listFilesOnly"]
     result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
     if result.returncode != 0:

@@ -32,7 +32,9 @@ come before the quality-report upload and check-run post, and before "Keep the b
 The quality report's tools write the tree they read: on a change that reaches the dashboard's
 composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans
 and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs
-`bun install --frozen-lockfile` and builds packages/contracts. In the job's checkout, which
+`bun install --frozen-lockfile --ignore-scripts`, renders the Dispatch API types with
+packages/contracts/scripts/gen-api.ts where the tree holds it, and builds packages/contracts. In
+the job's checkout, which
 `tools/quality/cmd/quality/report.go#headTree` takes for the head side when HEAD is the head, as on
 a pull request, those writes would race the pooled required checks that read the checkout:
 `check-ts-filters` lists `packages/dispatch/.tsbuild/` when it exists. So the plain step

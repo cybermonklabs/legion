@@ -62,7 +62,7 @@ jobs:
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-bun
       - if: steps.ci-filters.outputs.cache-hit != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/ci-filters-base"

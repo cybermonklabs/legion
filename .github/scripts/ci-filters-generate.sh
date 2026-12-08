@@ -159,14 +159,27 @@ else
   # The base tree's listing needs its own node_modules, which a frozen install fills from the cache
   # this tree's install just warmed.
   if [ -f "$scratch/base/package.json" ] && command -v bun >/dev/null; then
-    (cd "$scratch/base" && timeout -k 5 120 bun install --frozen-lockfile >/dev/null 2>&1)
+    (cd "$scratch/base" && timeout -k 5 120 bun install --frozen-lockfile --ignore-scripts >/dev/null 2>&1)
   fi
   if [ "$(left)" -le 15 ]; then
     force_every_filter "no time is left of the ${LIMIT} s for the base tree's filters, so which filters this change alters is unknown"
     exit 0
   fi
-  timeout -k 15 "$(left)" "$scratch/base/.github/scripts/check-ci-filters.sh" generate "$scratch/base.yaml" >"$scratch/base.log" 2>&1
+  # A base tree whose own listing predates its render of the Dispatch API modules needs them
+  # rendered before its generation, and its scriptless install above ran no postinstall. One time
+  # limit covers both commands; a file names the render while it runs, so a failure or a timeout
+  # there is attributed to it rather than to the generation.
+  timeout -k 15 "$(left)" bash -c '
+    cd "$1" || exit
+    if [ -f packages/contracts/scripts/gen-api.ts ]; then
+      echo packages/contracts/scripts/gen-api.ts >"$3"
+      bun packages/contracts/scripts/gen-api.ts || exit
+      rm -f -- "$3"
+    fi
+    exec .github/scripts/check-ci-filters.sh generate "$2"
+  ' bash "$scratch/base" "$scratch/base.yaml" "$scratch/base.failed" >"$scratch/base.log" 2>&1
   base_status=$?
+  base_step=$(cat "$scratch/base.failed" 2>/dev/null) || base_step="check-ci-filters.sh generate"
   echo "the base tree's filter generation took $(($(date +%s) - base_started)) s and exited $base_status"
   if [ "$base_status" -ne 0 ] || [ ! -s "$scratch/base.yaml" ]; then
     echo "the base tree's generation printed, last lines:"
@@ -176,7 +189,7 @@ else
     echo "::stop-commands::$token"
     tail -20 "$scratch/base.log" | sed 's/^/  /'
     echo "::$token::"
-    force_every_filter "the base tree's filters could not be computed (its check-ci-filters.sh generate exited $base_status), so which filters this change alters is unknown"
+    force_every_filter "the base tree's filters could not be computed (its $base_step exited $base_status), so which filters this change alters is unknown"
     exit 0
   fi
 fi

@@ -235,7 +235,7 @@ jobs:
       - name: Install dependencies
         continue-on-error: true
         timeout-minutes: 3
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base

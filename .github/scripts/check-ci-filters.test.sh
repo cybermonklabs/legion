@@ -1225,6 +1225,126 @@ check "the wrapper exits 0" "$(is "$status" 0)"
 check "names the old tsconfig as touched" "$(contains "$out" '^  pkg/lib/tsconfig.json$')"
 check "the paths-filter step reads app as every path" "$(is "$(filter_of app | tr '\n' ' ')" '** ')"
 
+# legacy_listing <root>: the tree's ci_ts_listing.py as a listing from before it rendered the
+# Dispatch API modules itself, in place of the link to this one. It lists each LISTED source's tsc
+# programs with the compiler alone, through the names the generate mode calls and no others, so a
+# program whose listing needs a generated module lists only where something else rendered it first,
+# as in a base tree, or main's, from before that render.
+legacy_listing() {
+  rm "$1/.github/scripts/ci_ts_listing.py"
+  cat > "$1/.github/scripts/ci_ts_listing.py" <<'PY'
+import os
+import subprocess
+
+from ci_filter_coverage import REPO, error
+
+COMPILER = "tsc"
+RESOLVED: set = set()
+
+
+def start():
+    pass
+
+
+def started_summary():
+    return f"the TypeScript programs are listed with bunx --no-install {COMPILER}"
+
+
+def listed_files(filters, problems):
+    from ci_ts_programs import LISTED, PROGRAMS
+    blocks = {}
+    for name, tree, sources, _why in LISTED:
+        if name not in filters:
+            continue
+        found = set()
+        for source, project, _ in PROGRAMS:
+            if source not in sources:
+                continue
+            command = ["bunx", "--no-install", COMPILER, "-p", project, "--noEmit", "--listFilesOnly"]
+            result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
+            if result.returncode != 0:
+                problems.append(error(project, f"`{' '.join(command)}` failed (exit {result.returncode}): {result.stderr.strip()}"))
+                break
+            for line in result.stdout.splitlines():
+                path = os.path.relpath(os.path.realpath(line), REPO)
+                if path.startswith(tree + "/"):
+                    found.add(path)
+        else:
+            blocks[name] = sorted(found)
+    return blocks
+PY
+}
+# The generators the cases below give packages/contracts/scripts/gen-api.ts: one that renders the
+# /api/v1 module, as the real one does, and one that cannot.
+cat > "$work/gen-api-renders.sh" <<'SH'
+mkdir -p packages/contracts/src
+printf 'export type API = {};\n' > packages/contracts/src/dispatch-api.generated.ts
+SH
+cat > "$work/gen-api-fails.sh" <<'SH'
+echo "the API document cannot be rendered" >&2
+exit 41
+SH
+# legacy_base <name> <generator>: a fixture whose base commit holds a legacy listing (legacy_listing)
+# and <generator> as packages/contracts/scripts/gen-api.ts, and whose head holds this listing and
+# the generator that renders. Its program's stand-in bunx lists a file only once the generated
+# module exists, as tsc compiles a program that imports it, and the stand-in bun installs nothing,
+# as a scriptless install renders nothing, and runs any other script it is given with bash. The
+# head edits the program's tsconfig, so the wrapper generates the base tree. Echoes the root, and
+# writes the base commit to <root>.base-commit.
+legacy_base() {
+  local root
+  root=$(fixture "$1")
+  legacy_listing "$root"
+  mkdir -p "$root/pkg/app" "$root/pkg/lib" "$root/bin" "$root/packages/contracts/scripts"
+  printf 'packages/contracts/src/dispatch-api*.generated.ts\n' > "$root/.gitignore"
+  printf 'export const one = 1;\n' > "$root/pkg/lib/one.ts"
+  printf '{}\n' > "$root/pkg/app/tsconfig.json"
+  printf 'pkg/lib/one.ts\n' > "$root/pkg/app/listed"
+  cat > "$root/bin/bunx" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1 $2 $3" = "--no-install tsgo -p" ] || { echo "stand-in bunx: unexpected argv: $*" >&2; exit 64; }
+test -s packages/contracts/src/dispatch-api.generated.ts || { echo "the API types have not been rendered" >&2; exit 38; }
+sed "s|^|$PWD/|" "$4/listed"
+SH
+  cat > "$root/bin/bun" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" != install ] || exit 0
+exec bash "$@"
+SH
+  chmod +x "$root/bin/bunx" "$root/bin/bun"
+  cp "$2" "$root/packages/contracts/scripts/gen-api.ts"
+  printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = [("app", "pkg/lib", ("app",), "app loads what its program compiles")]\n' \
+    > "$root/.github/scripts/ci_ts_programs.py"
+  commit_all "$root" base > "$root.base-commit"
+  rm "$root/.github/scripts/ci_ts_listing.py"
+  ln -s "$script_dir/ci_ts_listing.py" "$root/.github/scripts/ci_ts_listing.py"
+  cp "$work/gen-api-renders.sh" "$root/packages/contracts/scripts/gen-api.ts"
+  printf '{ "compilerOptions": {} }\n' > "$root/pkg/app/tsconfig.json"
+  commit_all "$root" head >/dev/null
+  echo "$root"
+}
+
+echo "case: the wrapper renders the API modules of a base tree whose own listing does not"
+root=$(legacy_base base-legacy-listing "$work/gen-api-renders.sh")
+run_generate "$root" PATH="$root/bin:$PATH" CI_FILTERS_BASE="$(cat "$root.base-commit")"
+check "the wrapper exits 0" "$(is "$status" 0)"
+check "the base tree's generation lists its program over the rendered module" \
+  "$(contains "$out" "^the base tree's filter generation took [0-9]* s and exited 0$")"
+check "so no filter is forced for want of the base's filters" \
+  "$(is "$(contains "$out" "the base tree's filters could not be computed")" false)"
+
+echo "case: a base tree whose render fails is named as that render, not as its generation"
+root=$(legacy_base base-legacy-render-fails "$work/gen-api-fails.sh")
+: > "$root.github-output"
+run_generate "$root" PATH="$root/bin:$PATH" CI_FILTERS_BASE="$(cat "$root.base-commit")" GITHUB_OUTPUT="$root.github-output"
+check "the wrapper exits 0" "$(is "$status" 0)"
+check "names the base tree's render and its exit as why its filters are unknown" \
+  "$(contains "$out" "the base tree's filters could not be computed (its packages/contracts/scripts/gen-api.ts exited 41)")"
+check "and every filter is every path" \
+  "$(is "$(for name in app image site; do filter_of "$name"; done | tr '\n' ' ')" '** ** ** ')"
+
 # CI's checkout is one commit deep, so the generation fetches a base it does not hold, through
 # fetch-depth-if-shallow.sh: one commit deep in a shallow checkout, and with no depth in a whole
 # clone, which a depth would make shallow. Here the base is a commit of the origin that the tree
@@ -1609,26 +1729,37 @@ git -C "$root" -c user.name=fixture -c user.email=fixture@example.invalid merge 
 out=$(filters_step "$root")
 check "in a merge, judged against the filters MERGE_HEAD computes, not HEAD's" \
   "$(contains "$out" "^added 1 read(s) to .github/ci-gates/app.py, 1 file(s) the branch's patterns docs/\*\* selected (docs/\*\* kept")"
-# Main's filters are computed after a frozen install in main's own checkout: a listed block resolves
-# a workspace package through node_modules, and another tree's node_modules would resolve it into
-# that tree, whose files the listing leaves out. The stand-in bunx lists the package by the path its
-# link resolves to; the stand-in bun install links it, as bun does.
+# Main's filters are computed after a frozen, scriptless install in main's own checkout and a render
+# of its Dispatch API modules: a listed block resolves a workspace package through node_modules, and
+# another tree's node_modules would resolve it into that tree, whose files the listing leaves out.
+# Main's listing predates its own render (legacy_listing), and the stand-in bunx lists only once the
+# generated module exists, so the converter's render is the one main's listing reads. The stand-in
+# bunx lists the package by the path its link resolves to; the stand-in bun install links it, as bun
+# does, and runs any other script it is given with bash.
 root=$(fixture convert-kept-workspace)
 table_with_reads "$root"
-mkdir -p "$root/pkg/app" "$root/pkg/lib" "$root/bin"
-printf 'node_modules/\n' > "$root/.gitignore"
+legacy_listing "$root"
+mkdir -p "$root/pkg/app" "$root/pkg/lib" "$root/bin" "$root/packages/contracts/scripts"
+printf 'node_modules/\npackages/contracts/src/dispatch-api*.generated.ts\n' > "$root/.gitignore"
 printf 'export const one = 1;\n' > "$root/pkg/lib/index.ts"
 printf '{}\n' > "$root/pkg/app/tsconfig.json"
 cat > "$root/bin/bunx" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "$1 $2 $3" = "--no-install tsgo -p" ] || { echo "stand-in bunx: unexpected argv: $*" >&2; exit 64; }
+test -s packages/contracts/src/dispatch-api.generated.ts || { echo "the API types have not been rendered" >&2; exit 38; }
 echo "$(cd node_modules/@x/lib && pwd -P)/index.ts"
+SH
+cat > "$root/packages/contracts/scripts/gen-api.ts" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p packages/contracts/src
+printf 'export type API = {};\n' > packages/contracts/src/dispatch-api.generated.ts
 SH
 cat > "$root/bin/bun" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-[ "$1" = install ] || exit 0
+[ "$1" = install ] || exec bash "$@"
 mkdir -p node_modules/@x && ln -sfn ../../pkg/lib node_modules/@x/lib
 SH
 chmod +x "$root/bin/bunx" "$root/bin/bun"
@@ -1664,7 +1795,7 @@ old_filters "$root" "$kept_filters" "# the branch moved the read of the docs to 
 replace "$root/.github/ci-gates/app.py" ', Read("docs/readme.md", "the app reads it")' ''
 out=$(PATH="$root/bin:$PATH" filters_step "$root")
 check "main's install fails: names the kept patterns as not judged, and the install's exit" \
-  "$(contains "$out" '^CONFLICT .github/ci-filters.yaml: the patterns the branch kept are not judged, since the filters main computes are unknown: `bun install --frozen-lockfile` exited 37')"
+  "$(contains "$out" '^CONFLICT .github/ci-filters.yaml: the patterns the branch kept are not judged, since the filters main computes are unknown: `bun install --frozen-lockfile --ignore-scripts` exited 37')"
 check "  and carries nothing" "$(is "$(contains "$out" '^added ')" false)"
 # A file of a filter's listed tree is the listed block's to say: a kept pattern's lost file there is
 # named, and no read is written for it or for a pattern that matches one; a lost file outside the

@@ -57,7 +57,7 @@ if [[ -n $plugin_ref ]]; then
   mkdir "$scratch/source"
   git -C "$repo" archive "$commit" | tar -xf - -C "$scratch/source" ||
     die "cannot archive plugin commit $commit"
-  if ! (cd "$scratch/source" && bun install --frozen-lockfile) >&2; then
+  if ! (cd "$scratch/source" && bun install --frozen-lockfile --ignore-scripts) >&2; then
     die "cannot install the dependencies of plugin commit $commit"
   fi
   source=$scratch/source/packages/claude-envoy

@@ -426,23 +426,35 @@ packages/contracts/schemas, and reads no file of pmdoc/schema itself.
 ## dispatch_api_types: The files the Dispatch API types are rendered from
 
 packages/contracts/src/dispatch-api.generated.ts and dispatch-api-v2.generated.ts, the
-Dispatch API's TypeScript types for /api/v1 and /api/v2, are in no commit: every
-`bun install` renders each from its document, schemas/dispatch-openapi.json and
-schemas/dispatch-openapi-v2.json, with scripts/gen-api.ts (the root package.json's
-postinstall, which removes both when that render fails), and so does the
-`typecheck` script of each package that compiles one, so two pull requests
-that each add a route never edit one generated file; every CI typecheck runs after
-the job's install. Only a type check reads them:
-dispatch-api.ts and dispatch-api-v2.ts re-export them with `export type *` and every other
-import of one is an `import type`, so Bun, `bun build`, Vite and Astro erase each of them.
-A change to what a typecheck compiles there is a change to one of those files, so the gate
-of every job whose tsc program holds the /api/v1 module declares them
-(`.github/scripts/ci_job_reads.py#dispatch_api_types`), and the listing of a program gives
-a module's document and the generator in the module's place
-(`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
-gate to them. The contracts package's own program holds the /api/v2 module, and the
-contracts gate takes the whole package. The Go the documents are
-emitted from is not named here: a change to it is judged by envoy-go-build's
+Dispatch API's TypeScript types for /api/v1 and /api/v2, are in no commit.
+CI workspace installs pass `--ignore-scripts`; no CI reader relies on the root postinstall.
+Each `typecheck` script of a package whose program compiles one of them runs
+`packages/contracts/scripts/gen-api.ts` before its compiler.
+The standalone tooling-checks and envoy-go-build typechecks have an explicit generation step,
+as do dispatch-unit-repeat's web and web-cold lanes, whose `surface-lists.test.ts` reads the
+generated v1 module's bytes.
+dispatch-ui's "Test dispatch dashboard" step runs that test too, after the job's "Typecheck proof
+editor" step, whose package `typecheck` script renders the modules first: that earlier step is
+the job's producer.
+The generator tests render their own outputs before reading them.
+Before any compiler program is listed, `.github/scripts/ci_ts_listing.py#render_api_types`
+runs the producer once per process and shares its result across the listings.
+Base filter-generation and converter checkouts also run their tree's producer before invoking
+its filter script, so older listing code receives the same generated inputs.
+The lint job's quality report runs it in each tree it prepares
+(`tools/quality/internal/tools/jsenv.go#PrepareJS`), where that tree holds it; an older tree
+commits the module instead.
+The producer is `packages/contracts/scripts/gen-api.ts`, which reads both
+schemas/dispatch-openapi.json and schemas/dispatch-openapi-v2.json.
+Local development keeps the root postinstall; CI invokes the producer directly instead.
+dispatch-api.ts and dispatch-api-v2.ts re-export the modules with `export type *`, and every
+production import is type-only, so Bun execution, `bun build`, Vite and Astro erase those imports.
+A change to an input changes what a typecheck compiles, so the gate of every such job declares
+the producer and documents (`.github/scripts/ci_job_reads.py#dispatch_api_types`).
+The listing gives a module's document and generator in the module's place
+(`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each gate to them.
+The contracts package's own program holds the /api/v2 module, and its gate takes the whole package.
+The Go the documents are emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
 ## guide_layout_files: The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
@@ -3083,7 +3095,8 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
 - 2.5.2 to 2.5.4 can deadlock when a type-aware rule is on (#10931, fixed in 2.5.5), and
   `noFloatingPromises` is one.
 - From 2.5.14 Biome stops type inference at 200,000 types and says so in an internal warning.
-  packages/contracts/src/dispatch-api.generated.ts, which `bun install`'s postinstall writes, is
+  packages/contracts/src/dispatch-api.generated.ts, which scripts/gen-api.ts writes (the root
+  postinstall on a developer's install, an explicit step or script in CI), is
   past it. The file is in .gitignore, but Biome still reads it as a module the checked files
   import, so biome.json leaves it out with `!!`; the whole tree's diagnostics are the same with
   and without it, less that warning.

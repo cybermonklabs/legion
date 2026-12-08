@@ -52,7 +52,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
       # files and git's output only; the header of each group file gives what it fails on.
       - name: Check the web package's guides and scripts
@@ -78,6 +78,8 @@ jobs:
       # lane prints its own ` --seed=<n>` in its summary. A red row that failed from the order is
       # reproduced with its file alone and that seed, as docs/testing.md ("A Dispatch unit test runs
       # in random order") says; it also says what a row that failed from the lane's load needs.
+      # web/src/features/refs/surface-lists.test.ts reads packages/contracts' generated API module,
+      # which "Typecheck proof editor" above renders (that package's typecheck runs gen-api.ts first).
       - name: Test dispatch dashboard
         run: |
           read -ra build <<< "$DISPATCH_TEST_BUILD"
@@ -150,7 +152,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # The suites below read some of contracts' values through plain Node resolution rather than
       # through the workspace's "bun" export condition: e2e/__tests__/row-configurations.test.ts
       # spawns Playwright, whose own resolution reads contracts' built dist/. Without this step

@@ -56,11 +56,11 @@
 # by hand from a full checkout: it takes <rev> from this repository's own history, which a shallow
 # CI checkout carries none of, so e2e.yaml's hosted run makes the proof without it. The tree of <rev>
 # is taken with `git archive` into a directory of the run's own under TMPDIR (removed on any exit),
-# this checkout's driver file is laid over it, `bun install --frozen-lockfile` gives it
-# node_modules of its own for the dispatch CLI, and the same run is made there: the driver, Dispatch,
-# the listener and the CLI are all that tree's. The driver names no Go symbol the base lacks — it
-# reads claimLeft from the record route as plain JSON and the claim-left entry's number at run
-# time — so it builds there. The control passes when that run fails and
+# this checkout's driver file is laid over it, `bun install --frozen-lockfile --ignore-scripts`
+# gives it node_modules of its own for the dispatch CLI, and the same run is made there: the driver,
+# Dispatch, the listener and the CLI are all that tree's. The driver names no Go symbol the base
+# lacks — it reads claimLeft from the record route as plain JSON and the claim-left entry's number
+# at run time — so it builds there. The control passes when that run fails and
 # a-fresh-session-releases-the-left-session fails at released (no release of the left session's
 # claim comes) and a-persons-claim-stays-with-its-reason at claim-left (no record names why the
 # person's claim stays); what a-move-releases-its-trees-claim did there is printed as it came. A
@@ -158,7 +158,7 @@ negative_control() {
     fail "could not take the tree of $base_sha"
   cp "$root/$driver_file" "$base_work/$driver_file" ||
     fail "could not lay $driver_file over the tree of $base_sha"
-  (cd "$base_work" && bun install --frozen-lockfile) >"$base_evidence/bun-install.log" 2>&1 ||
+  (cd "$base_work" && bun install --frozen-lockfile --ignore-scripts) >"$base_evidence/bun-install.log" 2>&1 ||
     fail "bun install in the tree of $base_sha failed; see $base_evidence/bun-install.log"
   note "the tree of $base_sha in $base_work, with this checkout's $driver_file laid over it and node_modules of its own"
   pass
