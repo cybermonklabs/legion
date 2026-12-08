@@ -30,7 +30,11 @@
   "oneOf": [
     {
       "required": ["open"],
-      "properties": { "kind": { "const": "open" }, "sequence": { "const": 1 }, "open": { "const": 0 } }
+      "properties": {
+        "kind": { "const": "open" },
+        "sequence": { "const": 1 },
+        "open": { "const": 0 }
+      }
     },
     {
       "required": ["open"],
