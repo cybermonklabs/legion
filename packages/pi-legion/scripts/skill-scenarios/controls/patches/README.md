@@ -177,7 +177,7 @@ what else must change with these lines.
 D also takes `owner-walk-plans-read.txt`, and E takes `owner-walk-E-choice-sentence.txt`, texts of the tables above: each occurs once at the change's head above and once at this checkout's two files, and 0 times at the base `06e38f48`.
 D's texts of the table below were read from the two files at that head, where `architect-common.md` is blob `e4b46dcc805f` and `plan.md` is blob `99757a9cb979`, and each of their line numbers is the text's line there.
 Those are the blobs `controls/pr-4902-head/` copies.
-E's texts of the table below were read from this checkout's two files at the merge of `main` `ce5e30e7` into branch `legion/INFRA-6539-s2`, where `architect-common.md` is blob `0da54e148223` and `plan.md` is blob `d2974099f79f`, and each of their line numbers is the text's line there.
+E's texts of the table below were read from this checkout's two files at commit `9c9d8418` of branch `legion/INFRA-6539-s2`, where `architect-common.md` is blob `0da54e148223` and `plan.md` is blob `d2974099f79f`, and each of their line numbers is the text's line there.
 That branch rewrote the paragraph on the choice of an agent and the bullet of `plan.md` that E takes a line of, so E's two texts occur 0 times at the change's head above, and `label_tree` builds E's tree only at a commit that holds this checkout's texts.
 
 | Drop text | Its file | What it takes out | Arms that take it | Count at the change's head | Count at this checkout | Count at the base `06e38f48` |
