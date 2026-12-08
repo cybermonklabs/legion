@@ -164,8 +164,8 @@ func requireNotAcknowledged(ctx context.Context, t *testing.T, consumers *bus.Se
 
 // requireStillPending waits until sessionID's consumer holds the message at seq for an ack - one
 // message pending and the ack floor below it - and fails the test at once when the ack floor
-// reaches seq, since the message was then acknowledged. A consumer with nothing pending or none at
-// all is waited past (requireNotAcknowledged).
+// reaches seq, since the message was then acknowledged. requireNotAcknowledged returns nil for a
+// missing consumer; this helper retries that result and a consumer with nothing pending.
 func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -276,7 +276,7 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 // second, logging it. s2 is still delivered the frame when it registers a new epoch, and its own
 // done acknowledges it.
 //
-// A server that answers s2's receipt more than 3 s late makes the relay take s2 for unreachable
+// If s2 leaves its oldest frame unanswered for 3 s, the relay takes s2 for unreachable
 // (relayReceiptWait): it pauses, forgets the tokens of the frames it sent, and restarts at the ack
 // floor, deleting and creating the consumer again and sending the frame again under a new token.
 // So the row forges on the newest frame s2 has received, forges again when a newer one comes, and
@@ -647,15 +647,18 @@ func awaitRelayInitialNoticeApplied(t *testing.T, listener *listenerProcess, ses
 }
 
 // awaitRelayEpochApplied waits for listener to apply sessionID's first registration notice with a
-// new epoch logged past offset after in its output, and then for the tokens of every frame its
-// relay sent before that notice to be forgotten, as the application decided it:
+// new epoch logged past offset after in its output, then joins the lifecycle fact its decision
+// requires:
 //   - a notice that replaced the run waits for that run's return line, written once the run has
 //     forgotten or handed over every frame it sent, a run its cancellation found paused included,
 //     which writes no hand-over line;
-//   - a notice that kept the run (relayRun.restartedBefore: its last restart came after the
-//     registration, or it has not restarted yet) waits for that run's pull-ready line for a
-//     restart at or after both the notice's mark and the run's restart mark at the application,
-//     written once the run has forgotten its earlier pull's frames.
+//   - a notice that kept the run waits for that run's pull-ready line for a successful restart at
+//     or after max(heard, restarted_at) from the notice, after its earlier pull's frames are forgotten.
+//
+// A retained run can write that pull-ready line and send valid fresh frames before the notice is
+// logged. This barrier does not retire those frames. A later successful restart also suffices if
+// the notice's restart failed. awaitLiveRelayFrame separately probes old tokens and requires a live
+// token's +WPI before the final done loop.
 //
 // The branch is the one the listener's own line names, never one read off a clock. A notice with
 // no run before or after it fails the test: the session's relay must have been running.
