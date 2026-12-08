@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The heads of this test: H1 and H2 of #70 and #71 in the issue's repository, and H3 of #9 of

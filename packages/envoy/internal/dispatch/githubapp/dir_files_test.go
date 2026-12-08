@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"
 )
 
 // The set's two bounds refuse a listing before any blob read: one file more than notes.MaxFiles,

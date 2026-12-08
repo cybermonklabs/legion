@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
 )
 
 // What GET /signin/status answers about this page is written from here: a sign-in that

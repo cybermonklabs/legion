@@ -31,6 +31,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -47,12 +48,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbin"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // ---- the constants every proof reads -------------------------------------------------------------
@@ -271,6 +272,11 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 		pack.Dir = root
 		tarball, err := pack.Output()
 		if err != nil {
+			// Output keeps the script's stderr in the exit error alone; it holds the cause.
+			var exited *exec.ExitError
+			if errors.As(err, &exited) {
+				t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+			}
 			t.Fatalf("pack %s: %v", pkg, err)
 		}
 		dest := filepath.Join(work, pkg)

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 )
 
 // seenClaim is one answer the list gives about architectClaim: its state, and whether the daemon

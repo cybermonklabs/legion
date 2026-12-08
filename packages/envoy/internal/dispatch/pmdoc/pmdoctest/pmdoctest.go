@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 // MarkdownAnswersSchemaVersion and MarkdownAnswersSchemaCreatable are the schema numbers a process

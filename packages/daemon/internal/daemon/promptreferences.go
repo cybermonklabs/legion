@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/promptrefs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/promptrefs"
 )
 
 // promptKind is a refusal's words for a name, of one promptrefs.Kind, that Oh My Pi cannot find.

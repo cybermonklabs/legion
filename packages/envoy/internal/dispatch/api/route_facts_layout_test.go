@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/routefile"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routefile"
 )
 
 // v2RouteKey is a key that names an /api/v2 route the way a table of routes keys one.

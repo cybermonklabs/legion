@@ -4,11 +4,11 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/listenfd"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/listenfd"
 )
 
 type bootConfig struct {
@@ -56,7 +56,12 @@ type bootConfig struct {
 	// most entries its merge queue holds before the window's evaluator frees no more pull requests
 	// (mergeWindowQueueCaps); a repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
-	IdentityHeader       string
+	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
+	// in a repository whose rules require it, as the window's evaluator judges
+	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
+	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	IdentityHeader           string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,

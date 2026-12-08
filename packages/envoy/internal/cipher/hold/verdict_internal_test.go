@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/dispatchread"
 )
 
 // TestVerdictReadsEachCheckInTheOneOrder: every error the check answers reads as one Kind, and each

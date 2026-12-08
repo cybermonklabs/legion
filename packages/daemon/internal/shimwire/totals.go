@@ -3,7 +3,7 @@ package shimwire
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 )
 
 // The frames of a launch's model totals. The daemon reads the totals that the shim counted since
