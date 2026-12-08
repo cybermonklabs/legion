@@ -7,15 +7,18 @@ import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import type { EventFreshness } from "../../hooks/useIsHuman";
+import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
+import { useKeymap } from "../shell/keymap";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
+import { defineKey, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
@@ -38,6 +41,9 @@ export interface VersionViewProps {
    *  is marked. */
   changeBaseline?: ChangeBaseline;
   createdAt: string | undefined;
+  /** Where the version's words stand, for Define (`documentPlace`), whose definitions name the
+   *  version drawn (`version`); undefined offers no Define. */
+  definePlace: DefinitionPlace | undefined;
   /** How the read of who is reading is kept fresh, where the host keeps it fresh by events; by
    *  default, the app's. */
   freshness?: EventFreshness;
@@ -45,6 +51,9 @@ export interface VersionViewProps {
   /** The issue the document is on, which the version's text is a text of; null for a project
    *  document. */
   issueKey: string | null;
+  /** The scope of the page the version is drawn on, which its Define key `d` is registered in:
+   *  a document page's own, or the Inbox's for its reading column. */
+  keyScope: "document" | "inbox";
   /** The project document shown, for block asks with no issue to be referenced under. */
   owner: DocumentOwner | undefined;
   /** The server's read of the ask the block `blockId` shows (`ServedAsk`), which a block of a
@@ -61,9 +70,11 @@ export function VersionView({
   asks,
   changeBaseline,
   createdAt,
+  definePlace,
   freshness,
   highlight,
   issueKey,
+  keyScope,
   owner,
   servedAsk,
   version,
@@ -80,6 +91,15 @@ export function VersionView({
     queryKey: ["artifact", artifactId, "version", version],
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
+  const definable = definePlace !== undefined;
+  const { define, popover: definition } = useDocumentDefine(
+    root,
+    definePlace === undefined ? undefined : { ...definePlace, version },
+    asks,
+    "d"
+  );
+  // `d` defines words selected in this version, in the scope of the page it is drawn on.
+  useKeymap(keyScope, definable ? [defineKey(root, () => editorHandle)] : []);
   // The signed-in person reaches the editor as their login alone, and the effect below depends
   // on that string rather than on the whoami answer: the answer carries `event_head`, so it is
   // a new object after every committed event, and keyed on it the editor is destroyed and
@@ -165,6 +185,7 @@ export function VersionView({
         blockSchema: compiledBlockSchema,
         heatMapMode: "hidden",
         onAskBlockHosts: setAskBlockHosts,
+        onDefine: definable ? define : undefined,
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
@@ -236,7 +257,7 @@ export function VersionView({
       ydoc?.destroy();
       setEditorHandle(undefined);
     };
-  }, [baseline, createEditor, highlighted, login, markdown, queryClient, tree]);
+  }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
 
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
@@ -263,6 +284,7 @@ export function VersionView({
       {renderError === undefined ? null : (
         <p role="alert">This version could not be rendered: {renderError}</p>
       )}
+      {definition}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the
       editor already handles keyboard activation of its own links. */}
       <article

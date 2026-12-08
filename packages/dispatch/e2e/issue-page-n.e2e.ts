@@ -34,6 +34,7 @@ import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { CATCH_UP_READS_MS } from "../web/src/features/steps/StepsTab";
+import { livePath } from "./agent-name";
 import {
   answerAsk,
   createAsk,
@@ -70,6 +71,7 @@ import {
   rotateLiveSockets,
   setGatedSteps,
 } from "./api";
+import { openAskRecipients, pressMenuItem } from "./ask-card";
 import {
   countDocumentSockets,
   documentEditor,
@@ -3198,12 +3200,12 @@ async function colourRowFacts(page: Page, issueKey: string, id: string): Promise
  * (`seedColourStates`), with the page's list of the two over the editor (`ItemMatches`); that spec
  * with its question card's Decline to answer dialog open over the page, pressed open as a reader
  * opens it; that spec with the settled question's card drawing its reply, Write a reply, its
- * earlier wording and its Referenced by, opened on the comment that cites it, and with the open
- * question's Reaches list opened and its follower's Unfollow confirmation open over the page, not
- * confirmed; Conversation with Details at the facts of the settled question's row, its earlier
- * wording opened; the issue's address of a comment with that short id, with the same list in the
- * outline's place; and each of the four views and Threads at its address (`openPageState`), a view
- * with no loading line left.
+ * earlier wording and its Referenced by, opened on the comment that cites it, and with the asker's
+ * popover of the open question open, its Reaches list holding bob as its one follower, and bob's
+ * Unfollow confirmation open over the page, not confirmed; Conversation with Details at the facts
+ * of the settled question's row, its earlier wording opened; the issue's address of a comment with
+ * that short id, with the same list in the outline's place; and each of the four views and Threads
+ * at its address (`openPageState`), a view with no loading line left.
  */
 async function openColourState(
   page: Page,
@@ -3246,10 +3248,8 @@ async function openColourState(
   }
   if (state === "decline-dialog") {
     await openPageState(page, seeded.key, { kind: "document-matches" });
-    await openedArtifact(page)
-      .getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline })
-      .first()
-      .click();
+    const card = openedArtifact(page).getByTestId(`ask-${seeded.openQuestion.askId}`);
+    await pressMenuItem(card, "decline");
     await expect(
       page.getByRole("dialog", { exact: true, name: ASK_DECLINE_WORDS.decline }),
       `${where} draws no Decline to answer dialog`
@@ -3262,9 +3262,9 @@ async function openColourState(
     // The settled question's block draws its reworded question, and under it its record with the
     // question's earlier wording, its Referenced by, opened on the comment that cites it, and its
     // thread (`thread-<id>`): its replies, one deleted, the fold over the oldest, and
-    // "Write a reply", the one in the document, since the open question takes none. The open
-    // question's card draws a Reaches list, opened as a reader opens it, and Unfollow on bob's chip
-    // there opens its confirmation, which stays open for the readings.
+    // "Write a reply", the one in the document, since the open question takes none. The asker's
+    // popover of the open question draws its Reaches list, opened as a reader opens it, and
+    // Unfollow on bob's chip there opens its confirmation, which stays open for the readings.
     const document = openedArtifact(page);
     await expect(
       openedEditor(page),
@@ -3299,20 +3299,29 @@ async function openColourState(
       citing,
       `${where}: the settled question's Referenced by lists no comment that cites it`
     ).toContainText(SETTLED_CITATION);
-    const recipients = document
-      .getByTestId(`ask-${seeded.openQuestion.askId}`)
-      .locator('section[aria-label="Recipients"]');
-    await recipients.getByRole("button").first().click();
+    const recipients = await openAskRecipients(
+      document.getByTestId(`ask-${seeded.openQuestion.askId}`)
+    );
     await expect(
       recipients.getByRole("list").first(),
       `${where}: the open question's Reaches list does not open`
     ).toBeVisible();
-    await recipients
+    // The open question's one follower is bob. The fake Envoy lists no session bob and his writes
+    // stamp no title, so the chip names him by the page's word for an agent nothing names
+    // (`CONTROL_LABELS.unnamed_author`), with no title (`NoTooltips`): the chip's link, to his live
+    // conversation, is what says it is bob's.
+    const follower = recipients
       .getByRole("list", { exact: true, name: "Followers" })
-      .getByRole("listitem")
-      .filter({ has: page.locator(`[title="${bob.actor.id}"]`) })
-      .getByRole("button", { exact: true, name: "Unfollow" })
-      .click();
+      .getByRole("listitem");
+    await expect(
+      follower,
+      `${where}: the open question's Reaches list does not hold exactly one follower`
+    ).toHaveCount(1);
+    await expect(
+      follower.getByRole("link"),
+      `${where}: the open question's one follower is not ${bob.actor.id}`
+    ).toHaveAttribute("href", livePath(bob.actor.id));
+    await follower.getByRole("button", { exact: true, name: "Unfollow" }).click();
     await expect(
       page.getByRole("dialog", { exact: true, name: "Unfollow" }),
       `${where}: Unfollow on the open question's follower opens no confirmation`

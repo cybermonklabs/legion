@@ -2,6 +2,7 @@ import { beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/testing";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -171,7 +172,7 @@ function countEditorReads(): EditorReads & { restore(): void } {
     readSet: spyOn(api, "listMyReplies").mockImplementation(never),
     who: spyOn(api, "whoAmI").mockImplementation(never),
   };
-  // The sessions the open question reaches, which its card lists.
+  // The sessions the open question reaches, whose list mounts in the asker popover.
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   return {
     ...reads,
@@ -330,6 +331,59 @@ test("an editor drawn with no freshness asks who is reading, the decisions and t
       "a version of the spec"
     ).toBe(1);
   } finally {
+    reads.restore();
+  }
+});
+
+test("opening the asker popover after 30 seconds keeps the cached identity", async () => {
+  const reads = countEditorReads();
+  const fake = fakeDocumentRuntime({ text: "Spec" });
+  const client = answeredPastStaleness();
+  const thread: AskRead = {
+    ...THREAD,
+    followers: [{ session_id: "0123456789abcdef", since: "2026-09-14T10:00:00Z" }],
+  };
+  client.setQueryData(["ask-thread", BLOCK_ASK.id], thread);
+  const user = userEvent.setup();
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: "CORE-1", kind: "spec" })]}>
+      <QueryClientProvider client={client}>
+        <DocumentRuntime.Provider value={fake.runtime}>
+          <MarginProvider>{opened()}</MarginProvider>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(fake.connections).toHaveLength(1));
+    await act(async () => fake.sync());
+    await waitFor(() => expect(fake.editors).toHaveLength(1));
+    const nodeViews = fake.editors[0]?.viewProps.nodeViews as
+      | Record<string, (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }>
+      | undefined;
+    const construct = nodeViews?.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    act(() => {
+      fake.editors[0]?.root.append(construct(askNode()).dom);
+    });
+    const section = fake.editors[0]?.root.querySelector<HTMLElement>(
+      "section[data-dispatch-ask-block]"
+    );
+    if (section === null || section === undefined) throw new Error("no decision block drawn");
+    await within(section).findByText(REPLY.body);
+    await act(async () => {});
+
+    const asker = within(section).getByRole("button", { name: "Architect for CORE-1" });
+    expect(asker).toHaveAttribute("aria-expanded", "false");
+    expect(view.queryByRole("region", { name: "Recipients" })).toBeNull();
+    expect(reads.who, "mounting the question card refetched whoami").not.toHaveBeenCalled();
+
+    await user.click(asker);
+    expect(await view.findByRole("region", { name: "Recipients" })).toBeVisible();
+    await act(async () => {});
+    expect(reads.who, "opening the asker popover refetched whoami").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
     reads.restore();
   }
 });

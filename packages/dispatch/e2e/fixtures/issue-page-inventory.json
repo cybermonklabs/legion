@@ -1,10 +1,14 @@
 {
-  "commit": "0b8d586f9ea30a216ca00f29d2a7c1418cae5e60",
-  "recordedAtHead": "0b8d586f9ea30a216ca00f29d2a7c1418cae5e60",
-  "recordedAt": "2026-12-06T18:01:00.512Z",
+  "commit": "605c67fb7612b3a945ad2430da92443a65069e6e",
+  "recordedAtHead": "605c67fb7612b3a945ad2430da92443a65069e6e",
+  "recordedAt": "2026-12-08T20:05:36.308Z",
   "open-1440": [
     {
       "name": "1 references on block",
+      "role": "button"
+    },
+    {
+      "name": "alice",
       "role": "button"
     },
     {
@@ -13,10 +17,6 @@
     },
     {
       "name": "Answer",
-      "role": "button"
-    },
-    {
-      "name": "Ask back",
       "role": "button"
     },
     {
@@ -96,10 +96,6 @@
       "role": "button"
     },
     {
-      "name": "Decline to answer",
-      "role": "button"
-    },
-    {
       "name": "Details",
       "role": "button"
     },
@@ -128,10 +124,6 @@
       "role": "button"
     },
     {
-      "name": "Hand this question to Asked of alice",
-      "role": "button"
-    },
-    {
       "name": "Hide margin",
       "role": "button"
     },
@@ -149,6 +141,10 @@
     },
     {
       "name": "Messages default to Planner (issue layout)",
+      "role": "button"
+    },
+    {
+      "name": "More actions",
       "role": "button"
     },
     {
@@ -181,10 +177,6 @@
     },
     {
       "name": "Questions waiting on others 0 / 1 0",
-      "role": "button"
-    },
-    {
-      "name": "Reaches 3",
       "role": "button"
     },
     {
@@ -668,10 +660,6 @@
       "role": "region"
     },
     {
-      "name": "Recipients",
-      "role": "region"
-    },
-    {
       "name": "Replaced",
       "role": "region"
     },
@@ -778,15 +766,15 @@
       "role": "button"
     },
     {
+      "name": "alice",
+      "role": "button"
+    },
+    {
       "name": "All",
       "role": "button"
     },
     {
       "name": "Answer",
-      "role": "button"
-    },
-    {
-      "name": "Ask back",
       "role": "button"
     },
     {
@@ -866,10 +854,6 @@
       "role": "button"
     },
     {
-      "name": "Decline to answer",
-      "role": "button"
-    },
-    {
       "name": "Details",
       "role": "button"
     },
@@ -898,10 +882,6 @@
       "role": "button"
     },
     {
-      "name": "Hand this question to Asked of alice",
-      "role": "button"
-    },
-    {
       "name": "Keep",
       "role": "button"
     },
@@ -911,6 +891,10 @@
     },
     {
       "name": "More",
+      "role": "button"
+    },
+    {
+      "name": "More actions",
       "role": "button"
     },
     {
@@ -943,10 +927,6 @@
     },
     {
       "name": "Questions waiting on others 0 / 1 0",
-      "role": "button"
-    },
-    {
-      "name": "Reaches 3",
       "role": "button"
     },
     {
@@ -1363,10 +1343,6 @@
     },
     {
       "name": "Progress",
-      "role": "region"
-    },
-    {
-      "name": "Recipients",
       "role": "region"
     },
     {

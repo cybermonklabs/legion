@@ -25,6 +25,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { decisionsRead } from "./decisions-filter/decisions-fixtures";
 import { emptyDetailsReads } from "./details-reads-fixture";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import type { IssueField } from "./IssueFieldForms";
@@ -202,12 +203,7 @@ test("a who-is-reading answer 31 seconds old sends no request: Details' properti
   const tree = [
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      entries: [],
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
   ];
   const who = countWhoIsReading();
@@ -240,12 +236,7 @@ test("a who-is-reading answer 31 seconds old sends no request: the view row", as
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      entries: [],
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
@@ -277,12 +268,7 @@ test("a who-is-reading answer 31 seconds old sends no request: Details' facts of
     // The tree's reads the page's view signals are counted from (`ViewSignalsProvider`).
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      entries: [],
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
   ];
@@ -361,12 +347,7 @@ test("a who-is-reading answer 31 seconds old sends no request: Details' facts of
     // The tree's reads the page's view signals are counted from (`ViewSignalsProvider`).
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      entries: [],
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
   ];

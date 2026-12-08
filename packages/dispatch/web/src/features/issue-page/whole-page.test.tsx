@@ -224,9 +224,6 @@ function stubIssuePage(
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
   api.getIssueSubscribers = async () => subscribers;
-  // The header reads the shared project list to learn which design-gate steps the project
-  // gates; a list without this issue's project gates nothing, which is the one chip these
-  // tests assert.
   api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
@@ -1388,7 +1385,12 @@ test("IssuePage resolves a ?comment= written short and focuses the comment's nod
 test("IssuePage focuses an approval request's entry in the identity block", async () => {
   const restore = stubIssuePage({
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state: "awaiting" } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+      },
+    ],
   });
   const approvalAsk: Ask = {
     ...openIssueAsk,

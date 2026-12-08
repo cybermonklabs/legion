@@ -498,11 +498,12 @@ export async function assertInventoryCarried(
  * of `main`; the table is declared here, so a new recording does not lose it.
  *
  * The ask body of Dashboard's part, which this stack holds, draws an ask on every surface of
- * the new page, and `main`'s today page draws the same ask body: both pages offer
- * its Decline ("Decline to answer"), Hand on ("Hand this question to"), settled ask's record
- * ("Change answer") and answer box under the options by the same names, so each of its
- * controls stands unrenamed. Part M's Details facts of the focused ask carry an ask's edit
- * history, recipients and copy handles under their own names, which the fixture holds unchanged.
+ * the new page, and `main`'s today page draws the same ask body. Both pages put Decline and
+ * Hand on in More actions and recipients in the asker's popover; the menu and popover are
+ * closed in the recording. The settled ask's record ("Change answer") and answer box under
+ * the options keep their names, so those controls stand unrenamed. Part M's Details facts of
+ * the focused ask carry its edit history and copy handles under their own names, which the
+ * fixture holds unchanged.
  */
 export const INVENTORY_RENAMES: Readonly<Record<string, string>> = {
   'tab "Dashboard"': 'button "Dashboard" | radio "Dashboard"',
@@ -1545,7 +1546,7 @@ export const COUNT_AFTER_FIRST_CHIP = "after the first chip, on its line";
 /** What the header's properties line draws of its first label (R23), read off the drawn page in
  *  one task. A chip is drawn where the labels' box is not hidden for a reading of its labels and
  *  the chip is not wholly outside the box, on the line the box clips away, as part P's
- *  `LABELS_READING` (`e2e/issue-page-p.ts`) tells a drawn chip from one the box does not draw. */
+ *  `labelsReading` (`e2e/issue-page-p.ts`) tells a drawn chip from one the box does not draw. */
 export interface FirstLabelReading {
   /** Where the count stands: `COUNT_AFTER_FIRST_CHIP`, its box against the first chip's where it
    *  stands anywhere else, and null where no count is drawn. */

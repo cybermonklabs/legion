@@ -2388,12 +2388,7 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   const tree = [
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      entries: [],
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
   ];

@@ -57,6 +57,7 @@ import {
   CLOSED_ISSUE_UPLOAD_REFUSAL,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -66,7 +67,7 @@ import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -77,6 +78,7 @@ import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
+import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import type { Highlight } from "./highlight";
@@ -96,6 +98,10 @@ import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { VersionView } from "./VersionView";
+
+/** Define's key in a document's edit view, where `d` types a letter: free in browsers, macOS and
+ *  Dispatch (⌘⌥D is the Dock's); Y is Google Docs' Define key. */
+const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
 
 /**
  * The mark the drawn document carries once its editor has built every one of its blocks, which
@@ -189,11 +195,12 @@ const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
 const NEWER_CONTENT_RELOAD_MS = 60_000;
 
 /** What the live editor lets the reader do. A closed issue's document takes comments by quote (the
- * bar's Comment alone): the server admits every socket on a closed issue read-only, so its
- * admission cannot say whether this editor's schema is outdated too. On an open issue a read-only
- * admission means it is, and the document takes nothing until a reload, since this editor's
- * reading of it may not be the server's. A reading column (`page` false) takes neither edits nor
- * comments: a reader who clicks into the text beside a list is only reading. */
+ * bar's Comment, beside Define, which writes nothing): the server admits every socket on a closed
+ * issue read-only, so its admission cannot say whether this editor's schema is outdated too. On an
+ * open issue a read-only admission means it is, and the document takes nothing until a reload,
+ * since this editor's reading of it may not be the server's. A reading column (`page` false)
+ * takes neither edits nor comments: a reader who clicks into the text beside a list is only
+ * reading. */
 function editorAccess(
   page: boolean,
   isClosed: boolean,
@@ -246,7 +253,7 @@ export interface ProofDocumentProps {
   showDiff: boolean;
   /** Called beside the document's own refresh once the server has recorded an answer written in
    *  one of its decision blocks, so a host that selected the question learns it was answered. */
-  onAskAnswered?(askId: string): void;
+  onAskAnswered?: AskAnswered;
   /** Called each time the document's landing on the block a `#b-` address names
    *  (`followBlockHash`) has scrolled to that block and pulsed it, with the editor and the
    *  block's whole id. The landing moves no focus, which is what a link into a document wants on a
@@ -301,28 +308,62 @@ interface SearchHighlightSupport {
   readonly Highlight?: new (...ranges: Range[]) => unknown;
 }
 
-function setSearchHighlights(root: HTMLElement, query: string): void {
+function setSearchHighlights(root: HTMLElement, query: string): boolean {
   const { CSS, Highlight } = window as unknown as SearchHighlightSupport;
   if (CSS?.highlights === undefined || Highlight === undefined) {
-    return;
+    return false;
   }
   const ranges: Range[] = [];
   if (query !== "") {
     const lowerQuery = query.toLowerCase();
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const text = node.nodeValue ?? "";
+    const nodes: Text[] = [];
+    let text = "";
+    const markRun = () => {
       const lowerText = text.toLowerCase();
+      let index = 0;
+      let offset = 0;
       for (let start = lowerText.indexOf(lowerQuery); start !== -1; ) {
+        while (offset + nodes[index].length <= start) {
+          offset += nodes[index].length;
+          index += 1;
+        }
         const range = document.createRange();
-        range.setStart(node, start);
-        range.setEnd(node, start + query.length);
+        range.setStart(nodes[index], start - offset);
+        const end = start + query.length;
+        while (offset + nodes[index].length < end) {
+          offset += nodes[index].length;
+          index += 1;
+        }
+        range.setEnd(nodes[index], end - offset);
         ranges.push(range);
-        start = lowerText.indexOf(lowerQuery, start + query.length);
+        start = lowerText.indexOf(lowerQuery, end);
+      }
+      nodes.length = 0;
+      text = "";
+    };
+    // Inline formatting shares a text run; blocks and hard breaks separate runs.
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let block: Element | undefined;
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node.nodeName === "BR") {
+        markRun();
+      } else if (node.nodeType === Node.TEXT_NODE) {
+        const owner =
+          node.parentElement?.closest(
+            "p, pre, h1, h2, h3, h4, h5, h6, li, td, th, div, section, article, blockquote"
+          ) ?? root;
+        if (owner !== block) {
+          markRun();
+          block = owner;
+        }
+        nodes.push(node as Text);
+        text += node.nodeValue ?? "";
       }
     }
+    markRun();
   }
   CSS.highlights.set("dispatch-search", new Highlight(...ranges));
+  return true;
 }
 
 export function ProofDocument({
@@ -366,7 +407,6 @@ export function ProofDocument({
   const wasClosedRef = useRef(isClosed);
   const schemaReadOnlyRef = useRef(false);
   const userRef = useRef(user);
-  const highlightTermRef = useRef(highlightTerm);
   // The thread the host draws below one block, and the mark it highlights: both are read through
   // refs by the editor's own effects, so a host that re-renders rebuilds nothing.
   const [anchoredHost, setAnchoredHost] = useState<AnchoredBlockHost | undefined>(undefined);
@@ -408,7 +448,6 @@ export function ProofDocument({
   // rather than listing them as dependencies, so a margin re-render never rebuilds the editor.
   const marginRef = useRef(margin);
   marginRef.current = margin;
-  highlightTermRef.current = highlightTerm;
   const queryClient = useQueryClient();
   // Where a `#id` in this document's text resolves: this document, whose question blocks
   // declare the asks it names (`refs.ScopeOf` of a document version is the document).
@@ -512,6 +551,21 @@ export function ProofDocument({
         (ask) => typeof ask.block_id === "string" && ask.block_artifact?.id === artifact.id
       ),
     [asksQuery.data, artifact.id]
+  );
+  // Define reads words where they stand: the document, of an issue or a project, and its
+  // decision blocks' asks for words selected in one. A past version shown below defines its own
+  // (`VersionView`).
+  const definePlace = documentPlace(artifact);
+  const definable = definePlace !== undefined;
+  const defineRetryKey =
+    editorAccess(page, isClosed, schemaReadOnly) === "edit"
+      ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
+      : "d";
+  const { define, popover: definition } = useDocumentDefine(
+    root,
+    definePlace,
+    blockAsks,
+    defineRetryKey
   );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
@@ -643,8 +697,8 @@ export function ProofDocument({
   // attributes when the answer is that version's whole change (the server's
   // changesAskAttributesAlone: text a person was editing in the browser can settle into the same
   // version), and a host that selected the question hears of its answer too.
-  const blockAnswered = useCallback(
-    (askId: string) => {
+  const blockAnswered = useCallback<AskAnswered>(
+    (askId) => {
       void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
       onAskAnswered?.(askId);
     },
@@ -767,28 +821,45 @@ export function ProofDocument({
   // comment composer, an ask card's field, a read-only or historical document, which cannot hold
   // focus - the chord does nothing. `inEditable` because the editor is where it is pressed. A
   // document is its own scope, since the issue page and a project's document page both render
-  // one. A pane pushes no scope and registers no binding: the scope stack belongs to the page the
-  // reader is on, and a pane's editor takes no edits, so it would never offer Comment.
+  // one. A pane pushes no scope: the scope stack belongs to the page the reader is on, and a
+  // pane's editor takes no edits, so it would never offer Comment. Define's `d` is offered on
+  // both, in the page's scope - the document's, or the Inbox's for a pane - while words of this
+  // document are selected outside any text field, and its chord while the editor has the focus.
+  /** Whether this editor takes edits, has the focus and holds a selection: where its chords act. */
+  const editingSelection = () => {
+    const view = editorRef.current?.view;
+    return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
+  };
   useKeymapScope(page ? "document" : null);
-  useKeymap(
-    "document",
-    page
+  useKeymap(page ? "document" : "inbox", [
+    ...(page
       ? [
           {
-            effect: "moves the reader",
+            effect: "moves the reader" as const,
             id: "comment-on-selection",
             inEditable: true,
             keys: "$mod+Alt+m",
             label: "Comment on selection",
             run: () => editorRef.current?.commentOnSelection(),
-            when: () => {
-              const view = editorRef.current?.view;
-              return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
-            },
+            when: editingSelection,
           },
         ]
-      : []
-  );
+      : []),
+    ...(page && definable
+      ? [
+          {
+            effect: "moves nothing" as const,
+            id: "define-selection-in-editor",
+            inEditable: true,
+            keys: DEFINE_IN_EDITOR_KEYS,
+            label: "Define the selected words",
+            run: () => editorRef.current?.defineSelection(),
+            when: editingSelection,
+          },
+        ]
+      : []),
+    ...(definable ? [defineKey(root, () => editorRef.current)] : []),
+  ]);
   useEffect(() => {
     setOpenDecisionIndex((current) => Math.min(current, Math.max(openBlockAsks.length - 1, 0)));
   }, [openBlockAsks.length]);
@@ -903,7 +974,7 @@ export function ProofDocument({
       editor = undefined;
       document = undefined;
     };
-    // The editor's place in the page - the margin, search highlights, a block link - for as long
+    // The editor's place in the page - the margin and a block link - for as long
     // as it is this effect's editor. It returns what undoes it. The typed-block node views are
     // installed by `createEditor`, with the editor library they are written against.
     const bindEditor = (handle: EditorHandle, connection: DocumentConnection) => {
@@ -921,10 +992,8 @@ export function ProofDocument({
         followedHashRef.current = undefined;
         followBlockHash(handle);
       }
-      // `CSS.highlights["dispatch-search"]` and the margin's open document are one apiece for the
-      // whole page; a pane writes neither.
+      // The margin's open document is one for the whole page; a pane does not register it.
       if (page) {
-        setSearchHighlights(handle.view.dom, highlightTermRef.current);
         marginRef.current.registerDocument({
           artifactId: artifact.id,
           focusBlock: (blockId) => {
@@ -947,17 +1016,6 @@ export function ProofDocument({
       }
       const unbindRemoteMarks = bindRemoteMarks(connection.doc, handle);
       const fragment = connection.doc.getXmlFragment(FRAGMENT_NAME);
-      let searchFrame = 0;
-      const refreshSearchHighlights = () => {
-        cancelAnimationFrame(searchFrame);
-        searchFrame = requestAnimationFrame(() => {
-          setSearchHighlights(handle.view.dom, highlightTermRef.current);
-        });
-      };
-      if (page) {
-        refreshSearchHighlights();
-        fragment.observeDeep(refreshSearchHighlights);
-      }
       let frame = 0;
       const publishPlacements = () => {
         cancelAnimationFrame(frame);
@@ -985,12 +1043,10 @@ export function ProofDocument({
         disposeRefocusRef.current?.();
         disposeRefocusRef.current = undefined;
         cancelAnimationFrame(frame);
-        cancelAnimationFrame(searchFrame);
         resizeObserver.disconnect();
         unbindRemoteMarks();
         fragment.unobserveDeep(publishPlacements);
         if (page) {
-          fragment.unobserveDeep(refreshSearchHighlights);
           marginRef.current.registerDocument(undefined);
         }
       };
@@ -1117,6 +1173,7 @@ export function ProofDocument({
                 askStateOf: (blockId) => askStates.current.get(blockId),
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
+                onDefine: definable ? define : undefined,
                 onMarkAction: (action) => {
                   switch (action.kind) {
                     case "comment":
@@ -1249,6 +1306,8 @@ export function ProofDocument({
     anchoredBlockId,
     artifact.id,
     createEditor,
+    define,
+    definable,
     documentRef,
     focusInEditor,
     followBlockHash,
@@ -1294,11 +1353,23 @@ export function ProofDocument({
   }, [activeMarkId]);
 
   useEffect(() => {
-    const editor = editorRef.current;
-    if (editor !== undefined && page) {
-      setSearchHighlights(editor.view.dom, highlightTerm);
-    }
-  }, [highlightTerm, page]);
+    if (editorHandle === undefined || !page) return;
+    const root = editorHandle.view.dom;
+    const refresh = () => setSearchHighlights(root, highlightTerm);
+    if (!refresh() || highlightTerm === "") return;
+    let frame = 0;
+    // Decorations can replace text nodes without changing the shared document.
+    const observer = new MutationObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(refresh);
+    });
+    observer.observe(root, { characterData: true, childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      setSearchHighlights(root, "");
+    };
+  }, [editorHandle, highlightTerm, page]);
 
   return (
     <section aria-label="Document editor" className="space-y-4">
@@ -1312,6 +1383,7 @@ export function ProofDocument({
         open={isNameDialogOpen}
         saving={nameVersion.isPending}
       />
+      {definition}
       {nameVersion.unanswered === undefined ? null : (
         <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
       )}
@@ -1530,7 +1602,7 @@ export function ProofDocument({
                     <li key={block.id}>
                       <button
                         aria-label={`${count} references on block`}
-                        className={`pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold ${countChip}`}
+                        className={`pointer-events-auto absolute right-0 flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold ${countChip}${tooltips ? "" : " border"}`}
                         data-block-references={block.id}
                         onClick={() => {
                           marginRef.current.filterToBlock(block.id);
@@ -1573,20 +1645,26 @@ export function ProofDocument({
             View current version
           </Link>
         </section>
-      ) : versionMarkdown === undefined ? (
+      ) : versionQuery.isPending ? (
         <p>Loading version…</p>
-      ) : showDiff ? (
+      ) : showDiff && versionMarkdown !== undefined ? (
         // The exact characters a change swaps: the reading list's `change-view-diff`.
         <ChangeView after={liveMarkdown} before={versionMarkdown} />
       ) : (
+        // A version answered with no text, a stored file's bytes that a document keeps from the
+        // file it was before a Markdown upload made it one, has finished loading: `VersionView`
+        // reads the same answer and says it is no document version, where waiting on its
+        // markdown would say "Loading" for good.
         <div data-testid="version-view">
           <VersionView
             artifactId={artifact.id}
             asks={blockAsks}
             createdAt={versions.find((item) => item.number === version)?.created_at}
+            definePlace={definePlace}
             freshness={freshness}
             highlight={highlight}
             issueKey={artifact.issue_key}
+            keyScope={page ? "document" : "inbox"}
             owner={owner.kind === "document" ? owner : undefined}
             servedAsk={servedAsk}
             version={version}

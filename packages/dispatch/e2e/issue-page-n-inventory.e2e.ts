@@ -91,7 +91,7 @@ import { commentWithBody } from "./margin-helpers";
 import type { InventoryEntry } from "./page-inventory";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
-import { asUser } from "./users";
+import { withAlice } from "./users";
 
 /** The fixture `e2e/record-page-inventory.e2e.ts` wrote: what today's page offered, by state.
  *  What the new page offers in its place is `e2e/issue-page-n.ts`'s rename table. */
@@ -589,9 +589,7 @@ async function expectFootRowsAddressTheirBlocks(
   const issue = await getIssue(key);
   const specSlug = (await getArtifact(issue.primary_artifact_id ?? "")).slug;
   const linked = new Map<string, string | undefined>();
-  const today = await asUser(browser, "alice");
-  try {
-    const old = await today.newPage();
+  await withAlice(browser, async (old) => {
     await old.setViewportSize(page.viewportSize() ?? DESKTOP);
     await old.goto(`/issues/${key}/decisions`);
     for (const heading of INVENTORY_FOOT_DECISIONS) {
@@ -624,9 +622,7 @@ async function expectFootRowsAddressTheirBlocks(
       old.locator("[data-issue-page]"),
       "the page read as today's drew the new page's mark"
     ).toHaveCount(0);
-  } finally {
-    await today.close();
-  }
+  });
   const addressOf = nodeIdOf(issue);
   const entries = (await getIssueDecisions(key)).entries ?? [];
   await gotoIssue(page, presetPath(key, "decisions"));

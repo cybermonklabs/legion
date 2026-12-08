@@ -512,7 +512,7 @@ export function DecisionsFilterBody({
   // The reads can answer while the tree holds the focus: `t d` gave it before they did, or the
   // stage did as a refused read's line left. Where they answer with no row to draw and the foot
   // drawn, the focus goes on to the foot's control (`placeFoot`), as the tree would have passed
-  // it had they answered first, and it is the body's own there, as on a page opened here. Any
+  // it had they answered first, and it is the body's own there. Any
   // render can bring the answer, so this looks after every one.
   useLayoutEffect(() => {
     if (document.activeElement === tree.current) placeFoot();
