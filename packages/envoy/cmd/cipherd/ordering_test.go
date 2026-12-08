@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/reread"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -153,7 +154,7 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 	readTheStore := make(chan struct{})    // the first load has read the secret store
 	releaseTheLoad := make(chan struct{})  // the row has committed the retag and the notification
 	listening := make(chan struct{})       // the listener's first LISTEN has succeeded
-	listenerStopped := make(chan struct{}) // its Run has returned
+	listenerStopped := make(chan struct{}) // the hub has returned and its reread worker has stopped
 	closeListening := sync.OnceFunc(func() { close(listening) })
 
 	// What the boot answers, carried back off its own goroutine.
@@ -193,20 +194,22 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 			// read below is exact rather than a race with boot's next statement. Closing it is
 			// once-only because every redial behind the boot runs OnConnected again.
 			StartListener: func(ctx context.Context, current *policy.Current, onConnected func()) {
+				hub := &pglisten.Hub{Owner: "broker", Dial: st.Listener}
+				stopped := (&reread.Listener{
+					Sender: "this-pod",
+					Refresh: func(ctx context.Context, name string) error {
+						_, err := current.RefreshOne(ctx, name)
+						return err
+					},
+					OnConnected: func() {
+						closeListening()
+						onConnected()
+					},
+				}).Register(ctx, hub)
 				go func() {
 					defer close(listenerStopped)
-					(&reread.Listener{
-						Sender: "this-pod",
-						Dial:   st.Listener,
-						Refresh: func(ctx context.Context, name string) error {
-							_, err := current.RefreshOne(ctx, name)
-							return err
-						},
-						OnConnected: func() {
-							closeListening()
-							onConnected()
-						},
-					}).Run(ctx)
+					hub.Run(ctx)
+					<-stopped
 				}()
 			},
 			Listen:        func() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") },

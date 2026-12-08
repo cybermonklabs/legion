@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
@@ -66,6 +69,20 @@ type Current struct {
 	now                 func() time.Time
 	descriptor          []byte
 	configurationDigest string
+	// clock is the clock NewCurrentOn was given: the scheduled loader's boundaries, rechecks and
+	// attempt bounds, and the head follower's bound, run on it.
+	clock clock.Clock
+	// wake is the head follower's one-slot wake (HeadChanged): a signal while one is pending is
+	// folded into it, so the follower reads the latest head once for any number of hints.
+	wake chan struct{}
+	// served is broker_policy_loader_served_period_start_seconds as math.Float64bits: the Unix
+	// start of the latest period this process's own scheduled load confirmed served, NaN before;
+	// only recordServed moves it, and never back.
+	served atomic.Uint64
+	// failing is whether the scheduled loads before the last were failing, the run
+	// LoadFailedMessage starts and LoadRecoveredMessage ends; only the scheduler's goroutine
+	// touches it.
+	failing bool
 }
 
 // valueKey is what a type secret's value is decoded under: the version of the value the listing
@@ -114,29 +131,42 @@ type valueOutcome struct {
 
 // NewCurrent loads the policy once, failing when that load fails, reads and decodes the value of
 // each type secret it serves (readValues), on ctx like the load, so a value the decoder refuses
-// is refused before NewCurrent answers and so before the first request, and then reloads it
-// every interval until ctx ends, each reload given that interval before it fails, so one stuck
-// on a Secrets Manager that does not answer holds the writer lock no longer. The first load
+// is refused before NewCurrent answers and so before the first request, and then keeps it loaded
+// until ctx ends. A bound loader (Loader.Revisions) shares one scheduled full load per period of
+// every with every other process on its database (schedule) and follows the committed head
+// between those loads (HeadChanged, followHead); an unbound one, a parser or policy fixture,
+// reloads every interval on its own, each reload given that interval before it fails, so one
+// stuck on a Secrets Manager that does not answer holds the writer lock no longer. The first load
 // writes a RefusedMessage line for each secret it refuses, a value refused by its reads included,
-// marked first_load. A run of reloads that fail while ctx is live writes one LoadFailedMessage
-// line, at its first failure, and the reload that ends it one LoadRecoveredMessage line, as
-// enroll.ServingClock.Run does for its beats, so an outage of any length is two lines and not one
-// for each interval. A reload that fails once ctx has ended, the broker shutting down, is no
+// marked first_load. A run of scheduled loads that fail while ctx is live writes one
+// LoadFailedMessage line, at its first failure, and the load that ends it one LoadRecoveredMessage
+// line, as enroll.ServingClock.Run does for its beats, so an outage of any length is two lines and
+// not one for each period. A load that fails once ctx has ended, the broker shutting down, is no
 // failed load and writes nothing.
 func NewCurrent(ctx context.Context, loader Loader, every time.Duration) (*Current, error) {
 	return NewCurrentOn(ctx, loader, every, clock.Real())
 }
 
 // NewCurrentOn is NewCurrent with one clock for listing starts, validation observations, pending
-// values, the reload ticker and each reload's bound. A nil clk is clock.Real. A test's fake moves
-// all of these together. The ticker falls on a grid one interval apart and arms the next tick
-// once a reload has returned.
+// values, the scheduled loader's boundaries and rechecks, and each load's bound. A nil clk is
+// clock.Real. A test's fake moves all of these together; it never moves PostgreSQL's clock, which
+// judges every period claim. A bound loader's every is the scheduled period, a whole number of
+// seconds, and it must name its Claimant as a UUID. An unbound loader's ticker falls on a grid one
+// interval apart and arms the next tick once a reload has returned. Initialization's loads, up to
+// three when the head moves under them, count as cause initial and mark no period served.
 func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk clock.Clock) (*Current, error) {
 	if clk == nil {
 		clk = clock.Real()
 	}
-	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now}
+	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now, clock: clk, wake: make(chan struct{}, 1)}
+	c.served.Store(math.Float64bits(math.NaN()))
 	if loader.Revisions != nil {
+		if every < time.Second || every%time.Second != 0 {
+			return nil, fmt.Errorf("policy: the scheduled period %v is not a positive whole number of seconds", every)
+		}
+		if _, err := uuid.Parse(loader.Claimant); err != nil {
+			return nil, fmt.Errorf("policy: a bound loader's claimant %q is no UUID: %w", loader.Claimant, err)
+		}
 		var err error
 		c.descriptor, c.configurationDigest, err = loader.Configuration.Descriptor()
 		if err != nil {
@@ -148,7 +178,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 	// holds while it changes the clock.
 	c.loader.now = func() time.Time { return c.now() }
 	for attempt := 0; ; attempt++ {
-		err := c.Refresh(ctx)
+		err := c.refresh(ctx, causeInitial)
 		if err == nil {
 			break
 		}
@@ -156,35 +186,53 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 			return nil, err
 		}
 	}
-	go func() {
-		ticks := clock.NewTicker(clk, every, false)
-		defer ticks.Stop()
-		failing := false
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticks.C():
-				ticks.Took()
-				reload, cancel := clk.WithTimeout(ctx, every)
-				err := c.Refresh(reload)
-				cancel()
-				switch {
-				case ctx.Err() != nil:
-				case errors.Is(err, policyrev.ErrHeadMoved):
-					slog.Info(HeadMovedMessage, "error", err)
-				case err != nil && !failing:
-					slog.Error(LoadFailedMessage, "error", err)
-					failing = true
-				case err == nil && failing:
-					slog.Info(LoadRecoveredMessage)
-					failing = false
-				}
-				ticks.Next()
-			}
-		}
-	}()
+	if loader.Revisions == nil {
+		go c.reloadEvery(ctx, every)
+		return c, nil
+	}
+	go c.schedule(ctx, every)
+	go c.followHead(ctx)
 	return c, nil
+}
+
+// reloadEvery is an unbound Current's own reload every interval, which no other process shares,
+// counted as scheduled loads.
+func (c *Current) reloadEvery(ctx context.Context, every time.Duration) {
+	ticks := clock.NewTicker(c.clock, every, false)
+	defer ticks.Stop()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks.C():
+			ticks.Took()
+			reload, cancel := c.clock.WithTimeout(ctx, every)
+			err := c.refresh(reload, causeScheduled)
+			cancel()
+			failing = c.logOutcome(ctx, err, failing)
+			ticks.Next()
+		}
+	}
+}
+
+// logOutcome writes the line a background load's outcome calls for, given whether the loads
+// before it were failing, and answers whether they are now: none once ctx has ended,
+// HeadMovedMessage for a load whose start head moved, LoadFailedMessage at the first failure of a
+// run, and LoadRecoveredMessage at the success that ends one.
+func (c *Current) logOutcome(ctx context.Context, err error, failing bool) bool {
+	switch {
+	case ctx.Err() != nil:
+	case errors.Is(err, policyrev.ErrHeadMoved):
+		slog.Info(HeadMovedMessage, "error", err)
+	case err != nil && !failing:
+		slog.Error(LoadFailedMessage, "error", err)
+		return true
+	case err == nil && failing:
+		slog.Info(LoadRecoveredMessage)
+		return false
+	}
+	return failing
 }
 
 // lock takes the writer lock, or answers ctx's error, holding nothing, once ctx has ended first.
@@ -215,9 +263,16 @@ func (c *Current) unlock() { <-c.mu }
 // ones it finished however ctx ends, waiting for the writer lock on ctx without its cancellation:
 // a reload whose ctx ends during them - the background reload's interval passing, or the broker
 // shutting down - fails no refresh either, and the read ctx cut short, and the reads after it,
-// are made again at the next load.
+// are made again at the next load. A bound Refresh commits through the guarded head with its
+// ordinary semantics, a different complete observation included, and counts as a catch_up load:
+// boot's catch-up after its first LISTEN is one, as is any other caller's.
 func (c *Current) Refresh(ctx context.Context) error {
-	reads, first, err := c.reload(ctx)
+	return c.refresh(ctx, causeCatchUp)
+}
+
+// refresh is Refresh counted as cause.
+func (c *Current) refresh(ctx context.Context, cause string) error {
+	reads, first, err := c.reload(ctx, cause, fullLoad{})
 	if err != nil {
 		return err
 	}
@@ -227,18 +282,35 @@ func (c *Current) Refresh(ctx context.Context) error {
 
 // reload is Refresh up to its value reads, under the writer lock: the load, the rereads of what
 // recent anchors, and the publish of the set they leave. It answers the value reads that set calls
-// for (list), and whether it was the pod's first load.
-func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, err error) {
+// for (list), and whether it was the pod's first load. A load whose wait for the writer lock ends
+// first is no load and counts nothing, but for a scheduled one, whose claimed attempt it ends.
+func (c *Current) reload(ctx context.Context, cause string, mode fullLoad) (reads []valueRead, first bool, err error) {
 	if err := c.lock(ctx); err != nil {
+		if cause == causeScheduled {
+			c.countLoad(cause, err)
+		}
 		return nil, false, err
 	}
 	defer c.unlock()
-	return c.reloadUnlocked(ctx)
+	return c.reloadUnlocked(ctx, cause, mode)
 }
 
-// reloadUnlocked is the full-load body shared by Refresh and the one catch-up a reread may run.
-// The caller already holds the writer lock. All bookkeeping is staged until commit succeeds.
-func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first bool, err error) {
+// fullLoad is how one full load commits. A nil claim and no verify is the producer's ordinary
+// load, which may commit a different complete observation. claim is the scheduled attempt its
+// commit serves (policyrev.Candidate.Claim). verify is a head follower's verification of one
+// captured head: it commits only a candidate of that head's complete identity, and so validates
+// that head alone, and a different candidate commits and publishes nothing (errViewDiffers).
+type fullLoad struct {
+	claim  *policyrev.LoaderClaim
+	verify bool
+}
+
+// reloadUnlocked is the full-load body shared by Refresh, the scheduled load and the one
+// catch-up a reread may run, counted as cause once it ends: its start head, read before it lists,
+// and reloadFrom. The caller already holds the writer lock. All bookkeeping is staged until commit
+// succeeds.
+func (c *Current) reloadUnlocked(ctx context.Context, cause string, mode fullLoad) (reads []valueRead, first bool, err error) {
+	defer func() { c.countLoad(cause, err) }()
 	var head policyrev.Head
 	if c.loader.Revisions != nil {
 		head, err = c.loader.Revisions.PolicyHead(ctx)
@@ -246,13 +318,16 @@ func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first 
 			return nil, false, err
 		}
 	}
-	return c.reloadFrom(ctx, head)
+	return c.reloadFrom(ctx, head, mode)
 }
 
 // reloadFrom is reloadUnlocked from head, the committed head it read before it starts listing:
 // the head its commit must still find (policyrev.Candidate.Base), and whose sources it describes
-// where its own listing differs from them.
-func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []valueRead, first bool, err error) {
+// where its own listing differs from them. Its own listing and its own describes, made after its
+// listing start, are the observation it commits; no other operation's read is substituted. mode
+// says how it commits (fullLoad). A load that ends in an error publishes nothing and keeps every
+// anchor as it was.
+func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head, mode fullLoad) (reads []valueRead, first bool, err error) {
 	now := c.now()
 	set, err := c.loader.Load(ctx)
 	if err != nil {
@@ -310,7 +385,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		set = setOf(c.loader.Profiles, set)
 	}
 	if c.loader.Revisions != nil {
-		set.Head, err = c.commit(ctx, set, head.Revision, now)
+		set.Head, err = c.commit(ctx, set, head, now, mode)
 		if err != nil {
 			return nil, false, err
 		}
@@ -416,7 +491,9 @@ func (c *Current) catchUp(ctx context.Context) ([]valueRead, bool, error) {
 	if c.base.Head.Revision == head.Revision && head.ValidatedRevision == head.Revision {
 		return nil, false, nil
 	}
-	return c.reloadFrom(ctx, head)
+	reads, first, err := c.reloadFrom(ctx, head, fullLoad{})
+	c.countLoad(causeCatchUp, err)
+	return reads, first, err
 }
 
 // ErrValueUnchecked is a reread (RefreshOne) that merged what it read of the secret's metadata
@@ -718,7 +795,7 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 				}
 				beforeRecent := c.recent
 				c.recent = recent
-				reads, _, err := c.reloadUnlocked(ctx)
+				reads, _, err := c.reloadUnlocked(ctx, causeCatchUp, fullLoad{})
 				if errors.Is(err, policyrev.ErrHeadMoved) {
 					err = ErrPolicyStale
 				}

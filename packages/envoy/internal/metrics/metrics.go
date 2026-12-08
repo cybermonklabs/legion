@@ -103,6 +103,23 @@ func (c *Counter) Add(delta int64, labels ...[2]string) {
 	e.value.Add(delta)
 }
 
+// Declare makes the series of labels exist at zero, for a counter whose every label combination
+// is a bounded, known set that a reader must find from the process's start: a series that appears
+// only at its first increment reads as missing, not as zero, so a rate over a window that begins
+// before it is unknown rather than nothing. A series that already exists keeps its value. A nil
+// counter declares nothing, as Add counts nothing.
+func (c *Counter) Declare(labels ...[2]string) {
+	if c == nil {
+		return
+	}
+	key := labelKey(labels)
+	c.mu.Lock()
+	if _, ok := c.series[key]; !ok {
+		c.series[key] = &counterEntry{formatted: labelFormat(labels)}
+	}
+	c.mu.Unlock()
+}
+
 // ---------------------------------------------------------------------------
 // Histogram
 // ---------------------------------------------------------------------------

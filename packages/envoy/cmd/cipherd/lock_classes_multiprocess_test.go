@@ -107,8 +107,10 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 			}
 		}
 	}
+	// migration-runner and policy-loader are new in the head: the merge base has no flow of either
+	// to compare against. The loader's own four-process rows prove its contention and takeover.
 	for _, class := range advisory.Classes() {
-		if class.Name != "migration-runner" && !seen[class.Name] {
+		if class.Name != "migration-runner" && class.Name != "policy-loader" && !seen[class.Name] {
 			t.Errorf("no real cross-release flow for %s", class.Name)
 		}
 	}

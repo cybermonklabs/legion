@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -58,29 +59,37 @@ func TestEachAdoptionLogsOneCanonicalIdentity(t *testing.T) {
 	}
 }
 
+// TestAMovedHeadIsNotLoggedAsAStoreFailure: the scheduled load of a period PostgreSQL holds
+// current (periodBefore) whose start head another process moves inside its listing logs
+// HeadMovedMessage at INFO, never LoadFailedMessage, and publishes nothing.
 func TestAMovedHeadIsNotLoggedAsAStoreFailure(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the reload ticker's process-wide logger.
+	// Not parallel: logtest.SetDefault captures the scheduled loader's process-wide logger.
 	r := newRevisionRig(t)
+	every, start := periodBefore(t, r.st, time.Minute)
+	r.clock = clocktest.New(start.Add(-time.Second))
 	view := &policytest.StaleStore{Store: r.secrets}
 	loader := r.loader
 	loader.Store = view
-	current, err := policy.NewCurrentOn(t.Context(), loader, time.Minute, r.clock)
+	current, err := r.startOn(loader, every)
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer := r.current()
+	peer, err := r.startOn(r.loader, policytest.FixturePeriod)
+	if err != nil {
+		t.Fatal(err)
+	}
 	published := current.Get()
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	// FirstList runs on the reload ticker's goroutine, so the peer's refresh sends its error here
-	// for the test's own goroutine to fail on.
+	// FirstList runs on the scheduled loader's goroutine, so the peer's refresh sends its error
+	// here for the test's own goroutine to fail on.
 	refreshed := make(chan error, 1)
 	view.FirstList = func() {
 		r.retag("OTHER", policy.TagGuidance, "a peer changed the head")
 		refreshed <- peer.Refresh(t.Context())
 	}
-	r.clock.AwaitArmedAt(t, "the policy's first reload", r.clock.Now().Add(time.Minute))
-	r.clock.Advance(time.Minute)
+	r.clock.AwaitArmedAt(t, "the scheduled loader's period boundary", start)
+	r.clock.Advance(time.Second)
 	if err := testwait.Receive(t, "the peer's refresh inside the reload's listing", refreshed); err != nil {
 		t.Fatalf("the peer's refresh inside the reload's listing: %v", err)
 	}

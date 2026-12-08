@@ -102,6 +102,18 @@ const LoadRecoveredMessage = "agent secret policy load succeeded again"
 // neither starts nor ends a run of failed reloads.
 const HeadMovedMessage = "broker: policy head moved during load"
 
+// LoaderClaimMessage is the line the scheduled loader writes, at INFO, once its claim of a period
+// has committed and before its first store call: period_seconds and attempt_number as integers,
+// attempt_id and claimant_id as UUID text, and period_start and claim_until as RFC 3339 UTC text,
+// each exactly as the committed policy_loader_periods row holds it. A claim transaction that did
+// not commit writes no line.
+const LoaderClaimMessage = "broker: policy loader claim"
+
+// LoaderClaimFailedMessage is the line the scheduled loader writes, at WARN, when its claim
+// transaction itself fails while its context is live: period_start and the error. It looks again
+// within policyrev.LoaderRecheck, and no process lists the store for the period on its own.
+const LoaderClaimFailedMessage = "broker: policy loader claim failed"
+
 // PolicyRevisionMessage is the line Current writes, at INFO, when it publishes a set of a
 // committed revision other than the one it published before, its first among them: identity, the
 // set's head identity (HeadIdentity) as its RFC 8785 text, the object `broker policy-head` prints.
@@ -410,6 +422,20 @@ type Loader struct {
 	// all the same. In production: NewStoreReads on the registry the metrics port serves. A nil
 	// counter counts nothing, which is every Loader a test builds that is not about the count.
 	StoreReads *metrics.Counter
+	// FullLoads counts each finished full load in broker_policy_full_loads_total (NewFullLoads),
+	// by cause - initial for NewCurrent's own first loads, scheduled for the leased period load,
+	// catch_up for every other: Refresh, a fenced operation's or a reread's catch-up, and a head
+	// follower's verification - and by result: success once the load's guarded commit has
+	// committed and, but for a scheduled load whose commit answer was lost, been published;
+	// lost_claim for a scheduled load whose period claim was no longer its own at its commit; and
+	// failure for every other end. A head check, an adoption of the head with no listing and a
+	// refused claim are no load and count nothing. A nil counter counts nothing.
+	FullLoads *metrics.Counter
+	// Claimant is this process's UUID as the scheduled loader's period claims name it
+	// (policy_loader_periods.claimant_id): in cmd/cipherd, the sender id its reread fan-out stamps,
+	// the one process identity the broker mints at boot. A bound loader must carry one
+	// (NewCurrentOn); policytest gives each fixture Current a fresh one.
+	Claimant string
 	// Groups is the broker's group reader (groups.Reader): Current stamps it on every set it
 	// makes live (Set.Groups), so each decision asks it who is a member of a group. A nil
 	// directory admits nobody to any group.

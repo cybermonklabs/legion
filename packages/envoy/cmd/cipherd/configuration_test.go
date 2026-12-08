@@ -153,7 +153,7 @@ func bootConfiguration(t *testing.T, cfg config.Config) (configurationBoot, stri
 	t.Helper()
 	st, secretStore := storetest.Open(t), loaderSecrets()
 	profiles := policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile(appSecret)))
-	current, err := policy.NewCurrent(t.Context(), policyLoader(cfg, st, secretStore, profiles, metrics.New(), nil), time.Hour)
+	current, err := policy.NewCurrent(t.Context(), policyLoader(cfg, st, secretStore, profiles, metrics.New(), nil, uuid.NewString()), policytest.FixturePeriod)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -54,6 +54,7 @@ const (
 	projectStandingClass
 	storetestTemplateClass
 	migrationRunnerClass
+	policyLoaderClass
 )
 
 // This is the only class list. The JSON expressions deliberately hash the bound
@@ -69,6 +70,7 @@ var classes = [...]lockClass{
 	projectStandingClass:   class("project-standing", Text, "hashtextextended('project-standing:missing', 0)", "project-standing:"),
 	storetestTemplateClass: class("storetest-template", Text, "hashtext('envoy broker storetest template')", "envoy broker storetest template"),
 	migrationRunnerClass:   class("migration-runner", Text, "hashtextextended('cipher-migration-runner:', 0)", "cipher-migration-runner:"),
+	policyLoaderClass:      class("policy-loader", Text, "hashtextextended('cipher-policy-loader:', 0)", "cipher-policy-loader:"),
 }
 
 // Reserved for the observation consumers, which must join this registry rather
@@ -111,6 +113,11 @@ func PersonSubject(person string) Key {
 func ProjectStandingMissing() Key { return Key{class: &classes[projectStandingClass]} }
 func StoretestTemplate() Key      { return Key{class: &classes[storetestTemplateClass]} }
 func MigrationRunner() Key        { return Key{class: &classes[migrationRunnerClass]} }
+
+// PolicyLoader serializes the scheduled policy loader's durable period claims
+// (internal/cipher/store's ClaimPolicyLoad): one short transaction at a time reads and
+// writes the period row under it, and none holds it across a store call.
+func PolicyLoader() Key { return Key{class: &classes[policyLoaderClass]} }
 
 // Querier is the pgx.Tx subset used by the transaction lock operations.
 type Querier interface {

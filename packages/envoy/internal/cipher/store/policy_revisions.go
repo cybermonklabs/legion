@@ -98,7 +98,21 @@ func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool) (policy
 // default: a commit whose lock waited behind another commit reads the head that commit left and
 // answers policyrev.ErrHeadMoved, or commits over it, where REPEATABLE READ would fail the lock
 // with SQLSTATE 40001.
+//
+// A commit that moves the head's revision notifies policyrev.HeadChangedChannel with an empty
+// payload in the same transaction, so the hint reaches the other processes only once the head it
+// names has committed, and a rollback delivers none; a commit that only stamps the observation
+// sends nothing. A scheduled candidate (Candidate.Claim) also locks its period row after the head
+// (lockLoaderClaim), refusing an attempt the row no longer admits, and marks the period served as
+// its last statement, by PostgreSQL's clock read then, after every wait of the commit
+// (serveLoaderClaim): an attempt that expired, was replaced or whose period was served meanwhile
+// rolls back its revision, audit, validation and served mark together (policyrev.ErrClaimLost).
+// The lock order is head, then period row; the claim transaction takes the advisory class and the
+// period row and never the head, and a release the period row alone, so no cycle forms.
 func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Candidate) (policyrev.Head, error) {
+	if candidate.Claim != nil && !candidate.Full {
+		return policyrev.Head{}, fmt.Errorf("%w: a scheduled claim belongs only to a complete full load", policyrev.ErrIncomplete)
+	}
 	// PostgreSQL stores timestamptz at microsecond precision. Return the same observation the
 	// head reader will see, including in the adoption identity emitted immediately after commit.
 	candidate.Started = candidate.Started.UTC().Truncate(time.Microsecond)
@@ -107,6 +121,11 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 		var locked *int64
 		if err := tx.QueryRow(ctx, `select revision from policy_head where singleton for update`).Scan(&locked); err != nil {
 			return err
+		}
+		if candidate.Claim != nil {
+			if err := lockLoaderClaim(ctx, tx, *candidate.Claim); err != nil {
+				return err
+			}
 		}
 		head, err := ReadPolicyIdentity(ctx, tx)
 		if err != nil {
@@ -149,6 +168,9 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 			if _, err := tx.Exec(ctx, `update policy_head set revision=$1 where singleton`, head.Revision); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, policyrev.HeadChangedChannel); err != nil {
+				return err
+			}
 		}
 		if candidate.Full {
 			if head.ValidatedRevision != head.Revision || candidate.Started.After(head.ValidatedAt) {
@@ -156,6 +178,11 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 			}
 			head.ValidatedRevision = head.Revision
 			if _, err := tx.Exec(ctx, `update policy_head set validated_revision=$1,validated_at=$2 where singleton`, head.Revision, head.ValidatedAt); err != nil {
+				return err
+			}
+		}
+		if candidate.Claim != nil {
+			if err := serveLoaderClaim(ctx, tx, *candidate.Claim); err != nil {
 				return err
 			}
 		}

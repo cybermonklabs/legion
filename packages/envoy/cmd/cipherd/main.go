@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
@@ -77,6 +78,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -115,8 +117,11 @@ const machineLoginPendingTTL = 15 * time.Minute
 // Sweeper expires it. Unchanged from the pre-v9 poller's own hardcoded value.
 const agentSecretPendingTTL = 12 * time.Hour
 
-// policyRefresh is how often the broker rereads the namespace: every agent secret's owner and tier
-// tags, its key, and whether it has a current value.
+// policyRefresh is the scheduled policy period: in each five-minute period, aligned to the Unix
+// epoch, one broker process of every process on the database claims and completes the full read
+// of the namespace - every agent secret's owner and tier tags, its key, and whether it has a
+// current value - that validates the shared head, retrying within the period after a failure
+// (policy.NewCurrent's scheduled loader).
 const policyRefresh = 5 * time.Minute
 
 // rereadListenWait bounds how long the bind waits for the reread listener's first successful
@@ -128,8 +133,8 @@ const policyRefresh = 5 * time.Minute
 //
 // Five seconds is insurance, not a figure a boot spends: in twenty measured boots the LISTEN was
 // in place before the wait was reached at all. What a boot that did reach it loses is the
-// notifications sent in that window, which costs that one pod its own five-minute reload
-// (policyRefresh) and nothing else.
+// notifications sent in that window, which that one pod catches up through its operations' fenced
+// catch-up, its head reads and the fleet's scheduled load (policyRefresh), and nothing else.
 const rereadListenWait = 5 * time.Second
 
 // oauthSecretTimeout bounds oauthstore.Store.Secret, one of the boot calls that run after the
@@ -430,7 +435,14 @@ func main() {
 	// each once an hour (Start, below, at the first load) with the reader account's token
 	// (BROKER_DIRECTORY_ACCOUNT), minted with this pod's own credential.
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
-	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader)
+	// This process's own sender id, minted once at boot, its one process identity. Postgres
+	// delivers a notification to every session listening on the channel, this pod's own included,
+	// so without an id stamped on what it sends a pod would reread every secret it just reread on
+	// behalf of a caller. Both halves of the fan-out take it: the notifier stamps it, and the
+	// listener drops what carries it. The scheduled policy loader names it as the claimant of each
+	// period it claims (policy.Loader.Claimant), so it is minted before the loader.
+	senderID := uuid.NewString()
+	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, senderID)
 	// The broker's identity providers (internal/cipher/identity/boot), one registry built from the
 	// settings each provider reads: the issuers whose key sets it reads, once each, the pod
 	// verifiers, the API's and the NATS auth service's caller verifiers, the RFC 8693 exchange's
@@ -450,22 +462,17 @@ func main() {
 	// service still answers its edge listeners' entries at GET /v1/project-repositories.
 	edgeListeners := cfg.NATS.EdgeListeners()
 
-	// This process's own sender id, minted once at boot. Postgres delivers a notification to every
-	// session listening on the channel, this pod's own included, so without an id stamped on what
-	// it sends a pod would reread every secret it just reread on behalf of a caller. Both halves of
-	// the fan-out take it: the notifier stamps it, and the listener drops what carries it.
-	senderID := uuid.NewString()
 	started, err := boot(ctx, brokerBoot{
-		// The policy and its five-minute reload, on serving rather than on ctx so the backstop
-		// the fan-out leans on goes on reloading while the pod drains: stopped at the signal it
-		// would leave the one pod the load balancer is still choosing with neither the fan-out
-		// nor the reload to narrow the tags it serves. One thing about boot changes with it: the
-		// first load no longer ends early on a signal that arrives while it is running, so a pod
-		// signalled mid-boot finishes that load and then returns without draining at all, there
-		// being nothing bound to drain. NewCurrent's own contract is untouched — its
-		// loop logs no failed-load line once its context has ended, which is now the end of the
-		// shutdown rather than the signal, so the failed-load line still reports only loads that
-		// failed while the broker was meant to be serving.
+		// The policy, its shared scheduled load and its head follower, on serving rather than on
+		// ctx so the backstop the fan-out leans on goes on loading while the pod drains: stopped
+		// at the signal it would leave the one pod the load balancer is still choosing with
+		// neither the fan-out nor the scheduled load to narrow the tags it serves. One thing about
+		// boot changes with it: the first load no longer ends early on a signal that arrives while
+		// it is running, so a pod signalled mid-boot finishes that load and then returns without
+		// draining at all, there being nothing bound to drain. NewCurrent's own contract is
+		// untouched — its loader logs no failed-load line once its context has ended, which is
+		// now the end of the shutdown rather than the signal, so the failed-load line still
+		// reports only loads that failed while the broker was meant to be serving.
 		//
 		// Written down so nobody rediscovers it as a hang: one signal does not interrupt this
 		// call. A store that never answers the first load leaves it running - it runs on serving,
@@ -479,23 +486,19 @@ func main() {
 		LoadPolicy: func(serving context.Context) (*policy.Current, error) {
 			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
 		},
-		// The receiving half of the reread fan-out, started after the first policy load (it
-		// rereads into that policy) and before the bind, so a pod that cannot hold a LISTEN
-		// connection still serves: Run redials forever on its own and never refuses the boot.
-		// What such a pod loses while it has no connection is the notifications sent in that
-		// window — it goes on serving the tags it last read and catches up at its own five-minute
-		// reload (policyRefresh), which is the fan-out's documented backstop. It runs on serving,
-		// not on the signal's own context: a draining pod is still being sent requests, so it is
-		// still a pod a peer's reread has to reach, and a listener stopped at the signal would
-		// leave that pod serving the tags it read before the retag for the whole of its drain.
-		// The shutdown ends it instead.
+		// The broker's one LISTEN connection (policyListener), started after the first policy
+		// load (the fan-out rereads into that policy, and the head hints wake its follower) and
+		// before the bind, so a pod that cannot hold a LISTEN connection still serves: the hub
+		// redials forever on its own and never refuses the boot. What such a pod loses while it
+		// has no connection is the notifications sent in that window — it goes on serving the
+		// tags it last read, reads the head again as it reconnects, and catches up through its
+		// operations' fenced catch-up and the fleet's scheduled load (policyRefresh), which is the
+		// fan-out's documented backstop. It runs on serving, not on the signal's own context: a
+		// draining pod is still being sent requests, so it is still a pod a peer's reread has to
+		// reach, and a listener stopped at the signal would leave that pod serving the tags it
+		// read before the retag for the whole of its drain. The shutdown ends it instead.
 		StartListener: func(serving context.Context, current *policy.Current, onConnected func()) {
-			go (&reread.Listener{
-				Sender:      senderID,
-				Dial:        st.Listener,
-				OnConnected: onConnected,
-				Refresh:     peerReread(current, dropAirlockName),
-			}).Run(serving)
+			go policyListener(serving, st.Listener, senderID, peerReread(current, dropAirlockName), current.HeadChanged, onConnected).Run(serving)
 		},
 		Listen: listenTCP(cfg.ListenAddr),
 		// The proxy port, bound by the same boot and only for a deployment that has an
@@ -739,9 +742,9 @@ func main() {
 	// The sending half of the reread fan-out. reread.Notifier returns the error rather than
 	// logging it, because what a failed fan-out means is this program's decision, and the decision
 	// is one WARN and nothing else: the reread this pod was asked for has already happened and the
-	// answer it gives its caller stands, and the peers that did not hear reread this secret at
-	// their own next five-minute reload (policyRefresh) anyway. Neither the caller's answer nor the
-	// process is worth failing over a notification Postgres would not take.
+	// answer it gives its caller stands. The peers' head checks, operations' fenced catch-up and
+	// the fleet's scheduled load (policyRefresh) remain the backstop. Neither the caller's answer
+	// nor the process is worth failing over a notification Postgres would not take.
 	notify := reread.Notifier(st.Pool, senderID)
 	// GET /v1/settings writes the store's own fields and the identity providers' after its fixed
 	// ones, each documented on its contributor's SettingsFields struct; a field both would answer
@@ -1556,6 +1559,25 @@ func peerReread(current *policy.Current, dropAirlockName func(string)) func(cont
 	}
 }
 
+// policyListener is the broker's one LISTEN connection, a pglisten.Hub over dial that carries
+// both of the policy's channels, each registered before the hub runs: reread.Channel, whose
+// notifications the receiving half of the reread fan-out queues for its one ordered worker
+// (reread.Listener.Register, dropping what sender itself sent, each reread refresh), and
+// policyrev.HeadChangedChannel, whose empty hints wake the policy's head follower
+// (policy.Current.HeadChanged, headChanged), which is woken again after each LISTEN that
+// succeeds, the first included, so a hint lost while the hub had no connection costs one read of
+// the head. onConnected runs after each LISTEN too: the boot's wait for the first. No callback of
+// the hub does store or database work or waits for a policy lock: the rereads run on the
+// worker's goroutine and the head reads on the follower's, so neither channel holds the other, or
+// the hub's ping. The caller runs the hub on serving; the worker stops when serving ends.
+func policyListener(serving context.Context, dial func(context.Context) (*pgx.Conn, error), sender string, refresh func(context.Context, string) error, headChanged, onConnected func()) *pglisten.Hub {
+	hub := &pglisten.Hub{Owner: "broker", Dial: dial}
+	(&reread.Listener{Sender: sender, Refresh: refresh, OnConnected: onConnected}).Register(serving, hub)
+	hub.Handle(policyrev.HeadChangedChannel, func(string) { headChanged() })
+	hub.OnConnected(headChanged)
+	return hub
+}
+
 // metricsHandler is what the metrics port serves: registry's scrape at GET /metrics in the
 // Prometheus text format (the pattern takes HEAD too, as every GET pattern of a ServeMux does),
 // and GET /livez, the NATS auth service's liveness, and nothing else - every other path is 404 and
@@ -1719,16 +1741,17 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 // runs with and which its digest certifies (policy.Loader.Configuration): the namespace
 // secretStore holds under BROKER_SECRETS_PREFIX, the registered services, the service-account
 // bindings, the project check and whether the uppercase names are off; beside it, revisions, the
-// policy head every load commits to, the profiles file, the store-read counter on registry, and
-// groupReader, which the loader's Current stamps on every set it makes live and names each full
-// load's groups to.
-func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory) policy.Loader {
+// policy head every load commits to and the store of the scheduled loader's period claims, which
+// name claimant, this process's one identity (main's senderID); the profiles file; the store-read
+// and full-load counters on registry; and groupReader, which the loader's Current stamps on every
+// set it makes live and names each full load's groups to.
+func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory, claimant string) policy.Loader {
 	// The policy serves each profile by its name, checked against its source at every publish,
 	// and folds each profile's digest into its version, so an edit of a profile's entry ends that
 	// name's grants. With no profiles file it serves no profile and refuses every github-app
 	// secret, whose tokens a profile alone scopes.
 	return policy.Loader{Revisions: revisions, Configuration: cfg.PolicyConfiguration, Store: secretStore, Profiles: profiles,
-		StoreReads: policy.NewStoreReads(registry), Groups: groupReader}
+		StoreReads: policy.NewStoreReads(registry), FullLoads: policy.NewFullLoads(registry), Groups: groupReader, Claimant: claimant}
 }
 
 // firstGroupReadsWait bounds how long the first policy load waits for the group reads it started

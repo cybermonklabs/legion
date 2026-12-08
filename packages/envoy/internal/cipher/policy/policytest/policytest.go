@@ -352,6 +352,7 @@ func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry *met
 func Metered(t testing.TB, loader policy.Loader, registry *metrics.Registry) *policy.Current {
 	t.Helper()
 	loader.StoreReads = policy.NewStoreReads(registry)
+	loader.FullLoads = policy.NewFullLoads(registry)
 	cur := current(t, loader)
 	policy.NewPolicyGauges(registry, cur)
 	policy.NewUnservableSecrets(registry, cur)
