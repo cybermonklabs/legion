@@ -65,7 +65,9 @@ GATE = gate("docs", "docs", runs=[
 ) + setup_go(DOCS_JOB, f"{DAEMON}/go.mod", DOCS_SITE)
   + dispatch_api_types(at_docs("Typecheck the docs site"))
   + service_settings_reads(DOCS_JOB, DOCS_SITE)
-  + bun_job(DOCS_JOB, DOCS_SITE) + CI_SELF + DOCS_SITE_SELF, workflow=CI)
+  + bun_job(DOCS_JOB, DOCS_SITE)
+  + bun_test_run(DOCS_JOB, "Test the text Starlight restores for a directive's inline code", DOCS_SITE)
+  + CI_SELF + DOCS_SITE_SELF, workflow=CI)
 GATE = with_reads(GATE, [
     Read('packages/daemon/internal/daemon/**', "filter docs held packages/daemon/internal/daemon/** by hand before the filters were computed: it selected 7 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/dispatch/pmdoc/**', "filter docs held packages/envoy/internal/dispatch/pmdoc/** by hand before the filters were computed: it selected 277 file(s) no other read of this gate declares", but=('**/*_test.go',)),

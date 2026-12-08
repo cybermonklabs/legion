@@ -125,12 +125,12 @@
 +import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 +import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 +import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-+import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 +import remarkParse from "remark-parse";
 +import { unified } from "unified";
 +import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 +import type { Awareness } from "y-protocols/awareness";
 +import type * as Y from "yjs";
++import { annotationCodeSpanHandlers } from "./annotation-code-spans";
 +import { relaxAskContentCheck } from "./ask-content";
 +import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
  import {
@@ -162,7 +162,7 @@
  import { configureDispatchLinks } from "./dispatch-links";
 +import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 +import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-+import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
++import { dispatchMarkPlugins } from "./dispatch-marks";
 +import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 +import type { BlockMark, ChangeDecorations } from "./display-decorations";
 +import { type DocumentJSON, documentFromJSON } from "./document-json";
@@ -877,7 +877,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +845,47 @@ export async function createProofEditor(
+@@ -304,49 +845,99 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -931,9 +931,11 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -330,23 +894,51 @@ export async function createProofEditor(
-           proofMark: proofMarkHandler,
-           dispatchMark: dispatchMarkHandler,
+         handlers: {
+           ...(prev.handlers ?? {}),
+-          proofMark: proofMarkHandler,
+-          dispatchMark: dispatchMarkHandler,
++          ...annotationCodeSpanHandlers,
          },
 +        // A blank line goes between an item's paragraph holding text and a sublist right after it
 +        // that cannot interrupt it (./empty-list-paragraph.ts).
@@ -988,7 +990,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +946,100 @@ export async function createProofEditor(
+@@ -354,53 +945,100 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1116,7 +1118,7 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +1050,98 @@ export async function createProofEditor(
+@@ -411,34 +1049,98 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1226,7 +1228,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1151,158 @@ export async function createProofEditor(
+@@ -448,16 +1150,158 @@ export async function createProofEditor(
        }
        return null;
      },
