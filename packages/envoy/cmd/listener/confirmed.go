@@ -104,7 +104,7 @@ func (o sendOutcome) deliveryStatus() string {
 // production; the held clock of a rig that holds the configuration's bounds, holdDeliveryBounds).
 // Its publish and its read of the stream's acknowledgement end when that context or ctx does.
 // A client with a request wait of its own (bus.Client.RequestWait, which only a test sets: the
-// time left to its shared give-up, or a test build's storeRequestWaitBuild or
+// capped wait of answeredRequests, or a test build's storeRequestWaitBuild or
 // listenerRequestWaitOptions) waits that in place of roleForwardTimeout, so a forward the server
 // answers late is not ended at 2 s of a loaded machine: on the real clock one it never answers
 // ends at that wait, and on a held clock the row fails at its own wait.

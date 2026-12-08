@@ -732,12 +732,11 @@ func newRelayBounds() *heldBounds {
 	return &heldBounds{Fake: clocktest.New(time.Now())}
 }
 
-// answeredClient is options with the give-up's request wait (answeredRequests) put first, for a bus
-// client whose requests a row needs answered: the stream ensure at each connect and the requests of
-// the client's own JetStream context (bus.Client.JS). The bus's own ten seconds are a margin a
-// loaded runner can pass, and a request answered after them would end as one nobody answered and
-// fail the row; the time left to the give-up is past every guard of the row, so a request left
-// unanswered ends at the shared give-up, where the row's own wait fails naming what it waited for.
+// answeredClient is options with answeredRequests' capped request wait put first, for a bus client
+// whose requests a row needs answered: the stream ensure at each connect and the requests of the
+// client's own JetStream context (bus.Client.JS). The bus's own ten seconds are a margin a loaded
+// runner can pass, and a request answered after them would end as one nobody answered and fail the
+// row; answeredRequests lets it wait to the shared give-up, at most roleKeepWindow/2.
 // An option in options wins over it, as each option applies over the ones before it.
 func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	t.Helper()
@@ -757,10 +756,10 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 // stream's path) and a publish window's wait for the stream's acknowledgement; on a clock other
 // than the bus's wall clock, nats.go's own timeout of that wait is off too. Its pauses, and the
 // wait between two tries, are heldBounds' timers on the real clock: a wait delays a row and
-// decides nothing. A JetStream request nobody answers still ends at the give-up its request wait
-// sets, and a stored publish also ends when its caller's context does. A start the server never
-// answers, and any call bounded only by the client's own bounds, such as Publish, ends at the
-// give-up, where the test fails by name: there heldToTheGiveUpOn fails the test naming the move
+// decides nothing. A JetStream request nobody answers still ends at the capped request wait
+// answeredRequests sets, and a stored publish also ends when its caller's context does. A start the
+// server never answers, and any call bounded only by the client's own bounds, such as Publish, ends
+// at the give-up, where the test fails by name: there heldToTheGiveUpOn fails the test naming the move
 // and the deadlines armed on the client's clock, and then moves that clock past every one of them,
 // so the call ends with its bound's error, a start with its hang guard's, and not at the binary's
 // -timeout.

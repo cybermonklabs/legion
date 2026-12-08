@@ -339,11 +339,11 @@ func TestPublishHandler_RejectsInvalidSource(t *testing.T) {
 
 // setupPublishTestClient connects a listener's bus client to the package's shared server, in a
 // JetStream account of the test's own (testnats.URL), owning a stream of one copy and closed once the
-// test is over, its JetStream requests waiting to the shared give-up and its own bounds held
+// test is over, its JetStream requests taking answeredRequests' capped wait and its own bounds held
 // (heldClient). options apply after those: a test whose row needs the client's own bounds to end,
 // as one that freezes the server does, passes bus.WithClock(clock.Real()) and
 // bus.WithPublishAcknowledgementClock(clock.Real()) among them, and one that sets a request wait of
-// its own wins over the give-up's.
+// its own wins over answeredRequests' wait.
 func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	return setupPublishTestClientOn(t, testnats.URL(t), options...)
@@ -351,8 +351,8 @@ func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Cli
 
 // setupPublishTestClientOn is setupPublishTestClient on the server uri names, for a row with a
 // server of its own, rather than on the package's shared one (testnats.URL). Its JetStream requests
-// wait to the shared give-up and its own bounds are held (heldClient), unless options set their
-// own.
+// take answeredRequests' capped wait and its own bounds are held (heldClient), unless options set
+// their own.
 func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	options = append(heldClient(t, bus.WithReplicas(1)), options...)
@@ -370,8 +370,8 @@ func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOp
 // what it is told and relays nothing, since no test here reads a frame. client is the rig's
 // listener client, whose read of the deployed stream's subjects both the registration's stored
 // topics and its consumer filter are judged on (sessionDelivery.stream), as main's listener
-// judges them. The connection's JetStream requests wait to the shared give-up and its own bounds
-// are held (heldClient).
+// judges them. The connection's JetStream requests take answeredRequests' capped wait and its own
+// bounds are held (heldClient).
 func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 	t.Helper()
 	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
@@ -1724,8 +1724,8 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 // a row that moves the registry's clock (to order two registrations of one session without waiting
 // out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
 // Both registries take the time left to the shared give-up (untilGiveUp), so no call a row needs
-// answered ends at 10 s, and so do the JetStream requests of the bus client they are opened on,
-// whose own bounds are held too (heldClient); a session.WithSessionRequestWait in options still
+// answered ends at 10 s. The bus client's JetStream requests take answeredRequests' capped wait,
+// and its own bounds are held too (heldClient); a session.WithSessionRequestWait in options still
 // wins.
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
@@ -2920,8 +2920,7 @@ func deniedGrantClientWith(t *testing.T, options []bus.ConnectOption, deny ...st
 
 // deniedGrantClientOwnedWith is deniedGrantClientWith with ownerOptions on the admin's client that
 // creates the stream, such as a clock the row holds still (bus.WithClock). Both clients' JetStream
-// requests wait to the shared give-up (answeredRequests) unless their options set a wait of their
-// own.
+// requests take answeredRequests' capped wait unless their options set a wait of their own.
 func deniedGrantClientOwnedWith(t *testing.T, ownerOptions, options []bus.ConnectOption, deny ...string) *bus.Client {
 	t.Helper()
 	seed, public := testnats.User(t)
