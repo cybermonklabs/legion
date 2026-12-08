@@ -7,15 +7,12 @@ package record
 // back and each candidate of the line the pass passed over. The types below are the line's three
 // lists, each element a JSON object whose fields are named issue, kind, reason and place.
 
-// SlotGiven is one slot a pass gave out: the issue and the kind of entry it stood as
-// (LineKind.String()), or GivenApprovalRestore when an approval owed the slot.
+// SlotGiven is one row a pass gave out: the issue and its line kind, or returning for a
+// permitted continuation whose runnable row was restored without a waiting-line entry.
 type SlotGiven struct {
 	Issue string `json:"issue"`
 	Kind  string `json:"kind"`
 }
-
-// GivenApprovalRestore is the grant of a slot an effective review approval owed.
-const GivenApprovalRestore = "approval_restore"
 
 // SlotTaken is one slot a pass took back: the issue that held it and the path of the pass that
 // took it.
@@ -38,16 +35,20 @@ type SlotPassed struct {
 type SlotTakenReason string
 
 const (
-	// TakenPastReview is the release of an issue whose phase keeps no slot, awaiting_children
-	// aside: its work stands past its review (NeedsSlot, admit's releaseSlots).
+	// TakenPastReview is the release of an issue whose phase keeps no slot and that waits on
+	// nothing: its work stands past its merge, in verifying (NeedsSlot, admit's releaseSlots).
 	TakenPastReview SlotTakenReason = "past_review"
+	// TakenPersonWait is the release of a run that waits on a person, the root's wait for its
+	// design's approval among them: awaiting_person keeps no slot (NeedsSlot, admit's
+	// releaseSlots), and the run's permit takes the row back once it is answered (Continues).
+	TakenPersonWait SlotTakenReason = "person_wait"
 	// TakenLinkWait is the release for a wait of a started issue that waits on an unfinished
 	// Dispatch blocked_by link (admit's releaseSlotsForWaits).
 	TakenLinkWait SlotTakenReason = "link_wait"
 	// TakenChildrenWait is the release of a started parent that waits on its open Dispatch
 	// children: the release for that wait (admit's releaseSlotsForWaits), or the release of a
-	// parent that stands in awaiting_children, which keeps no slot (NeedsSlot, admit's
-	// releaseSlots).
+	// parent that stands in awaiting_children or is held before its retro, neither of which keeps
+	// a slot (NeedsSlot, admit's releaseSlots).
 	TakenChildrenWait SlotTakenReason = "children_wait"
 	// TakenOutOfWork is the release of an issue out of the workflow: done, a Dispatch status the
 	// workflow does not run, or a tree that no longer runs (NeedsSlot, admit's releaseSlots).
@@ -55,6 +56,11 @@ const (
 	// TakenTreeLingers is the release of an issue whose tree's root lingers after its close
 	// (NeedsSlot, admit's releaseSlots).
 	TakenTreeLingers SlotTakenReason = "tree_lingers"
+	// TakenRunEnded is the release of a row whose issue holds no run permit of its current
+	// generation (Continues): a re-entry, a hand-over or another new generation ended the run the
+	// row was granted to, so the new run takes a row only at its own first admission (admit's
+	// releaseSlots).
+	TakenRunEnded SlotTakenReason = "run_ended"
 	// TakenRootReadmitted is the release of every slot of a tree whose own root is admitted again
 	// while its project is paused, so that the tree does not come back holding the slots of its
 	// generation before (admit's releaseTreeSlots).
@@ -65,7 +71,8 @@ const (
 type SlotPassedReason string
 
 const (
-	// PassedCap is a candidate that needs a slot while the cap has none free (admit's capLets).
+	// PassedCap is a new run whose first admission waits at the ceiling (admit's capHold),
+	// including a carried phase that currently needs no row. A continuation is never passed for it.
 	PassedCap SlotPassedReason = "cap"
 	// PassedWaits is a candidate that waits on another issue (blockers.LineWaitsOn).
 	PassedWaits SlotPassedReason = "waits"
@@ -78,13 +85,10 @@ const (
 	// PassedNotResumable is an answered root that may not resume in its own session
 	// (workflow.Unresumable).
 	PassedNotResumable SlotPassedReason = "not_resumable"
-	// PassedSignal is a candidate below P0 that a signal with a limit holds: admission by signals
-	// (SlotRule.SignalsLet) lets no start through while a signal binds (admit's capLets).
+	// PassedSignal is a new run that a signal with a limit holds: admission by signals
+	// (SlotRule.SignalsLet) lets no new run through while a signal binds (admit's capHold).
 	PassedSignal SlotPassedReason = "signal"
-	// PassedTick is a candidate below P0 that a tick's pass leaves for an event's or a signal's
-	// deadline: admission by signals starts nothing below P0 at the tick (SlotRule.SignalsLet).
+	// PassedTick is a new run that a tick's pass leaves for an event's or a signal's deadline:
+	// admission by signals starts no new run at the tick (SlotRule.SignalsLet).
 	PassedTick SlotPassedReason = "tick"
-	// PassedP0Bound is a P0 candidate that starts outside the cap and that the P0 bound holds,
-	// because the P0 holders have reached it (admit's capHold, P0BoundRefusalLine).
-	PassedP0Bound SlotPassedReason = "p0_bound"
 )

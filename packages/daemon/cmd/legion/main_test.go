@@ -2794,7 +2794,7 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 // daemon does not build, and every root at all against a daemon below contract 58, which
 // serves no place. 0 is the true answer for a caller that cannot see the line.
 //
-// The operator's guide prints this line as its sample, with the `P0:` line under `admission:`, and
+// The operator's guide prints this line as its sample under `admission:`, and
 // says what the count is, so the sample is built here from the state the guide describes and read
 // back out of awaiting_summary_extract.txt, the copy of those lines committed beside this package.
 // It is read there and never in the guide itself: a test that reads the guide puts the guide in
@@ -2855,15 +2855,6 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 	if !strings.Contains(quoted, sample) {
 		t.Errorf("%s does not carry %q, the line the guide's `legion state` sample prints for a "+
 			"state with one unanswered root", extract, sample)
-	}
-	// The `P0:` line the sample prints under `admission:` for the same state: three issues hold a
-	// slot under a cap of 4, none of them P0, and no P0 bound stands in legion.yaml or was set
-	// while the daemon runs.
-	p0Line := p0AdmissionLine(api.Admission{Cap: 4, Active: []string{"WIDGETS-11", "WIDGETS-12", "WIDGETS-13"},
-		P0Holders: new(0), P0Bound: &api.P0BoundView{}})
-	if !strings.Contains(quoted, p0Line) {
-		t.Errorf("%s does not carry %q, the line the guide's `legion state` sample prints for three "+
-			"holders of a slot, none of them P0, and no P0 bound", extract, p0Line)
 	}
 }
 

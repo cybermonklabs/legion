@@ -1737,8 +1737,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   ```text
   legion WIDGETS on http://192.0.2.10:13370 — schema 12, boot 7 started 2026-10-03T09:12:40Z (first boot 2026-09-20T15:02:11Z)
   admission: 3 issues hold a slot, cap 4, 2 waiting; 2 live trees; 9 issues
-  slots: 3 of 4 in use (0 P0): 1 working (oldest 2026-10-03T10:12Z), 0 stopped, 1 person (oldest 2026-10-02T16:20Z), 0 issue, 1 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 1 wait only for a slot (oldest 2026-10-03T09:58Z), 1 in all (oldest 2026-10-03T09:58Z). 2 holders rank below WIDGETS-14, which waits for a slot.
-  P0: 0 of the 3 issues holding a slot are P0 and hold it outside the cap of 4; P0 bound none in force, none in legion.yaml; none set while the daemon runs
+  slots: 3 of 4 in use (0 P0): 1 working (oldest 2026-10-03T10:12Z), 0 stopped, 0 person, 0 issue, 2 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 1 wait only for a slot (oldest 2026-10-03T09:58Z), 1 in all (oldest 2026-10-03T09:58Z). 2 holders rank below WIDGETS-14, which waits for a slot.
   rank: priority first, read 2026-10-03T10:00:00Z
   waiting line: 2
     WIDGETS-14 1 of 2, returned: Its work came back at 2026-10-03T09:58:11Z. It waits at P1, its own priority. It is 1st of 1 issue at P1 whose work came back, and it takes the free slots before the issues at P1 that have not started.
@@ -1774,15 +1773,13 @@ Closing the terminal leaves the project without one, and the daemon logs
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   A tree of four issues holding a slot holds four of them, and `live trees` counts the trees that
   run whether or not any issue of theirs holds a slot.
-  The regular cap counts only holders that are not P0: a P0 issue needs no free regular slot and
-  starts outside the regular cap while below any P0 bound (the `P0:` line shows P0 holders and
-  the P0 bound).
+  The cap counts every holder alike, whatever its priority: no priority level starts an issue outside it.
+  The cap stops only new runs: a run the daemon started keeps its permission until it ends, leaves the workflow or starts a new generation, and takes its slot back in the pass its wait ends, even above the cap.
 
   The `slots` line under it says what each slot in use is spent on.
-  After the slots in use and the cap, the line says in brackets how many of those holders are P0, `(3 P0)`, and `(0 P0)` when none is.
-  A P0 issue holds its slot outside the cap, so the slots in use can be more than the cap: `160 of 157 in use (3 P0)` is 160 holders, 3 of them P0.
+  After the slots in use and the cap, the line says in brackets how many of those holders are P0, `(3 P0)`, and `(0 P0)` when none is: a count for the reader, since the cap counts a P0 holder as it counts any other.
+  The slots in use can be more than the cap, because a run that continues takes its slot back whatever the count: `160 of 157 in use (3 P0)` is 160 holders, 3 of them P0.
   A holder is P0 where Dispatch resolves its priority to P0, its own or the one it takes from the nearest issue above it that has one, and, with a Dispatch release that resolves none, where its own priority is P0.
-  That is the count of `admission.p0Holders` and of the `P0:` line, so the three numbers agree.
   Each holder of a slot is counted in one state, the first of these five that is true of it.
   `working`: a claim of the holder is in a turn, a start of one of its roles is on its way, or a claim of it holds a task that no turn has taken yet.
   A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, while a claim it started is not yet ready, and while a released pod is coming back for one of its roles that has not taken its first turn; a start of a claim that nothing will wake is not.
@@ -1813,8 +1810,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
 
-  The daemon also holds the definitions of five signals that admission can read below P0, in `packages/daemon/internal/signals`.
-  Admission by signals is off: the daemon gives its admission pass no reading of the signals, so the pass admits below P0 under the cap, and no line of `legion state` prints a signal.
+  The daemon also holds the definitions of five signals that admission can read before it starts a new run, in `packages/daemon/internal/signals`.
+  Admission by signals is off: the daemon gives its admission pass no reading of the signals, so the pass starts new runs under the cap, and no line of `legion state` prints a signal.
   Each signal is computed at a moment from what the daemon records, and a signal that has no record at that moment, or no limit, holds no start.
   Lower is better for each, and a signal holds a start where its value is at or above its limit.
 
@@ -1834,8 +1831,8 @@ Closing the terminal leaves the project without one, and the daemon logs
     An ask waits on the person it is asked of, else on its issue's assignee, else on the project's default assignee.
 
   A limit is legal where it is above 0 and at most 1 for `idle`, at most 168 hours for `queue` and at most 10 for `provider`, and where it is a whole number from 1 to 1,000,000 for `kills` and `approvals` (`signals.CheckLimit`).
-  When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no issue below P0.
-  A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
+  When admission by signals is on, an admission pass that is not the controller tick's starts a new run while each signal that has a limit is under it and the holders are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no new run.
+  A run that continues needs neither the cap nor the signals, no priority level starts a run outside them, and no pass takes a slot from a holder because a signal is over its limit.
 
   The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
   If the daemon cannot use the decision, that line gives the reason instead.
@@ -2034,7 +2031,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
   says what each reason means and what to do.
 
-  `--json` prints everything the daemon records: `admission` (`cap`, `p0Holders` how many slot holders are P0 and outside `cap`, `p0Bound` the P0 bound in force with configured and live values, `active` the issues holding a slot, `waiting` the issues in the line, `trees` the roots of the live trees, and `blocked`), each
+  `--json` prints everything the daemon records: `admission` (`cap`, `active` the issues holding a slot, `waiting` the issues in the line, `trees` the roots of the live trees, and `blocked`), each
   issue under `issues` with its `phase`, `status`, `tree` (the root of its tree), on a root
   `treeRuns` (true when the root's tree runs: its lifecycle is open, the root does not linger, and
   the root does not wait in the line for its tree to open), `repo` and `defaultBranch`, `holdReason`,

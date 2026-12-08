@@ -100,3 +100,70 @@ func (s *Postgres) clearRunPermits(ctx context.Context, tx pgx.Tx, by clearIssue
 	noteRowsWritten(ctx, tag)
 	return nil
 }
+
+// CutOverRunPermits takes project's one run permit cutover. A project's first admission pass on
+// a release that keeps run permits calls it before the pass reads any record: where the project
+// has no run_permit_cutovers row it writes one, at at, and grants admission permission, at the
+// current generation, to each of the project's runs in the workflow that an earlier release left
+// in flight and that holds no permission of that generation, by the rule the migration
+// 20261208082032_run_permit grants its permits by: a run holding a slot row, a run whose row that
+// release took back for a wait (Issue.ReleasedForWaitAt), and a run standing in any phase past its
+// first start, which is every phase but admitted and held, and held from such a phase. An earlier
+// release kept no row in some of those phases (awaiting_children, verifying, and past the review
+// without a live binding) and none for work that came back and waits for one, so the phase is the
+// only sign of the start such a run left. A root a hand-over made, which has still to open its
+// tree (Issue.HandedOverFrom), is no run in flight. Nor is a carried member of a re-admitted tree
+// that still owes its members and has not been promoted: its phase belongs to the run the
+// re-admission ended. The root's slot, wait-release mark or standing past admitted distinguishes
+// an earlier release's completed promotion, as admit's promotedByEarlierRelease reads it.
+// The grant time is the slot's grant, else the release for the wait, else at. It answers the
+// issues it granted, in key order, and true; with the project's row already written it changes
+// nothing and answers false.
+//
+// The row is what makes the cutover once per project rather than a reading of every boot: a
+// run's phase alone never grants it permission afterwards, so a new generation that owes its
+// first start still waits for its first admission. The cutover is per project, and the
+// migration's way back deletes the project's row with its permissions, so each of these takes
+// the runs in flight into the rule at the project's next pass: a later project's upgrade over a
+// shared database, whose old daemon kept starting runs after the migration granted the others,
+// and a roll forward after a rollback, which finds the migration's version already recorded.
+func (s *Postgres) CutOverRunPermits(ctx context.Context, tx pgx.Tx, project string, at time.Time) ([]string, bool, error) {
+	tag, err := tx.Exec(ctx, `insert into run_permit_cutovers (project, cut_over_at) values ($1, $2)
+		on conflict (project) do nothing`, project, at)
+	if err != nil {
+		return nil, false, fmt.Errorf("take the run permit cutover of %s: %w", project, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, false, nil
+	}
+	rows, err := tx.Query(ctx, `with granted as (
+		update issues i set run_permit_generation = i.generation,
+			run_permit_granted_at = coalesce((select admitted_at from slots where slots.issue = i.key), i.released_for_wait_at, $2),
+			run_permit_source = 'admission', run_permit_owner = null, run_permit_session = null
+		where i.project = $1 and i.phase <> $3 and not (i.status = any($4))
+			and i.run_permit_generation is distinct from i.generation
+			and (exists (select 1 from slots where slots.issue = i.key) or i.released_for_wait_at is not null
+				or (i.handed_over_from = '' and (not (i.phase = any($5))
+					or (i.phase = $6 and i.held_from is not null and not (i.held_from = any($7))))
+					and not exists (select 1 from issues root where root.key = i.tree and root.members_owed
+						and root.released_for_wait_at is null
+						and not exists (select 1 from slots where slots.issue = root.key)
+						and (root.handed_over_from <> '' or root.phase = $8
+							or (root.phase = $6 and root.held_from = $8)))))
+		returning i.key
+	)
+	select key from granted order by key`, project, at, string(phase.Done), OutOfWorkflowStatuses,
+		[]string{string(phase.Admitted), string(phase.Held)}, string(phase.Held), []string{string(phase.Admitted), string(phase.Done)},
+		string(phase.Admitted))
+	if err != nil {
+		return nil, false, fmt.Errorf("grant the run permits of %s's runs in flight: %w", project, err)
+	}
+	granted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, false, fmt.Errorf("grant the run permits of %s's runs in flight: %w", project, err)
+	}
+	if len(granted) > 0 {
+		noteRecordWrite(ctx)
+	}
+	return granted, true, nil
+}

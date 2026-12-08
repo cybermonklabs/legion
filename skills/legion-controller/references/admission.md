@@ -7,15 +7,14 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
 
 ## The lists
 
-- `admission.active`: every issue holding a slot, a root or a child, at work, `held` or waiting on a person.
-  The regular cap counts only holders that are not P0 (`admission.p0Holders` gives how many are P0), so `admission.active` can hold more issues than `admission.cap`.
-  An issue in `accepting` or `merging` (in the default steps, the phases after the review), or in `retro` on a run that started before the retro moved beside the merge, holds none unless it has a live binding to an effective review approval, and a step after `accepting` whose phase keeps a slot waits for one again.
-  A started issue that waits on another issue holds none either, except three roots that keep theirs:
-  one in `awaiting_person`, one at `admitted` whose gate has never opened, and one carried from another tree.
-
-- `admission.p0Holders` and `admission.p0Bound`: how many holders in `admission.active` are P0, and the P0 bound in force (`bound`, null for none) with `legion.yaml`'s `configured` value and any `live` value.
-  An issue is P0 when its `resolvedPriority` is 0, or, where `resolvedPriority` is absent, its own `priority` is 0.
-  A P0 issue starts outside the cap while fewer than `bound` P0 issues hold a slot, or always when `bound` is null.
+- `admission.active`: every issue holding a slot, a root or a child, with runnable work, held work included.
+  Every holder counts once, whatever its priority, in every working phase through accepting, retro and merging.
+  A run keeps its permission until it is done, leaves the workflow or starts a new generation.
+  A person, prerequisite or open-child wait gives the row back and reserves no capacity.
+  When the wait ends, the same run takes its row back in that pass, even above `admission.cap`.
+  The ceiling and admission signals stop only new runs, never a continuation.
+  No priority level bypasses them; priority still places new work in Dispatch's delivery order.
+  A post-review `blocked_by` link in accepting, retro or merging is not a wait and releases no row.
 
 - The live trees: a root is a record whose `tree` is its own key (`read_state` with `issues`).
   Its tree is live while the root stands in `admission.active` or `admission.waiting`, waits on a person, stands past `admitted` and not `done`, or waits under live work above it, and never while its record carries `lingerUntil`.
@@ -25,7 +24,7 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   Dispatch decides the order of the line.
   In each band, returned work stands first, oldest first, then new starts in Dispatch's order.
   Under board rank alone there is one band.
-  The daemon starts nothing from the line when Dispatch's decision is not current. Read `admission.rank.unread` for the reason.
+  An unread Dispatch decision stops new runs, not permitted continuations. Read `admission.rank.unread` for the reason.
   `issues.<KEY>.priority` is the issue's own priority and `resolvedPriority` is what Dispatch resolves.
   `waitingLine.priority` gives the decision's band under priority first.
   `issues.<KEY>.waitingLine` says where one stands (`priority`, `part`, `kind`, `holdsSlot`, `reason`): quote its `reason` before you call an order wrong.
@@ -33,8 +32,8 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
 - `admission.blocked`: issues waiting on an unfinished `blocked_by` issue, or a parent waiting for its open children.
   A started issue here gave its slot back and takes one again by itself; nothing of its work stops.
 
-- `phase: awaiting_person` with `waitingOn`: a root waiting on a person's answer or review keeps its slot and is in no line.
-  `waitingOn.answeredAt` puts the root in `admission.waiting`, within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, until the pass that resumes it.
+- `phase: awaiting_person` with `waitingOn`: the root's person or design-approval wait reserves no slot.
+  `waitingOn.answeredAt` lets its permitted run resume and take its row back in the same pass.
 
 - `phase: admitted`, in no list, under a parent of its own project: an unstarted child.
   Leave it to its tree.
@@ -43,7 +42,7 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   Nothing to do.
 
 - `phase: done` while `status` is `in_progress`, `testing`, `needs_review` or `retro`:
-  someone else moved a waiting root, or a root waiting on a person lost its label or claim, and the daemon took it out of the workflow.
+  someone else moved a waiting root, or a foreign claim ended the root's resumability, and the daemon took it out of the workflow.
   No wake tells you of it.
   Re-admit nothing.
 
@@ -56,8 +55,10 @@ Each word, what it means and what ends it: `skill://legion-controller/references
 
 ## Free slots
 
-A slot is one issue the daemon started, a root or a child.
-Free slots are `admission.cap`, less the holders of `admission.active` that are not P0 (its length less `admission.p0Holders`), less each issue of `admission.waiting` that is not P0 and is in neither `admission.active` nor `admission.blocked`.
+A slot is one runnable issue, a root or a child.
+Available capacity for new runs is `admission.cap` minus the length of `admission.active`, never below zero.
+Reserve that capacity for new runs already waiting and ready to start before moving more roots to `todo`.
+Do not subtract P0 holders or count a permitted continuation as a new admission.
 
 ## Your moves to `todo`
 

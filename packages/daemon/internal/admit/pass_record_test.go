@@ -332,27 +332,3 @@ func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
 	}
 	endTestPause(t, pool, pause, fixedNow)
 }
-
-// A P0 issue that would start outside the cap, held because the P0 holders have reached the P0
-// bound, is passed over for the bound, not for the cap: the cap counts no P0 holder. Here one P0
-// issue holds a slot under a bound of 2, so the first P0 root that waits starts, and the second is
-// passed over at the bound.
-func TestAP0IssueHeldAtTheBoundIsPassedOverForTheBound(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-	admission.UseP0Bound(new(2))
-	waiting := p0Line(t, pool, 1, 2)
-
-	tick(t, pool, admission, "tick")
-
-	got, _ := passRecords(t, &logged)
-	if len(got) != 1 || !slices.Contains(got[0].Given, record.SlotGiven{Issue: waiting[0], Kind: record.LineQueuedRoot.String()}) {
-		t.Fatalf("the record lines = %+v, want one that gives %s its slot", got, waiting[0])
-	}
-	at := slices.IndexFunc(got[0].Passed, func(passed record.SlotPassed) bool { return passed.Issue == waiting[1] })
-	if at < 0 || got[0].Passed[at].Reason != record.PassedP0Bound {
-		t.Fatalf("the record line passes over %+v, want %s passed over for %q", got[0].Passed, waiting[1], record.PassedP0Bound)
-	}
-}

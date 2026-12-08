@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,12 +182,9 @@ func lastArchitectTask(t *testing.T, pool *pgxpool.Pool, root string) string {
 // start its own first phase on the row it holds — and its architect's resume task names each
 // of says.
 //
-// A root the daemon started keeps its row through its wait on a person (record.KeepsSlot), so
-// its promotion takes no second row and the cap holds its resume back for nothing: the
-// promotion of the answered root runs in the pass that records the answer. Its record.Awaiting
-// goes with that resume, so what answered the wait is no longer on the record afterwards: the
-// resume task is where it is said, and that task is what a person and the architect actually
-// read.
+// A started root keeps its run permit through the person wait, not its row. The same pass that
+// answers it restores the row for its admitted architect without a ceiling or signal check.
+// The resume task records what answered it after record.Awaiting has been cleared.
 func assertResumed(t *testing.T, pool *pgxpool.Pool, says ...string) {
 	t.Helper()
 	got := issue(t, pool, "LEGION-100")
@@ -721,33 +719,27 @@ func TestAResumeKeepsItsHandBackUntilItsTaskIsTaken(t *testing.T) {
 
 // Round 21 second-review P2-2, same-model P3-1: a hand-back a guard kept from starting a wait starts
 // it on whatever path clears the guard, since each such path reaches admission's pass (the pass
-// rule, Admission.Apply).
+// rule, Admission.Apply). A runnable member counts its own row while it guards the wait. Once the
+// root waits on a person it keeps its permit but gives back its row, so the root waiting behind it
+// takes its first admission. A started root without its label is no guard at all
+// (TestTakingTheLabelOffAStartedRootHoldsNoHandBack).
 func TestAHandedBackWaitStartsOnEveryGuardClearingPath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		guard func(t *testing.T, pool *pgxpool.Pool)
-		clear func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
-		again func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
+		name   string
+		member bool
+		guard  func(t *testing.T, pool *pgxpool.Pool)
+		clear  func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
+		again  func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
-		{name: "a member leaves the workflow",
+		{name: "a member leaves the workflow", member: true,
 			guard: func(t *testing.T, pool *pgxpool.Pool) { seedChild(t, pool, phase.Implementing) },
 			clear: backlogChild},
-		{name: "a member set back to todo re-enters at admitted",
+		{name: "a member set back to todo re-enters at admitted", member: true,
 			guard: func(t *testing.T, pool *pgxpool.Pool) { seedChild(t, pool, phase.Implementing) },
 			clear: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: "LEGION-752", ResolvedRepo: "acme/widgets", Seq: 30,
 					Type: "issue.updated", Status: "todo", Title: "child", Rank: "C", Parent: "LEGION-100", HandedOver: true}, admission.engine)
-			}},
-		{name: "the legion label is put back",
-			guard: func(t *testing.T, pool *pgxpool.Pool) {
-				root := issue(t, pool, "LEGION-100")
-				root.HandedOver, root.DispatchStatus = false, "in_progress"
-				putIssue(t, pool, root)
-			},
-			clear: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				apply(t, pool, admission, "label-back", intake.DispatchIssue{Key: "LEGION-100", ResolvedRepo: "acme/widgets", Seq: 30,
-					Type: "issue.updated", Status: "in_progress", Title: "LEGION-100", Rank: "A", HandedOver: true}, admission.engine)
 			}},
 		{name: "a claim release first seen on an issue event, then its issue.released",
 			guard: personHoldsTheClaim,
@@ -786,7 +778,22 @@ func TestAHandedBackWaitStartsOnEveryGuardClearingPath(t *testing.T) {
 			seedRequestedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
 			tc.guard(t, pool)
 			applyFact(t, pool, admission, "hand-back", requestHandedBack(10))
-			assertAdmittedInItsSlot(t, pool, "a hand-back the guard held")
+			held := issue(t, pool, "LEGION-100")
+			if held.Phase != phase.Admitted || held.Awaiting != nil {
+				t.Fatalf("root after a hand-back the guard held = %#v, want it admitted with no wait", held)
+			}
+			holders := []string{"LEGION-100"}
+			if tc.member {
+				// The member's runnable work counts once above the ceiling, and the root's row
+				// is the one it was admitted with.
+				holders = append(holders, "LEGION-752")
+			}
+			assertRowHolders(t, pool, holders...)
+			if !slices.ContainsFunc(slots(t, pool), func(slot record.Slot) bool {
+				return slot.Issue == "LEGION-100" && slot.Index == 0 && slot.AdmittedAt.Equal(fixedNow)
+			}) {
+				t.Fatalf("slots = %#v, want LEGION-100 keeping its row at index 0 from %s while the guard holds", slots(t, pool), fixedNow)
+			}
 
 			tc.clear(t, pool, admission)
 			if tc.again != nil {
@@ -796,10 +803,61 @@ func TestAHandedBackWaitStartsOnEveryGuardClearingPath(t *testing.T) {
 			if !got.AwaitingPerson() || got.Answered() || got.Awaiting.GateVersion != 4 || got.Awaiting.Since.Seq != 10 {
 				t.Fatalf("root once the guard cleared = %#v, want it waiting on spec version 4 from the hand-back", got)
 			}
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+			if !record.Continues(got) {
+				t.Fatalf("root waiting on a person has permit %+v, want its run's permit kept", got.RunPermit)
+			}
+			// The wait gives the root's row back. The member that guarded it ended its run — it
+			// left the workflow, or its re-entry opened a new generation — so it keeps neither its
+			// row nor its permit, and the root waiting behind them takes the one row.
+			if tc.member {
+				if member := issue(t, pool, "LEGION-752"); holdsSlot(t, pool, "LEGION-752") || record.Continues(member) {
+					t.Fatalf("the member once the guard cleared = phase %s, generation %d, permit %+v on slots %#v; want its ended run's row and permit gone",
+						member.Phase, member.Generation, member.RunPermit, slots(t, pool))
+				}
+			}
+			assertRowHolders(t, pool, "LEGION-755")
+			if !record.Continues(issue(t, pool, "LEGION-755")) {
+				t.Fatal("the root waiting behind the person wait did not take its first admission")
+			}
 			assertNoArchitectSuspension(t, pool, "LEGION-100")
 		})
 	}
+}
+
+// A person taking the legion label off a root the daemon has started ends neither its run nor
+// its resumability (workflow.Unresumable reads a started run's permit), so it holds no hand-back:
+// the architect's hand-back starts the wait at once, the row goes back and the next root takes it,
+// and putting the label back afterwards leaves that wait as it stands.
+func TestTakingTheLabelOffAStartedRootHoldsNoHandBack(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	runningRoot(t, pool)
+	seedRequestedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
+	tick(t, pool, admission, "take-permission")
+	assertAdmittedInItsSlot(t, pool, "the pass that took its permission")
+	apply(t, pool, admission, "label-off", intake.DispatchIssue{Key: "LEGION-100", ResolvedRepo: "acme/widgets", Seq: 9,
+		Type: "issue.updated", Status: "in_progress", Title: "LEGION-100", Rank: "A", HandedOver: false}, admission.engine)
+	if got := issue(t, pool, "LEGION-100"); got.HandedOver || !record.Continues(got) {
+		t.Fatalf("root after its label was taken off = handed over %t, permit %+v; want unlabelled and still permitted", got.HandedOver, got.RunPermit)
+	}
+	assertAdmittedInItsSlot(t, pool, "the label taken off")
+
+	applyFact(t, pool, admission, "hand-back", requestHandedBack(10))
+	waiting := func(why string) {
+		t.Helper()
+		got := issue(t, pool, "LEGION-100")
+		if !got.AwaitingPerson() || got.Answered() || got.Awaiting.GateVersion != 4 || got.Awaiting.Since.Seq != 10 || !record.Continues(got) {
+			t.Fatalf("root %s = %#v (permit %+v), want it waiting on spec version 4 from the hand-back, permitted", why, got, got.RunPermit)
+		}
+		assertRowHolders(t, pool, "LEGION-755")
+		assertNoArchitectSuspension(t, pool, "LEGION-100")
+	}
+	waiting("once its architect handed the request back with its label off")
+
+	apply(t, pool, admission, "label-back", intake.DispatchIssue{Key: "LEGION-100", ResolvedRepo: "acme/widgets", Seq: 30,
+		Type: "issue.updated", Status: "in_progress", Title: "LEGION-100", Rank: "A", HandedOver: true}, admission.engine)
+	waiting("once its label was put back")
 }
 
 // Round 21 second-review P2-1, rewritten for round 22's newest hand-back: a member of the tree is

@@ -171,7 +171,7 @@ var issueColumns = `key, tree, project, title, parent, phase, generation, status
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, claim_left, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
-	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
+	`slot_binding_head, slot_binding_at, ` +
 	`run_permit_generation, run_permit_granted_at, run_permit_source, run_permit_owner, run_permit_session, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation")
@@ -937,7 +937,6 @@ func scanIssue(row scanner) (*Issue, error) {
 	var bindingGeneration, bindingEntry *int64
 	var bindingPR *int
 	var bindingAt *time.Time
-	var bindingOwed *bool
 	var permitGeneration *int64
 	var permitAt *time.Time
 	var permitSource, permitOwner, permitSession *string
@@ -954,7 +953,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &claimLeft,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed,
+		&bindingHead, &bindingAt,
 		&permitGeneration, &permitAt, &permitSource, &permitOwner, &permitSession, &heldSince, &running); err != nil {
 		return nil, err
 	}
@@ -1010,7 +1009,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	// The all-or-none check makes the tree's presence sufficient.
 	if bindingTree != nil {
 		issue.SlotBinding = &SlotBinding{Tree: *bindingTree, Generation: uint64(*bindingGeneration), Task: *bindingTask,
-			PullRequest: *bindingPR, ReviewEntry: *bindingEntry, Head: *bindingHead, ApprovedAt: bindingAt.UTC(), Owed: *bindingOwed}
+			PullRequest: *bindingPR, ReviewEntry: *bindingEntry, Head: *bindingHead, ApprovedAt: bindingAt.UTC()}
 	}
 	if permitGeneration != nil {
 		issue.RunPermit = &RunPermit{Generation: uint64(*permitGeneration), GrantedAt: permitAt.UTC(),
@@ -5231,7 +5230,6 @@ const phaseStartRow = `kind = 'supervise'
 // row that is waiting would move the start ahead of anything its lane has still to run behind
 // that row, a close's suspend among them (admit's promotion of a re-admitted tree queues its own
 // start behind that suspend, so the worker comes back after the stop rather than before it).
-// If a binding ends without a move, ClearSlotBinding removes the mark from the queued start.
 // The outbox's phase, generation and entry fences end stale starts, as admission's repair
 // does where a row waits in the line.
 //

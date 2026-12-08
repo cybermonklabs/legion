@@ -115,8 +115,6 @@ var routesWithNoPluginBody = map[string]string{
 	"POST /legion/v1/operator/project/resume":                sameBuild + " (`legion project resume`)",
 	"POST /legion/v1/operator/intake/replay":                 sameBuild + " (`legion intake replay`)",
 	"POST /legion/v1/operator/intake/discard":                sameBuild + " (`legion intake discard`)",
-	"POST /legion/v1/operator/project/p0-bound":              sameBuild + " (`legion project set-p0-bound`)",
-	"POST /legion/v1/operator/project/p0-bound/clear":        sameBuild + " (`legion project clear-p0-bound`)",
 }
 
 // routesReadingNoBody is every POST route the server registers that decodes no body at all, so
@@ -608,11 +606,13 @@ func TestEveryPostRouteIsARequestRowOrSaysWhyNot(t *testing.T) {
 			t.Errorf("%s is no route NewServer registers", route)
 		}
 	}
-	// A removed route answers every call with its refusal and reads no body, so no body an older
-	// plugin sends it is refused as an unknown member.
+	// A removed route is answered one of two ways, and either reads no body, so no body an older
+	// plugin sends it is refused as an unknown member: registered, with a refusal of its own that
+	// says what to do instead (routesReadingNoBody), or not registered at all, so the catch-all
+	// answers it as every unknown route (retiredP0BoundContract's routes).
 	for route := range RemovedRoutes() {
-		if !routesReadingNoBody[route] {
-			t.Errorf("requests.go's RemovedRoutes declares %s removed, and routesReadingNoBody does not hold it: a removed route reads no body", route)
+		if registered[route] && !routesReadingNoBody[route] {
+			t.Errorf("requests.go's RemovedRoutes declares %s removed, NewServer still registers it, and routesReadingNoBody does not hold it: a removed route reads no body", route)
 		}
 	}
 }

@@ -8,14 +8,14 @@ This component is the issue-cap admission line, durable Dispatch and GitHub even
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
 
 The Dispatch client reads a delivery rank decision for the exact sets of returned issues, starting issues, slot holders and issues that wait for a slot.
-An admission pass grants no slot or start from the line without a current decision.
+An admission pass starts no new run without a current decision; permitted continuations do not wait for one.
 It records why the line is unread and asks for a read after the transaction commits, even for an empty line at boot.
-If a nonempty line stays unread longer than the stall notice period, admission checks for stalled trees without counting any entry as able to start.
+If a nonempty line stays unread longer than the stall notice period, admission checks for stalled trees without counting any new run as able to start.
 The reader calls Dispatch outside the transaction, then applies the answer as `RankDecisionRead`.
 Under the fact lock, admission checks the answer against the current line, slot holders and issues that wait for a slot, and every rank input it saw during the read.
 The holders and the inputs of their effective ranks are also rank inputs.
 Dispatch places new starts by each issue's own effective rank, not by its tree root's rank.
-Returned work stays oldest first within each band, and only an issue's own resolved P0 can start outside the cap.
+Returned work stays oldest first within each band; no priority level bypasses the ceiling.
 The reader logs failed and refused rank reads and backs off before retrying.
 A decision with hidden inputs expires 60 seconds after the daemon starts its request.
 The Dispatch durable also hears `project.updated` for its own project and projects watched for rank.
@@ -34,7 +34,7 @@ The line of each task ends with Legion's own retro and merging phases, which no 
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
-The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a wait on a blocked_by link gives a slot back, the order of the line, the start of a P0 issue outside the cap and the mode of admission by signals.
+The admission line reads its choices from `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a blocked_by wait gives a slot back, the order of the line and the mode of admission by signals.
 Each reader inside the admission pass, the engine and the projection takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
 Two readers outside them read `record.MainRule`, the daemon's own rule: `blockers.WaitedOn`, the controller tick's choice of what it reads again, and the API's `restartedIssue` (`record.KeepsSlot`).
 The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
@@ -46,31 +46,30 @@ The tick reads the reading under a savepoint of its own transaction (`Admission.
 The record of each admission pass is one `admission: a pass moved slots` line for each pass that gives out or takes back a slot (`admit/pass_record.go`, `record/pass_record.go`).
 The line names the slots in use, the cap, each slot moved with its issue and its reason, and each candidate passed over with its kind, its place and its reason, and a pass that moves no slot writes none.
 The engine logs each read of a pull request's merge state that the record takes, a clean read included, as `workflow: GitHub's merge state of a pull request was read` (`workflow.MergeStateReadLine`).
-`internal/signals` holds the one definition of each of the five signals that admission can read below P0: the idle share, the merge queue's wait, the provider's headroom, the memory guard's kills and the approvals.
+`internal/signals` holds the five signals that can stop a new run: the idle share, the merge queue's wait, the provider's headroom, the memory guard's kills and the approvals.
 It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.
-An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
-The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
+An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`).
+Only a new run reaches `SlotRule.SignalsLet` and the ceiling check.
+The daemon registers no production reader, so admission by signals is off.
 
-The admission cap counts an issue from its start until the merge moves it out of `merging` or it leaves the workflow, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
-A parent in `awaiting_children` gives its slot back even after approval because `record.MainRule.KeepsSlotIn` omits that phase.
-It keeps its binding and returns through the line; a parent held before its retro holds no slot until its retro starts.
-`record.MainRule.KeepsSlotIn` lists those three phases and `record.MainRule.BindsPastReview` is set, and `record.SlotRule.KeepsSlotAt` is the one predicate that the release (`record.LineFacts.NeedsSlot`, admit's `releaseSlots`), the grant (admit's `slotFor`, `record.Waiting`) and the start's slot mark (`workflow.startOrOwe`) read: under `BindsPastReview` it asks in those three phases for a live binding (`record.Issue.LiveSlotBinding`), and it keeps no slot for a parent held before its retro (`record.HeldForChildren`).
-The binding is a set of nullable columns on `issues` that migration `20261201135504_slot_binding` adds, all set or all null (`issues_slot_binding_shape`): the tree, the generation, the task, the pull request, the reviewer's entry, the approved head, the time and whether a slot is owed (`record.SlotBinding`).
-It is live while it names the issue's own tree and generation, and `PutIssue` never writes it.
-In the `review_approved` transition, the engine calls `oweSlot` to write the binding with its slot owed, only under a rule with `BindsPastReview`.
-After the releases and `childrenWaits`, but before promotion, admission's `restoreOwedSlots` checks issues whose live bindings owe a slot.
-It gives a slot to each issue that needs one and holds none, then clears the owed mark.
-The grant can exceed the cap but counts against it.
-`Admission.SettleFact` also restores owed slots after the engine settles, before the outbox can claim a start that needs one.
-`StartHeldRetro` marks a bound parent's slot owed again when its retro starts.
-The binding ends when an issue leaves the workflow (`leave`), gets a different pull request (`putPullRequest`), or takes the merge that moves it out of `merging` into `verifying`, where no slot is kept (`closeMerged` in a lingering tree, `enterVerifying` otherwise).
-It also ends when the task restarts (`startAtFirstStep`), a plan version changes or removes it (`writeVersion`), or the issue or tree starts a new generation (`ClearGeneration`, `ClearTreeGeneration`).
-Each clear removes the slot mark from the affected issue's queued starts in `accepting`, `retro` and `merging`.
-When re-admission carries an orphan's task, `readmit` uses `BindSlot` to write the same approval for its new tree and generation.
-Other moves leave any binding to the old tree inactive.
-Under `BindsPastReview`, `blockers.waitsOf` frees no slot for a wait of an issue that stands in one of those three phases.
-Work that stood past its review when the release started has no binding, so it runs under the rule it started with.
-A rollback runs the migration's way back first, for the project that rolls back and with its daemon stopped: it takes the slot mark off that project's queued starts of those phases and clears its bindings, and drops nothing (`docs/kubernetes.md`, "Rolling back the release that binds an admission slot to a review approval").
+`record.RunPermit` is durable permission for one generation, read by `record.Continues`.
+The first admission slot grant writes the permit in the same transaction.
+Every runnable issue counts once through accepting, retro and merging, regardless of review bindings or priority.
+A wait on a person, design approval, prerequisite or open child releases the slot but keeps the permit and reserves no capacity.
+A post-review blocked_by link in accepting, retro or merging is not such a wait.
+When a permitted run becomes runnable, admission restores its row in that pass, even above capacity and without a rank decision or signal check.
+`Admission.SettleFact` also restores permitted rows after engine settlement can release held parents, before their starts become claimable.
+No new run is admitted by that final restoration.
+`PutIssue` ends the permit when the issue leaves the workflow or changes generation; removing a started root's label does not.
+No count above the ceiling evicts or suspends work.
+
+The initial permit migration and each project's one-time `run_permit_cutovers` row take legacy runs in flight into the rule.
+The project cutover covers later upgrades in a shared database and roll-forward after a project rollback, without inferring permission from phases on every boot.
+The rollback clears that project's permits and cutover row, retains migration history and other projects, and unmarks queued post-review starts the earlier daemon would strand (`docs/rollbacks/20261208082032_run_permit.md`).
+Approval bindings remain a read/write record for the earlier daemon's rollback, not a capacity rule.
+The P0-bound routes, operations, facts and writers are retired.
+`admission_p0_bound` is an ignored legacy key with a warning at boot and config check.
+Older API callers receive the approved truthful bound stand-in: null bound and configured, zero outside-cap holders, and only a real stored historical live change.
 
 `message.withdrawn` stays in Dispatch's event log and browser feed, not on an Envoy issue topic.
 The daemon's catch-up read of the log does not turn a withdrawal into a workflow fact.

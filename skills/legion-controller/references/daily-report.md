@@ -42,7 +42,7 @@ A day with nothing finished says so in one sentence; when the lists do not fit, 
 
 - **Waiting on Dispatch links.**
   Each issue in `admission.blocked` with what it waits on;
-  say of each whose `waitingLine.kind` is `waiting_on_issue` that it holds no slot while it waits, nothing of its work stopped, and it takes one again by itself.
+  say of each whose `waitingLine.kind` is `waiting_on_issue` that it reserves no capacity while it waits, keeps its permission, and takes its row back in the same pass the wait ends, even above the ceiling.
 
 - **What nothing starts.**
   The most recent tick's `held` list grouped by `reason`, each group's count, issues and `heldBy`, and what ends it (`skill://legion-controller/references/held.md`);

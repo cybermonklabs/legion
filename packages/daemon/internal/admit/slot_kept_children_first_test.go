@@ -199,8 +199,8 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 		t.Fatalf("slots = %v, want %s's alone: the parent's wait gives its slot up, and the child takes it before %s", got, child, never)
 	}
 	keptAdmittedNow(t, pool, child)
-	if held := holdersNow(t, pool); held.Capped != 1 || held.P0 != 0 {
-		t.Fatalf("the holders the cap counts = %+v, want one below P0", held)
+	if held := holdersNow(t, pool); held.Count != 1 {
+		t.Fatalf("the holders the cap counts = %+v, want one", held)
 	}
 	if claimableStart(t, pool, parent) {
 		t.Fatalf("the starts of %s = %+v, want none claimable while it waits on its child", parent, startsOf(t, pool, parent))
@@ -243,8 +243,8 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 		t.Fatalf("slots = %v, want %s's alone: the returned parent stands ahead of %s and %s", got, parent, above, never)
 	}
 	keptAdmittedNow(t, pool, parent)
-	if held := holdersNow(t, pool); held.Capped != 1 || held.P0 != 0 {
-		t.Fatalf("the holders the cap counts = %+v, want one below P0", held)
+	if held := holdersNow(t, pool); held.Count != 1 {
+		t.Fatalf("the holders the cap counts = %+v, want one", held)
 	}
 	tester, marked := keptWorkerStart(t, pool, parent, claim.RoleTester)
 	if !marked || !keptDue(t, pool, parent, tester) {

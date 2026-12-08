@@ -46,56 +46,26 @@ func approve(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string)
 	standsIn(t, pool, key, phase.Accepting, "the approval of the head the reviewer completed its round on moves it to its acceptance")
 }
 
-// queuedWork records the work the cap and the P0 bound hold back in every case below: a P0 issue
-// that already holds a slot, which puts the P0 bound of one at its bound, and two issues that never
-// started, one P0 and one ordinary, each waiting in the line for its first phase. It answers the
-// P0 holder's slot.
-func queuedWork(t *testing.T, pool *pgxpool.Pool) record.Slot {
-	t.Helper()
-	p0Holder(t, pool, "LEGION-1", "A", record.P0)
-	p0Queued(t, pool, "LEGION-90", "0", record.P0, nil)
-	seedWaiting(t, pool, "LEGION-91", "Z")
-	var held record.Slot
-	for _, slot := range slots(t, pool) {
-		if slot.Issue == "LEGION-1" {
-			held = slot
-		}
-	}
-	return held
-}
-
-// startsNoQueuedWork fails unless neither issue queuedWork left waiting holds a slot: a reviewed
-// issue's continuation starts no P0 issue past the bound and no issue that never started.
-func startsNoQueuedWork(t *testing.T, pool *pgxpool.Pool, why string) {
-	t.Helper()
-	for _, key := range []string{"LEGION-90", "LEGION-91"} {
-		if holdsSlot(t, pool, key) {
-			t.Fatalf("slots = %#v, want %s holding none: %s", slots(t, pool), key, why)
-		}
-	}
-}
-
 // TestARealApprovalKeepsApprovedWorkMovingUnderTheCap applies GitHub approvals in the same
-// transaction as admission. An approval of the current head keeps the old slot or restores one
-// even under a full cap. The approved work's next start can be claimed, but no new work takes
-// a slot. An old-head approval and an owner's sign-off without a review restore nothing.
+// transaction as admission. Approved work keeps its row by its phase, or its permit takes back a
+// row it gave up for a wait, even under a full ceiling. The approved work's next start can be
+// claimed, but no new run takes a slot. An old-head approval moves nothing.
 func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 	t.Parallel()
 	t.Run("the approval keeps the slot, and a send-back runs on it before any pass", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 1)
-		admission.UseP0Bound(new(1))
-		const reviewed = "LEGION-200"
+		const reviewed, fresh = "LEGION-200", "LEGION-91"
 		kept := reviewedRoot(t, pool, reviewed, 0)
-		p0 := queuedWork(t, pool)
+		seedWaiting(t, pool, fresh, "Z")
 
 		tick(t, pool, admission, "pass-in-reviewing")
-		assertSlots(t, pool, []record.Slot{kept, p0})
-		startsNoQueuedWork(t, pool, "the cap and the P0 bound are full")
+		assertSlots(t, pool, []record.Slot{kept})
+		heldWithNoSlot(t, pool, fresh)
 
 		approve(t, pool, admission, reviewed)
-		assertSlots(t, pool, []record.Slot{kept, p0})
-		startsNoQueuedWork(t, pool, "the approval's pass gives no slot to work that never started")
+		assertSlots(t, pool, []record.Slot{kept})
+		heldWithNoSlot(t, pool, fresh)
 
 		// The engine alone applies the move back, so the reading after it is of the start the
 		// transition wrote, before any admission pass could grant the issue a slot.
@@ -105,31 +75,29 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 			admission.engine)
 		standsIn(t, pool, reviewed, phase.Implementing, "the architect sent the work back to implementing")
 		onItsSlot(t, pool, reviewed, claim.RoleImplementer, "the send-back starts the implementer on the slot the issue kept")
-		assertSlots(t, pool, []record.Slot{kept, p0})
+		assertSlots(t, pool, []record.Slot{kept})
 
 		tick(t, pool, admission, "pass-after-the-send-back")
-		assertSlots(t, pool, []record.Slot{kept, p0})
+		assertSlots(t, pool, []record.Slot{kept})
 		onItsSlot(t, pool, reviewed, claim.RoleImplementer, "the pass after the send-back leaves the implementer on the same slot")
-		startsNoQueuedWork(t, pool, "the send-back takes no new slot")
+		heldWithNoSlot(t, pool, fresh)
 	})
 
-	t.Run("the approval restores the slot work gave back for a wait", func(t *testing.T) {
+	t.Run("the approved run takes back the row it gave up for a wait", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 1)
-		admission.UseP0Bound(new(1))
-		const released, prerequisite = "LEGION-220", "LEGION-920"
+		const released, prerequisite, fresh = "LEGION-220", "LEGION-920", "LEGION-91"
 		reviewedRoot(t, pool, released, 0, prerequisite)
 		seedMirror(t, pool, prerequisite, "in_progress")
-		queuedWork(t, pool)
+		seedWaiting(t, pool, fresh, "Z")
 
 		tick(t, pool, admission, "pass-in-reviewing")
 		if got := issue(t, pool, released); holdsSlot(t, pool, released) || got.ReleasedForWaitAt == nil {
 			t.Fatalf("%s on slots %#v carries the release mark %v, want its slot given back for its wait on %s",
 				released, slots(t, pool), got.ReleasedForWaitAt, prerequisite)
 		}
-		if !holdsSlot(t, pool, "LEGION-91") || holdsSlot(t, pool, "LEGION-90") {
-			t.Fatalf("slots = %#v, want the slot the wait gave back on the ordinary issue at the head of the line, and none on the P0 issue past the bound",
-				slots(t, pool))
+		if !holdsSlot(t, pool, fresh) {
+			t.Fatalf("slots = %#v, want the slot the wait gave back on the new run at the head of the line", slots(t, pool))
 		}
 		holders := slots(t, pool)
 		const waiting = "LEGION-92"
@@ -137,10 +105,10 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 
 		approve(t, pool, admission, released)
 		keptAdmittedNow(t, pool, released)
-		if got := holdersNow(t, pool); got.Capped != 2 || got.P0 != 1 {
-			t.Fatalf("holders after approval = %+v, want two ordinary holders at cap one and the same P0 holder", got)
-		}
 		restored := slots(t, pool)
+		if len(restored) != 2 {
+			t.Fatalf("slots after approval = %+v, want the new run's and the approved run's above the ceiling of one", restored)
+		}
 		for _, slot := range holders {
 			if !slices.ContainsFunc(restored, func(got record.Slot) bool {
 				return got.Issue == slot.Issue && got.Index == slot.Index && got.AdmittedAt.Equal(slot.AdmittedAt)
@@ -148,24 +116,18 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 				t.Fatalf("slots after approval = %+v, want the competing slot unchanged: %+v", restored, slot)
 			}
 		}
-		assertUnstarted := func() {
-			t.Helper()
-			for _, key := range []string{"LEGION-90", waiting} {
-				heldWithNoSlot(t, pool, key)
-			}
-		}
-		assertUnstarted()
+		heldWithNoSlot(t, pool, waiting)
 
 		signOffForKeptSlot(t, pool, admission, released)
 		standsIn(t, pool, released, phase.Retro, "the sign-off starts its retro")
-		onItsSlot(t, pool, released, claim.RoleImplementer, "the retro runs on the restored slot")
+		onItsSlot(t, pool, released, claim.RoleImplementer, "the retro runs on the row the permit took back")
 		retro, _ := keptWorkerStart(t, pool, released, claim.RoleImplementer)
 		keptClaimsStartOf(t, pool, retro, claim.RoleImplementer, phase.Retro)
 		// Any new grant in a later pass would now have a different grant time.
 		admission.now = func() time.Time { return fixedNow.Add(time.Minute) }
 		tick(t, pool, admission, "pass-after-sign-off")
 		assertSlots(t, pool, restored)
-		assertUnstarted()
+		heldWithNoSlot(t, pool, waiting)
 
 		// In implementing the wait would give back the slot again. End it before sending
 		// the work back, so the next pass tests the send-back rather than the link rule.
@@ -173,12 +135,12 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 			Key: prerequisite, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: prerequisite,
 		})
 		sendBackKeptWork(t, pool, admission, released, phase.Retro)
-		onItsSlot(t, pool, released, claim.RoleImplementer, "the send-back runs on the restored slot")
+		onItsSlot(t, pool, released, claim.RoleImplementer, "the send-back runs on the row the permit took back")
 		implementer, _ := keptWorkerStart(t, pool, released, claim.RoleImplementer)
 		keptClaimsStartOf(t, pool, implementer, claim.RoleImplementer, phase.Implementing)
 		tick(t, pool, admission, "pass-after-send-back")
 		assertSlots(t, pool, restored)
-		assertUnstarted()
+		heldWithNoSlot(t, pool, waiting)
 	})
 
 	t.Run("approval of an earlier head restores no slot", func(t *testing.T) {
@@ -211,6 +173,10 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 		assertSlots(t, pool, holders)
 	})
 
+	// An owner's plan with no review between the implementer and the acceptance: the run gave its
+	// row back for a wait in implementing, and in accepting it waits on nothing (accepting gives no
+	// row back for a wait), so its permit takes the row back in the completion's own pass. A
+	// review after the acceptance waits on the prerequisite again and gives the row back for it.
 	for _, tc := range []struct {
 		name  string
 		next  phase.Phase
@@ -222,16 +188,18 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := pwAdmission(t, 1)
-			const work, prerequisite = "LEGION-230", "LEGION-930"
+			const work, prerequisite, fresh = "LEGION-230", "LEGION-930", "LEGION-91"
 			slottedRoot(t, pool, work, phase.Implementing, "in_progress", "B", 0, prerequisite)
 			seedGate(t, pool, record.DesignGate{Issue: work, ArtifactID: "spec-" + work, LatestVersion: 1, ApprovedVersion: new(1)})
 			pwPullRequest(t, pool, work, record.PullRequestOpen)
 			seedKeptSlotPlan(t, pool, work, 1, tc.steps...)
 			seedMirror(t, pool, prerequisite, "in_progress")
-			seedWaiting(t, pool, "LEGION-91", "Z")
+			seedWaiting(t, pool, fresh, "Z")
 			tick(t, pool, admission, "release-in-implementing")
 			heldWithNoSlot(t, pool, work)
-			holders := slots(t, pool)
+			if !holdsSlot(t, pool, fresh) {
+				t.Fatalf("slots = %+v, want the new run holding the row the wait gave back", slots(t, pool))
+			}
 
 			// The completion comes from the claim that runs the step, the only one the step-worker
 			// fence takes (intake.StepWorkerFence).
@@ -239,25 +207,26 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 				Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42", Summary: "implemented",
 				HandoffRecord: "implement-1", HandoffVersion: 1}, admission.engine, admission)
 			standsIn(t, pool, work, phase.Accepting, "the implementer handed work to its owner, not a reviewer")
-			heldWithNoSlot(t, pool, work)
-			assertSlots(t, pool, holders)
+			if !holdsSlot(t, pool, work) || !holdsSlot(t, pool, fresh) {
+				t.Fatalf("slots = %+v, want the new run's row and the row %s's permit took back in accepting", slots(t, pool), work)
+			}
 
 			signOffForKeptSlot(t, pool, admission, work)
 			standsIn(t, pool, work, tc.next, "the owner signed off without a reviewer approval")
-			assertSlots(t, pool, holders)
 			role := phase.RoleFor(tc.next)
 			id, marked := keptWorkerStart(t, pool, work, role)
 			if tc.next == phase.Reviewing {
-				if !marked || keptDue(t, pool, work, id) {
-					t.Fatalf("the review start %d is marked %t, want it marked and not due: review still needs an ordinary slot", id, marked)
+				if holdsSlot(t, pool, work) || !marked || keptDue(t, pool, work, id) {
+					t.Fatalf("the review start %d is marked %t on slots %+v, want it marked and not due: the review waits on %s again",
+						id, marked, slots(t, pool), prerequisite)
 				}
 				if _, claimed := keptClaim(t, pool, id); claimed {
-					t.Fatalf("the review start %d was claimed before it got an ordinary slot", id)
+					t.Fatalf("the review start %d was claimed while its run waits on %s", id, prerequisite)
 				}
 			} else {
-				claimableWithoutSlot(t, pool, work, role, "an owner's sign-off alone does not bind a slot")
+				onItsSlot(t, pool, work, role, "the retro runs on the row the permit took back")
 				if _, claimed := keptClaim(t, pool, id); !claimed {
-					t.Fatalf("the unmarked retro start %d could not be claimed without a slot", id)
+					t.Fatalf("the retro start %d could not be claimed on its row", id)
 				}
 			}
 		})

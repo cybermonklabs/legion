@@ -303,8 +303,14 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 		// The mark the shaping writes on every state it serves (stateFor, ContractView). The
 		// source of a state answers none, so it is written here, where the walk reads the two
 		// numbers of the key and every record describes them.
-		Contract:  &ContractView{Daemon: DaemonAPIVersion(), Caller: DaemonAPIVersion()},
-		Admission: Admission{Cap: 1, Active: []string{"SHAPES-1"}, Trees: []string{"SHAPES-1", "SHAPES-2"}, Slots: &slotsReading},
+		Contract: &ContractView{Daemon: DaemonAPIVersion(), Caller: DaemonAPIVersion()},
+		// LegacyP0BoundLive is a stored change of the retired P0 bound, a set by the controller's
+		// session, as the state source reads it (LegacyP0BoundLiveTx): a caller below
+		// retiredP0BoundContract is served it as `admission.p0Bound.live` (withRetiredP0Bound), so
+		// the bodies served such a caller carry every key path of the live value.
+		Admission: Admission{Cap: 1, Active: []string{"SHAPES-1"}, Trees: []string{"SHAPES-1", "SHAPES-2"}, Slots: &slotsReading,
+			LegacyP0BoundLive: &P0BoundLiveView{Bound: new(3), SetBy: PauseActorView{Kind: "controller", Session: "ses_controller"},
+				SetAt: time.Date(2026, 9, 22, 7, 15, 0, 0, time.UTC), Reason: "Four P0 issues at once"}},
 		Issues: map[string]Issue{
 			"SHAPES-1": {
 				Key:           "SHAPES-1",
@@ -632,6 +638,16 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	// (carriedShapes), so it adds nothing to them.
 	older, _ := withoutRepositoriesLive(states[0])
 	bodies = append(bodies, older)
+	// A caller below retiredP0BoundContract is served the retired P0-bound stand-ins
+	// (withRetiredP0Bound): `p0Holders` 0, and `p0Bound` with no bound in force or configured and
+	// the newest stored live change, which a state fixture holds as LegacyP0BoundLive. No body at
+	// this daemon's own contract carries those keys, so the censuses read that served body too.
+	// As with the older repositories body, the records take nothing from it (carriedShapes).
+	for _, state := range states {
+		if state.Admission.LegacyP0BoundLive != nil {
+			bodies = append(bodies, withRetiredP0Bound(state))
+		}
+	}
 	released := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	// The controller's pause, standing, and once the controller's resume ended it
 	// (controllerPause).

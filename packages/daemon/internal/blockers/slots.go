@@ -20,11 +20,18 @@ import (
 // It is not record.LineFacts.Waits, which holds the waits that give the slot back and so names a
 // started issue the release is about to free, never one that keeps its row. Under the daemon's own
 // rule a link wait and a children wait both give the slot back, so a holder keeps its slot through
-// a wait only where waitsOf answers nothing for it: a root waiting on a person, a tree's own root
-// whose design gate has never opened, and a root that arrived carrying the row of the tree it
-// left. A rule whose link wait keeps the slot (record.SlotRule.LinkWaitGivesBack false) makes
-// every holder that waits on a link a holder of this kind.
+// a wait only where waitsOf answers nothing for it: a tree's own root whose design gate has never
+// opened, and a root that arrived carrying the row of the tree it left. A rule whose link wait
+// keeps the slot (record.SlotRule.LinkWaitGivesBack false) makes every holder that waits on a link
+// a holder of this kind.
+//
+// A holder standing in accepting, retro or merging (record.PastReviewSlotPhase) waits on nothing
+// at all: its work goes on whatever a blocked_by link says, so its row is runnable work and no wait
+// is marked on it (dispatch://INFRA-8575/comment/37344a67-4014-491c-b357-a3ae867ddfaa).
 func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
+	if record.PastReviewSlotPhase(record.StandsAt(issue)) {
+		return nil
+	}
 	given := waitsOf(rows, issue, facts)
 	var kept []string
 	keep := func(key string) {

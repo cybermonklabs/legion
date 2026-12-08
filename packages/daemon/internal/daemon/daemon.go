@@ -3932,7 +3932,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Acceptance:              acceptance,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
-		P0BoundConfigured:       cfg.AdmissionP0Bound,
 	})
 
 	group, serving := errgroup.WithContext(ctx)
@@ -4033,10 +4032,7 @@ type source struct {
 	projectToken string
 	runtime      string
 	admissionCap int
-	// p0Bound is legion.yaml's P0 bound (config.Config.AdmissionP0Bound), nil for none: the bound
-	// in force while no value set while the daemon runs stands.
-	p0Bound   *int
-	startedAt time.Time
+	startedAt    time.Time
 	// now is the daemon's one clock (overrides.clock, the wall clock in production), the moment
 	// the state is read at; nil, in a source a test builds by hand, is the wall clock.
 	now func() time.Time
@@ -4123,7 +4119,6 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		projectToken: p.project,
 		runtime:      cfg.Runtime.Name,
 		admissionCap: cfg.AdmissionCap,
-		p0Bound:      cfg.AdmissionP0Bound,
 		startedAt:    startedAt,
 		now:          p.clock.Now,
 		secretsLogin: p.secretsLogin,
@@ -4720,7 +4715,10 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings
-	if state.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
+	// A caller below the entry that retired the P0 bound is served its stand-in, whose live value
+	// is the project's newest stored change of the retired bound (api.LegacyP0BoundLiveTx): read
+	// only, and served to that caller alone.
+	if state.Admission.LegacyP0BoundLive, err = api.LegacyP0BoundLiveTx(ctx, tx, s.project); err != nil {
 		return api.State{}, nil, err
 	}
 	controller, _, err := s.store.ControllerTx(ctx, tx, s.projectToken)
@@ -4772,9 +4770,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 // issues and its admission block hold, as the full state's is. The route reads the caller's plugin
 // contract from the claims, as it does for State, so the view and the contract it is cut to come
 // from one snapshot. It reads only what the view needs: the schema version, the boots, the state
-// publication, the project's claims and the P0 bound in force (`p0BoundView`) here, and what
-// projection.Observe reads there; it judges nothing the view does not serve: no stranded claims,
-// no stalled architects, no paced wakes.
+// publication and the project's claims here, and what projection.Observe reads there; it judges
+// nothing the view does not serve: no stranded claims, no stalled architects, no paced wakes.
 func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	version, err := s.store.SchemaVersionTx(ctx, tx)
 	if err != nil {
@@ -4806,23 +4803,10 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	}
 	observed.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	observed.Settings = s.settings
-	// The observed view's admission block is the full state's (api.ObservedState), the P0 bound in
-	// force included, and its slots reading alone left out: only the full state serves that.
-	if observed.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
+	if observed.Admission.LegacyP0BoundLive, err = api.LegacyP0BoundLiveTx(ctx, tx, s.project); err != nil {
 		return api.State{}, nil, err
 	}
 	return observed, claims, nil
-}
-
-// p0BoundView is the P0 bound in force both views of the state serve under `admission`, read
-// through tx as every admission pass reads it (api.P0BoundStateTx). The route reads it beside the
-// admission judgement, so it is no part of the block a state event carries (record.AdmissionBlock).
-func (s *source) p0BoundView(ctx context.Context, tx pgx.Tx) (*api.P0BoundView, error) {
-	bound, err := api.P0BoundStateTx(ctx, tx, s.project, s.p0Bound)
-	if err != nil {
-		return nil, err
-	}
-	return &bound, nil
 }
 
 // daemonInfo is the daemon block both views of the state serve (api.DaemonInfo), from what each

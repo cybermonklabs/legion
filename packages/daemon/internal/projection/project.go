@@ -501,9 +501,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// answer of `why` below place each issue by the rule that placed it in the pass. The line it
 	// judged, the mirror rows it judged the links from and the facts it read are what each issue's
 	// view below is read from, so a member's place and every issue's `why` come from the judgement
-	// whose lists the block serves. The block
-	// carries the P0 holders as well, the count admission's cap readers make (record.HoldersOf), so
-	// the number the state gives is the number the pass admitted under.
+	// whose lists the block serves.
 	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
 	if err != nil {
 		return api.State{}, err

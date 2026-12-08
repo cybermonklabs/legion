@@ -14,17 +14,19 @@ import (
 )
 
 // waitingForRank is the reason for a member without a current decision.
-const waitingForRank = "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+const waitingForRank = "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
 
-// waitingWithNoRankRoute is the reason for a member of a line whose Dispatch serves no
-// delivery-rank route (record.LineFacts.RankFallback), which takes the order before the reader
-// release (record.LineBeforeRank) and starts from it.
-const waitingWithNoRankRoute = "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: priority first, then the work that came back, then new starts by board rank."
+// waitingWithNoRankRoute explains a display ordered by the legacy reader. It is not permission
+// to start a new run: only a current shared delivery decision can grant first admission.
+const waitingWithNoRankRoute = "Dispatch serves no delivery-rank route. New runs wait for a current delivery rank decision; permitted continuations do not."
 
 // fallbackLineReason is the reason of a member of such a line, with the clause that tells a
 // member holding its slot, or one the promotion passes over while its wait lasts, what it waits
 // for, as waitingLineReason tells it.
 func fallbackLineReason(entry record.LineEntry) string {
+	if record.Continues(entry.Issue) {
+		return waitingLineReason(entry, 0, 0)
+	}
 	switch {
 	case entry.Holds:
 		return waitingWithNoRankRoute + holdsItsSlot
@@ -37,6 +39,12 @@ func fallbackLineReason(entry record.LineEntry) string {
 // waitingLineReason describes the member's wait and its place within the part. partLength counts
 // the members of its own band and part, and returnedLength the returned part of its own band.
 func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) string {
+	if record.Continues(entry.Issue) {
+		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) > 0 {
+			return "It keeps its run permission and waits on " + strings.Join(entry.Waits, ", ") + ". It reserves no capacity."
+		}
+		return "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
+	}
 	if entry.Band == "" {
 		return waitingForRank
 	}
