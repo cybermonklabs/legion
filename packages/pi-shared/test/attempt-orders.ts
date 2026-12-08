@@ -684,8 +684,7 @@ export class FakeDispatch {
       this.#error = null;
       this.#commandOutcome ??=
         (request.body.command_outcome as DispatchObservation["commandOutcome"]) ?? null;
-      if (request.body.command_outcome === "ran")
-        this.#commandResult = request.body.body as string;
+      if (request.body.command_outcome === "ran") this.#commandResult = request.body.body as string;
       request.answer = { status: 201, body: this.#reply };
     }
     request.committed = true;

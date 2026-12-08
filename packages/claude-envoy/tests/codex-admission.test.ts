@@ -1,10 +1,13 @@
 import { Database } from "bun:sqlite"
 import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as fs from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
-import { temporaryDirectories, temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
 import shippedHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import {
@@ -12,12 +15,12 @@ import {
   admissionHookCommand,
   admissionHookReady,
   admissionHookResolved,
+  type CodexAdmission,
   claimAdmission,
   claimantAlive,
-  type CodexAdmission,
+  hookHost,
   hookResolutionArguments,
   hostBypassesTrust,
-  hookHost,
   nativeAdmissionReady,
   nativeMessageRows,
   observeAdmissionHook,
@@ -30,11 +33,11 @@ import {
   hookMessageIds,
   messageIdsOf,
 } from "../src/codex/codex-message-id"
-import { processStarted } from "../src/session-identity"
-import * as sessionIdentity from "../src/session-identity"
 import * as codexSession from "../src/codex/codex-session-record"
-import { codexHostExecutable } from "./codex-server-process"
+import * as sessionIdentity from "../src/session-identity"
+import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
+import { codexHostExecutable } from "./codex-server-process"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-admission")
@@ -73,10 +76,13 @@ async function runToolHook(
   const output = join(directory, "stdout")
   const errors = join(directory, "stderr")
   const status = join(directory, "status")
-  writeFileSync(input, JSON.stringify({
-    session_id: options.sessionId,
-    transcript_path: transcriptPath,
-  }))
+  writeFileSync(
+    input,
+    JSON.stringify({
+      session_id: options.sessionId,
+      transcript_path: transcriptPath,
+    }),
+  )
   const child = Bun.spawn(
     [
       codexHostExecutable(join(directory, "host")),
@@ -85,7 +91,10 @@ async function runToolHook(
       "codex",
       process.execPath,
       join(import.meta.dir, "..", "hooks", "codex-tool-hook.ts"),
-      input, output, errors, status,
+      input,
+      output,
+      errors,
+      status,
     ],
     {
       env: { ...process.env, ...NO_TRANSPILER_CACHE, PLUGIN_DATA: options.stateDirectory },
@@ -560,8 +569,14 @@ test("readiness refuses a host the shipped admission hook cannot identify", asyn
   }
   expect(
     await nativeAdmissionReady(
-      options, host, options.stateDirectory, plugin, process.env, ["codex"],
-      async () => [hook], async () => [],
+      options,
+      host,
+      options.stateDirectory,
+      plugin,
+      process.env,
+      ["codex"],
+      async () => [hook],
+      async () => [],
     ),
   ).toBe(false)
 })
@@ -570,31 +585,56 @@ test("readiness and the admission hook use the same supported ps host identity",
   const options = setup()
   const readFile = fs.readFileSync
   const readlink = fs.readlinkSync
-  const unavailable = () => { throw Object.assign(new Error("no proc"), { code: "ENOENT" }) }
-  spyOn(fs, "readFileSync").mockImplementation(new Proxy(readFile, {
-    apply(read, receiver, args) {
-      if (String(args[0]).startsWith(`/proc/${nativeHost.pid}/`)) return unavailable()
-      return Reflect.apply(read, receiver, args)
-    },
-  }))
-  spyOn(fs, "readlinkSync").mockImplementation(new Proxy(readlink, {
-    apply(read, receiver, args) {
-      if (String(args[0]) === `/proc/${nativeHost.pid}/exe`) return unavailable()
-      return Reflect.apply(read, receiver, args)
-    },
-  }))
+  const unavailable = () => {
+    throw Object.assign(new Error("no proc"), { code: "ENOENT" })
+  }
+  spyOn(fs, "readFileSync").mockImplementation(
+    new Proxy(readFile, {
+      apply(read, receiver, args) {
+        if (String(args[0]).startsWith(`/proc/${nativeHost.pid}/`)) return unavailable()
+        return Reflect.apply(read, receiver, args)
+      },
+    }),
+  )
+  spyOn(fs, "readlinkSync").mockImplementation(
+    new Proxy(readlink, {
+      apply(read, receiver, args) {
+        if (String(args[0]) === `/proc/${nativeHost.pid}/exe`) return unavailable()
+        return Reflect.apply(read, receiver, args)
+      },
+    }),
+  )
   spyOn(codexSession, "codexProcessId").mockReturnValue(nativeHost.pid)
-  const psHost = { pid: nativeHost.pid, started: sessionIdentity.processStarted(nativeHost.pid) ?? "" }
+  const psHost = {
+    pid: nativeHost.pid,
+    started: sessionIdentity.processStarted(nativeHost.pid) ?? "",
+  }
   expect(psHost.started.startsWith("ps:")).toBe(true)
   expect(hookHost()).toEqual(psHost)
   const plugin = join(options.stateDirectory, "plugin")
-  expect(await nativeAdmissionReady(
-    options, psHost, options.stateDirectory, plugin, process.env,
-    codexSession.codexArguments(nativeHost.pid), async () => [{
-      key: "test", currentHash: "test", eventName: "userPromptSubmit", handlerType: "command",
-      command: admissionHookCommand(plugin), async: false, enabled: true, trustStatus: "trusted",
-    }], async () => [],
-  )).toBe(true)
+  expect(
+    await nativeAdmissionReady(
+      options,
+      psHost,
+      options.stateDirectory,
+      plugin,
+      process.env,
+      codexSession.codexArguments(nativeHost.pid),
+      async () => [
+        {
+          key: "test",
+          currentHash: "test",
+          eventName: "userPromptSubmit",
+          handlerType: "command",
+          command: admissionHookCommand(plugin),
+          async: false,
+          enabled: true,
+          trustStatus: "trusted",
+        },
+      ],
+      async () => [],
+    ),
+  ).toBe(true)
 })
 
 test("shared-host directories retain their own current readiness answers", async () => {
@@ -605,9 +645,17 @@ test("shared-host directories retain their own current readiness answers", async
   mkdirSync(first)
   mkdirSync(second)
   const hooks = mock(async () => [])
-  const ready = (cwd: string) => nativeAdmissionReady(
-    options, nativeHost, cwd, plugin, process.env, ["codex"], hooks, async () => [],
-  )
+  const ready = (cwd: string) =>
+    nativeAdmissionReady(
+      options,
+      nativeHost,
+      cwd,
+      plugin,
+      process.env,
+      ["codex"],
+      hooks,
+      async () => [],
+    )
   expect(await ready(first)).toBe(false)
   expect(await ready(second)).toBe(false)
   expect(await ready(first)).toBe(false)

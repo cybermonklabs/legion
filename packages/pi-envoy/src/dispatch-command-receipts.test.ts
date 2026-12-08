@@ -3,8 +3,8 @@ import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   COMMAND_RECEIPT_ENTRY,
-  type CommandReceipt,
   CommandOutcomes,
+  type CommandReceipt,
   commandReceipts,
   readLateCommandReceipt,
   recordLateCommandReceipt,
@@ -80,7 +80,10 @@ test("unfinished commands and failed saves survive replacement without revisitin
   saves.length = 0;
   failing = true;
   const pending = {
-    ...address, state: "reply-pending", body: "Exact saved output.", command_outcome: "ran",
+    ...address,
+    state: "reply-pending",
+    body: "Exact saved output.",
+    command_outcome: "ran",
   } as const;
   outcomes.complete(pending);
   expect(outcomes.saved(address)).toBe(false);

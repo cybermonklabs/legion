@@ -218,7 +218,8 @@ export class NativeWriteReceipts {
         if (
           receipt.address.session_id === this.session &&
           (receipt.state === "reserved" || receipt.state === "accepted")
-        ) receipt.restored = true;
+        )
+          receipt.restored = true;
       }
     }
     this.session = session;
@@ -246,7 +247,9 @@ export class NativeWriteReceipts {
           commandAddressKey(saved) === commandAddressKey(address) &&
           (record === undefined ||
             receiptRank[saved.state] > receiptRank[record.state] ||
-            (saved.state === "withdrawn" && record.state === "withdrawn" && saved.answered === true))
+            (saved.state === "withdrawn" &&
+              record.state === "withdrawn" &&
+              saved.answered === true))
         ) {
           record = saved;
         }

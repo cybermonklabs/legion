@@ -242,7 +242,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             },
           },
     )
-    if (codexHolds(key) || (accepted.receipt === "legacy" && state.hostQueued(key))) return undefined
+    if (codexHolds(key) || (accepted.receipt === "legacy" && state.hostQueued(key)))
+      return undefined
     const queued = queueToCodex(accepted, check, eventId)
     void queued.catch(() => undefined)
     // Return a non-thenable so the owner covers initiation, never the native completion wait.

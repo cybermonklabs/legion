@@ -27,9 +27,9 @@ import {
   requireCondition,
   requireDelivered,
   requireStoredCommandRefusal,
+  type Stored,
   sendFromBrowser,
   sendRowSelector,
-  type Stored,
 } from "./session-recovery-host";
 
 /** What the fixture's ready and resumed records name of the thread: `pid` and `start` name the

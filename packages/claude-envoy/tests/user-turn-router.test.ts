@@ -2523,9 +2523,7 @@ for (const [dispatchHolds, recovered] of [
       expect(resumed.replies).toEqual([expect.objectContaining({ error: STOP_WITHDREW_SEND })])
     }
     expect(requests).toEqual(
-      dispatchHolds === "the withdrawal"
-        ? ["accept"]
-        : ["accept", "recover", "recover", "recover"],
+      dispatchHolds === "the withdrawal" ? ["accept"] : ["accept", "recover", "recover", "recover"],
     )
     expect(resumed.state.nativeWritten(key)).toBe(false)
     expect(resumed.state.receiptAttempts()).toEqual(dispatchHolds === "the withdrawal" ? [] : [key])

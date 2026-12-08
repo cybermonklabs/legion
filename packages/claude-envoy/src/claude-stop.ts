@@ -119,9 +119,7 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
     // is on disk, since the bridge keeps none: Dispatch marks Not run every message it names.
     let withdrawn: readonly string[]
     try {
-      withdrawn = await marked.finish(
-        result.outcome === "stopped" ? result.withdrawn : undefined,
-      )
+      withdrawn = await marked.finish(result.outcome === "stopped" ? result.withdrawn : undefined)
     } catch (error) {
       host.bridgeSettled?.(result.outcome)
       log(session, turn, "cannot_stop", [], began)

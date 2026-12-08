@@ -1608,11 +1608,18 @@ test("a queued recovery reads the required running-command predicate only under 
     await recoverReservations({
       state: reservations.state,
       actorId: SESSION,
-      dispatch: async () => { throw new Error("a running command must not recover"); },
+      dispatch: async () => {
+        throw new Error("a running command must not recover");
+      },
       recovery: { kind: "native-only" },
-      commandRunning: () => { reads.push(running); return running; },
+      commandRunning: () => {
+        reads.push(running);
+        return running;
+      },
       queued: (step) => ended.push(step.ended),
-      warn: (_id, error) => { throw error; },
+      warn: (_id, error) => {
+        throw error;
+      },
     });
     expect(ended).toHaveLength(1);
     expect(reads).toEqual([]);

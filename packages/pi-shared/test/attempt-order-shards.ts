@@ -38,7 +38,12 @@ export function orderShard(environment: Environment = process.env): OrderShard {
   const match = /^(0|[1-9][0-9]*)\/([1-9][0-9]*)$/.exec(value ?? "");
   const index = Number(match?.[1]);
   const count = Number(match?.[2]);
-  if (match === null || !Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index >= count)
+  if (
+    match === null ||
+    !Number.isSafeInteger(index) ||
+    !Number.isSafeInteger(count) ||
+    index >= count
+  )
     throw new Error(
       `${SHARD_VARIABLE} is ${value === undefined ? "unset" : JSON.stringify(value)}, so this run holds no shard of the attempt orders: ${USAGE}`
     );
@@ -62,7 +67,9 @@ export function orderCover(environment: Environment = process.env): boolean {
   const value = environment[SELECTION_VARIABLE];
   if (value === undefined) return true;
   if (value === "random") return false;
-  throw new Error(`${SELECTION_VARIABLE} is ${JSON.stringify(value)}: unset runs the cover and the seeded orders, random the seeded orders alone`);
+  throw new Error(
+    `${SELECTION_VARIABLE} is ${JSON.stringify(value)}: unset runs the cover and the seeded orders, random the seeded orders alone`
+  );
 }
 
 /** One order a shard holds, with its selection and its index there, which a failure names. */
@@ -107,4 +114,3 @@ export function shardPlan(
     ].join("\n"),
   };
 }
-

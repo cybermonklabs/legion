@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import {
+  ATTEMPT_FRAME_BODY,
   ATTEMPT_MESSAGE_ID,
   ATTEMPT_SESSION_ID,
-  ATTEMPT_FRAME_BODY,
   type AttemptOrder,
   cellCover,
   formatSelectedOrder,
@@ -48,8 +48,14 @@ describe("Oh My Pi attempt-order cell cover", () => {
 describe("Oh My Pi native confirmation ownership witnesses", () => {
   const accepted = ["frame@0.1", "accept(0/accept/1)", "answer(0/accept/1)"];
   for (const [name, labels] of [
-    ["a live native write waits behind frame recovery", [...accepted, "redeliver@0.1", "write@0.1"]],
-    ["startup confirmation owns the attempt before a returned frame", [...accepted, "write@0.1", "restart@0.1", "redeliver@1.1"]],
+    [
+      "a live native write waits behind frame recovery",
+      [...accepted, "redeliver@0.1", "write@0.1"],
+    ],
+    [
+      "startup confirmation owns the attempt before a returned frame",
+      [...accepted, "write@0.1", "restart@0.1", "redeliver@1.1"],
+    ],
   ] as const) {
     test(name, async () => {
       const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;

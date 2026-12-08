@@ -386,8 +386,7 @@ try {
     return row;
   };
   // Capture only this rig's real processes. Their environments are never logged.
-  const processFor = (owned: OwnedProcess, host: "pi" | "cc") =>
-    sessionProcess(owned, host, stack);
+  const processFor = (owned: OwnedProcess, host: "pi" | "cc") => sessionProcess(owned, host, stack);
   let gate: Gate | undefined;
   let answerHold: AnswerHold | undefined;
   const wire: HttpObservation[] = [];

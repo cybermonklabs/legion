@@ -20,8 +20,8 @@ import {
   isAgentStreamTurnFrame,
   parseAgentStreamInterruptAnswer,
 } from "@legion/contracts";
-import * as configModule from "@legion/envoy-client/envoy-config";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
+import * as configModule from "@legion/envoy-client/envoy-config";
 import {
   resetUserTurnAcceptsForTests,
   STOP_ANSWER_WINDOW_MS,
@@ -35,10 +35,10 @@ import {
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import type { PiApi, UserInputResult } from "@legion/pi-shared/pi-types";
 import {
-  ATTEMPT_MESSAGE_ID,
-  ATTEMPT_SESSION_ID,
   ATTEMPT_BODY,
   ATTEMPT_FRAME_BODY,
+  ATTEMPT_MESSAGE_ID,
+  ATTEMPT_SESSION_ID,
   type AttemptKind,
   FakeDispatch,
   type HostDriver,
@@ -54,8 +54,8 @@ import {
   natsState,
   responseWithRegistration,
   rowFetch,
-  standInFetch,
   type SubscriptionControls,
+  standInFetch,
 } from "./listener-stand-in";
 import { createQueuedInputHost, type SessionContext } from "./stand-in-host";
 
@@ -202,7 +202,8 @@ export class PiOrderDriver implements HostDriver {
 
   static async start(kind: AttemptKind): Promise<PiOrderDriver> {
     const stateRoot = process.env.DISPATCH_STATE_DIR;
-    if (stateRoot === undefined) throw new Error("Pi orders require the harness's DISPATCH_STATE_DIR");
+    if (stateRoot === undefined)
+      throw new Error("Pi orders require the harness's DISPATCH_STATE_DIR");
     const directory = join(stateRoot, "attempt-order");
     mkdirSync(directory);
     jest.useFakeTimers();

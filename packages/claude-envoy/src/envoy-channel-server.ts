@@ -1422,7 +1422,10 @@ export function createChannelDelivery(input: {
             ...captured
               .filter(
                 (entry) =>
-                  entry.admitted && !entry.withdrawn && entry.lifetime.isOpen() && entry.canWithdraw(),
+                  entry.admitted &&
+                  !entry.withdrawn &&
+                  entry.lifetime.isOpen() &&
+                  entry.canWithdraw(),
               )
               .map((entry) => entry.delivery.id),
             ...restored
@@ -1586,9 +1589,9 @@ export function createChannelDelivery(input: {
               }
               fromBridge.push({
                 id,
-                onDisk: Promise.all([...held.values()].map((entry) => entry.recordWithdrawal())).then(
-                  (written) => written.every(Boolean),
-                ),
+                onDisk: Promise.all(
+                  [...held.values()].map((entry) => entry.recordWithdrawal()),
+                ).then((written) => written.every(Boolean)),
                 settle: (onDisk, isNamed) => {
                   if (!onDisk) return false
                   for (const { key, state } of held.values()) {

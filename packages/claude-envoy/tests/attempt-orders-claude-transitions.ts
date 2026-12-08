@@ -66,9 +66,12 @@ test("Claude Code attempt-order transition cover and seeded orders", async () =>
       try {
         await runOrder(held.order, await ClaudeOrderDriver.start(variant, directory))
       } catch (error) {
-        throw new Error(`${formatSelectedOrder(held.selection, held.index)}\n${messageFor(error)}`, {
-          cause: error,
-        })
+        throw new Error(
+          `${formatSelectedOrder(held.selection, held.index)}\n${messageFor(error)}`,
+          {
+            cause: error,
+          },
+        )
       } finally {
         rmSync(directory, { recursive: true, force: true })
       }

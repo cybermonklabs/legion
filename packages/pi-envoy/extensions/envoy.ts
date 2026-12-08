@@ -2811,8 +2811,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       actOnAttempt(key, async () => {
         const current = (): CommandReceipt => {
           const stored = dispatchCommands.get(key);
-          return commandOutcomes.get(address) ??
-            (stored?.session_id === address.session_id ? stored : address);
+          return (
+            commandOutcomes.get(address) ??
+            (stored?.session_id === address.session_id ? stored : address)
+          );
         };
         if (nativeWrites.withdrawn(address)) {
           flushReceipts();
@@ -2820,15 +2822,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         const before = current();
         if (commandFinished(before)) return false;
-        const client = await timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => address.session_id);
-        if (client === undefined) throw new Error("Dispatch is not configured for the command reply");
+        const client = await timedDispatchClient(
+          USER_TURN_ACCEPT_TIMEOUT_MS,
+          () => address.session_id
+        );
+        if (client === undefined)
+          throw new Error("Dispatch is not configured for the command reply");
         if (nativeWrites.withdrawn(address)) {
           flushReceipts();
           return false;
         }
         const command = current();
         if (commandFinished(command)) return false;
-        const body = command.state === "pending" ? MOVED_COMMAND_REFUSAL : recoveredCommandReply(command);
+        const body =
+          command.state === "pending" ? MOVED_COMMAND_REFUSAL : recoveredCommandReply(command);
         if (body === undefined) return false;
         const outcome = command.state === "pending" ? "not_sent" : savedCommandOutcome(command);
         try {
@@ -3203,7 +3210,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (
             resumedCommand === undefined &&
             (await actOnAttempt(key, () => nativeWrites.confirmed(address)))
-          ) settledSend = true;
+          )
+            settledSend = true;
           else if (resumedCommand === undefined) {
             const canWithdraw = typeof activeSessionContext?.withdrawQueued === "function";
             const reserve = (): PendingDispatchInput | undefined => {
@@ -3537,9 +3545,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           : undefined;
       // A second frame could have queued behind the first with the same pending receipt.
       // Read the current state again before handing anything to the host.
-      const command = commandKey === undefined || direct === undefined ? undefined :
-        (commandOutcomes.get({ session_id: session, message_id: direct.id, attempt: direct.attempt }) ??
-          dispatchCommands.get(commandKey) ?? resumedCommand);
+      const command =
+        commandKey === undefined || direct === undefined
+          ? undefined
+          : (commandOutcomes.get({
+              session_id: session,
+              message_id: direct.id,
+              attempt: direct.attempt,
+            }) ??
+            dispatchCommands.get(commandKey) ??
+            resumedCommand);
       if (commandKey !== undefined && command?.session_id === session && direct !== undefined) {
         if (!relayOpen(owner)) {
           returnPendingCommand(owner, commandKey);
@@ -3619,7 +3634,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const rejected = rendered.rejectedDelivery;
         offWorker(() =>
           actOnAttempt(handledAttemptKey(rejected.id, rejected.attempt), async () => {
-            const address = { session_id: session, message_id: rejected.id, attempt: rejected.attempt };
+            const address = {
+              session_id: session,
+              message_id: rejected.id,
+              attempt: rejected.attempt,
+            };
             if (nativeWrites.recoverable(address) || !canWithdrawSend(address)) {
               owner.waitingHandoffs.delete(held);
               await taken();
@@ -5142,7 +5161,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           command.state === "shell-launching" ||
           (command.state === "spent" && !ownedCommands.has(commandAddressKey(command))) ||
           ("command_outcome" in command && command.command_outcome !== undefined)
-        ) reached.add(command.message_id);
+        )
+          reached.add(command.message_id);
       }
       for (const [held, input] of inputs) {
         const messageID = input.address.message_id;
@@ -5215,7 +5235,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // record or appears in the Stop answer; a command result keeps its own reply and recovery.
     for (const messageID of withdrawal.interrupted) {
       if (!aborted) unwritten.releaseTurn(messageID);
-      else void unwritten.turnWithdrawn(messageID).catch((error: unknown) => failed(messageID, error));
+      else
+        void unwritten.turnWithdrawn(messageID).catch((error: unknown) => failed(messageID, error));
     }
     const removed = withdrawal.withdrawn;
     for (const [messageID, input] of removed) {

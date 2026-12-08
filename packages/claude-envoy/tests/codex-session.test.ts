@@ -1362,8 +1362,9 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
   const prepared = await preparing
   // The frame's refusal saves its queued record before posting, then saves the answered reply.
   await prepared?.handoff()
-  await until("the command refusal to be recorded answered", () =>
-    state.command(`${MESSAGE}#1`) === "answered",
+  await until(
+    "the command refusal to be recorded answered",
+    () => state.command(`${MESSAGE}#1`) === "answered",
   )
   expect(replies).toHaveLength(1)
   expect(warnings).toEqual([])
@@ -1835,9 +1836,7 @@ test("a Codex frame starts its native queue call before releasing the attempt ow
   }
   expect(requests).toEqual(["accept", "written"])
   expect(state.receiptConfirmed(key)).toBe(true)
-  expect((await readUserTurnState(file)).rows).toEqual([
-    { row: "native-row", message_id: MESSAGE },
-  ])
+  expect((await readUserTurnState(file)).rows).toEqual([{ row: "native-row", message_id: MESSAGE }])
   await router.recover()
   const returned = await router.prepare(
     frame("steer", "frame", "returned-after-write"),
@@ -1970,14 +1969,17 @@ test("Codex transcript replay indexes every native receipt before any expectatio
         kind,
         id: `row-${kind}`,
         at: 1,
-        text: kind === "hook-context"
-          ? hookContextEntry(messageId, "stored words")
-          : dispatchPrompt(messageId, "stored words"),
+        text:
+          kind === "hook-context"
+            ? hookContextEntry(messageId, "stored words")
+            : dispatchPrompt(messageId, "stored words"),
       })
       expect(stream.hasWritten(messageId)).toBe(true)
       stream.expect("stored words", messageId, {
         receipt: "unwritten",
-        confirmWrite: async (row) => { confirmed.push(row) },
+        confirmWrite: async (row) => {
+          confirmed.push(row)
+        },
       })
     }
     expect(confirmed).toEqual(["row-user", "row-native-user", "row-hook-context"])
@@ -3110,28 +3112,43 @@ for (const ending of ["session moved", "readiness failed"] as const) {
       nativeReady: async () => {
         entered.resolve()
         await released.promise
-        if (ending === "readiness failed") throw new Error("the Codex transcript is still being read")
+        if (ending === "readiness failed")
+          throw new Error("the Codex transcript is still being read")
       },
       dispatch: async () => {
         requests++
         throw new Error("an unready or moved session asks Dispatch nothing")
       },
-      deliver: async () => { throw new Error("no native handoff") },
-      reply: async () => { throw new Error("no reply") },
-      ask: async () => { throw new Error("not a BTW") },
-      expect: () => { throw new Error("no native row") },
+      deliver: async () => {
+        throw new Error("no native handoff")
+      },
+      reply: async () => {
+        throw new Error("no reply")
+      },
+      ask: async () => {
+        throw new Error("not a BTW")
+      },
+      expect: () => {
+        throw new Error("no native row")
+      },
       warn: (text) => warnings.push(text),
     })
     const recovering = router.recover()
-    const result = recovering.then(() => "returned", (error: unknown) => String(error))
+    const result = recovering.then(
+      () => "returned",
+      (error: unknown) => String(error),
+    )
     await entered.promise
     if (ending === "session moved") session = "s2"
     released.resolve()
     expect(await result).toBe("returned")
     expect(requests).toBe(0)
     expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
-    expect(warnings).toEqual(ending === "readiness failed"
-      ? ["could not recover Codex messages: the Codex transcript is still being read"] : [])
+    expect(warnings).toEqual(
+      ending === "readiness failed"
+        ? ["could not recover Codex messages: the Codex transcript is still being read"]
+        : [],
+    )
   })
 }
 

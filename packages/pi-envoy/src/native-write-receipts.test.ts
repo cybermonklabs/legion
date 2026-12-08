@@ -176,7 +176,12 @@ test("a restored legacy native row is not a Stop candidate or withdrawable while
       requests.push("recover");
       recovering.resolve();
       await release.promise;
-      return { message_id: MESSAGE, body: "stored words", delivery: "steer", write_receipt: "pending" };
+      return {
+        message_id: MESSAGE,
+        body: "stored words",
+        delivery: "steer",
+        write_receipt: "pending",
+      };
     },
     confirmMessageDeliveryWritten: async () => {
       requests.push("written");
@@ -218,7 +223,10 @@ test("a restored legacy native row is not a Stop candidate or withdrawable while
   }
   expect(requests).toEqual(["recover", "written"]);
   expect(receipts.confirmed(address)).toBe(true);
-  expect(records).toEqual([{ ...address, state: "written" }, { ...address, state: "confirmed" }]);
+  expect(records).toEqual([
+    { ...address, state: "written" },
+    { ...address, state: "confirmed" },
+  ]);
   receipts.flush();
   await actOnAttempt(handledAttemptKey(MESSAGE, 1), () => undefined);
   expect(requests).toEqual(["recover", "written"]);
@@ -466,7 +474,9 @@ test("Stop candidates include only this session's restored reservations and acce
   expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([address(1), address(2)]);
   receipts.restore("ses_other", [reservation(1)], []);
   expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([
-    address(8), address(1), address(2),
+    address(8),
+    address(1),
+    address(2),
   ]);
   expect([...receipts.restoredUnwrittenSends("ses_other")]).toEqual([
     { ...address(1), session_id: "ses_other" },
@@ -533,7 +543,9 @@ test("leaving a session restores its live reserved and accepted Stop candidates,
     outcomeSaved: () => true,
     commandRunning: () => false,
     answerWithdrawal: async () => undefined,
-    warn: (error) => { throw error; },
+    warn: (error) => {
+      throw error;
+    },
   });
   const rendered = renderInbound(personSends("stored words"), SESSION, DIRECT);
   if (rendered.delivery === undefined) throw new Error("the Send has no delivery");
@@ -570,16 +582,21 @@ test("many completed receipts retain late-frame evidence while live native candi
   const confirmations: number[] = [];
   const receipts = new NativeWriteReceipts({
     env: { DISPATCH_STATE_DIR: stateRoots() },
-    dispatch: async () => ({
-      confirmMessageDeliveryWritten: async (_message: string, attempt: number) => {
-        confirmations.push(attempt);
-      },
-    } as unknown as DispatchClient),
+    dispatch: async () =>
+      ({
+        confirmMessageDeliveryWritten: async (_message: string, attempt: number) => {
+          confirmations.push(attempt);
+        },
+      }) as unknown as DispatchClient,
     append: () => undefined,
     outcomeSaved: () => true,
     commandRunning: () => false,
-    answerWithdrawal: async () => { throw new Error("no Stop withdrew these Sends"); },
-    warn: (error) => { throw error; },
+    answerWithdrawal: async () => {
+      throw new Error("no Stop withdrew these Sends");
+    },
+    warn: (error) => {
+      throw error;
+    },
   });
   const entries = [
     ...Array.from({ length: 2048 }, (_, index) =>
@@ -619,9 +636,12 @@ test("a failed acceptance save keeps its native candidate and unfinished write r
   let confirmations = 0;
   const receipts = new NativeWriteReceipts({
     env,
-    dispatch: async () => ({
-      confirmMessageDeliveryWritten: async () => { confirmations++; },
-    } as unknown as DispatchClient),
+    dispatch: async () =>
+      ({
+        confirmMessageDeliveryWritten: async () => {
+          confirmations++;
+        },
+      }) as unknown as DispatchClient,
     append: () => undefined,
     outcomeSaved: () => true,
     commandRunning: () => false,

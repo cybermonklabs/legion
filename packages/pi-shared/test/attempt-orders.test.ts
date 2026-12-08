@@ -23,8 +23,8 @@ import {
   modelStateName,
   nextOrderSteps,
   ORDER_ATTEMPT_CELLS,
-  ORDER_OUTCOMES,
   ORDER_COMMAND_OUTPUT,
+  ORDER_OUTCOMES,
   type OrderEvent,
   type OrderModelState,
   type OrderRequestID,
@@ -1101,7 +1101,12 @@ test("an Oh My Pi frame's claim on a plain Send's handoff ends when its handoff 
     arrivals: ["0/accept/1"],
   });
   // The Pi report's plain order 7.
-  const seven = labelledOrder(variant, [...redelivered, "pass@0.1", "stop@0.1", "handoff-complete@0.1"]);
+  const seven = labelledOrder(variant, [
+    ...redelivered,
+    "pass@0.1",
+    "stop@0.1",
+    "handoff-complete@0.1",
+  ]);
   expect({
     order: formatOrder(seven),
     arrivals: referenceArrivals(seven, variant),
@@ -1745,9 +1750,9 @@ test("runOrder rejects an early or extra HTTP request at the step after which it
 describe("attempt-order oracle negative controls", () => {
   test("requires a final broker ACK even after delivery and its write receipt", async () => {
     const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
-    await expect(
-      runOrder([initialFrame], new ReferenceDriver(variant, "no-ack"))
-    ).rejects.toThrow("No final broker-observed relay ACK");
+    await expect(runOrder([initialFrame], new ReferenceDriver(variant, "no-ack"))).rejects.toThrow(
+      "No final broker-observed relay ACK"
+    );
   });
 
   for (const kind of ATTEMPT_KINDS) {

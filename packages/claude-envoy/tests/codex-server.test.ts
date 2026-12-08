@@ -29,35 +29,54 @@ async function serveCodex(transcriptExists: boolean, accept: () => Response) {
   const listener = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: keyedLayer(async (request: Request) => {
-      const url = new URL(request.url)
-      if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-        return Response.json({
-          session_id: SESSION, machine_id: "test", dir: root, topics: [subject],
-          delivery: consumerDelivery(SESSION),
+    fetch: keyedLayer(
+      async (request: Request) => {
+        const url = new URL(request.url)
+        if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
+          return Response.json({
+            session_id: SESSION,
+            machine_id: "test",
+            dir: root,
+            topics: [subject],
+            delivery: consumerDelivery(SESSION),
+          })
+        }
+        if (request.method === "GET" && url.pathname === `/v1/interests/${SESSION}`) {
+          return Response.json({
+            session_id: SESSION,
+            machine_id: "test",
+            dir: root,
+            topics: [subject],
+          })
+        }
+        if (url.pathname.startsWith(`/api/v1/messages/${MESSAGE}/`)) {
+          requests.push(url.pathname)
+          return accept()
+        }
+        if (request.method === "DELETE") return new Response(null, { status: 200 })
+        return new Response(`unexpected request: ${request.method} ${url.pathname}`, {
+          status: 404,
         })
-      }
-      if (request.method === "GET" && url.pathname === `/v1/interests/${SESSION}`) {
-        return Response.json({ session_id: SESSION, machine_id: "test", dir: root, topics: [subject] })
-      }
-      if (url.pathname.startsWith(`/api/v1/messages/${MESSAGE}/`)) {
-        requests.push(url.pathname)
-        return accept()
-      }
-      if (request.method === "DELETE") return new Response(null, { status: 200 })
-      return new Response(`unexpected request: ${request.method} ${url.pathname}`, { status: 404 })
-    }, { judged: (response) => response.ok || response.status === 409 }),
+      },
+      { judged: (response) => response.ok || response.status === 409 },
+    ),
   })
   const envoy = { url: `http://127.0.0.1:${listener.port}`, natsUrls: [broker.url] }
   const homes = codexHomes(root, envoy)
-  writeFileSync(join(homes.home, ".config", "legion", "envoy.json"), JSON.stringify({
-    envoy, dispatch: { enabled: true },
-  }))
+  writeFileSync(
+    join(homes.home, ".config", "legion", "envoy.json"),
+    JSON.stringify({
+      envoy,
+      dispatch: { enabled: true },
+    }),
+  )
   const executable = join(root, "codex")
   const log = join(root, "queued")
   const transcript = join(homes.codexHome, "rollout.jsonl")
   if (transcriptExists) writeFileSync(transcript, "")
-  writeFileSync(executable, `#!${process.execPath} --smol
+  writeFileSync(
+    executable,
+    `#!${process.execPath} --smol
 import {appendFileSync} from "node:fs";
 import {createInterface} from "node:readline";
 if (process.argv[2] === "app-server") {
@@ -71,14 +90,21 @@ if (process.argv[2] === "app-server") {
     console.log(JSON.stringify({id:request.id,result}));
   }
 } else appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join("\\0")+"\\0");
-`)
+`,
+  )
   chmodSync(executable, 0o755)
-  const server = startCodexServer({
-    HOME: homes.home, PLUGIN_DATA: homes.pluginData,
-    TMPDIR: process.env["TMPDIR"] ?? root,
-    DISPATCH_URL: `http://127.0.0.1:${listener.port}`,
-    DISPATCH_TOKEN: fixtureSecret("dsp"), ENVOY_HEARTBEAT_MS: "200",
-  }, root, codexHostExecutable(join(root, "native-host")))
+  const server = startCodexServer(
+    {
+      HOME: homes.home,
+      PLUGIN_DATA: homes.pluginData,
+      TMPDIR: process.env["TMPDIR"] ?? root,
+      DISPATCH_URL: `http://127.0.0.1:${listener.port}`,
+      DISPATCH_TOKEN: fixtureSecret("dsp"),
+      ENVOY_HEARTBEAT_MS: "200",
+    },
+    root,
+    codexHostExecutable(join(root, "native-host")),
+  )
   const stop = async () => {
     await server.stop()
     listener.stop(true)
@@ -86,63 +112,107 @@ if (process.argv[2] === "app-server") {
   }
   try {
     await writeCodexSessionRecord(codexSessionRecordFile(homes.pluginData, server.process.pid), {
-      codex_executable: executable, codex_home: homes.codexHome,
-      codex_started: processStarted(server.process.pid) ?? null, cwd: homes.cwd,
-      session_id: SESSION, source: "startup", transcript_path: transcript,
+      codex_executable: executable,
+      codex_home: homes.codexHome,
+      codex_started: processStarted(server.process.pid) ?? null,
+      cwd: homes.cwd,
+      session_id: SESSION,
+      source: "startup",
+      transcript_path: transcript,
     })
-    await waitFor(async () => broker.subscribed.includes(deliverSubject(SESSION)),
-      "the Codex server's consumer subscription", server.stderr, HANG_GUARD_MS)
+    await waitFor(
+      async () => broker.subscribed.includes(deliverSubject(SESSION)),
+      "the Codex server's consumer subscription",
+      server.stderr,
+      HANG_GUARD_MS,
+    )
   } catch (error) {
     await stop()
     throw error
   }
-  const send = (reply: string) => broker.deliverRelay(SESSION, {
-    subject, seq: 1, reply,
-    payload: JSON.stringify({
-      event_id: "evt-send", source: "dispatch", source_event_id: "src-send", topic: subject,
-      dedupe_key: `agent.${SESSION}.${MESSAGE}:steer`, issued_at: Date.now(),
-      payload_summary: "stored Send", trace_id: "trace-send",
+  const send = (reply: string) =>
+    broker.deliverRelay(SESSION, {
+      subject,
+      seq: 1,
+      reply,
       payload: JSON.stringify({
-        event: {
-          actor: { id: "alice", kind: "user" }, issue_key: null, type: "message.created",
-          payload: {
-            author: { id: "alice", kind: "user" }, body: "stored Send",
-            created_at: new Date().toISOString(), deliveries: [], id: MESSAGE,
-            in_reply_to: null, issue_key: null, target: `session:${SESSION}`,
+        event_id: "evt-send",
+        source: "dispatch",
+        source_event_id: "src-send",
+        topic: subject,
+        dedupe_key: `agent.${SESSION}.${MESSAGE}:steer`,
+        issued_at: Date.now(),
+        payload_summary: "stored Send",
+        trace_id: "trace-send",
+        payload: JSON.stringify({
+          event: {
+            actor: { id: "alice", kind: "user" },
+            issue_key: null,
+            type: "message.created",
+            payload: {
+              author: { id: "alice", kind: "user" },
+              body: "stored Send",
+              created_at: new Date().toISOString(),
+              deliveries: [],
+              id: MESSAGE,
+              in_reply_to: null,
+              issue_key: null,
+              target: `session:${SESSION}`,
+            },
           },
-        },
-        delivery: { attempt: 1, mode: "steer" },
+          delivery: { attempt: 1, mode: "steer" },
+        }),
       }),
-    }),
-  })
-  const queued = () => existsSync(log)
-    ? readFileSync(log, "utf8").split("\0").filter((arg) => arg.startsWith("--message="))
-      .map((arg) => arg.slice("--message=".length))
-    : []
+    })
+  const queued = () =>
+    existsSync(log)
+      ? readFileSync(log, "utf8")
+          .split("\0")
+          .filter((arg) => arg.startsWith("--message="))
+          .map((arg) => arg.slice("--message=".length))
+      : []
   return { broker, requests, server, transcript, send, queued, stop }
 }
 
 test("a Codex fallback card is unmarked and never becomes a Send's native receipt", async () => {
-  const rig = await serveCodex(true, () => Response.json({
-    code: "ACCEPT_STALE", error: "the attempt is not the latest",
-  }, { status: 409 }))
+  const rig = await serveCodex(true, () =>
+    Response.json(
+      {
+        code: "ACCEPT_STALE",
+        error: "the attempt is not the latest",
+      },
+      { status: 409 },
+    ),
+  )
   try {
     rig.send("_INBOX.card")
-    await waitFor(async () => rig.broker.published.some((frame) =>
-      frame.subject === "_INBOX.card" && frame.payload === "done"),
-    "the fallback card's consumer ACK", rig.server.stderr, HANG_GUARD_MS)
+    await waitFor(
+      async () =>
+        rig.broker.published.some(
+          (frame) => frame.subject === "_INBOX.card" && frame.payload === "done",
+        ),
+      "the fallback card's consumer ACK",
+      rig.server.stderr,
+      HANG_GUARD_MS,
+    )
     expect(rig.requests).toEqual([`/api/v1/messages/${MESSAGE}/deliveries/1/accept`])
     expect(rig.queued()).toHaveLength(1)
     const prompt = rig.queued()[0] ?? ""
     expect(prompt).toContain("stored Send")
     expect(dispatchMessageId(prompt)).toBeUndefined()
-    appendFileSync(rig.transcript, `${JSON.stringify({
-      type: "response_item", payload: {
-        type: "message", role: "user", id: "card-row",
-        content: [{ type: "input_text", text: prompt }],
-        internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] },
-      },
-    })}\n`)
+    appendFileSync(
+      rig.transcript,
+      `${JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          id: "card-row",
+          content: [{ type: "input_text", text: prompt }],
+          internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] },
+        },
+      })}\n`,
+    )
     expect(nativeMessageRows(rig.transcript).has(MESSAGE)).toBe(false)
   } finally {
     await rig.stop()
@@ -150,30 +220,58 @@ test("a Codex fallback card is unmarked and never becomes a Send's native receip
 })
 
 test("unreadable Codex transcript readiness defers a frame without accepting or delivering a card", async () => {
-  const rig = await serveCodex(false, () => Response.json({
-    message_id: MESSAGE, body: "stored Send", delivery: "steer", write_receipt: "pending",
-  }))
+  const rig = await serveCodex(false, () =>
+    Response.json({
+      message_id: MESSAGE,
+      body: "stored Send",
+      delivery: "steer",
+      write_receipt: "pending",
+    }),
+  )
   try {
     rig.send("_INBOX.unreadable")
-    await waitFor(async () => rig.broker.published.some((frame) =>
-      frame.subject === "_INBOX.unreadable" && frame.payload === "nak"),
-    "the unreadable transcript's consumer NAK", rig.server.stderr, 10_000)
+    await waitFor(
+      async () =>
+        rig.broker.published.some(
+          (frame) => frame.subject === "_INBOX.unreadable" && frame.payload === "nak",
+        ),
+      "the unreadable transcript's consumer NAK",
+      rig.server.stderr,
+      10_000,
+    )
     expect(rig.requests).toEqual([])
     expect(rig.queued()).toEqual([])
-    expect(rig.broker.published.some((frame) =>
-      frame.subject === "_INBOX.unreadable" && frame.payload === "done")).toBe(false)
+    expect(
+      rig.broker.published.some(
+        (frame) => frame.subject === "_INBOX.unreadable" && frame.payload === "done",
+      ),
+    ).toBe(false)
     // Once the follower catches up, redelivery must still be able to accept and hand off the Send.
     rig.broker.deliver(agentStreamControlSubject(SESSION), JSON.stringify({ type: "watch" }))
-    writeFileSync(rig.transcript, `${JSON.stringify({
-      type: "turn_context", payload: { model: "transcript-now-readable" },
-    })}\n`)
-    await waitFor(async () => rig.broker.published.some((frame) =>
-      frame.payload.includes("transcript-now-readable")),
-    "the recovered transcript follower", rig.server.stderr, HANG_GUARD_MS)
+    writeFileSync(
+      rig.transcript,
+      `${JSON.stringify({
+        type: "turn_context",
+        payload: { model: "transcript-now-readable" },
+      })}\n`,
+    )
+    await waitFor(
+      async () =>
+        rig.broker.published.some((frame) => frame.payload.includes("transcript-now-readable")),
+      "the recovered transcript follower",
+      rig.server.stderr,
+      HANG_GUARD_MS,
+    )
     rig.send("_INBOX.readable")
-    await waitFor(async () => rig.broker.published.some((frame) =>
-      frame.subject === "_INBOX.readable" && frame.payload === "done"),
-    "the redelivered Send's consumer ACK", rig.server.stderr, HANG_GUARD_MS)
+    await waitFor(
+      async () =>
+        rig.broker.published.some(
+          (frame) => frame.subject === "_INBOX.readable" && frame.payload === "done",
+        ),
+      "the redelivered Send's consumer ACK",
+      rig.server.stderr,
+      HANG_GUARD_MS,
+    )
     expect(rig.requests).toEqual([`/api/v1/messages/${MESSAGE}/deliveries/1/accept`])
     expect(rig.queued()).toEqual([`[[dispatch-message:${MESSAGE}]]\nstored Send`])
   } finally {

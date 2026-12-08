@@ -1654,9 +1654,7 @@ test("the live view shows the failure of a Send to this session whose attempt na
     responding: true,
   });
   const thread = within(await screen.findByTestId("agent-thread"));
-  expect(await thread.findByTestId("agent-delivery-notice")).toHaveTextContent(
-    `Failed: ${error}`
-  );
+  expect(await thread.findByTestId("agent-delivery-notice")).toHaveTextContent(`Failed: ${error}`);
 });
 
 // A Codex session that ended holding this Send accepted and unwritten resumes after Dispatch's own
