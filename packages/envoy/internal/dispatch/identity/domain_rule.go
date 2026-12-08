@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/oidc/idtoken"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/idtoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // DomainRule signs in the people of Domain, a Google Workspace domain.

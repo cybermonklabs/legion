@@ -6,8 +6,8 @@ import (
 
 	"github.com/go-jose/go-jose/v4/jwt"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/oidc/idtoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/idtoken"
 )
 
 // token is one verified Google identity token: the identity claims it carries (ReadIdentity, the

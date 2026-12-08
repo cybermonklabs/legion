@@ -9,7 +9,7 @@ go_library(
         "principal.go",
         "settings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/kubernetes",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/kubernetes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",

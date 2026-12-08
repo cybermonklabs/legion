@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
 )
 
 // Swappable is a projectaccess.Access a test points at a fresh client of a stand-in while the

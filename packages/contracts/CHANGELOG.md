@@ -17,7 +17,7 @@ This file is history: every entry after the last section below stays as a fragme
   `contracts.SessionLiveWindow`, `contracts.SessionClaimStale`,
   `contracts.ListenerCallTimeout`, `contracts.ListenerCallRetryDelay` and
   `contracts.ListenerCallAttempts`, which the Envoy listener reads and the Legion daemon reads
-  through `github.com/sjawhar/envoy/sessiontiming`. No value changed.
+  through `github.com/cybermonklabs/legion/packages/envoy/sessiontiming`. No value changed.
 
 ## [main@c5c94dbd542d] - 2026-11-05
 
@@ -43,7 +43,7 @@ This file is history: every entry after the last section below stays as a fragme
   `DISPATCH_EVENT_BODY_MAX` (32000), how much of a body one event carries whole and the bound an
   ask's question and its options share. Each is generated into Go for the server, which refuses
   a longer write and names what passed the bound, and the Legion daemon reads the two block
-  bounds through the server's own splitter (`github.com/sjawhar/envoy/dispatchbody`), so it
+  bounds through the server's own splitter (`github.com/cybermonklabs/legion/packages/envoy/dispatchbody`), so it
   refuses a close reason or a READY packet the server would refuse at the call that carries it
   rather than losing the post. The new `dispatch_limits` spec reads them from the server
   (`GET /api/v1/limits`, `DispatchLimits`).

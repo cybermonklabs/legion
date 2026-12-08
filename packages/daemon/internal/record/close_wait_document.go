@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // CloseWaitDocumentName is the name of the issue's Dispatch document that says what its close

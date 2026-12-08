@@ -4,8 +4,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // Arrival is what a synchronize says of the move a head arrives by: Before, the head GitHub says

@@ -13,7 +13,7 @@ go_library(
         "verifier.go",
         "workspace.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/oidc/idtoken",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/oidc/idtoken",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
