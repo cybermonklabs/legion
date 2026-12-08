@@ -16,15 +16,15 @@ import {
 // on the address and the port natsd's first start reported (-a "$nats_host" -p "$nats_port"). That
 // address is one natsd claimed for the script (-claim-for $$), never 127.0.0.1 on Linux, so another
 // stack's server that the kernel gives the port on 127.0.0.1 while natsd is down neither takes the
-// restart's port nor answers the run's clients (#4527). No CI job runs the script
+// restart's port nor answers the run's clients. No CI job runs the script
 // (.github/e2e-scripts.json lists it under elsewhere), so this file runs its restart: the script's
-// own restart_natsd, with the script's helpers it calls and lib/rig.sh, which the script sources,
-// against a natsd built from this checkout. natsd starts as the script's own lines start it, and the
-// shell reads its address as they do. The shell stops natsd; a listener of the test's own then
-// holds 127.0.0.1 at natsd's port for the whole restart; and restart_natsd must bring natsd back
-// ready, its log's newest client line naming the same address and port as before, with nothing
-// reaching the holder. A restart on 127.0.0.1 cannot bind the held port, so natsd is never ready
-// again and the row fails at its readiness assertion, naming the restart's refusal and natsd's log.
+// own start_natsd and restart_natsd, with the script's helpers they call and lib/rig.sh, which the
+// script sources, against a natsd built from this checkout. The shell stops natsd; a listener of
+// the test's own then holds 127.0.0.1 at natsd's port for the whole restart; and restart_natsd must
+// bring natsd back ready, its log's newest client line naming the same address and port as before,
+// with nothing reaching the holder. A restart on 127.0.0.1 cannot bind the held port, so natsd is
+// never ready again and the row fails at its readiness assertion, naming the restart's refusal and
+// natsd's log.
 //
 // It runs on Linux alone: elsewhere natsd's address is 127.0.0.1, which every server there shares.
 // Each wait of the test is @legion/test-fixtures/wait's, which gives up before the command's
@@ -39,18 +39,6 @@ const fn = scriptFunctions(script);
 // lib/process-tree.sh it sources, each run with the rest of its library.
 const rig = sourcedLibraries(script).find((path) => path === join(import.meta.dir, "rig.sh"));
 if (rig === undefined) throw new Error("envoy-session-states.sh no longer sources lib/rig.sh");
-// natsd's first start and the read of its address, as the script's `services` writes them: natsd
-// claims an address for the shell that starts it (-claim-for "$$"), and the shell reads it back from
-// natsd's log into nats_host and nats_port, which restart_natsd starts natsd on again.
-const firstStart =
-  /^start_process natsd .*-claim-for "\$\$".*\n(?:.*\n)*?nats_port=\$\{nats_address##\*:\}$/m.exec(
-    readFileSync(script, "utf8")
-  )?.[0];
-if (firstStart === undefined) {
-  throw new Error(
-    'envoy-session-states.sh no longer starts natsd with -claim-for "$$" and reads nats_port back from its log'
-  );
-}
 
 // The script's work directory: natsd is built where the script builds it ($work/bin/natsd), and
 // its log is the script's ($evidence/logs/natsd.log).
@@ -93,24 +81,25 @@ beforeAll(() => {
   }
 });
 
-// The harness: the script's shell settings, its note, fail and the helpers restart_natsd calls, then
-// natsd's first start. It prints `natsd <pid> on <address>:<port>`, stops natsd (stop_pid) and
-// prints `stopped`, reads one line on stdin, which the test writes once it holds 127.0.0.1 at the
-// port, runs restart_natsd and prints `restart <status> natsd <pid> reason <refusal>`. On any exit
-// it stops the natsd it started last by its pid, as the script's cleanup does.
+// The harness: the script's shell settings, its note, fail and the helpers start_natsd and
+// restart_natsd call, then natsd's first start. It prints `natsd <pid> on <address>:<port>`, stops
+// natsd (stop_pid) and prints `stopped`, reads one line on stdin, which the test writes once it
+// holds 127.0.0.1 at the port, runs restart_natsd and prints
+// `restart <status> natsd <pid> reason <refusal>`. On any exit it stops the natsd it started last
+// by its pid, as the script's cleanup does.
 const harnessScript = `set -Eeuo pipefail
 ${nameMissingHelpers(script)}
 root=${JSON.stringify(root)} work=$WORK evidence=$WORK/evidence timeout_hook=
 check=bus-outage-keeps-claims reason=
-natsd_pid= nats_address= nats_host= nats_port=
+natsd_pid= nats_address= nats_host= nats_port= nats_url=
 ${fn("note")}
 ${fn("fail")}
 . ${JSON.stringify(rig)}
-${["refuse", "wait_until", "log_count", "log_count_at_least", "restart_natsd"].map(fn).join("\n")}
+${["refuse", "wait_until", "log_count", "log_count_at_least", "start_natsd", "restart_natsd"].map(fn).join("\n")}
 trap 'stop_pid "$natsd_pid"' EXIT
 trap 'exit 143' TERM
 mkdir -p "$evidence/logs"
-${firstStart}
+start_natsd
 printf 'natsd %s on %s\\n' "$natsd_pid" "$nats_address"
 stop_pid "$natsd_pid"
 natsd_pid=

@@ -579,8 +579,8 @@ export function startStoppableEnvoyStack(options: Omit<EnvoyStackOptions, "signa
  * connections on <address>:<port>", and then "Server is ready", so a log that holds that last line
  * holds both addresses whole.
  */
-function natsdAddresses(log: string): { client: string; monitor: string } | undefined {
-  // startServer creates the log before natsd starts, so it is there to read.
+export function natsdAddresses(log: string): { client: string; monitor: string } | undefined {
+  // Each caller creates the log before natsd starts, so it is there to read.
   const text = readFileSync(log, "utf8");
   if (!text.includes("Server is ready")) return undefined;
   const client = /Listening for client connections on (\S+:\d+)/.exec(text)?.[1];

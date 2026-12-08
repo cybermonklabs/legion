@@ -17,8 +17,8 @@
 # 127.0.0.1::4222): the first stack's clients then reach the wrong server, and its own restart
 # fails. A server on a loopback address no other stack's server holds is out of their reach.
 #
-# claim_nats_host BIN_DIR builds internal/testnats/cmd/loopbackhost into BIN_DIR, once per run (a
-# binary already there is used as it is), and claims an address for this script's process ($$),
+# claim_nats_host BIN_DIR builds internal/testnats/cmd/loopbackhost into BIN_DIR at every call, over
+# any binary already there, and claims an address for this script's process ($$),
 # which it sets in nats_host. The claim is a file in /tmp/legion-loopback-hosts-<uid> naming this
 # process (internal/testport's Claim), so no other script or natsd of this user takes the address
 # while this script runs, and it is free again once this process exits, even unreleased. That
@@ -42,13 +42,11 @@ claim_nats_host() {
   local _nats_host_dir=$1 _nats_host_envoy
   _nats_host_envoy="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
   nats_host_bin="$_nats_host_dir/loopbackhost"
-  if [ ! -x "$nats_host_bin" ]; then
-    mkdir -p -- "$_nats_host_dir"
-    go -C "$_nats_host_envoy" build -o "$nats_host_bin" ./internal/testnats/cmd/loopbackhost || {
-      echo "nats-host.sh: internal/testnats/cmd/loopbackhost did not build" >&2
-      return 1
-    }
-  fi
+  mkdir -p -- "$_nats_host_dir"
+  go -C "$_nats_host_envoy" build -o "$nats_host_bin" ./internal/testnats/cmd/loopbackhost || {
+    echo "nats-host.sh: internal/testnats/cmd/loopbackhost did not build" >&2
+    return 1
+  }
   nats_host=$("$nats_host_bin" -owner "$$") || {
     echo "nats-host.sh: no loopback address could be claimed" >&2
     return 1

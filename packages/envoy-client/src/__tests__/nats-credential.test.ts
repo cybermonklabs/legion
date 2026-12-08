@@ -27,6 +27,7 @@ import {
   awaitReady,
   buildGoBinaries,
   envoyStackEnabled,
+  natsdAddresses,
   STOP_GRACE_MS,
   stopProcess,
   useEnvoyStackDirectory,
@@ -406,23 +407,8 @@ interface CalloutHub {
   stop(): Promise<void>;
 }
 
-/** The client and monitoring addresses natsd bound, each `<address>:<port>`, read from its log;
- *  undefined until it has logged both. natsd is started with no -a and `-p -1 -m -1`, so it listens
- *  on a loopback address it claims for itself (127.0.0.1 off Linux), which it names in both lines,
- *  and the kernel picks each port as natsd binds it: a port chosen beforehand and let go can be
- *  taken by another process before natsd binds it, and natsd then exits with "address already in
- *  use" (seen on this repository's dev box under load). */
-function natsdAddresses(
-  log: string
-): { readonly client: string; readonly monitor: string } | undefined {
-  const text = readFileSync(log, "utf8");
-  const client = /Listening for client connections on (\S+:\d+)/.exec(text)?.[1];
-  const monitor = /Starting http monitor on (\S+:\d+)/.exec(text)?.[1];
-  return client === undefined || monitor === undefined ? undefined : { client, monitor };
-}
-
-/** Whether the natsd that logs to `log` has bound its addresses and answers its health check,
- *  which ends when `signal` aborts. */
+/** Whether the natsd that logs to `log` is ready with both its addresses bound (natsdAddresses)
+ *  and answers its health check, which ends when `signal` aborts. */
 async function natsdHealthy(log: string, signal: AbortSignal): Promise<boolean> {
   const addresses = natsdAddresses(log);
   if (addresses === undefined) return false;

@@ -1795,10 +1795,6 @@ services_up() {
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
     . "$root/scripts/e2e/lib/nats-image.sh"
-    # $S outlasts the batch and the checkout, and claim_nats_host uses a loopbackhost it finds there
-    # as it is, so each batch builds its own from this checkout: one built from an older checkout
-    # would claim by that checkout's rule.
-    rm -f "$S/loopbackhost"
     claim_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
     # shellcheck disable=SC2154 # nats-image.sh assigns it
     docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"

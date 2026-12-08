@@ -737,14 +737,21 @@ fi
 echo "ok build"
 
 # ---- services ---------------------------------------------------------------------------------------
+# start_natsd starts natsd on a loopback address it claims for this script (-claim-for $$), waits
+# for it to report ready, and reads its address into nats_address, nats_host, nats_port and
+# nats_url for restart_natsd and the run's clients.
+start_natsd() {
+  start_process natsd "$work/bin/natsd" -claim-for "$$" -p -1 -store_dir "$work/nats-store"
+  await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$evidence/logs/natsd.log"
+  nats_address=$(report_address "$evidence/logs/natsd.log" 'Listening for client connections on ') ||
+    fail "natsd logged no client address; see $evidence/logs/natsd.log"
+  nats_host=${nats_address%:*}
+  nats_port=${nats_address##*:}
+  nats_url=nats://$nats_address
+}
+
 begin services
-start_process natsd "$work/bin/natsd" -claim-for "$$" -p -1 -store_dir "$work/nats-store"
-await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$evidence/logs/natsd.log"
-nats_address=$(report_address "$evidence/logs/natsd.log" 'Listening for client connections on ') ||
-  fail "natsd logged no client address; see $evidence/logs/natsd.log"
-nats_host=${nats_address%:*}
-nats_port=${nats_address##*:}
-nats_url=nats://$nats_address
+start_natsd
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
 
 # restart_natsd starts natsd again once it has been stopped: on the address and the port its first
