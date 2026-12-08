@@ -124,6 +124,12 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     classification: "inside-issue-page",
     reason: "Activity line inside an issue page shares its page form.",
   },
+  "features/inbox/DefinePopover.tsx#citedText": {
+    allowedCallees: ["issuePageQuery", "api.getIssue"],
+    classification: "inside-issue-page",
+    reason:
+      "Define's citation of the enclosing page's own spec reads issuePageQuery in its page form; another issue's spec, and any spec outside the pages, keeps the bare api.getIssue.",
+  },
 
   // App shell on an issue page's address
   "features/search/recents.ts#useRecordRecents": {

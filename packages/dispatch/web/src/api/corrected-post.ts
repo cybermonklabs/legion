@@ -18,6 +18,7 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import { ApiError, ambiguousItems } from "./client";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
+import { isIssueDetailKey } from "./issue-cache";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
 import type {
@@ -152,13 +153,15 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   },
   /** The Inbox's ask rows (`inboxQuery`, `["inbox", project]`), each with its thread. */
   inbox: ofKind("comment", markedAskRows),
-  /** An issue's details (`["issue", key]`): the name of each version of each of its documents.
-   *  Its references read (`["issue", key, "references"]`, the Artifacts tab's): each row of
-   *  `links` and `linked_from` whose node is the post or a block of it, which the row names by the
-   *  head of its words. The other reads under it (coverage, results, collaborators and steps)
-   *  hold no comment or message. */
+  /** An issue's details, the shared entry (`["issue", key]`) and each issue page's own
+   *  (`["issue", key, "page", form]`), which `isIssueDetailKey` names: the name of each version of
+   *  each of its documents, with the entry's own `referenced_by_count` as it was. Its references
+   *  read (`["issue", key, "references"]`, the Artifacts tab's): each row of `links` and
+   *  `linked_from` whose node is the post or a block of it, which the row names by the head of its
+   *  words. The other reads under it (coverage, results, collaborators and steps) hold no comment
+   *  or message. */
   issue: (answer, post, queryKey) => {
-    if (queryKey.length === 2) {
+    if (isIssueDetailKey(queryKey)) {
       return post.renamedVersion === undefined
         ? undefined
         : renamedVersionInIssue(answer as IssueDetails, post);
@@ -370,8 +373,9 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  * - the name of the document version a comment's accepted suggestion had named after the
  *   comment's body, where the delete renamed it (`renamed_version`): that version's `summary`, in
  *   the document's own read (`["artifact", id]`), a project document's read by its slug
- *   (`["artifact-ref", …]`) and the issue's details (`["issue", key]`), each of which lists the
- *   document's versions, and in each read of that version alone (`["artifact", id, "version", n]`,
+ *   (`["artifact-ref", …]`) and the issue's details, the shared entry (`["issue", key]`) and each
+ *   issue page's (`["issue", key, "page", form]`), each of which lists the document's versions,
+ *   and in each read of that version alone (`["artifact", id, "version", n]`,
  *   `["artifact", id, n]`).
  *
  * An edit writes its time (`edited_at`) on each of those copies that carries one, unless the copy
