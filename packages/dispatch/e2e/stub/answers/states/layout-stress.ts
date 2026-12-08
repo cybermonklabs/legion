@@ -6,9 +6,10 @@
  *  families' seed did, and then reads back every id the server minted that an entry names
  *  (`LAYOUT_STRESS_READS`), each from a read the pages make or the answer that holds it.
  *
- *  The fixed ids are those of one recording run of the family (the Inbox approval row's), with the
- *  times of that run: the rows pin the page clock a minute after its `seededAt`, so each relative
- *  time a page draws reads as it did there. */
+ *  The browser rows are served the ids of `fixed` (`e2e/stub/stub-test.ts`), and the value test
+ *  the ones `make` reads back (`e2e/stub/answers/values.ts`). `fixed.seededAt` is a fixed moment,
+ *  and the rows pin the page clock a minute after it, so each relative time a page draws reads
+ *  the same in every run. */
 import { expectTimeout } from "../../../expect-timeout";
 import type { LayoutSeed } from "../../../layout-routes";
 import { SESSION_GROUP_NAME } from "../../../layout-seed-texts";

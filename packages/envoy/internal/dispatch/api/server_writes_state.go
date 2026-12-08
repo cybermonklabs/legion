@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverWriteState holds keyed-write configuration and write-only test seams.
+// serverWriteState holds the unguarded-replacement counters and the test seams of writes and reads.
 type serverWriteState struct {
 	// afterIssueLoad runs in writeIssue once the write has read the issue it writes (loadIssue),
 	// holding that issue's owner lock and every lock it took before it, with the issue's key; nil,

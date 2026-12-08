@@ -3,9 +3,9 @@
  *  The settle row's page, on the `layout-settle.test` origin, reads `GET /api/v1/inbox` from each
  *  document it loads, naming the document in the query (`?before`, `?after`, `?shown`). The fixture
  *  answers an API request on any origin, so the read of the document the page shows is this entry,
- *  served held: the row releases it once it has held it 1,500 ms, and the answer is the empty Inbox
- *  of a reader nothing waits on. The replaced document's reads are no answer of this family: the
- *  row's list holds them on `smoke-inbox` and never releases it (`rows/layout-measure.ts`). */
+ *  served held, which the row releases after its hold, and the answer is the empty Inbox of a
+ *  reader nothing waits on. The replaced document's reads are no answer of this family: the row's
+ *  list holds them on `smoke-inbox` and never releases it (`rows/layout-measure.ts`). */
 import { inbox } from "../builders/inbox";
 import { defineGetEntry } from "../get-entry";
 import { layoutMeasureState } from "../states/layout-measure";
