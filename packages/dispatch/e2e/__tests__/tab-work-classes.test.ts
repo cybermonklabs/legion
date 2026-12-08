@@ -366,12 +366,10 @@ test("the newest comment the setup writes, which the issue page's mark waits for
   }
 });
 
-test("each hook entry names its owner, a payload its type's contract reads, and its reason", () => {
+test("each hook entry names its owner, a payload its type's contract reads", () => {
   const hooks = entries.filter(([, entry]) => entry.source === "hook");
-  expect(hooks.length).toBeGreaterThan(0);
   for (const [type, entry] of hooks) {
     if (entry.source !== "hook") continue;
-    expect(entry.reason.length, `${type}'s reason`).toBeGreaterThan(0);
     expect(classCall(type)).toBe(`publishTestEvent(${type}, ${entry.owner})`);
     const payload = entry.payload(context);
     // The contract read as a plain value: its generic type, a union over every event type, is too

@@ -6,6 +6,7 @@ import {
   WrittenAskEditEventPayloadSchema,
   WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
+  WrittenAskRewriteEventPayloadSchema,
 } from "./dispatch-api-asks";
 import {
   CommentDeliveryEventPayloadSchema,
@@ -125,6 +126,8 @@ export const EVENT_PAYLOAD_CONTRACTS: { readonly [T in EventType]: EventPayloadC
   "ask.handed_back": { zod: WrittenAskEventPayloadSchema },
   "ask.opened": { zod: WrittenAskEventPayloadSchema },
   "ask.resolved": { zod: AskResolvedEventPayloadSchema },
+  "ask.rewrite_failed": { zod: WrittenAskRewriteEventPayloadSchema },
+  "ask.rewriting": { zod: WrittenAskRewriteEventPayloadSchema },
   "block.invalid": { zod: BlockInvalidEventPayloadSchema },
   "block.repaired": { zod: BlockRepairedEventPayloadSchema },
   "child.added": { zod: ChildEventPayloadSchema },

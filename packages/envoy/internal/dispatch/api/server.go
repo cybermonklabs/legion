@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -129,8 +130,17 @@ type Deps struct {
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
 	Answerer Answerer
-	Envoy    *envoy.Client
-	Events   *events.Broker
+	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
+	// a deployment that sets no model group for them (cmd/dispatch:
+	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
+	RewriteDefine *RewriteDefine
+	// TestModels are the models a request may name in its Dispatch-Test-Model header in place of
+	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
+	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
+	// header; nil names none.
+	TestModels map[string]reviewer.Model
+	Envoy      *envoy.Client
+	Events     *events.Broker
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -332,11 +342,13 @@ type Deps struct {
 	// agent-state cutoff - a Clear, a read mark or a dismissal mark: the agent-state write and an
 	// agent mark under /api/v2, the Inbox's read and dismissal, a thread's read mark, and the
 	// /api/v2 thread and Inbox marks - judges it against Clock's now plus agentStateCutoffSkew
-	// (parseAgentStateCutoff). GET /api/v1/merge-window/repos/{owner}/{name}/tail makes its plan at
-	// Clock's now, which the window's bounds on its reads of GitHub and of the queue are judged
-	// from (delivery.ReadWindowTail). Nil, which every deployment leaves it, is clock.Real(), for a
-	// server Register builds and for one built directly alike (server.clock); a test passes a
-	// clocktest.Fake and moves it.
+	// (parseAgentStateCutoff). A Define use (recordDefineUse) and a Rewrite request's
+	// writing_check_events row (recordWritingCheck) are dated at Clock's now, whose UTC day a
+	// reader of those records counts them on. GET /api/v1/merge-window/repos/{owner}/{name}/tail
+	// makes its plan at Clock's now, which the window's bounds on its reads of GitHub and of the
+	// queue are judged from (delivery.ReadWindowTail). Nil, which every deployment leaves it, is
+	// clock.Real(), for a server Register builds and for one built directly alike
+	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
 	// a parent's status out of line with its children's (R24) is refused 409
@@ -398,7 +410,11 @@ type DepsInput struct {
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
-	Events   *events.Broker
+	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
+	RewriteDefine *RewriteDefine
+	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
+	TestModels map[string]reviewer.Model
+	Events     *events.Broker
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
 	Renames refs.Renames
@@ -558,6 +574,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Docs:                   input.Docs,
 		Embedder:               input.Embedder,
 		Answerer:               input.Answerer,
+		RewriteDefine:          input.RewriteDefine,
+		TestModels:             input.TestModels,
 		Envoy:                  envoyClient,
 		Events:                 input.Events,
 		GitHub:                 github,
