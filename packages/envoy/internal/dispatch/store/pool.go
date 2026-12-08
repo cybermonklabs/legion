@@ -809,7 +809,7 @@ const ListenerConnections = 5
 // room-appends, health, lease, outbox, compaction and display-tree-fill pools, the registry's own
 // pool (processes.Register) and the event horizon's (Horizon) - and the listener connections it may
 // hold at once (ListenerConnections), which the listener pool dials and hands off rather than
-// holds. A test process given a connection budget opens at most that budget instead
+// holds. A test process given DISPATCH_TEST_POOL_BUDGET opens at most that budget instead
 // (ScaledPoolSizes). The server's start check multiplies the production ceiling by
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
 // DISPATCH_CONNECTION_BUDGET (cmd/dispatch, resolveConnectionBudget). One connection is not in it:
@@ -869,7 +869,8 @@ var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4,
 // testHooksListenerConnections is the listener connection a process holds beyond
 // ListenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
 // (api/test_hooks_fanout.go). No deployment sets the hooks, so ConnectionsPerProcess leaves it out;
-// a connection budget is only ever a test process's, which runs with them, so a budget counts it.
+// DISPATCH_TEST_POOL_BUDGET applies only to a test process, which runs with the hooks, so its
+// budget counts this connection.
 const testHooksListenerConnections = 1
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
