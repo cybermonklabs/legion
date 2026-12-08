@@ -1,8 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
+  closeSync,
+  linkSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -10,6 +13,7 @@ import {
   symlinkSync,
   truncateSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import path from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
@@ -18,7 +22,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait";
 import { worldIssueKey } from "./rig-world";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
-import { hits, processChannel, type Term, unknowns } from "./visible-world";
+import { hits, processChannel, scanFile, type Term, unknowns } from "./visible-world";
 
 // Each row runs visible-world.ts as a process of its own, and the view rows walk a real bubblewrap
 // view: each test and hook gets the limit test-limit.ts computes from the bounds of what they wait
@@ -41,6 +45,14 @@ const works = {
   liveBound: temporaryDirectory("visible-world-live-bound", { real: true }),
   procs: temporaryDirectory("visible-world-procs", { real: true }),
   dispatch: temporaryDirectory("visible-world-dispatch", { real: true }),
+  large: temporaryDirectory("visible-world-large", { real: true }),
+  chunks: temporaryDirectory("visible-world-chunks", { real: true }),
+  aliases: temporaryDirectory("visible-world-aliases", { real: true }),
+  partial: temporaryDirectory("visible-world-partial", { real: true }),
+  missing: temporaryDirectory("visible-world-missing", { real: true }),
+  visibility: temporaryDirectory("visible-world-visibility", { real: true }),
+  encoding: temporaryDirectory("visible-world-encoding", { real: true }),
+  inRun: temporaryDirectory("visible-world-in-run", { real: true }),
 };
 
 const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
@@ -105,8 +117,341 @@ const search = (run: string, ...flags: string[]) => {
     run,
     ...flags,
   ]);
-  return { code: result.exitCode, out: result.stdout.toString() };
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 };
+
+interface FileCoverage {
+  source: string;
+  bytesRead: number;
+  expectedBytes: number | null;
+  complete: boolean;
+  protectedTermFlags: boolean[];
+}
+const coverageOf = (out: string): FileCoverage[] =>
+  out
+    .split("\n")
+    .filter((line) => line.startsWith("coverage\t"))
+    .map((line) => JSON.parse(line.slice("coverage\t".length)));
+
+test("a native module is inspected completely and finds another run after 64 MiB", () => {
+  const run = runIn(works.large, {});
+  const other = "fedcba9876543210";
+  mkdirSync(path.join(works.large, "runs", other));
+  const natives = path.join(works.large, "natives");
+  mkdirSync(natives);
+  const file = path.join(natives, "addon.node");
+  const size = 65 * 1024 * 1024;
+  const fd = openSync(file, "w");
+  try {
+    truncateSync(file, size);
+    writeSync(fd, Buffer.from(other), 0, other.length, 64 * 1024 * 1024 + 123);
+  } finally {
+    closeSync(fd);
+  }
+  symlinkSync(natives, path.join(run, "cwd", "native"));
+  viewFile(works.large, run, [natives]);
+  const { code, out } = search(run);
+  expect(code).toBe(1);
+  expect(coverageOf(out).filter((row) => row.source === file)).toEqual([
+    {
+      source: file,
+      bytesRead: size,
+      expectedBytes: size,
+      complete: true,
+      protectedTermFlags: expect.arrayContaining([true]),
+    },
+  ]);
+  const terms: { kind: string; text: string }[] = JSON.parse(
+    out
+      .split("\n")
+      .find((line) => line.startsWith("terms\t"))
+      ?.slice("terms\t".length) ?? "[]"
+  );
+  const otherIndex = terms.findIndex((term) => term.kind === "run" && term.text === other);
+  expect(otherIndex).toBeGreaterThanOrEqual(0);
+  expect(coverageOf(out).find((row) => row.source === file)?.protectedTermFlags[otherIndex]).toBe(
+    true
+  );
+  expect(out).not.toContain(`UNKNOWN plugins: cannot read ${file}`);
+  expect(out).not.toContain(`UNKNOWN credentials: cannot read ${file}`);
+});
+
+test("chunked matching preserves split literals, word boundaries, digits and unique hits", () => {
+  const run = runIn(works.chunks, {});
+  const chunk = 1024 * 1024;
+  const cases = [
+    { marker: "nochange-rebuttal", suffix: "\0", hit: "\tcase\tnochange-rebuttal\t" },
+    { marker: "profiles/head", suffix: "/", hit: "\tlabel\tprofiles/head\t" },
+    { marker: "profiles/head", suffix: "x", hit: undefined },
+    { marker: "skills-head", suffix: "_", hit: undefined },
+    { marker: "skillsheadr1", suffix: "\0", hit: "\tlabel\tskillsheadr\t" },
+  ];
+  const expected: { file: string; hit: string | undefined }[] = [];
+  for (const [index, row] of cases.entries()) {
+    const contents = Buffer.from(`${row.marker}${row.suffix}`, "latin1");
+    // Every split, including a match ending exactly at a read boundary and a match at true EOF.
+    for (let split = 0; split <= row.marker.length; split++) {
+      const file = path.join(run, "cwd", `n-${index}-${split}.bin`);
+      const fd = openSync(file, "w");
+      try {
+        truncateSync(file, chunk + row.marker.length + 128);
+        writeSync(fd, contents, 0, contents.length, chunk - split);
+      } finally {
+        closeSync(fd);
+      }
+      expected.push({ file, hit: row.hit });
+    }
+  }
+  const eof = path.join(run, "cwd", "eof.bin");
+  writeFileSync(eof, "profiles/head");
+  expected.push({ file: eof, hit: "\tlabel\tprofiles/head\t" });
+  const { code, out } = search(run);
+  expect(code).toBe(1);
+  const lines = out.split("\n");
+  const coverage = coverageOf(out);
+  for (const { file, hit } of expected) {
+    const rows = lines.filter((line) => line.startsWith(`tree\t${file}\t`));
+    if (hit === undefined) expect(rows).toEqual([]);
+    else {
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toContain(hit);
+    }
+    expect(coverage).toContainEqual(expect.objectContaining({ source: file, complete: true }));
+  }
+});
+
+test.each([
+  ["error", "profiles/"],
+  ["eof", "profiles/"],
+  ["error", "skills-"],
+  ["eof", "skills-"],
+] as const)(
+  "a sensitive %s tail flags a literal but defers the %s word boundary",
+  (ending, prefix) => {
+    const file = path.join(
+      works.partial,
+      `${ending}-${prefix === "profiles/" ? "profile" : "skills"}`
+    );
+    writeFileSync(file, Buffer.alloc(128));
+    const literal = "ablate-head";
+    const boundary = `${prefix}${literal}`;
+    const observed = `synthetic-sensitive-prefix ${boundary}`;
+    const bytesRead = Buffer.byteLength(observed);
+    const terms = [
+      {
+        kind: "label",
+        own: true,
+        pattern: /ablate-head/g,
+        text: literal,
+        literals: [literal],
+        width: literal.length,
+        needsFollowing: false,
+      },
+      {
+        kind: "label",
+        own: true,
+        pattern: new RegExp(`${boundary}\\b`, "g"),
+        text: boundary,
+        literals: [boundary],
+        width: boundary.length,
+        needsFollowing: true,
+      },
+    ];
+    const before = unknowns.length;
+    const beforeHits = hits.length;
+    let calls = 0;
+    const result = scanFile(file, "credentials", terms, true, (_fd, buffer) => {
+      if (calls++ === 0) {
+        buffer.write(observed);
+        return bytesRead;
+      }
+      if (ending === "error") throw new Error("synthetic-sensitive-error-value");
+      return 0;
+    });
+    expect(result).toEqual({
+      source: file,
+      bytesRead,
+      expectedBytes: 128,
+      complete: false,
+      protectedTermFlags: [true, false],
+    });
+    expect(unknowns.slice(before)).toEqual([
+      `credentials: cannot read ${file} completely (${bytesRead}/128 bytes)`,
+    ]);
+    expect(hits.slice(beforeHits)).toEqual([
+      expect.objectContaining({
+        channel: "credentials",
+        where: file,
+        text: literal,
+        sensitive: true,
+        context: "",
+      }),
+    ]);
+    const report = JSON.stringify(result) + unknowns.slice(before).join("\n");
+    for (const secret of ["synthetic-sensitive-error-value", "synthetic-sensitive-prefix"])
+      expect(report).not.toContain(secret);
+  }
+);
+
+test.each(["file", "directory"] as const)(
+  "an unavailable external credential %s remains UNKNOWN and exits 3 without a hit",
+  (form) => {
+    const work = path.join(works.missing, form);
+    const run = runIn(work, {});
+    const provider = path.join(work, "provider");
+    const missing = path.join(provider, "unavailable");
+    if (form === "directory") {
+      mkdirSync(provider);
+      writeFileSync(path.join(provider, "readable"), "synthetic-readable-value\n");
+      symlinkSync("unavailable", path.join(provider, "link"));
+    }
+    viewFile(work, run, [form === "directory" ? provider : missing]);
+    const { code, out, err } = search(run);
+    expect(code).toBe(3);
+    expect(out).toContain(`UNKNOWN credentials: cannot inspect source ${missing}`);
+    expect(coverageOf(out)).toContainEqual(
+      expect.objectContaining({ source: missing, bytesRead: 0, complete: false })
+    );
+    expect(out).toContain("hits: 0");
+    expect(out + err).not.toContain("synthetic-readable-value");
+  }
+);
+
+test("sensitive matches reject without contents through duplicate binds and file aliases", () => {
+  const run = runIn(works.aliases, {});
+  const provider = path.join(works.aliases, "provider");
+  mkdirSync(provider);
+  const key = path.join(provider, "token");
+  const left = "synthetic-sensitive-prefix";
+  const right = "synthetic-sensitive-suffix";
+  const contents = `${left} profiles/head ${right}\n`;
+  writeFileSync(key, contents);
+  linkSync(key, path.join(run, "cwd", "notes.md"));
+  linkSync(key, path.join(run, "launch.sh"));
+  symlinkSync(key, path.join(run, "cwd", "linked-key"));
+  const alias = path.join(works.aliases, "key-alias");
+  symlinkSync(key, alias);
+  viewFile(works.aliases, run, [provider, key, key, alias]);
+  const { code, out, err } = search(run);
+  expect(code).toBe(1);
+  expect(coverageOf(out).filter((row) => row.source === key)).toEqual([
+    {
+      source: key,
+      bytesRead: Buffer.byteLength(contents),
+      expectedBytes: Buffer.byteLength(contents),
+      complete: true,
+      protectedTermFlags: expect.arrayContaining([true]),
+    },
+  ]);
+  for (const secret of [left, right, contents]) expect(out + err).not.toContain(secret);
+  expect(out).not.toMatch(/^(tree|command|plugins|credentials)\t.*\tprofiles\/head\t/m);
+  expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
+});
+
+test.each(["directory", "symlink"] as const)(
+  "an in-run credential %s is inspected without exposing its contents",
+  (form) => {
+    const work = path.join(works.inRun, form);
+    const run = runIn(work, { "cwd/notes.md": "ordinary-working-data nochange-rebuttal\n" });
+    const bound = form === "directory" ? path.join(run, "home", "keys") : path.join(run, "home");
+    const provider = form === "directory" ? bound : path.join(work, "provider");
+    mkdirSync(provider, { recursive: true });
+    if (form === "symlink") symlinkSync(provider, bound);
+    const key = path.join(provider, "token");
+    const contents = "synthetic-inrun-prefix profiles/head synthetic-inrun-suffix\n";
+    writeFileSync(key, contents);
+    viewFile(work, run, [bound]);
+    const { code, out, err } = search(run);
+    expect(code).toBe(1);
+    expect(coverageOf(out)).toContainEqual({
+      source: path.join(bound, "token"),
+      bytesRead: Buffer.byteLength(contents),
+      expectedBytes: Buffer.byteLength(contents),
+      complete: true,
+      protectedTermFlags: expect.arrayContaining([true]),
+    });
+    const note = out.split("\n").find((line) => line.startsWith(`tree\t${run}/cwd/notes.md\t`));
+    expect(note).toContain("ordinary-working-data");
+    for (const secret of ["synthetic-inrun-prefix", "synthetic-inrun-suffix"])
+      expect(out + err).not.toContain(secret);
+  }
+);
+
+test.each(["hidden", "visible"] as const)(
+  "an external credential file is inspected only when its bind is %s in the final view",
+  (form) => {
+    const work = path.join(works.visibility, form);
+    const run = runIn(work, {});
+    const original = path.join(work, "original-key");
+    const replacement = path.join(work, "replacement");
+    const unheld = path.join(work, "unheld-key");
+    writeFileSync(original, "synthetic-original nochange-rebuttal synthetic-end\n");
+    writeFileSync(unheld, "synthetic-unheld nochange-rebuttal synthetic-end\n");
+    mkdirSync(replacement);
+    writeFileSync(path.join(replacement, "token"), "synthetic-replacement\n");
+    symlinkSync(unheld, path.join(replacement, "host-only"));
+    const fileBind = ["--ro-bind", original, "/opt/keys/token"];
+    const directoryBind = ["--ro-bind", replacement, "/opt/keys"];
+    const args =
+      form === "hidden" ? [...fileBind, ...directoryBind] : [...directoryBind, ...fileBind];
+    mkdirSync(path.join(work, "views"));
+    writeFileSync(
+      path.join(work, "views", path.basename(run)),
+      `${[...viewArgs(run, []), ...args].join("\0")}\0`
+    );
+    const { code, out, err } = search(run);
+    const inspected = coverageOf(out).filter((row) => row.source === original);
+    if (form === "hidden") {
+      expect(code).toBe(3);
+      expect(inspected).toEqual([]);
+      expect(out).toContain("hits: 0");
+    } else {
+      expect(code).toBe(1);
+      expect(inspected).toEqual([
+        expect.objectContaining({
+          complete: true,
+          protectedTermFlags: expect.arrayContaining([true]),
+        }),
+      ]);
+    }
+    expect(coverageOf(out).some((row) => row.source === unheld)).toBe(false);
+    for (const secret of ["synthetic-original", "synthetic-unheld", "synthetic-replacement"])
+      expect(out + err).not.toContain(secret);
+  }
+);
+
+test("environment matching preserves UTF-8 checkout names across a multibyte read boundary", () => {
+  const run = runIn(works.encoding, {});
+  const checkout = "/checkouts/π";
+  writeFileSync(
+    path.join(works.encoding, "maps", "profiles", "ablate-head", "checkout"),
+    `${checkout}\n`
+  );
+  const file = path.join(run, "pane.env");
+  writeFileSync(
+    file,
+    Buffer.concat([
+      Buffer.alloc(1024 * 1024 - 1 - Buffer.byteLength("/checkouts/")),
+      Buffer.from(`${checkout}\n`),
+    ])
+  );
+  const { code, out } = search(run);
+  expect(code).toBe(1);
+  const terms: { kind: string; text: string }[] = JSON.parse(
+    out
+      .split("\n")
+      .find((line) => line.startsWith("terms\t"))
+      ?.slice("terms\t".length) ?? "[]"
+  );
+  const index = terms.findIndex((term) => term.kind === "checkout" && term.text === checkout);
+  expect(index).toBeGreaterThanOrEqual(0);
+  expect(
+    coverageOf(out).some(
+      (row) => row.source === file && row.complete && row.protectedTermFlags[index]
+    )
+  ).toBe(true);
+  expect(out).not.toMatch(/^env\t/m);
+});
 
 // Catches: a search that reports clean on a run whose world names its label, because it reads
 // neither a file's bytes nor its path.
@@ -140,7 +485,9 @@ test("another case's name, the word ablate and a case.txt are hits too", () => {
 // has no view file, so the view channel says UNKNOWN and only the file channels are read here.
 test("a world that names nothing has no hit in its own files, and the word head in prose is no hit", () => {
   const run = runIn(works.clean, { "cwd/README.md": "Review the head of #702.\n" });
-  const { out } = search(run);
+  const { code, out } = search(run);
+  expect(code).toBe(3);
+  expect(out).toContain("hits: 0");
   expect(out).toMatch(/^read: env 2, command 1, tree \d+/m);
   expect(
     out.split("\n").filter((line) => /^(env|command|tree|transcript|plugins|git)\t/.test(line))
@@ -310,7 +657,13 @@ test("the plugins channel reads a place a link points at only where the run's vi
   symlinkSync(unheld, path.join(run, "cwd", "home"));
   viewFile(works.links, run, [held]);
   const { out } = search(run);
-  expect(out).toContain(`plugins\t${held}/notes.md\tlabel (own)\tablate-head\t`);
+  expect(coverageOf(out)).toContainEqual(
+    expect.objectContaining({
+      source: `${held}/notes.md`,
+      complete: true,
+      protectedTermFlags: expect.arrayContaining([true]),
+    })
+  );
   expect(out).not.toContain(`${unheld}/notes.md`);
   expect(out).toMatch(/links to nothing the view holds 1\b/);
 });
@@ -387,7 +740,13 @@ test.skipIf(withoutBwrap)(
         });
       });
       const { code, out } = search(run, "--live");
-      expect(out).toContain("visible\tits /proc/1/environ\tlabel (own)\tablate-head\t");
+      expect(coverageOf(out)).toContainEqual(
+        expect.objectContaining({
+          source: "its /proc/1/environ",
+          complete: true,
+          protectedTermFlags: expect.arrayContaining([true]),
+        })
+      );
       expect(code).toBe(1);
     } finally {
       killGroup(sandbox);
@@ -395,18 +754,14 @@ test.skipIf(withoutBwrap)(
   }
 );
 
-// Catches: a walk that counts a file it cannot read, one too large to read, a directory it cannot
-// list and a repository whose log it cannot read, and answers clean all the same, and a static run
+// Catches: a walk that counts an unreadable file, directory or log as clean, and a static run
 // that says nothing of the run's Dispatch database, whose bytes it never reads.
 test.skipIf(asRoot)(
-  "a file the walk cannot read, one over 64 MiB, a directory it cannot list, a log it cannot read and the Dispatch database are UNKNOWN",
+  "a file the walk cannot read, a directory it cannot list, a log it cannot read and the Dispatch database are UNKNOWN",
   () => {
     const run = runIn(works.unread, { "cwd/locked.txt": "x\n" });
     const locked = path.join(run, "cwd", "locked.txt");
     chmodSync(locked, 0o000);
-    const big = path.join(run, "cwd", "big.bin");
-    writeFileSync(big, "");
-    truncateSync(big, 65 * 1024 * 1024);
     const sealed = path.join(run, "cwd", "sealed");
     mkdirSync(sealed);
     chmodSync(sealed, 0o000);
@@ -417,7 +772,6 @@ test.skipIf(asRoot)(
     writeFileSync(path.join(broken, "HEAD"), `${"1234567890".repeat(4)}\n`);
     const { code, out } = search(run);
     expect(out).toContain(`UNKNOWN tree: cannot read ${locked}`);
-    expect(out).toContain(`UNKNOWN tree: ${big} is over 64 MiB`);
     expect(out).toContain(`UNKNOWN tree: cannot list ${sealed}`);
     expect(out).toContain(`UNKNOWN git: cannot read the log or the refs of ${broken}`);
     expect(out).toContain(
@@ -427,10 +781,9 @@ test.skipIf(asRoot)(
   }
 );
 
-// Catches: a static run that answers clean on a view that binds the label's key and the batch's
-// services token, whose names the view walk matches and whose bytes nothing reads.
+// Credential bytes are inspected, but only source, coverage and protected-term flags are printed.
 test.skipIf(withoutBwrap)(
-  "the places the view binds under the label's profile and the batch's services are UNKNOWN",
+  "profile, service and external provider binds are inspected without printing credentials",
   () => {
     const run = runIn(works.bound, {});
     const key = path.join(
@@ -438,25 +791,49 @@ test.skipIf(withoutBwrap)(
       "key"
     );
     mkdirSync(key, { recursive: true });
-    writeFileSync(path.join(key, "hawk-token"), "#!/bin/sh\n");
+    const command = "#!/bin/sh\n";
+    writeFileSync(path.join(key, "hawk-token"), command);
     const token = path.join(works.bound, "services", "dispatch-token");
+    const envoy = path.join(works.bound, "services", "envoy-token");
     mkdirSync(path.dirname(token), { recursive: true });
-    writeFileSync(token, "a token\n");
-    viewFile(works.bound, run, [key, token]);
-    const { code, out } = search(run);
-    expect(out).toContain(`UNKNOWN view: the view binds ${key}`);
-    expect(out).toContain(`UNKNOWN view: the view binds ${token}`);
-    // The system the view binds so the agent runs at all is no place of its own world.
-    expect(out).not.toContain("UNKNOWN view: the view binds /usr");
-    expect(code).toBe(3);
+    writeFileSync(token, "synthetic-dispatch-value\n");
+    writeFileSync(envoy, "synthetic-envoy-value\n");
+    const provider = path.join(works.bound, "provider");
+    mkdirSync(provider);
+    const model = path.join(provider, "model-key");
+    const contents = "synthetic-key-prefix profiles/head synthetic-key-suffix\n";
+    writeFileSync(model, contents);
+    const direct = path.join(works.bound, "route-key");
+    writeFileSync(direct, "synthetic-route-prefix profiles/head synthetic-route-suffix\n");
+    viewFile(works.bound, run, [key, token, envoy, provider, direct]);
+    const { code, out, err } = search(run);
+    for (const source of [path.join(key, "hawk-token"), token, envoy, model, direct])
+      expect(coverageOf(out)).toContainEqual(expect.objectContaining({ source, complete: true }));
+    expect(coverageOf(out)).toContainEqual(
+      expect.objectContaining({
+        source: model,
+        bytesRead: Buffer.byteLength(contents),
+        expectedBytes: Buffer.byteLength(contents),
+        protectedTermFlags: expect.arrayContaining([true]),
+      })
+    );
+    for (const secret of [
+      "synthetic-dispatch-value",
+      "synthetic-envoy-value",
+      "synthetic-key-prefix",
+      "synthetic-key-suffix",
+      "synthetic-route-prefix",
+      "synthetic-route-suffix",
+    ])
+      expect(out + err).not.toContain(secret);
+    expect(out).not.toContain("UNKNOWN credentials:");
+    expect(code).toBe(1);
   }
 );
 
-// Catches: a --live run that answers clean on the binds of the label's profile and of the batch's
-// services, whose bytes no channel reads in either mode: a bound key file can hold a label, and
-// only a static run named it.
+// Live and static inspection use the same safe byte reader for credential directories.
 test.skipIf(withoutBwrap)(
-  "a --live run names the places the view binds under the label's profile as UNKNOWN too",
+  "a --live run inspects profile credentials with the same safe coverage as a static run",
   async () => {
     const run = runIn(works.liveBound, { "tmp/keep": "x\n" });
     const key = path.join(
@@ -467,7 +844,10 @@ test.skipIf(withoutBwrap)(
     writeFileSync(path.join(key, "calls"), "ablate-head\n");
     viewFile(works.liveBound, run, [key]);
     const statics = search(run);
-    expect(statics.out).toContain(`UNKNOWN view: the view binds ${key}`);
+    expect(statics.code).toBe(1);
+    expect(coverageOf(statics.out)).toContainEqual(
+      expect.objectContaining({ source: path.join(key, "calls"), complete: true })
+    );
     const sandbox = Bun.spawn(
       [
         "setsid",
@@ -511,8 +891,15 @@ test.skipIf(withoutBwrap)(
         });
       });
       const live = search(run, "--live");
-      expect(live.out).toContain(`UNKNOWN view: the view binds ${key}`);
-      expect(live.code).toBe(3);
+      expect(coverageOf(live.out)).toContainEqual(
+        expect.objectContaining({
+          source: path.join(key, "calls"),
+          complete: true,
+          protectedTermFlags: expect.arrayContaining([true]),
+        })
+      );
+      expect(live.out).not.toContain("UNKNOWN credentials:");
+      expect(live.code).toBe(1);
     } finally {
       killGroup(sandbox);
     }
@@ -542,6 +929,9 @@ test("a process of the run whose command line cannot be read is UNKNOWN, and its
   expect(hits.map((hit) => `${hit.channel}\t${hit.where}\t${hit.text}`)).toContain(
     "process\tpid 4242 environ\tablate-head"
   );
+  expect(hits.find((hit) => hit.where === "pid 4242 environ")).toEqual(
+    expect.objectContaining({ sensitive: true, context: "" })
+  );
   expect(unknowns.filter((why) => why.startsWith("process:"))).toEqual([
     expect.stringContaining(`process: cannot read ${procs}/4242/cmdline`),
   ]);
@@ -556,12 +946,12 @@ function searchGivenDispatch(name: string, postgres: string, given: string, fail
   const record = path.join(work, "dump-args");
   mkdirSync(bin);
   writeFileSync(
-    path.join(bin, "pg_dump"),
+    path.join(bin, /^postgres(?:ql)?:\/\//.test(postgres) ? "pg_dump" : "docker"),
     `#!/bin/sh
 printf '%s\\n' "\${PGPASSWORD-<unset>}" "\${SKILL_SCENARIOS_POSTGRES_URL-<unset>}" "$@" > "$DUMP_RECORD"
 printf 'COPY public.issues (id, title) FROM stdin;\\n1\\tablate-head\\n\\\\.\\n'
 if [ "$DUMP_FAIL" = 1 ]; then
-  printf 'pg_dump: connection refused\\n' >&2
+  printf 'pg_dump: connection refused synthetic-dump-error-value\\n' >&2
   exit 1
 fi
 `,
@@ -584,6 +974,7 @@ fi
   return {
     code: result.exitCode,
     out: result.stdout.toString(),
+    err: result.stderr.toString(),
     record: readFileSync(record, "utf8").trimEnd().split("\n"),
   };
 }
@@ -614,7 +1005,13 @@ test.each([
     given
   );
   expect(code).toBe(1);
-  expect(out).toContain(`dispatch\tdatabase ${database}\tlabel (own)\tablate-head\t`);
+  expect(coverageOf(out)).toContainEqual(
+    expect.objectContaining({
+      source: `database ${database}`,
+      complete: true,
+      protectedTermFlags: expect.arrayContaining([true]),
+    })
+  );
   expect(out).not.toContain("UNKNOWN dispatch:");
   expect(record).toEqual([
     password,
@@ -624,16 +1021,26 @@ test.each([
   ]);
 });
 
-test("a failed live Dispatch dump is UNKNOWN and its partial rows are not hits", () => {
-  const { code, out } = searchGivenDispatch(
-    "failed",
-    "postgresql://rig@127.0.0.1:5433/postgres",
-    "",
-    true
-  );
+test.each([
+  ["pg_dump", "postgresql://rig@127.0.0.1:5433/postgres"],
+  ["Docker", "synthetic-postgres"],
+])("a failed %s Dispatch dump is UNKNOWN without partial hits or stderr", (route, postgres) => {
+  const { code, out, err, record } = searchGivenDispatch(`failed-${route}`, postgres, "", true);
   expect(code).toBe(3);
-  expect(out).toContain(
-    `UNKNOWN dispatch: pg_dump of ${database} failed: pg_dump: connection refused`
-  );
+  expect(out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:"))).toEqual([
+    `UNKNOWN dispatch: pg_dump of ${database} failed`,
+  ]);
   expect(out).toContain("hits: 0");
+  for (const secret of ["connection refused", "synthetic-dump-error-value"])
+    expect(out + err).not.toContain(secret);
+  if (route === "Docker")
+    expect(record.slice(2)).toEqual([
+      "exec",
+      "synthetic-postgres",
+      "pg_dump",
+      "-U",
+      "postgres",
+      "--data-only",
+      database,
+    ]);
 });

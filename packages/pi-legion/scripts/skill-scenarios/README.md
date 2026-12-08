@@ -7,6 +7,38 @@
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
 
+## Inspect a run's visible world
+
+Run `bun scripts/skill-scenarios/visible-world.ts <run-dir> [--live]` from `packages/pi-legion`.
+The reader takes protected scenario, case, label, checkout and map names from the run's map, plus other runs' opaque directory ids.
+The current run's own opaque directory id is allowed.
+Plain-word names match only their existing rig-name shapes, not ordinary prose.
+
+The reader inspects regular files with reads of at most 1 MiB and a bounded overlap, including native modules larger than 64 MiB.
+It preserves matches and regex word boundaries across reads and continues through EOF after finding a match.
+Each `coverage` line contains JSON with `source`, `bytesRead`, `expectedBytes`, `complete` and `protectedTermFlags`.
+The flags use the order of the protected identifiers in the `terms` JSON line.
+The pathname-only `case-file` term's content flag is always false.
+Directory walks and the `read:` summary do not prove complete byte coverage; only `complete: true` establishes that for a file.
+A read error, premature EOF, changed file, failed directory listing or non-regular bind remains `UNKNOWN`.
+Unread sources have incomplete coverage, not a clean match result.
+An observed literal or digit match still rejects an incomplete read; a trailing word boundary waits for a following character or confirmed EOF.
+
+Every non-system external bind is inspected in the final recorded view, including all files exposed by provider-key directories and individual key-command files outside the profile and services trees.
+Overmounted sources and symlink targets absent from that view are not inspected.
+Plugin, native-module and tool binds use the same conservative safe-output mode as credentials.
+The reader inventories file identities before reading bytes, so duplicate binds, symbolic-link aliases and hard-link aliases in the run cannot enable excerpts.
+Only exact real directories at the run's `cwd`, `home`, `tmp` and `sessions` paths use ordinary tree inspection without sensitive inventory.
+Other in-run directory binds, the run directory itself and symlink bind sources also enter the safe inventory.
+Environment files, command files, process environments and command lines, and Dispatch dump results also use safe output.
+Safe output contains only the source, byte coverage and protected-term flags: no credential bytes, excerpts, hashes, decoded fields or exception text.
+Ordinary noncredential file hits still include context.
+
+Exit 1 means a protected term matched, even if another source is incomplete.
+With no hit, exit 3 means inspection is incomplete; exit 0 requires every applicable channel to finish.
+Without `--live`, the Dispatch database is always `UNKNOWN`.
+Use `--live` while the agent runs to inspect its processes, actual view and database.
+
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.

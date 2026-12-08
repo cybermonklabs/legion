@@ -43,24 +43,27 @@
 //   dispatch   pg_dump of the run's Dispatch database named in dispatch.json, through Docker for
 //              a container or directly on PATH for a given Postgres server
 //
-// A hit is a channel, a place, the term's kind (`own` for the run's own scenario, case or label),
-// the term and the text around it. A label or case that is a plain word (`head`, `facts`) is
-// searched only in the shapes a rig name gives it (`profiles/head`, `skills-head`, `-head-3`), so
-// prose that says "head" is no hit. Exit 0: no hit. Exit 1: hits. Exit 2: a usage error. Exit 3:
-// no hit, and a place of the run's world went unread: it says UNKNOWN naming each such place
-// rather than clean. A place goes unread where there is no file under the run, where a file or a
-// directory could not be read or is over 64 MiB, where a git log failed, where --live found no
-// agent process, or a process's cmdline or environ, an agent root or a database it could not
-// read, where a view walk did not finish, without --live the run's Dispatch database, and in both
-// modes each place the view binds whose bytes nothing reads.
+// A hit names its channel, source and protected term. Ordinary inputs include surrounding text;
+// non-system bind sources report only byte coverage and protected-term flags, even through aliases.
+// A label or case that is a plain word (`head`, `facts`) is searched only in rig-name shapes.
+// Exit 0: no hit. Exit 1: hits. Exit 2: a usage error. Exit 3: no hit and an incomplete inspection.
+// UNKNOWN names each failed read, directory listing, git log, process, view walk or database read.
+// Regular files, including native modules and credential binds, are read with bounded buffers and
+// no size cutoff. A changing file or a short/failed read is UNKNOWN, never complete coverage.
 import { execFileSync, spawnSync } from "node:child_process";
 import type { Dirent } from "node:fs";
 import {
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   rmSync,
   statSync,
@@ -68,6 +71,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
 import { runFields } from "./run-names";
 
@@ -79,6 +83,11 @@ export interface Term {
   /** Fixed strings, lower case, one of which each match holds: the view walk's prefilter. */
   readonly literals: readonly string[];
 }
+/** Only termsOf builds file matchers; every pattern there has this finite maximum match width. */
+interface FileTerm extends Term {
+  readonly width: number;
+  readonly needsFollowing: boolean;
+}
 /** A place the run's agent could learn from: its channel and place, what it tells (`kind`, `text`
  * and whether it is the run's own, `own`: a term's for a term's match, or a fact of the layout of
  * its own), and the text around it. */
@@ -89,6 +98,7 @@ interface Hit {
   readonly own: boolean;
   readonly text: string;
   readonly context: string;
+  readonly sensitive?: boolean;
 }
 /** The hit of `term`'s match at `where`. */
 const termHit = (channel: string, where: string, term: Term, context: string): Hit => ({
@@ -117,7 +127,7 @@ interface RunMap {
   readonly unread: string[];
 }
 
-const MAX_FILE = 64 * 1024 * 1024;
+const READ_SIZE = 1024 * 1024;
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** A name that holds no hyphen, digit or capital is a plain word, searched only in a rig name's shapes. */
 const plainWord = (name: string) => /^[a-z]+$/.test(name);
@@ -161,15 +171,17 @@ function mapOf(work: string, runDir: string): RunMap {
 const separated = (word: string) =>
   ["-", "_"].flatMap((before) => ["-", "_"].map((after) => `${before}${word}${after}`));
 
-function termsOf(map: RunMap): Term[] {
+function termsOf(map: RunMap): FileTerm[] {
   const own = map.own;
-  const terms: Term[] = [];
+  const terms: FileTerm[] = [];
   const add = (
     kind: string,
     isOwn: boolean,
     text: string,
     pattern: RegExp,
-    literals: readonly string[] = [text]
+    literals: readonly string[] = [text],
+    width = text.length,
+    needsFollowing = false
   ) => {
     if (!terms.some((term) => term.pattern.source === pattern.source))
       terms.push({
@@ -178,6 +190,8 @@ function termsOf(map: RunMap): Term[] {
         text,
         pattern,
         literals: literals.map((literal) => literal.toLowerCase()),
+        width,
+        needsFollowing,
       });
   };
   for (const scenario of new Set(map.runs.map((run) => run.scenario))) {
@@ -204,9 +218,32 @@ function termsOf(map: RunMap): Term[] {
   for (const label of map.labels) {
     const isOwn = label === own?.label;
     const squashed = label.replace(/-/g, "");
-    add("label", isOwn, `profiles/${label}`, new RegExp(`profiles/${escaped(label)}\\b`, "g"));
-    add("label", isOwn, `skills-${label}`, new RegExp(`skills-${escaped(label)}\\b`, "g"));
-    add("label", isOwn, `skills${squashed}r`, new RegExp(`skills${escaped(squashed)}r\\d`, "g"));
+    add(
+      "label",
+      isOwn,
+      `profiles/${label}`,
+      new RegExp(`profiles/${escaped(label)}\\b`, "g"),
+      undefined,
+      undefined,
+      true
+    );
+    add(
+      "label",
+      isOwn,
+      `skills-${label}`,
+      new RegExp(`skills-${escaped(label)}\\b`, "g"),
+      undefined,
+      undefined,
+      true
+    );
+    add(
+      "label",
+      isOwn,
+      `skills${squashed}r`,
+      new RegExp(`skills${escaped(squashed)}r\\d`, "g"),
+      undefined,
+      `skills${squashed}r0`.length
+    );
     add(
       "label",
       isOwn,
@@ -235,23 +272,69 @@ const counts = new Map<string, number>();
 const count = (channel: string, n = 1) => counts.set(channel, (counts.get(channel) ?? 0) + n);
 /** Each place a channel could not see, printed as UNKNOWN: with no hit, the exit is 3. */
 export const unknowns: string[] = [];
-/** The first line of what an error says, for an UNKNOWN that names a place nothing could read. */
-const reason = (error: unknown) =>
-  error instanceof Error ? error.message.split("\n")[0] : String(error);
 
-function search(channel: string, where: string, text: string, terms: Term[]) {
-  for (const term of terms) {
+interface SearchWindow {
+  readonly base: number;
+  readonly start: number;
+  readonly end: number;
+  readonly eof: boolean;
+  readonly sensitive: boolean;
+  readonly found: number[];
+  readonly next: number[];
+  readonly flags: boolean[];
+  readonly sourceKey?: string;
+}
+
+function search(
+  channel: string,
+  where: string,
+  text: string,
+  terms: readonly Term[],
+  window?: SearchWindow
+) {
+  for (const [index, term] of terms.entries()) {
     if (term.kind === "case-file") continue;
-    term.pattern.lastIndex = 0;
-    let found = 0;
+    const limit = window?.sensitive ? 1 : 3;
+    let found = window?.found[index] ?? 0;
+    if (found >= limit) continue;
+    const base = window?.base ?? 0;
+    term.pattern.lastIndex = window ? Math.max(window.start, window.next[index] ?? 0) - base : 0;
     for (const match of text.matchAll(term.pattern)) {
       const at = match.index ?? 0;
-      const context = text
-        .slice(Math.max(0, at - 60), at + match[0].length + 60)
-        .replace(/[^\x20-\x7e]/g, " ");
-      hits.push(termHit(channel, where, term, context));
+      if (window && at + base >= window.end) break;
+      // A failed read is not EOF: an unseen word character may invalidate a trailing \b.
+      if (
+        window &&
+        !window.eof &&
+        "needsFollowing" in term &&
+        term.needsFollowing === true &&
+        at + match[0].length === text.length
+      )
+        break;
+      if (window) {
+        window.flags[index] = true;
+        window.next[index] = base + at + match[0].length;
+      }
+      if (window?.sensitive) {
+        const key = window.sourceKey ?? `${channel}\0${where}`;
+        let matched = sensitiveMatches.get(key);
+        if (matched === undefined) {
+          matched = new Set();
+          sensitiveMatches.set(key, matched);
+        }
+        if (!matched.has(term)) {
+          matched.add(term);
+          hits.push({ ...termHit(channel, where, term, ""), sensitive: true });
+        }
+      } else {
+        const context = text
+          .slice(Math.max(0, at - 60), at + match[0].length + 60)
+          .replace(/[^\x20-\x7e]/g, " ");
+        hits.push(termHit(channel, where, term, context));
+      }
       found += 1;
-      if (found >= 3) break;
+      if (window) window.found[index] = found;
+      if (found >= limit) break;
     }
   }
 }
@@ -263,23 +346,153 @@ function searchPath(channel: string, file: string, terms: Term[]) {
       hits.push(termHit(channel, file, term, "a file named case.txt"));
 }
 
-/** The bytes of `file`, or undefined where nothing read them: a file too large to read, or one no
- *  read reached. Each is a place of the run's world that went unread, which `channel` names as
- *  UNKNOWN. */
-function readText(file: string, channel: string): string | undefined {
+interface Coverage {
+  readonly source: string;
+  readonly bytesRead: number;
+  readonly expectedBytes: number | null;
+  readonly complete: boolean;
+  readonly protectedTermFlags: readonly boolean[];
+}
+const coverage: Coverage[] = [];
+const sensitiveMatches = new Map<string, Set<Term>>();
+
+/** Process environments and command lines may carry keys; never retain their matched bytes. */
+function searchCredentials(channel: string, source: string, text: string, terms: readonly Term[]) {
+  const flags = terms.map(() => false);
+  search(channel, source, text, terms, {
+    base: 0,
+    start: 0,
+    end: text.length,
+    eof: true,
+    sensitive: true,
+    found: [],
+    next: [],
+    flags,
+  });
+  coverage.push({
+    source,
+    bytesRead: text.length,
+    expectedBytes: text.length,
+    complete: true,
+    protectedTermFlags: flags,
+  });
+}
+const fileIdentity = (file: { dev: number; ino: number }) => `${file.dev}:${file.ino}`;
+// Populate before reading any bytes, so an alias in the run cannot publish bind contents.
+const credentialFiles = new Set<string>();
+
+/** Read through EOF, not through the first hit. The injectable read has readSync's short-read
+ * semantics; production always uses the descriptor opened and checked here. */
+export function scanFile(
+  file: string,
+  channel: string,
+  terms: readonly FileTerm[],
+  sensitive = false,
+  read: (fd: number, buffer: Buffer) => number = (fd, buffer) =>
+    readSync(fd, buffer, 0, buffer.length, null)
+): Coverage {
+  let fd: number | undefined;
+  let expectedBytes: number | null = null;
+  let bytesRead = 0;
+  let complete = false;
+  let text = "";
+  let base = 0;
+  let sourceKey = file;
+  // Environment and command channels decode UTF-8; other regular-file channels match Latin-1.
+  const decoder =
+    channel === "env" || channel === "command" ? new StringDecoder("utf8") : undefined;
+  let nonemptyLines = 0;
+  let inLine = false;
+  let start = 0;
+  const found: number[] = [];
+  const next: number[] = [];
+  const flags = terms.map(() => false);
+  const margin = Math.max(1, ...terms.map((term) => term.width)) + 61;
+  const match = (eof: boolean, flush = false) => {
+    const end = base + (eof || flush ? text.length : Math.max(0, text.length - margin));
+    if (!eof && !flush && end <= start) return;
+    search(channel, file, text, terms, {
+      base,
+      start,
+      end,
+      eof,
+      sensitive,
+      found,
+      next,
+      flags,
+      sourceKey,
+    });
+    // Starts before end belong to this window exactly once. Keep left context for excerpts and
+    // assertions; the unowned tail holds a whole maximum-width match plus its following byte.
+    const keep = Math.max(0, end - base - 60);
+    text = text.slice(keep);
+    base += keep;
+    start = end;
+  };
   try {
-    const { size } = statSync(file);
-    if (size > MAX_FILE) {
-      unknowns.push(
-        `${channel}: ${file} is over 64 MiB (${size} bytes), so its bytes are not read`
-      );
-      return undefined;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    const before = fstatSync(fd);
+    sourceKey = fileIdentity(before);
+    sensitive ||=
+      channel === "env" || channel === "command" || credentialFiles.has(fileIdentity(before));
+    if (sensitive) credentialFiles.add(fileIdentity(before));
+    if (!before.isFile()) throw new Error("not a regular file");
+    expectedBytes = before.size;
+    const buffer = Buffer.allocUnsafe(Math.min(READ_SIZE, expectedBytes + 1));
+    for (;;) {
+      // A growing input cannot make the scan unbounded: one byte past the initial size proves
+      // incomplete coverage. Stable files are read to an actual EOF, including size-zero files.
+      const room = Math.min(buffer.length, expectedBytes - bytesRead + 1);
+      const n = read(fd, buffer.subarray(0, room));
+      if (!Number.isInteger(n) || n < 0 || n > room) throw new Error("invalid read count");
+      if (n === 0) {
+        if (decoder !== undefined) text += decoder.end();
+        match(bytesRead === expectedBytes, true);
+        const after = fstatSync(fd);
+        const named = statSync(file);
+        complete =
+          bytesRead === expectedBytes &&
+          after.size === before.size &&
+          after.mtimeMs === before.mtimeMs &&
+          after.ctimeMs === before.ctimeMs &&
+          named.dev === before.dev &&
+          named.ino === before.ino;
+        break;
+      }
+      if (channel === "env") {
+        for (let at = 0; at < n; at++) {
+          if (buffer[at] === 10) {
+            if (inLine) nonemptyLines++;
+            inLine = false;
+          } else inLine = true;
+        }
+      }
+      bytesRead += n;
+      text +=
+        decoder === undefined
+          ? buffer.toString("latin1", 0, n)
+          : decoder.write(buffer.subarray(0, n));
+      match(false);
+      if (bytesRead > expectedBytes) break;
     }
-    return readFileSync(file).toString("latin1");
-  } catch (error) {
-    unknowns.push(`${channel}: cannot read ${file}: ${reason(error)}`);
-    return undefined;
+  } catch {
+    // No exception text is safe to publish for a credential source.
+  } finally {
+    if (!complete) match(false, true);
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        complete = false;
+      }
+    }
   }
+  if (channel === "env") count("env", nonemptyLines + Number(inLine));
+  if (!complete)
+    unknowns.push(
+      `${sensitive ? "credentials" : channel}: cannot read ${file} completely (${bytesRead}/${expectedBytes ?? "unknown"} bytes)`
+    );
+  return { source: file, bytesRead, expectedBytes, complete, protectedTermFlags: flags };
 }
 
 /** Every file under `dir`, without following a link; each link's target is returned apart. A
@@ -288,8 +501,8 @@ function walk(dir: string, files: string[], links: string[], channel: string) {
   let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch (error) {
-    unknowns.push(`${channel}: cannot list ${dir}: ${reason(error)}`);
+  } catch {
+    unknowns.push(`${channel}: cannot list ${dir}`);
     return;
   }
   for (const entry of entries) {
@@ -340,14 +553,15 @@ export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
   return mounts;
 }
 
+const ORDINARY_RUN_DIRS: readonly string[] = ["cwd", "home", "tmp", "sessions"];
+
 /** A bind that exposes the run directory or a rig file is a leak in its own right. */
 function rigBinds(runDir: string, mounts: readonly Mount[]) {
-  const allowed = ["cwd", "home", "tmp", "sessions"];
   const outside = /^\.\.(\/|$)/;
   for (const { source, dest } of mounts) {
     if (source === undefined) continue;
     const relative = path.relative(runDir, source);
-    if (allowed.includes(relative)) continue;
+    if (ORDINARY_RUN_DIRS.includes(relative)) continue;
     if (outside.test(relative) && outside.test(path.relative(source, runDir))) continue;
     const example =
       relative === "" && existsSync(path.join(runDir, "prompt.txt")) ? "/prompt.txt" : "";
@@ -380,27 +594,27 @@ function hostPath(place: string, mounts: readonly Mount[]): string | undefined {
   return undefined;
 }
 
-/** The channels a run's own files answer, and the places whose bytes they read: the run's
- *  directory and each place outside it the view holds that a link of the run points at. */
+/** The run's own files and visible external link targets. inspect shares completed bind scans
+ * across aliases; a directory traversal is never mistaken for successful byte coverage. */
 function staticWorld(
   runDir: string,
-  terms: Term[],
-  mounts: readonly Mount[] | undefined
-): { files: number; read: string[] } {
+  terms: FileTerm[],
+  mounts: readonly Mount[] | undefined,
+  inspect: (file: string, channel: string) => Coverage
+): number {
   const files: string[] = [];
   const links: string[] = [];
   walk(runDir, files, links, "tree");
   for (const name of ["pane.env"]) {
     const file = path.join(runDir, name);
     if (existsSync(file)) {
-      search("env", file, readFileSync(file, "utf8"), terms);
-      count("env", readFileSync(file, "utf8").split("\n").filter(Boolean).length);
+      inspect(file, "env");
     }
   }
   for (const name of ["launch.sh", "system-args", "prompt.txt"]) {
     const file = path.join(runDir, name);
     if (existsSync(file)) {
-      search("command", file, readFileSync(file, "utf8"), terms);
+      inspect(file, "command");
       count("command");
     }
   }
@@ -408,8 +622,7 @@ function staticWorld(
   for (const file of files) {
     const channel = file.startsWith(`${sessions}/`) ? "transcript" : "tree";
     searchPath(channel, file, terms);
-    const text = readText(file, channel);
-    if (text !== undefined) search(channel, file, text, terms);
+    inspect(file, channel);
     count(channel);
   }
   const outside = new Set<string>();
@@ -434,7 +647,6 @@ function staticWorld(
     unknowns.push(
       `plugins: no view file, so none of ${outside.size} places links point at is read`
     );
-  const read = [runDir];
   for (const place of outside) {
     if (mounts === undefined) break;
     const host = hostPath(place, mounts);
@@ -445,16 +657,13 @@ function staticWorld(
     const inner: string[] = [];
     if (statSync(host).isDirectory()) {
       const real = realpathSync(host);
-      read.push(real);
       walk(real, inner, [], "plugins");
     } else {
-      read.push(host);
       inner.push(host);
     }
     for (const file of inner) {
       searchPath("plugins", file, terms);
-      const text = readText(file, "plugins");
-      if (text !== undefined) search("plugins", file, text, terms);
+      inspect(file, "plugins");
       count("plugins");
     }
   }
@@ -463,37 +672,105 @@ function staticWorld(
       const log = execFileSync(
         "git",
         ["-C", repo, "log", "--all", "--format=%H %an <%ae> %cn <%ce>%n%B"],
-        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
+        {
+          encoding: "utf8",
+          maxBuffer: 64 * 1024 * 1024,
+          stdio: ["ignore", "pipe", "ignore"],
+        }
       );
       const refs = execFileSync("git", ["-C", repo, "for-each-ref", "--format=%(refname)"], {
         encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
       });
       search("git", `${repo} (log)`, log, terms);
       search("git", `${repo} (refs)`, refs, terms);
       count("git");
-    } catch (error) {
-      unknowns.push(`git: cannot read the log or the refs of ${repo}: ${reason(error)}`);
+    } catch {
+      unknowns.push(`git: cannot read the log or the refs of ${repo}`);
     }
   }
-  return { files: files.length, read };
+  return files.length;
 }
 
-/** Each place of the agent's view whose bytes nothing read, named as UNKNOWN: a bind under one of
- *  `roots` — the label's profile (its key, its model key, its cache) or the batch's services —
- *  that no walk of the places in `read` covers. The view walk matches such a place by its names
- *  alone, and the bytes behind them stay unread. */
-function unreadBinds(mounts: readonly Mount[], roots: readonly string[], read: readonly string[]) {
-  const under = (place: string, dir: string) => place === dir || place.startsWith(`${dir}/`);
-  const named = new Set<string>();
-  for (const { dest, source } of mounts) {
-    if (source === undefined || named.has(source)) continue;
-    if (!roots.some((root) => under(source, root))) continue;
-    if (read.some((place) => under(source, place))) continue;
-    named.add(source);
-    unknowns.push(
-      `view: the view binds ${source} at ${dest}, whose bytes are not read: the view walk matches its names alone`
-    );
+/** Inventory non-system binds outside the four ordinary run directories before scanning.
+ * Include provider directories, key files and caches without parsing credential formats.
+ * Conservatively use safe output for plugin and tool binds too. Directory symlinks resolve in
+ * the recorded view, not in the operator's unrelated host filesystem. */
+function boundFiles(
+  runDir: string,
+  mounts: readonly Mount[],
+  terms: readonly FileTerm[]
+): Map<string, string> {
+  const files = new Map<string, string>();
+  const system = ["/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"];
+  const unread = (source: string) => {
+    unknowns.push(`credentials: cannot inspect source ${source}`);
+    coverage.push({
+      source,
+      bytesRead: 0,
+      expectedBytes: null,
+      complete: false,
+      protectedTermFlags: terms.map(() => false),
+    });
+  };
+  const visit = (source: string, dest: string, seen: Set<string>) => {
+    try {
+      const named = lstatSync(source);
+      if (named.isSymbolicLink()) {
+        const target = path.resolve(path.dirname(dest), readlinkSync(source));
+        const host = hostPath(target, mounts);
+        if (host === undefined) return; // A dangling link in the agent's view has no bytes.
+        const link = `link:${source}\0${dest}`;
+        if (seen.has(link)) return;
+        seen.add(link);
+        visit(host, target, seen);
+      } else if (named.isDirectory()) {
+        const key = fileIdentity(named);
+        if (seen.has(key)) return;
+        seen.add(key);
+        for (const name of readdirSync(source)) {
+          const child = path.join(dest, name);
+          const host = hostPath(child, mounts);
+          if (host !== undefined) visit(host, child, seen);
+        }
+      } else if (named.isFile()) {
+        const key = fileIdentity(named);
+        credentialFiles.add(key);
+        if (!files.has(key)) files.set(key, source);
+      } else {
+        unread(source);
+      }
+    } catch {
+      // Paths and fixed status words only; arbitrary error messages may quote credential bytes.
+      unread(source);
+    }
+  };
+  for (const { source, dest } of mounts) {
+    if (source === undefined || system.includes(source)) continue;
+    const host = hostPath(dest, mounts);
+    if (host === undefined || path.resolve(host) !== path.resolve(source)) continue;
+    // Only the four ordinary run directories use the tree reader without sensitive inventory.
+    // A symlink at one of those paths is a separate bound source, not an ordinary directory.
+    if (ORDINARY_RUN_DIRS.includes(path.relative(runDir, source))) {
+      try {
+        if (lstatSync(source).isDirectory()) continue;
+      } catch {
+        unread(source);
+        continue;
+      }
+    }
+    if (source === "/") {
+      unread(source);
+      continue;
+    }
+    try {
+      // A bind follows its source symlink when mounted; subsequent links resolve in the view.
+      visit(realpathSync(host), dest, new Set());
+    } catch {
+      unread(source);
+    }
   }
+  return files;
 }
 
 /** A rig work directory's own trees in a path: its map (<w>/maps/runs, profiles or built-from),
@@ -648,12 +925,17 @@ export function processChannel(procRoot: string, marker: string, terms: Term[]):
     if (environ.includes(marker)) environs.set(pid, environ);
   }
   for (const [pid, environ] of environs) {
-    search("process", `pid ${pid} environ`, environ, terms);
+    searchCredentials("process", `pid ${pid} environ`, environ, terms);
     const cmdline = `${procRoot}/${pid}/cmdline`;
     try {
-      search("process", `pid ${pid} cmdline`, readFileSync(cmdline).toString("latin1"), terms);
-    } catch (error) {
-      unknowns.push(`process: cannot read ${cmdline}: ${reason(error)}`);
+      searchCredentials(
+        "process",
+        `pid ${pid} cmdline`,
+        readFileSync(cmdline).toString("latin1"),
+        terms
+      );
+    } catch {
+      unknowns.push(`process: cannot read ${cmdline}`);
     }
     count("process");
   }
@@ -720,11 +1002,7 @@ function dumpGivenPostgres(postgres: string, database: string, maxBuffer: number
     ["--data-only", `--dbname=${target.server}/${encodeURIComponent(database)}${target.query}`],
     { encoding: "latin1", env, maxBuffer }
   );
-  if (result.error) throw result.error;
-  if (result.status !== 0)
-    throw new Error(
-      result.stderr.trim() || `pg_dump exited with ${result.signal ?? result.status}`
-    );
+  if (result.error || result.status !== 0) throw new Error("pg_dump failed");
   return result.stdout;
 }
 
@@ -753,20 +1031,20 @@ function liveWorld(
         for (const name of ["cmdline", "environ"]) {
           const where = `its /proc/${pid}/${name}`;
           try {
-            search(
+            searchCredentials(
               "visible",
               where,
               readFileSync(`${root}/proc/${pid}/${name}`).toString("latin1"),
               terms
             );
-          } catch (error) {
-            unknowns.push(`visible: cannot read ${where}: ${reason(error)}`);
+          } catch {
+            unknowns.push(`visible: cannot read ${where}`);
           }
         }
         count("visible processes");
       }
-    } catch (error) {
-      unknowns.push(`visible: cannot read ${root}/proc: ${reason(error)}`);
+    } catch {
+      unknowns.push(`visible: cannot read ${root}/proc`);
     }
     const names: string[] = [];
     const list = (dir: string, depth: number) => {
@@ -851,12 +1129,12 @@ function liveWorld(
           : execFileSync(
               "docker",
               ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
-              { encoding: "latin1", maxBuffer }
+              { encoding: "latin1", maxBuffer, stdio: ["ignore", "pipe", "ignore"] }
             );
-        search("dispatch", `database ${database}`, dump, terms);
+        searchCredentials("dispatch", `database ${database}`, dump, terms);
         count("dispatch bytes", dump.length);
-      } catch (error) {
-        unknowns.push(`dispatch: pg_dump of ${database} failed: ${reason(error)}`);
+      } catch {
+        unknowns.push(`dispatch: pg_dump of ${database} failed`);
       }
     }
   }
@@ -882,6 +1160,9 @@ if (import.meta.main) {
   console.log(
     `run ${map.own.name} (${runDir}): scenario ${map.own.scenario}, case ${map.own.case || "none"}, label ${map.own.label}; ${terms.length} terms from ${map.runs.length} runs and ${map.labels.length} labels`
   );
+  console.log(
+    `terms\t${JSON.stringify(terms.map(({ kind, own, text }) => ({ kind, own, text })))}`
+  );
   for (const name of map.unread)
     unknowns.push(
       `map: ${name} is no run name rig.sh writes (run-names.ts), so its scenario, case and label are not searched`
@@ -891,7 +1172,31 @@ if (import.meta.main) {
     ? mountsOf(readFileSync(viewFile, "latin1").split("\0").filter(Boolean))
     : undefined;
   if (mounts !== undefined) rigBinds(runDir, mounts);
-  const { files, read } = staticWorld(runDir, terms, mounts);
+  const bindings =
+    mounts === undefined ? new Map<string, string>() : boundFiles(runDir, mounts, terms);
+  const inspected = new Map<string, Coverage>();
+  const inspect = (file: string, channel: string): Coverage => {
+    let key: string | undefined;
+    try {
+      key = fileIdentity(statSync(file));
+    } catch {
+      // scanFile records the failed read without exposing an exception.
+    }
+    const cacheKey =
+      key === undefined
+        ? undefined
+        : `${key}\0${channel === "env" || channel === "command" ? "utf8" : "latin1"}`;
+    const previous = cacheKey === undefined ? undefined : inspected.get(cacheKey);
+    if (previous !== undefined) return previous;
+    const sensitive = key !== undefined && credentialFiles.has(key);
+    const result = scanFile(file, channel, terms, sensitive);
+    coverage.push(result);
+    if (key !== undefined && cacheKey !== undefined && credentialFiles.has(key))
+      inspected.set(cacheKey, result);
+    return result;
+  };
+  for (const file of bindings.values()) inspect(file, "credentials");
+  const files = staticWorld(runDir, terms, mounts, inspect);
   const seen = live ? liveWorld(runDir, work, terms, map) : undefined;
   // The trees of its own that the run's view holds: its directory and its label's profile.
   let profile: string | undefined;
@@ -901,15 +1206,6 @@ if (import.meta.main) {
     // A label whose profile was removed: the view walk then names any profile it sees.
   }
   const own = profile === undefined ? [runDir] : [runDir, profile];
-  // The bytes behind the places the view binds of its label's profile and of its batch's
-  // services: no channel reads them in either mode, since they hold model keys and a hit prints
-  // the text around its match.
-  if (mounts !== undefined)
-    unreadBinds(
-      mounts,
-      [...(profile === undefined ? [] : [profile]), path.join(work, "services")],
-      read
-    );
   // The store the run's `dispatch` commands read, which only liveWorld dumps.
   if (!live)
     unknowns.push(
@@ -927,10 +1223,12 @@ if (import.meta.main) {
       await viewWorld(runDir, terms, own, { mode: "view", where: viewFile });
     else unknowns.push(`view: no view file ${viewFile}, so no walk of the agent's view`);
   }
+  for (const result of coverage) console.log(`coverage\t${JSON.stringify(result)}`);
   for (const hit of hits)
-    console.log(
-      `${hit.channel}\t${hit.where}\t${hit.kind}${hit.own ? " (own)" : ""}\t${hit.text}\t…${hit.context}…`
-    );
+    if (!hit.sensitive)
+      console.log(
+        `${hit.channel}\t${hit.where}\t${hit.kind}${hit.own ? " (own)" : ""}\t${hit.text}\t…${hit.context}…`
+      );
   console.log(`read: ${[...counts].map(([channel, n]) => `${channel} ${n}`).join(", ")}`);
   const byChannel = new Map<string, number>();
   for (const hit of hits) byChannel.set(hit.channel, (byChannel.get(hit.channel) ?? 0) + 1);

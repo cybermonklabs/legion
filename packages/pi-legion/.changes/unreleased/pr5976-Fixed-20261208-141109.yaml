@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The skill-scenario visible-world reader inspects complete native modules and non-system credential bindings with bounded buffers instead of leaving files above 64 MiB and unread profile or service binds uninspected.
+    It resolves external provider directories and individual key files through the final recorded view, reports byte coverage and protected-term flags, and retains UNKNOWN for failed, partial or changing inputs.
+    Credential sources, their symbolic-link and hard-link aliases, environment and command inputs, and Dispatch dump results never report matched content or arbitrary exception text.
+    Chunk overlap preserves protected-name matches and regex word boundaries without duplicate hits; the current run's own opaque directory id remains allowed.
+time: 2026-12-08T14:11:09Z
+custom:
+    Issue: pr5976
