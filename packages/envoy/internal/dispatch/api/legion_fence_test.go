@@ -199,6 +199,8 @@ type fenceRig struct {
 	registry           *metrics.Registry
 	check, step, raise *fenceBarrier
 	issues             map[string]string
+	// beatPIDs, when set, receives each beat's backend process id from checkingRegistration.
+	beatPIDs chan uint32
 }
 
 func newFenceRig(t *testing.T) *fenceRig {
@@ -337,10 +339,17 @@ func (rig *fenceRig) earlierFenceBuilds(t *testing.T) int {
 // checkingRegistration registers a process of this build on the rig's database with
 // processes.Register, as cmd/dispatch's joinRegistry does, its registry's timers on clk, so its
 // heartbeat beats only when the test moves clk (fenceTick), and, where admission is not nil,
-// admission's hook as its AfterFenceRow. Its cleanup deregisters it.
+// admission's hook as its AfterFenceRow. Each beat's bound is past the test binary's run, and,
+// when rig.beatPIDs is set, each beat sends its backend process id there. Its cleanup deregisters it.
 func (rig *fenceRig) checkingRegistration(t *testing.T, clk *clocktest.Fake, admission *fenceBarrier) *processes.Registration {
 	t.Helper()
-	instance := processes.Instance{Commit: "c1", DashboardBuild: "build-c1", SigningKeys: []string{"k0"}, Clock: clk}
+	instance := processes.Instance{
+		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: []string{"k0"}, Clock: clk,
+		HeartbeatTimeout: testwait.PastTheRun,
+	}
+	if beatPIDs := rig.beatPIDs; beatPIDs != nil {
+		instance.AfterBeatBegin = func(pid uint32) { beatPIDs <- pid }
+	}
 	if admission != nil {
 		instance.AfterFenceRow = admission.pass
 	}
@@ -1033,6 +1042,7 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
+	rig.beatPIDs = make(chan uint32, 1)
 	ctx := context.Background()
 	clk := clocktest.New(time.Now())
 	admission := &fenceBarrier{}
@@ -1059,25 +1069,43 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 	rig.ageHeartbeat(t, registration.ID, processes.PruneAge+time.Second)
 	reached, release := admission.arm(t)
 	at := fenceTick(t, clk, "admission first")
+	beatPID := testwait.Receive(t, "admission first: the beat's backend process id", rig.beatPIDs)
 	testwait.Receive(t, "admission first: the re-admission to write its fence row and wait at the barrier", reached)
+	conn, err := rig.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("admission first: acquire the prune's connection: %v", err)
+	}
+	prunePID := conn.Conn().PgConn().PID()
 	pruned := make(chan pruneAnswer, 1)
 	go func() {
-		count, err := processes.Prune(ctx, rig.database.Pool)
+		defer conn.Release()
+		count, err := processes.Prune(ctx, conn)
 		pruned <- pruneAnswer{count, err}
 	}()
-	testwait.Until(t, "admission first: the prune to wait on a lock or to end (the backends last counted waiting)", func() (int, bool) {
-		if len(pruned) == 1 {
-			return -1, true
+	var answer pruneAnswer
+	waited := testwait.Until(t, "admission first: the prune to wait on the beat's backend or to answer", func() (bool, bool) {
+		select {
+		case answer = <-pruned:
+			return false, true
+		default:
 		}
-		waiting, err := storetest.CountLockWaits(ctx, rig.database, "%delete from server_processes where heartbeat_at%")
-		if err != nil {
+		var blocked bool
+		if err := rig.database.Pool.QueryRow(ctx, `select $2::integer = any(pg_blocking_pids($1))`,
+			prunePID, beatPID).Scan(&blocked); err != nil {
 			t.Fatal(err)
 		}
-		return waiting, waiting > 0
+		return blocked, blocked
 	})
+	if !waited {
+		t.Errorf("admission first: the prune answered %d rows pruned, %v before it waited on process %s's beat (backend %d); want it queued on that beat before release",
+			answer.pruned, answer.err, registration.ID, beatPID)
+	}
 	release()
 	awaitBeatEnded(t, clk, at, registration, "admission first")
-	if answer := testwait.Receive(t, "admission first: the prune", pruned); answer.err != nil || answer.pruned != 0 {
+	if waited {
+		answer = testwait.Receive(t, "admission first: the prune", pruned)
+	}
+	if answer.err != nil || answer.pruned != 0 {
 		t.Errorf("admission first: the prune answered %d rows pruned, %v; want 0 and no error: the re-admission stamped the heartbeat before the prune read the row",
 			answer.pruned, answer.err)
 	}
@@ -1094,20 +1122,24 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 		t.Fatalf("prune first: the held prune answered %d rows pruned, %v; want 1 and no error", count, err)
 	}
 	at = fenceTick(t, clk, "prune first")
-	testwait.Until(t, "prune first: the re-admission to wait on the pruned row or to end (the backends last counted waiting)", func() (int, bool) {
-		if beatEnded(clk, at) {
-			return -1, true
-		}
-		waiting, err := storetest.CountLockWaits(ctx, rig.database, "%server_process%")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting > 0
-	})
+	beatPID = testwait.Receive(t, "prune first: the beat's backend process id", rig.beatPIDs)
+	answered := make(chan error, 1)
+	go func() {
+		answered <- testwait.InHelper("the prune-first beat", "the heartbeat to arm its next tick", func() bool {
+			return beatEnded(clk, at)
+		})
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, pruning, beatPID, answered); early {
+		t.Fatalf("prune first: process %s's beat ended before it queued behind the held prune (backend %d, wait error %v)",
+			registration.ID, beatPID, err)
+	}
 	if err := pruning.Commit(ctx); err != nil {
 		t.Fatalf("prune first: commit the held prune: %v", err)
 	}
 	awaitBeatEnded(t, clk, at, registration, "prune first")
+	if err := testwait.Receive(t, "prune first: the beat's end", answered); err != nil {
+		t.Fatal(err)
+	}
 	survived("prune first")
 }
 

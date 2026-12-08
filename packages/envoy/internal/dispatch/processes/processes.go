@@ -136,6 +136,15 @@ type Instance struct {
 	// sets it, as a barrier that holds the admission's transaction there beside a prune
 	// (api's TestACheckingBuildReadmissionSurvivesConcurrentPrune); cmd/dispatch never does.
 	AfterFenceRow func()
+	// HeartbeatTimeout, when non-zero, replaces heartbeatTimeout as each beat's bound. Only a
+	// test sets it so a held beat outlasts the test binary's run
+	// (api's TestACheckingBuildReadmissionSurvivesConcurrentPrune); cmd/dispatch never does.
+	HeartbeatTimeout time.Duration
+	// AfterBeatBegin, when not nil, runs once a beat's transaction has begun and before its
+	// first statement, with the backend process id of that transaction's connection. Only a
+	// test sets it to watch that beat's lock wait
+	// (api's TestACheckingBuildReadmissionSurvivesConcurrentPrune); cmd/dispatch never does.
+	AfterBeatBegin func(uint32)
 }
 
 // Process is one row of the registry.
@@ -412,6 +421,10 @@ type Registration struct {
 	// on its own.
 	mu       sync.Mutex
 	instance Instance
+	// These test-only values are fixed at registration, so a beat can read them before taking
+	// the pool's connection or mu without racing RefreshSchema's writes to instance.
+	heartbeatTimeout time.Duration
+	afterBeatBegin   func(uint32)
 	// pool is the registry's own one-connection pool, which Register opens and Deregister closes
 	// (Register says why it is not the shared pool).
 	pool    *pgxpool.Pool
@@ -472,7 +485,10 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 		return nil, err
 	}
 	beating, stop := context.WithCancel(context.Background())
-	registration := &Registration{ID: id, instance: instance, pool: own, stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1)}
+	registration := &Registration{
+		ID: id, instance: instance, heartbeatTimeout: instance.HeartbeatTimeout, afterBeatBegin: instance.AfterBeatBegin,
+		pool: own, stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1),
+	}
 	go registration.heartbeat(beating, clk)
 	return registration, nil
 }
@@ -692,13 +708,14 @@ func (r *Registration) heartbeat(ctx context.Context, clk clock.Clock) {
 // live, and must stop serving, since each of the two would refuse the cookies the other mints.
 func (r *Registration) Lost() <-chan error { return r.lost }
 
-// beat is one heartbeat, bounded by heartbeatTimeout. It returns the refusal renew reports, and
-// nil otherwise. A failure is logged and the next tick tries again; a process whose heartbeats
+// beat is one heartbeat, bounded by heartbeatTimeout unless Instance.HeartbeatTimeout replaced
+// it at registration. It returns the refusal renew reports, and nil otherwise. A failure is
+// logged and the next tick tries again; a process whose heartbeats
 // keep failing for LiveWindow drops out of Live while it still serves, which is the cost of a
 // registry measured on the database's clock, and renew checks its keys again before it counts as
 // live once more.
 func (r *Registration) beat(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.heartbeatTimeout, heartbeatTimeout))
 	defer cancel()
 	refusal, err := r.renew(ctx)
 	if err != nil {
@@ -735,6 +752,9 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	if r.afterBeatBegin != nil {
+		r.afterBeatBegin(tx.Conn().PgConn().PID())
+	}
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return nil, err
 	}
