@@ -8,6 +8,7 @@ import type { DwellRef } from "../shell/useDwell";
 import {
   CommentTurn,
   MessageTurn,
+  type QuoteReply,
   TargetedMessageTurn,
   TurnPin,
   UnreadMark,
@@ -27,6 +28,8 @@ export interface ConversationActions {
   /** A comment's Reply on a phone, which answers in its thread (`usePhoneThread`'s `beginReply`). */
   readonly phoneReply: (target: ReplyTarget) => boolean;
   readonly pin: (id: string) => void;
+  /** A Quote reply on a message's words, which answers in the docked composer. */
+  readonly quote: QuoteReply;
   /** A Reply that answers in the docked composer. */
   readonly reply: (target: ReplyTarget) => boolean;
   readonly retryCommentAction: () => void;
@@ -117,6 +120,7 @@ const ConversationTurn = memo(function ConversationTurn({
         currentReplyId={currentReplyId}
         issueKey={issueKey}
         item={item}
+        onQuoteReply={composerSending ? undefined : actions.quote}
         onReply={actions.reply}
         register={register}
         replyDisabled={composerSending}
@@ -131,6 +135,7 @@ const ConversationTurn = memo(function ConversationTurn({
         currentReplyId={currentReplyId}
         item={item}
         onPin={() => actions.pin(item.id)}
+        onQuoteReply={composerSending ? undefined : actions.quote}
         onReply={actions.reply}
         pinned={pinned}
         register={register}

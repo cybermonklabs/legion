@@ -46,6 +46,8 @@ import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
+import { quoteInto } from "../threads/quote-reply";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -74,7 +76,7 @@ import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { CarriedBlockIds } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
-import { threadReplySendKey } from "./usePhoneThread";
+import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
 /** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
  *  by `AgentName`; a role address stays text. */
@@ -163,6 +165,10 @@ function replyTargetFor(
   };
 }
 
+/** Quote reply on a message's words (`threads/quote-reply.ts`): the docked composer answers
+ *  `target`, and the words' Markdown blocks go at the end of what it holds. */
+export type QuoteReply = (target: ReplyTarget, blocks: readonly string[]) => void;
+
 /** A reply in a thread as the Conversation renders it: the quoted parent links to that turn,
  *  a delivered reply (a human's follow-up on a targeted thread) shows its attempt and keeps the
  *  retry row while unanswered, and every reply can be replied to, on a closed issue too. */
@@ -170,6 +176,7 @@ function ConversationReply({
   currentReplyId,
   issueKey,
   markRef,
+  onQuoteReply,
   onReply,
   reply,
   replyDisabled,
@@ -180,6 +187,8 @@ function ConversationReply({
   /** The shared thread read mark (`useMarkThreadRead`), on the thread's newest reply. */
   markRef?: DwellRef;
   onReply: (target: ReplyTarget) => void;
+  /** Quote reply on the reply's words, in a reply to it; absent while no reply can start. */
+  onQuoteReply: QuoteReply | undefined;
   reply: MessageWithTrees;
   replyDisabled: boolean;
   root: MessageConversation;
@@ -207,13 +216,21 @@ function ConversationReply({
       at={reply.created_at}
       author={reply.author}
       body={
-        <PostBody
-          deleted={postDeletion(reply)}
-          markdown={reply.body}
-          source={textSourceOf("message", reply.id, issueKey)}
-          surface="conversation-reply"
-          tree={reply.body_tree}
-        />
+        <QuotableText
+          onQuote={
+            onQuoteReply === undefined || postDeletion(reply) !== null
+              ? undefined
+              : (blocks) => onQuoteReply(replyTargetFor(reply, root, issueKey), blocks)
+          }
+        >
+          <PostBody
+            deleted={postDeletion(reply)}
+            markdown={reply.body}
+            source={textSourceOf("message", reply.id, issueKey)}
+            surface="conversation-reply"
+            tree={reply.body_tree}
+          />
+        </QuotableText>
       }
       current={reply.id === currentReplyId}
       deleted={postDeletion(reply)}
@@ -258,12 +275,14 @@ function ConversationReply({
 function Thread({
   currentReplyId,
   issueKey,
+  onQuoteReply,
   onReply,
   replyDisabled,
   root,
 }: {
   currentReplyId: string | undefined;
   issueKey: string;
+  onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   replyDisabled: boolean;
   root: MessageConversation;
@@ -290,6 +309,7 @@ function Thread({
           issueKey={issueKey}
           key={reply.id}
           markRef={reply === newest ? markRef : undefined}
+          onQuoteReply={onQuoteReply}
           onReply={onReply}
           reply={reply}
           replyDisabled={replyDisabled}
@@ -368,6 +388,49 @@ function MessageByline({
   );
 }
 
+/** A message's text and quote target, shared by ordinary and targeted message turns. Each kind
+ *  is a row of the reading list, which a mount names in its own `surface` as written, so each
+ *  kind has its mount. */
+function MessageTurnText({
+  issueKey,
+  item,
+  onQuoteReply,
+}: {
+  issueKey: string;
+  item: Extract<Conversation, { kind: "message" | "targeted-message" }>;
+  onQuoteReply: QuoteReply | undefined;
+}): ReactNode {
+  const deleted = postDeletion(item.root);
+  const source = textSourceOf("message", item.root.id, issueKey);
+  return (
+    <QuotableText
+      onQuote={
+        onQuoteReply === undefined || deleted !== null
+          ? undefined
+          : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
+      }
+    >
+      {item.kind === "message" ? (
+        <PostBody
+          deleted={deleted}
+          markdown={item.root.body}
+          source={source}
+          surface="conversation-message"
+          tree={item.root.body_tree}
+        />
+      ) : (
+        <PostBody
+          deleted={deleted}
+          markdown={item.root.body}
+          source={source}
+          surface="conversation-targeted-message"
+          tree={item.root.body_tree}
+        />
+      )}
+    </QuotableText>
+  );
+}
+
 export function MessageTurn({
   current,
   currentReplyId,
@@ -375,6 +438,7 @@ export function MessageTurn({
   issueKey,
   item,
   onPin,
+  onQuoteReply,
   onReply,
   pinned,
   register,
@@ -386,6 +450,8 @@ export function MessageTurn({
   issueKey: string;
   item: Extract<Conversation, { kind: "message" }>;
   onPin: () => void;
+  /** Quote reply on the message's words, in a reply to it; absent while no reply can start. */
+  onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   pinned: boolean;
   register?: DwellRef;
@@ -413,6 +479,7 @@ export function MessageTurn({
         <Thread
           currentReplyId={currentReplyId}
           issueKey={issueKey}
+          onQuoteReply={onQuoteReply}
           onReply={onReply}
           replyDisabled={replyDisabled}
           root={item}
@@ -420,13 +487,7 @@ export function MessageTurn({
       }
     >
       <MessageByline item={item} layout="flex items-baseline gap-2" />
-      <PostBody
-        deleted={postDeletion(item.root)}
-        markdown={item.root.body}
-        source={textSourceOf("message", item.root.id, issueKey)}
-        surface="conversation-message"
-        tree={item.root.body_tree}
-      />
+      <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
     </AvatarTurn>
   );
 }
@@ -693,6 +754,24 @@ export function CommentTurn({
     }
     setExpanded(!expanded);
   };
+  // Quote reply on the thread's words goes where a reply to it goes: the composer already
+  // answering it (the docked one), on a phone the thread's own composer, which its Reply opens,
+  // and otherwise the card's reply box, opened. None while a send of the tab's is out, the
+  // card's own reply among them (`replyDisabled`).
+  const quoteReply = (blocks: readonly string[]) => {
+    if (isPhone) {
+      if (onReply(commentReplyTarget(item.root, agentText, issueKey))) {
+        quoteInto(phoneThreadComposerKey(sendKey), blocks);
+      }
+      return;
+    }
+    if (hideReplyComposer) {
+      quoteInto(sendKey, blocks);
+      return;
+    }
+    if (!currentExpanded) setExpanded(true);
+    quoteInto(replySendKey, blocks);
+  };
   return (
     <li
       aria-current={current ? "true" : undefined}
@@ -716,6 +795,7 @@ export function CommentTurn({
         onEdit={editComment}
         onEditingChange={onEditingChange}
         onRetryAction={onRetryAction}
+        onQuoteReply={replyDisabled ? null : quoteReply}
         onToggle={toggleThread}
         owner={{ key: issueKey, kind: "issue" }}
         pendingAction={pendingAction}
@@ -783,6 +863,7 @@ export function TargetedMessageTurn({
   currentReplyId,
   issueKey,
   item,
+  onQuoteReply,
   onReply,
   register,
   replyDisabled,
@@ -791,6 +872,8 @@ export function TargetedMessageTurn({
   currentReplyId: string | undefined;
   issueKey: string;
   item: Extract<Conversation, { kind: "targeted-message" }>;
+  /** Quote reply on the message's words, in a reply to it; absent while no reply can start. */
+  onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   register?: DwellRef;
   replyDisabled: boolean;
@@ -821,13 +904,7 @@ export function TargetedMessageTurn({
             item={item}
             layout="flex flex-wrap items-center gap-x-2"
           />
-          <PostBody
-            deleted={postDeletion(item.root)}
-            markdown={item.root.body}
-            source={textSourceOf("message", item.root.id, issueKey)}
-            surface="conversation-targeted-message"
-            tree={item.root.body_tree}
-          />
+          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
         </>
       }
       canAside={capabilities?.includes("aside") !== false}
@@ -847,6 +924,7 @@ export function TargetedMessageTurn({
         <Thread
           currentReplyId={currentReplyId}
           issueKey={issueKey}
+          onQuoteReply={onQuoteReply}
           onReply={onReply}
           replyDisabled={replyDisabled}
           root={item}

@@ -44,8 +44,9 @@ import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
+import { quoteInto } from "../threads/quote-reply";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
-import { CommentTurn } from "./ConversationCards";
+import { CommentTurn, type QuoteReply } from "./ConversationCards";
 import {
   type ConversationActions,
   type ConversationTurnProps,
@@ -367,6 +368,12 @@ export function ConversationTab({
     setReplyTo(reply);
     return reply.id === target.id;
   };
+  // Quote reply on a message's words: the docked composer answers the message, and the words go
+  // at the end of what it holds (`threads/quote-reply.ts`). None while a send of the tab's is out:
+  // the cards offer it only while none is (`ConversationTurn`'s `composerSending`).
+  const quoteMessage: QuoteReply = (target, blocks) => {
+    if (beginReply(target)) quoteInto(sendKey, blocks);
+  };
   // The thread composer shows in the thread its reply answers, unless the reader's Cancel reply
   // put it away there (`parked`).
   const phoneReplyTargetsThread =
@@ -571,6 +578,7 @@ export function ConversationTab({
     openPhoneThread: phone.open,
     phoneReply: phone.beginReply,
     pin: pinConversation,
+    quote: quoteMessage,
     reply: beginReply,
     retryCommentAction: commentActions.retryItem,
     setEditing,
@@ -586,6 +594,7 @@ export function ConversationTab({
       openPhoneThread: (rootId) => actionsNow.current.openPhoneThread(rootId),
       phoneReply: (target) => actionsNow.current.phoneReply(target),
       pin: (id) => actionsNow.current.pin(id),
+      quote: (target, blocks) => actionsNow.current.quote(target, blocks),
       reply: (target) => actionsNow.current.reply(target),
       retryCommentAction: () => actionsNow.current.retryCommentAction(),
       setEditing: (rootId, id) => actionsNow.current.setEditing(rootId, id),
