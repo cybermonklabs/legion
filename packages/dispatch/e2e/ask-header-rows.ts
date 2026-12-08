@@ -56,50 +56,21 @@ export function containerWidth(name: string, rem = DEFAULT_FONT): number {
 /** From this width a read-only decision block's header is one line, below it rows
  *  (`--container-ask-block-line`, 36rem). */
 const ASK_BLOCK_LINE = containerWidth("ask-block-line");
-/** From this width of the ask body the time on its first line says its long form ("59 minutes
- *  ago", `Timestamp`'s `shortUnder`), and below it its short form ("59m ago"). The body is the
- *  container (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root), and the
- *  time switches at `@max-[32rem]/ask-body` (`web/src/features/refs/Timestamp.tsx`'s
- *  `SHORT_FORM_UNDER`). Where nothing leads the line (a decision block's card), its end takes the
- *  row's whole width on both sides of it, who asked and when at its left and the label and the
- *  copy control at its right (`AskHeader.tsx`'s `UNLED`). Where something leads (the kind), the
- *  line keeps one layout on both sides of it, above the question's words. */
+/** From this width of the ask body, the time says its long form ("59 minutes ago",
+ *  `Timestamp`'s `shortUnder`); below it, its short form ("59m ago"). The body is the container
+ *  (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root). Below this width,
+ *  provenance always occupies its own line below kind/state/copy, including before Rewrite;
+ *  a decision block's card omits the kind but keeps those two lines. From this width, the wide
+ *  layout remains: provenance beside kind and state/copy, wrapping where it does not fit. */
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
-/** Under this width of the ask body, where something leads the end of its first line (the kind),
- *  who asked and when stand beside the kind where every part fits on the line with the asker's
- *  name whole, and on a line of their own under it where they do not, the name whole on up to two
- *  lines; the kind's line keeps the label and the copy control (`@max-[20rem]/ask-body` in
- *  `CardAskHeader`, whose comment says why the width is there). */
+/** A width the existing sweeps sample on both sides. Narrow provenance now takes its own line
+ *  below `ASK_BODY_WIDE`; 20rem no longer changes the production header's line groups. */
 export const ASK_BODY_STACKED = 20 * DEFAULT_FONT;
 
-/** The end of the ask body's first line (`CardAskHeader`) where a kind leads it, whose label and
- *  copy control hold the end of its first line at every width, so neither takes a line under who
- *  asked and when: the reader holds the copy control to the line of the end's first part.
- *
- *  Under `ASK_BODY_STACKED` it is one line where every part fits on it with the asker's name
- *  whole, and two where they do not: the kind's, with the label and the copy control, and who
- *  asked and when's, the name whole on it, on up to two lines of its own text. The long-titled
- *  session's name never fits beside the kind there, so its sweeps read two lines; which width
- *  holds a short name on one line is the margin card's narrowed row's to say
- *  (`ask-header-sweep.e2e.ts`), from what each part is measured to take.
- *
- *  From `ASK_BODY_STACKED` it is one line where its parts fit, the asker's name cut first, and
- *  two where even the name's floor leaves the time no room beside it, which moves under the
- *  name, or where even who asked and when's least leaves them no room beside the kind, which
- *  moves them under it across the header's width. The desktop's boxes do that only with the
- *  wider "Answered" label, up to about 344 px of body: the margin card's header is two lines
- *  while a reader changes an answer ("Answered"), with the label and the copy control on the
- *  first line. A phone's 44 px touch boxes do it up to about 364 px (392 with "Answered"). From
- *  `ASK_BODY_WIDE`, where the time says its long form, it is one line with either label.
- *
- *  That is what every sweep of a card measured, on `chromium` and `iphone` and at the 16 px and
- *  20 px default fonts, but a card whose agent asker acts for a person: with the ` (for alice)`
- *  suffix it draws up to three lines under 260 px of body, and is held to its own lines
- *  (`ask-header-sweep.e2e.ts`'s `OWNED_CARD`). The counts are the reader's (`readHeader`): a
- *  part opens a line only below the foot of every part but the copy control on the line above,
- *  so the asker's name on two lines of its own text, which stand beside the time on one line of
- *  the header, counts once. A card whose end nothing leads - a decision block's, whose frame
- *  draws the kind - is held to its own lines too (`BLOCK_CARD`). */
+/** The card sweep's existing allowance of one or two lines. Production now always uses two
+ *  fixed-height lines below `ASK_BODY_WIDE`: kind/state/copy, then provenance with its name
+ *  clamped to one text line and its badge after the time. Above that width, the existing wide
+ *  layout may wrap. The narrower allowances in the callers remain unchanged here. */
 const CARD_LINES: Lines = [[0, 1, 2]];
 
 /** A read-only decision block's header (`BlockAskHeader`): from `ASK_BLOCK_LINE` one line, with

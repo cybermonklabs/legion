@@ -4,6 +4,7 @@
  *  live document, and the thread record is the new issue page's. */
 
 import {
+  askNow,
   badgeOf,
   type Hand,
   ISSUE_PAGE_SURFACES,
@@ -66,23 +67,18 @@ const BODY_WORDS = "The run that found it:";
 
 /**
  * The parts of the card each reading takes, inside the frame the badge is drawn in, by a
- * selector that must match one element there. Who asked is the asker's own element, the first
- * child of the span that holds it and the time, which is the last child of the part that holds
- * who asked and when (`data-ask-card-asked`), after the dot where something leads
- * (`CardAskHeader`'s `named`). Every surface draws it, whatever names the asker: `AgentName`,
- * which marks its root `data-agent-name`, or `AskAgent` where the host names agents from the
- * cache, as the Dashboard tab and the thread record do (`DashboardAskBody`), and draws no
- * such mark. The name's own mark (`data-ask-asker-name`) is drawn only outside `NoTooltips`,
- * and the part that holds who asked and when holds the time as well and, inside `NoTooltips`,
- * spans the room its line leaves, so its box says where that room ends rather than where the
- * name stands.
+ * selector that must match one element there. Current cards mark the asker's own name with
+ * `data-ask-asker-name` in both tooltip modes. The negative-control build has no marker inside
+ * `NoTooltips`, so its direct name element is selected instead. A current wrapper containing a
+ * marked name is excluded because its `display: contents` has no box.
  */
 const PARTS = {
   "Answer button": "[data-ask-action]",
   "answer box": "textarea[data-ask-answer]",
   "relative time": "[data-ask-card-end] time",
   "top row": "[data-ask-card-end]",
-  "who asked": "[data-ask-card-asked] > span:last-child > :first-child",
+  "who asked":
+    "[data-ask-card-asked] [data-ask-asker-name], [data-ask-card-asked] > span:last-child > :first-child:not(:has([data-ask-asker-name]))",
 } as const;
 
 /** A box as the page draws it, in px from the frame's top-left corner: a scroll of what holds
@@ -368,9 +364,10 @@ async function pressRewrite(
 async function badgeOn(page: Page, surface: Surface, testInfo: TestInfo): Promise<void> {
   await seedProject();
   const seeded = await seedSurface(surface);
-  // The clock stands still from here, after the seed, so the relative time keeps its words, and
-  // their width, through the row; the stand-in's holds are the server's, on its own clock.
-  await page.clock.setFixedTime(Date.now());
+  // Start exactly 42 minutes after this ask, so its relative label keeps the same width during
+  // the row. Let Date.now advance: query refresh schedules later reads against that clock.
+  const { created_at } = await askNow(seeded.askId);
+  await page.clock.install({ time: new Date(Date.parse(created_at) + 42 * 60_000) });
   const screen: SurfaceScreen = isPhone(page) ? "phone" : "desktop";
   const hand = await openSurface(page, surface, seeded, screen);
   const at = (state: string) => `the ${surface} in ${testInfo.project.name}, ${state}`;
