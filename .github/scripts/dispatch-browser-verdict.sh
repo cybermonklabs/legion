@@ -8,10 +8,12 @@
 #   .github/scripts/dispatch-browser-verdict.sh <binaries> <dashboard> <shard> <alone>
 #       <multiprocess> <visual> <stub-values>
 #
-# The seven are the results of seven of the eight jobs the merge job needs, in that order:
+# The seven are the results of seven of the nine jobs the merge job needs, in that order:
 # `${{ needs.binaries.result }}`, `${{ needs.dashboard.result }}`, `${{ needs.shard.result }}`,
 # `${{ needs.alone.result }}`, `${{ needs.multiprocess.result }}`, `${{ needs.visual.result }}`
-# and `${{ needs.stub-values.result }}`; the eighth, embedder, is not passed. Each is `success`,
+# and `${{ needs.stub-values.result }}`. The other two, embedder and ask-card, are not passed:
+# neither uploads a blob report, a failure of either fails the ci.yaml job that calls this
+# workflow, whose result ci-ok reads, and reading three names it. Each result is `success`,
 # `skipped`, `failure` or `cancelled`, and `failure` and `cancelled` are what this script fails
 # on, by job name.
 #
