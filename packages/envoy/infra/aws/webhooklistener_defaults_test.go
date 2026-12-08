@@ -528,6 +528,14 @@ func TestWebhookListenerRefusesANameTooLongForItsRolesOrItsCloudMapNames(t *test
 			a.NamePrefix, a.CloudMapServiceName = "example-", "hooks"
 			return a
 		}},
+		// In a namespace the operator names, the service's name the component derives is still
+		// refused on 64 characters.
+		{strings.Repeat("l", 64), "cloudMapServiceName", func() *envoyaws.WebhookListenerArgs {
+			a := minimalListenerArgs()
+			a.NamePrefix = "example-"
+			a.CloudMapNamespaceId, a.CloudMapNamespaceName = pulumi.String("ns-x"), pulumi.String("example.internal")
+			return a
+		}},
 	} {
 		m := newMocks()
 		err := m.Run(func(ctx *pulumi.Context) error {

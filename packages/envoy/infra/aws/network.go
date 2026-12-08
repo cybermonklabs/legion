@@ -180,24 +180,16 @@ func (n taskNetwork) egress() []pulumi.Resource {
 }
 
 // exported is the network's VPC and subnets as the component outputs them. On a network the
-// component made, both depend on its egress, so a second component given them waits for the NAT
-// gateway and the routes as the first one's service does, whether or not it orders itself after
-// that service. A network the consumer names they return as given. On a made network each output is
-// built from its own value and the egress alone, so an unknown subnet in a preview leaves the VPC known.
-func (n taskNetwork) exported() (pulumi.StringOutput, pulumi.StringArrayOutput) {
+// component made, both carry its egress as dependencies, so a second component given them waits for
+// the NAT gateway and the routes as the first one's service does, whether or not it orders itself
+// after that service. A network the consumer names they return as given.
+func (n taskNetwork) exported(ctx *pulumi.Context) (pulumi.StringOutput, pulumi.StringArrayOutput) {
 	subnets := pulumi.StringArray(n.subnets).ToStringArrayOutput()
 	if n.made == nil {
 		return n.vpcId, subnets
 	}
-	after := func(value any) pulumi.ArrayOutput {
-		values := []any{value}
-		for _, r := range n.made.egress {
-			values = append(values, r.URN())
-		}
-		return pulumi.All(values...)
-	}
-	return after(n.vpcId).ApplyT(func(v []any) string { return v[0].(string) }).(pulumi.StringOutput),
-		after(subnets).ApplyT(func(v []any) []string { return v[0].([]string) }).(pulumi.StringArrayOutput)
+	return pulumi.OutputWithDependencies(ctx.Context(), n.vpcId, n.made.egress...).(pulumi.StringOutput),
+		pulumi.OutputWithDependencies(ctx.Context(), subnets, n.made.egress...).(pulumi.StringArrayOutput)
 }
 
 // cidrOf is the CIDR of the network's VPC: the one the component gave the VPC it made, or the named

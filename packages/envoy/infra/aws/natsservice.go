@@ -382,7 +382,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	comp.TaskDefinitionArn = task.Arn
 	comp.InternalUrl = pulumi.Sprintf("nats://%s.%s:%d", cloudMap.Name, ns.name, rendering.NatsClientPort)
 	comp.MetricNamespace = pulumi.String(s.metricNamespace).ToStringOutput()
-	comp.VpcId, comp.SubnetIds = network.exported()
+	comp.VpcId, comp.SubnetIds = network.exported(ctx)
 	comp.SecurityGroupId = taskGroup
 	comp.ClusterArn = cluster
 	comp.CloudMapNamespaceId, comp.CloudMapNamespaceName = ns.id, ns.name
