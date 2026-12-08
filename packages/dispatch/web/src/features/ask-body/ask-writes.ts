@@ -8,6 +8,9 @@ import type {
   CreateCommentInput,
 } from "../../api/types";
 
+/** An answer recorded by Dispatch. */
+export type AskAnswered = (askId: string) => void;
+
 /** The writes and the read an ask's form makes, which every host of the ask body hands it
  *  (`inbox/AskCard.tsx`, Dashboard's items): each calls the client when it runs, so the client a
  *  test stands in for is the one called. */

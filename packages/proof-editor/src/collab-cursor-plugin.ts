@@ -6,6 +6,7 @@ import {
 } from "proof-sdk-upstream/src/editor/plugins/collab-cursors";
 import { yCursorPlugin, yCursorPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
+import { canReadTheCaret, readThePage } from "./progressive-build";
 
 /** The class `lib.css` hangs a peer's caret label with back from the caret, toward the line's
  *  start. */
@@ -13,8 +14,9 @@ const INWARD_LABEL_CLASS = "proof-collab-cursor__label--inward";
 
 /**
  * y-prosemirror's peer-cursor plugin, except that a peer's caret is not drawn while it sits exactly
- * on the local caret of a focused editor, and a caret's name label turns inward where it would pass
- * the end of the box it scrolls in.
+ * on the local caret of a focused editor, a caret's name label turns inward where it would pass
+ * the end of the box it scrolls in, and ProseMirror reads the page before another reader's
+ * awareness change redraws the editor.
  *
  * A peer's caret is a non-editable widget. When the local caret shares its position,
  * prosemirror-view puts the DOM caret directly beside that widget, and Chromium and WebKit then
@@ -25,6 +27,22 @@ const INWARD_LABEL_CLASS = "proof-collab-cursor__label--inward";
  * cursor on focusin and focusout, and that awareness change redraws the decorations. Everything
  * else — the awareness updates, the peer's selection highlight, the builders — is
  * y-prosemirror's own plugin.
+ *
+ * Why the page is read first. y-prosemirror answers each awareness change with a transaction
+ * that changes nothing but its plugin's state (its cursor plugin's `awarenessListener`:
+ * `setMeta(view, yCursorPluginKey, { awarenessUpdated: true })`), and the redraw of the
+ * decorations that transaction changes has ProseMirror write the selection it holds over the
+ * page's. So for an awareness change of another reader's, this plugin has ProseMirror read the
+ * page first (`readThePage`), and the redraw then writes the caret the page already shows. Its
+ * listener is added before y-prosemirror's own, which `peerCursorsView` adds, because lib0's
+ * `Observable.emit` calls the listeners in the order they were added.
+ *
+ * The read is made only where `canReadTheCaret` says the page's caret may be read, for the
+ * reasons it gives. The editor's own cursor publish (origin `"local"`) is left alone:
+ * y-prosemirror makes it from its plugin view's `update`, inside ProseMirror's view update, where
+ * a dispatch would nest in the update under way. An awareness change reaches the editor outside
+ * any Yjs transaction, so the transaction the read dispatches is never written into another
+ * person's change (`./caret-through-their-changes.ts` says why that matters).
  */
 export function collabCursorPlugin(awareness: Awareness): Plugin {
   const peerCursors: Plugin = yCursorPlugin(awareness, {
@@ -43,6 +61,11 @@ export function collabCursorPlugin(awareness: Awareness): Plugin {
     },
     view: (view) => {
       editor = view;
+      const readThePageFirst = (_changes: unknown, origin: unknown): void => {
+        if (origin === "local" || !canReadTheCaret(view)) return;
+        readThePage(view);
+      };
+      awareness.on("change", readThePageFirst);
       const peers = peerCursorsView(view);
       const labels = labelPlacement(view);
       return {
@@ -51,6 +74,7 @@ export function collabCursorPlugin(awareness: Awareness): Plugin {
           labels.schedule();
         },
         destroy: () => {
+          awareness.off("change", readThePageFirst);
           labels.destroy();
           peers.destroy?.();
         },
