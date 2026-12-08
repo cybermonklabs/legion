@@ -90,6 +90,7 @@ go_test(
         "connection_changed_test.go",
         "connection_name_test.go",
         "core_permission_test.go",
+        "count_connection_event_test.go",
         "credential_printed_test.go",
         "credential_resolution_test.go",
         "credential_test.go",
