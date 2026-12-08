@@ -165,19 +165,54 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 
 				logs := &syncBuffer{}
 				cfg := daemonGrantConfig(uri)
-				attempt, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				defer cancel()
 				w := grantWorkflow(t, logs)
-				if err := w.connect(attempt, cfg, natsConnection{seed: daemonSeed}); err == nil {
+				denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer
+				// NATS answers the refused create with an asynchronous -ERR alone, so the connect
+				// waits for its context to end. That context stands in for the boot attempt's
+				// deadline (testwait.StandInDeadline), which passes once the daemon's log names the
+				// refused create: a fact of the run, which no load can bring before the refusal. The
+				// observer reads that line alone, for the row's bound (testwait.Remaining); it stops
+				// early only once the connect has answered without an error, which fails the row, and
+				// cancels the connect at the end of the bound, where the row fails naming the subject.
+				attempt, pass, cancel := testwait.StandInDeadline(t.Context())
+				defer cancel()
+				within := testwait.Remaining(t)
+				stop := make(chan struct{})
+				observed := make(chan string, 1)
+				go func() {
+					var line string
+					stopped := false
+					testwait.Holds(within, testwait.Poll, func() bool {
+						select {
+						case <-stop:
+							stopped = true
+							return true
+						default:
+						}
+						line = matchingLogLine(logs.String(), "NATS refused the daemon a permission", denied)
+						return line != ""
+					})
+					switch {
+					case line != "":
+						pass(context.DeadlineExceeded)
+					case !stopped:
+						cancel()
+					}
+					observed <- line
+				}()
+				err := w.connect(attempt, cfg, natsConnection{seed: daemonSeed})
+				if err == nil {
+					close(stop)
+					<-observed
 					t.Fatal("the daemon connected without the dispatch consumer-create permission")
 				}
+				// A connect that failed before the daemon logged the refusal waits for it here.
+				daemonLine := <-observed
+				if daemonLine == "" {
+					t.Fatalf("the daemon log named no refused JetStream API publish of %s within the row's %s bound (connect = %v):\n%s", denied, within, err, logs.String())
+				}
 
-				denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer
-				var daemonLine, serverLine string
-				testwait.Eventually(t, "the daemon log naming the refused JetStream API publish", func() bool {
-					daemonLine = matchingLogLine(logs.String(), "NATS refused the daemon a permission", denied)
-					return daemonLine != ""
-				})
+				var serverLine string
 				var serverLogErr error
 				testwait.Eventually(t, "the server log naming the refused JetStream API publish", func() bool {
 					var serverLog string
