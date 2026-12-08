@@ -1,0 +1,5 @@
+kind: Fixed
+body: The known-session tests control the store's hourly sweep and five-minute chunk-marker purge through a fake timer clock. Wall-clock time no longer triggers maintenance while those tests hold their timer clock still. A running listener keeps the same maintenance intervals.
+time: 2026-12-08T19:51:04.157713359Z
+custom:
+    Issue: pr8200
