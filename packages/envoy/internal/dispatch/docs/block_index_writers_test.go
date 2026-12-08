@@ -26,11 +26,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// deferredItems is a bullet list of more items than a write indexes in its own request: one
-// block for the list and one for each item's paragraph, so it is deferredItems+1 blocks against
-// the bound of deferBlockIndexBlocks.
-const deferredItems = deferBlockIndexBlocks + 1
-
 // deferredList's last item cites an issue, so the document leaves a refs row of its own: the
 // rebuild below is held to writing those and marking work owed, which it can only be seen to
 // do where there is a reference to rebuild.
@@ -212,8 +207,7 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 	// run a loaded machine runs slowly.
 	database, service := blockIndexServiceOnClock(t, clocktest.New(time.Now()))
 	// The bound this service's writes are held to, and a bullet list one item past it: one block
-	// for the list and one for each item's paragraph, so items+1 blocks against the bound, as
-	// deferredItems is against deferBlockIndexBlocks.
+	// for the list and one for each item's paragraph, so items+1 blocks against the bound.
 	const bound = 3
 	const items = bound + 1
 	service.blockIndexBound = bound

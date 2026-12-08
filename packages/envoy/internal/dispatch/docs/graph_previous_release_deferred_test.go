@@ -37,8 +37,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	t.Parallel()
 	database, service := blockIndexService(t)
 	// The bound this service's writes are held to, and a bullet list one item past it: one block
-	// for the list and one for each item's paragraph, so items+1 blocks against the bound, as
-	// deferredItems is against deferBlockIndexBlocks.
+	// for the list and one for each item's paragraph, so items+1 blocks against the bound.
 	const bound = 3
 	const items = bound + 1
 	service.blockIndexBound = bound

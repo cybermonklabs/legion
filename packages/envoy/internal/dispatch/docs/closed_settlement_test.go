@@ -42,8 +42,6 @@ const (
 	// closedSettlementVersionOne is the owed document's version 1. It is not the live text, so the
 	// document's settlement writes a version.
 	closedSettlementVersionOne = "Versioned before the document was edited.\n"
-	// closedSettlementDelay is the settle delay set by the services in closed_settlement_bound_test.go.
-	closedSettlementDelay = 20 * time.Millisecond
 	// refusedKeystroke is what a browser types after the close margin, which the store refuses.
 	refusedKeystroke = "Typed after the close margin."
 	// settlementEndedOnRefusal is the line a settlement logs when it ends on an update its closed

@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1893,40 +1892,7 @@ const publishedWriteClass = "a published write"
 func recordClasses(t *testing.T, service *Service, artifactID string) (*recordedClasses, *crdt.Doc) {
 	t.Helper()
 	ctx := context.Background()
-	recorded := &recordedClasses{}
-	load := service.srv.OnLoadDocument
-	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
-		if err := load(ctx, room, doc); err != nil {
-			return err
-		}
-		doc.OnUpdate(func(update []byte, origin any) {
-			var read recordedClass
-			switch published := origin.(type) {
-			case *liveWriteOrigin:
-				read.origin, read.marginOnly = publishedWriteClass, published.marginOnly
-			case string:
-				read.origin = published
-			default:
-				read.origin = fmt.Sprintf("%T", origin)
-			}
-			if state := service.lockExistingState(room); state != nil {
-				for _, class := range state.updateClasses {
-					if bytes.Equal(class.update, update) {
-						read.found = true
-						read.contentChanged = class.contentChanged
-						read.durable = class.durable
-						read.credited = class.credit != nil
-						break
-					}
-				}
-				service.unlockState(room, state)
-			}
-			recorded.mu.Lock()
-			recorded.classes = append(recorded.classes, read)
-			recorded.mu.Unlock()
-		})
-		return nil
-	}
+	recorded := installClassRecorder(service)
 	if err := service.Evict(ctx, artifactID); err != nil {
 		t.Fatalf("evict the room loaded before the recorder: %v", err)
 	}

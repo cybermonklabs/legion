@@ -783,7 +783,7 @@ func (o *excerptOracle) record(read excerptRead) []Target {
 // pass is one pass of s's excerpt reconciliation: each document its drift lists at the oracle's
 // moment, read from its live text and recorded (record), or, where its reconciliation cannot read
 // the document, deferred (DeferExcerptsAt) at the version listed, as docs'
-// reconcileReferenceExcerpts defers it. It answers, by document name, the targets each record names
+// ReconcileReferenceExcerpts defers it. It answers, by document name, the targets each record names
 // as moved, or "deferred".
 func (o *excerptOracle) pass(s excerptSide) map[string]string {
 	o.t.Helper()

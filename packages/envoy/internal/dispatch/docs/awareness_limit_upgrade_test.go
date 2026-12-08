@@ -25,11 +25,6 @@ func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) 
 	// seed loads task A's room before the pair is returned, so the pair sets it before that
 	// settlement (newProcessPairExpiringOnClock).
 	pair := newProcessPairExpiringOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), stagedAhead)
-	// Each write to the readers' sockets, and ygo's wait for each socket's first frame (its
-	// handshake deadline), ends at the test's give-up, not at ygo's ten and thirty seconds
-	// (socketGiveUp). No socket has connected yet.
-	pair.taskA.srv.PeerWriteTimeout, pair.taskB.srv.PeerWriteTimeout = socketGiveUp(t), socketGiveUp(t)
-	pair.taskA.srv.HandshakeTimeout, pair.taskB.srv.HandshakeTimeout = socketGiveUp(t), socketGiveUp(t)
 	// Each listener hub runs on a clock that nothing moves, so its idle wait and ping never end the
 	// connection the marker crosses.
 	runAwarenessOnClock(t, pair.taskA, clocktest.Held())

@@ -805,7 +805,10 @@ func requireTheDocsOrderAdmits(t *testing.T, writer docsWriter) {
 // revision fence, the write is held to taking no lock besides those as well
 // (requireNothingBetweenTheStepsAndTheFence). A run that stops at a fatal failure - a write that
 // never queues, or one that fails or never finishes once let go - ends the path there: its write
-// may still stand on the rig, and a later run would read that write's locks as its own.
+// may still stand on the rig, and a later run would read that write's locks as its own. A step
+// that -run leaves out never starts a run, so it leaves nothing on the rig and the path goes on to
+// the next step: each run readies a fixture of its own (docsWriter.ready), so no step needs an
+// earlier one to have run, and a late step can be selected alone.
 func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *docsWriterRig, writer docsWriter) {
 	t.Helper()
 	first := map[docsTableLock]int{}
@@ -817,12 +820,13 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 		}
 	}
 	for index, step := range writer.steps {
-		ran := false
+		entered, ran := false, false
 		t.Run(step.name, func(t *testing.T) {
+			entered = true
 			requireTheDocsStepIsWaitedAt(t, ctx, rig, writer, index, first)
 			ran = true
 		})
-		if !ran {
+		if entered && !ran {
 			return
 		}
 	}

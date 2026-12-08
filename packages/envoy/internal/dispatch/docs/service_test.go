@@ -6669,20 +6669,12 @@ func waitForDocumentText(t *testing.T, service *Service, artifactID, want string
 // asks the lines of its asks member (askLines).
 func waitForAgentText(t *testing.T, service *Service, artifactID, markdown, asks string) {
 	t.Helper()
-	read := func() (string, error) {
-		text, err := service.TextWithAsks(context.Background(), artifactID, false)
-		return text.Markdown + "\nasks:\n" + askLines(text.Asks), err
-	}
 	want := markdown + "\nasks:\n" + asks
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if got, err := read(); err == nil && got == want {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	got, err := read()
-	t.Fatalf("document text with its asks = %q (%v), want %q", got, err, want)
+	testwait.Until(t, fmt.Sprintf("the document text with its asks to be %q", want), func() (string, bool) {
+		text, err := service.TextWithAsks(context.Background(), artifactID, false)
+		got := text.Markdown + "\nasks:\n" + askLines(text.Asks)
+		return fmt.Sprintf("%q (%v)", got, err), err == nil && got == want
+	})
 }
 
 // waitForDocumentVersion waits for version number of the document to settle and answers it. A
@@ -7065,9 +7057,10 @@ func TestProjectMarkSettlesLegacyTableWithoutCanonicalizing(t *testing.T) {
 
 func TestQuoteMarkSettlesLegacyTableWithoutCanonicalizing(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	service.unrecordedMarkTTL = 10 * time.Millisecond
+	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
+	service.settle = stagedAhead
+	service.now = fake.Now
 	seedServiceText(t, service, artifactID, "| header |\n| :--- |\n| `one\\|two` |\n")
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1
@@ -7081,13 +7074,17 @@ func TestQuoteMarkSettlesLegacyTableWithoutCanonicalizing(t *testing.T) {
 		t.Fatalf("mark quote: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	// The first settlement records the unrecorded mark and re-arms itself for the mark's TTL;
-	// the settlement that timer runs sweeps it, behind the room's appends, so the wait ends on
-	// the swept mark and the test binary's deadline bounds it alone.
-	testwait.Until(t, "the settlement after the mark's TTL to sweep the quote mark", func() (string, bool) {
-		_, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", "mark-1")
-		return fmt.Sprintf("the live document holds the mark: %t", found), !found
-	})
+	// The service's timers and the sweep's reading of a mark's age both run on a fake that only the
+	// test moves (newTestServiceOnClock, service.now), so the mark ages by production's TTL
+	// (unrecordedMarkTTL) only when the test moves the fake that far. The first settlement records
+	// the unrecorded mark and re-arms the room's settlement for the mark's TTL; moving the fake to
+	// that deadline fires the settlement, in which the mark is a TTL old and swept. The move
+	// returns once that settlement has returned (settleOnClock), so one read of the live document
+	// finds what it did.
+	settleOnClock(t, fake, "the settlement the sweep re-armed for the mark's TTL", service.unrecordedMarkTTL)
+	if _, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", "mark-1"); found {
+		t.Fatal("the settlement after the mark's TTL did not sweep the quote mark")
+	}
 	assertTableCellPipeVersionAndEventCounts(t, service.store, artifactID, 1, 0)
 }
 func assertTableCellPipeVersionAndEventCounts(t *testing.T, database *store.Store, artifactID string, wantVersions, wantEvents int) {
