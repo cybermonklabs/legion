@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -436,7 +437,7 @@ func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -527,7 +528,9 @@ func TestPublishRouteSendsNothingToASenderHoldingTheRole(t *testing.T) {
 		t.Fatalf("subscribe to the role lane: %v", err)
 	}
 	t.Cleanup(func() { _ = lane.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := harness.client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the lane probe: %v", err)
 	}
 

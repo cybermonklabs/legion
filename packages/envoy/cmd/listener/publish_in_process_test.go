@@ -104,17 +104,15 @@ type inProcessRig struct {
 // (answeredRequests). The owner is used only for startup. Its stream create is sent again after
 // an unanswered send, since a cluster member may drop a create while its metadata leader changes.
 // Those startup requests keep bus.RequestTimeout: it ends a try, not the row, and resending the
-// same create is safe. A give-up-length wait would prevent that resend. Caller options apply after
-// the rig's own on both
-// clients, the stream's owner and the leader's listener. The role send's forward arms its window
-// on the delivery configuration's held clock, so no loaded machine ends a forward a row needs
-// answered; a row whose verdict needs a forward's window to end builds a forward on a fake of its
-// own and moves that.
-func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
+// same create is safe. A give-up-length wait would prevent that resend.
+// The role send's forward arms its window on the delivery configuration's held clock, so no
+// loaded machine ends a forward a row needs answered; a row whose verdict needs a forward's window
+// to end builds a forward on a fake of its own and moves that.
+func newInProcessRig(t *testing.T) *inProcessRig {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	owner, err := bus.ConnectOwningStream(cluster.URLs(), heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(3),
-		bus.WithRequestWait(bus.RequestTimeout)}, options...)...)...)
+	owner, err := bus.ConnectOwningStream(cluster.URLs(), heldClient(t, bus.WithReplicas(3),
+		bus.WithRequestWait(bus.RequestTimeout))...)
 	if err != nil {
 		t.Fatalf("connect the listener that creates the three-copy stream: %v", err)
 	}
@@ -125,8 +123,8 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	if leader < 0 {
 		t.Fatalf("the stream's leader %q is no member of the cluster", leaderName)
 	}
-	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(3),
-		bus.WithPublishAcknowledgementClock(newHeldSendClock())}, options...)...)...)
+	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, heldClient(t, bus.WithReplicas(3),
+		bus.WithPublishAcknowledgementClock(newHeldSendClock()))...)
 	if err != nil {
 		t.Fatalf("connect the listener to the stream's leader %s: %v", leaderName, err)
 	}

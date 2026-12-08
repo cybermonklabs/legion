@@ -297,14 +297,10 @@ func newSenderLimitRigOnServer(t *testing.T, options ...bus.ConnectOption) (*sen
 
 // newSenderLimitRigOn is a senderLimitRig over client, a listener's connection to the server url
 // names, with stores on the Open of its interest and role claim registry (newKnownSessionRigWith).
-// The registry's own timers (store.WithTimerClock) run on a clock held to the give-up
-// (heldToTheGiveUp), so the tries of a claim a row makes on it directly (claimRoleFor, under the
-// shared give-up's context) end where that context does and not at a reserve before it on the
-// machine's clock; a rig whose routes run on a fake it drives passes that fake there in stores,
-// which wins.
+// The harness holds the registry's claim timers to the shared give-up; a timer clock in stores
+// applies after that default, so a rig whose routes run on a fake it drives can pass that fake.
 func newSenderLimitRigOn(t *testing.T, client *bus.Client, url string, stores ...store.OpenOption) *senderLimitRig {
 	t.Helper()
-	stores = append([]store.OpenOption{store.WithTimerClock(heldToTheGiveUp(t))}, stores...)
 	rig := &senderLimitRig{knownSessionRig: newKnownSessionRigWith(t, client, url, nil, stores...), now: senderLimitStart}
 	rig.deps.wakes = newRigWakeReporter(t, url)
 	conn := testnats.Connect(t, url)

@@ -50,18 +50,6 @@ func newRelayRig(t *testing.T) *relayRig {
 	return rig
 }
 
-// newRelayRigReceipt is newRelayRig with the backoff a paused relay waits before it sends the
-// session's unanswered messages again bounded by first and max, and the receipt wait set to
-// receipt: how long the oldest frame a session has not answered may wait before the relay pauses.
-// A row that must not pause while it holds its frames names a wait longer than the row.
-func newRelayRigReceipt(t *testing.T, first, max, receipt time.Duration) *relayRig {
-	t.Helper()
-	rig := newRelayRigUnowned(t, first, max)
-	rig.relays.receiptWait = receipt
-	rig.relays.setOwned(true)
-	return rig
-}
-
 // newRelayRigOnFakeClock keeps the relay's production durations without waiting
 // for the wall clock. Only the test advances the clock.
 func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
@@ -1237,9 +1225,8 @@ func TestSessionConsumerRelayHandOverThatReachesNoServerSaysSo(t *testing.T) {
 // the message waited out bus.SessionConsumerAckWait (60 s).
 func TestARelayWhosePullTheCloseEndedBeforeItLostTheSessionStillSaysItsHandOverFailed(t *testing.T) {
 	t.Parallel()
-	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
-	// it holds, before the row takes the session away.
-	rig := newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, 30*time.Second)
+	// newRelayBounds keeps receipt time fixed, so the relay holds the frame until the session goes.
+	rig := newRelayRig(t)
 	sessionID := "ses_relay_lost_pull_handover_" + id.New()
 	// A nil answer leaves the stand-in silent, so the frame stays outstanding and its message
 	// stays delivered and unacked.
@@ -1316,9 +1303,6 @@ func TestARelayWhosePullFailedBeforeItLostTheSessionStillSaysItsHandOverFailed(t
 	// The relay starts only once every message is stored (setOwned below), so its first pull
 	// request is delivered every one of them at once, before the request's expiry could end it.
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the
-	// frames it holds, before the row takes the session away. It is set before the relay starts.
-	rig.relays.receiptWait = 10 * time.Minute
 	sessionID := "ses_relay_failed_pull_handover_" + id.New()
 	// No stand-in reads the session's relay subject, so every frame stays outstanding and its
 	// message stays delivered and unacked.
@@ -1515,9 +1499,8 @@ func TestARelayWhosePullFailedBeforeItFoundItsSessionGoneStillSaysItsHandOver(t 
 // second hand-over line and naking its frame again.
 func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *testing.T) {
 	t.Parallel()
-	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
-	// it holds, before the row takes the session away.
-	rig := newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, 30*time.Second)
+	// newRelayBounds keeps receipt time fixed, so the relay holds the frame until the session goes.
+	rig := newRelayRig(t)
 	sessionID := "ses_relay_restart_handover_" + id.New()
 	// A nil answer leaves the stand-in silent, so the frame stays outstanding and its message
 	// stays delivered and unacked.
@@ -1612,8 +1595,7 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 		hub.Restore()
 		link.Restore()
 	})
-	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
-	// it holds, before the row takes the session away. It is set before the relay starts.
+	// The row moves the retry clock below, so keep the receipt window beyond those driven retries.
 	rig.relays.receiptWait = 10 * time.Minute
 	// The relay's retry waits are on a fake clock the row moves, so the retry after the pull that
 	// ends below is waited out only when the row ends it. It is set before the relay starts too.

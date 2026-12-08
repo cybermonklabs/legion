@@ -27,31 +27,17 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The task relay's interval in these rows: short, so a row that waits for the relay's next look at
-// the bucket spends a tenth of a second rather than thirty. The relay's lookups wait as long as
-// the other rows' waits do (listenerWaitBound), since a lookup is answered at once, by the bucket
-// or by its absence, and a wait of the row's own would end it early on a loaded runner. The
-// watcher's scheduled whole read keeps the listener's minute (taskRelayReadInterval) but in the
-// rows that need that read itself, the row about the read and the row about the listener's grant,
-// so no other row meets a read it did not make. Those two run the relays' configuration clock,
-// which the watcher arms its waits on (taskRelay.open), on a clocktest.Fake, and move it to the
-// read.
-const taskTestInterval = 100 * time.Millisecond
+// Task rigs keep the listener's maintenance period (taskRelayInterval). A row that needs a later
+// pass drives its configuration's clocktest.Fake after the relay arms that period; other rows
+// create the bucket before the relay's first pass. Lookups wait to the shared give-up
+// (untilGiveUp), not a private bound. The scheduled-read rows use their own fake and await the
+// read's armed deadline before moving it.
 
 // taskRig is a listener's /v1 routes and session relays over the in-process server (relayRig),
 // with its task relay running beside them.
 type taskRig struct {
 	*relayRig
 	tasks *taskRelay
-}
-
-// newTaskRig is a task rig on a server of its own, as machine test-machine, holding its machine's
-// durable binding, so it relays the sessions that register through it.
-func newTaskRig(t *testing.T) *taskRig {
-	t.Helper()
-	rig := newTaskRigOn(t, testnats.URL(t), "test-machine", taskRelayReadInterval)
-	rig.relays.setOwned(true)
-	return rig
 }
 
 // newTaskRigOn is a task rig on url whose session relays and task relay run as machine machineID,
@@ -92,7 +78,7 @@ func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duratio
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
 	return &taskRig{
 		relayRig: &relayRig{sessionConsumerRig: consumers, relays: relays, url: url},
-		tasks:    startTestTaskRelay(t, relays, taskTestInterval, readInterval, untilGiveUp(t)),
+		tasks:    startTestTaskRelay(t, relays, taskRelayInterval, readInterval, untilGiveUp(t)),
 	}
 }
 
@@ -473,10 +459,10 @@ func TestTaskRelayDoesNotRunAtTheEdge(t *testing.T) {
 	start := func(t *testing.T, edge *edgeGrant) (*taskRig, *taskStandIn, *relaySocketRig, *relaySocketClient, string, uint64) {
 		t.Helper()
 		url := testnats.URL(t)
-		rig := newTaskRigAs(t, url, "test-machine", taskRelayReadInterval, edge, nil)
-		rig.relays.setOwned(true)
 		js, kv := createTaskBucket(t, url)
 		revision := putTask(t, kv, claim, 3)
+		rig := newTaskRigAs(t, url, "test-machine", taskRelayReadInterval, edge, nil)
+		rig.relays.setOwned(true)
 		session := startTaskStandIn(t, url, sessionID)
 		replica := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck})
 		socket, _ := replica.open(t, sessionID)
@@ -520,8 +506,10 @@ func TestTaskRelayDoesNotRunAtTheEdge(t *testing.T) {
 // written to mark the end.
 func TestTaskRelayRelaysEachNewerValue(t *testing.T) {
 	t.Parallel()
-	rig := newTaskRig(t)
-	js, kv := createTaskBucket(t, rig.url)
+	url := testnats.URL(t)
+	js, kv := createTaskBucket(t, url)
+	rig := newTaskRigOn(t, url, "test-machine", taskRelayReadInterval)
+	rig.relays.setOwned(true)
 	const sessionID = "ses_task_newer"
 	claim := "legion-infra-infra-2811-1-reviewer"
 	session := startTaskStandIn(t, rig.url, sessionID)
@@ -549,8 +537,10 @@ func TestTaskRelayRelaysEachNewerValue(t *testing.T) {
 // the values it must not have relayed to it.
 func TestTaskRelayRelaysNothingToASessionThatDoesNotHoldTheRole(t *testing.T) {
 	t.Parallel()
-	rig := newTaskRig(t)
-	js, kv := createTaskBucket(t, rig.url)
+	url := testnats.URL(t)
+	js, kv := createTaskBucket(t, url)
+	rig := newTaskRigOn(t, url, "test-machine", taskRelayReadInterval)
+	rig.relays.setOwned(true)
 	const holderID, bystanderID = "ses_task_holder", "ses_task_bystander"
 	claim, nobodys := "legion-infra-infra-2811-1-tester", "legion-infra-infra-2811-3-tester"
 	// The claims whose values are the markers: the bystander's other role, and one the holder holds
@@ -594,8 +584,10 @@ func TestTaskRelayRelaysNothingToASessionThatDoesNotHoldTheRole(t *testing.T) {
 // value.
 func TestTaskRelayRelaysToTheSessionTheClaimRecordNames(t *testing.T) {
 	t.Parallel()
-	rig := newTaskRig(t)
-	js, kv := createTaskBucket(t, rig.url)
+	url := testnats.URL(t)
+	js, kv := createTaskBucket(t, url)
+	rig := newTaskRigOn(t, url, "test-machine", taskRelayReadInterval)
+	rig.relays.setOwned(true)
 	const holderID, bystanderID = "ses_task_record", "ses_task_copy"
 	claim := "legion-infra-infra-2811-1-planner"
 	// The claims whose values are the markers, one each session holds beside the drift's.
@@ -635,8 +627,11 @@ func TestTaskRelayRelaysToTheSessionTheClaimRecordNames(t *testing.T) {
 // new epoch's first value is relayed once, up to its next value (putRelayed).
 func TestTaskRelayFrameNamesTheRevisionAndEpoch(t *testing.T) {
 	t.Parallel()
-	rig := newTaskRig(t)
-	js, kv := createTaskBucket(t, rig.url)
+	url := testnats.URL(t)
+	js, kv := createTaskBucket(t, url)
+	fake := clocktest.New(time.Now())
+	rig := newTaskRigAs(t, url, "test-machine", taskRelayReadInterval, nil, fake)
+	rig.relays.setOwned(true)
 	const sessionID = "ses_task_epoch"
 	claim := "legion-infra-infra-2811-1-planner"
 	session := startTaskStandIn(t, rig.url, sessionID)
@@ -653,6 +648,14 @@ func TestTaskRelayFrameNamesTheRevisionAndEpoch(t *testing.T) {
 	if frame.reply != "" {
 		t.Fatalf("the task frame carries reply subject %q, want none", frame.reply)
 	}
+	awaitRoleClaimApplied(t, rig, claim)
+	awaitTaskPassed(t, rig, revision)
+	// The watcher's normal stream probe is two seconds. The old bucket's completed pass has no
+	// claim read left on this clock when the probe fires.
+	const probeInterval = 2 * time.Second
+	fake.AwaitArmedAt(t, "the task watcher's next stream probe", fake.Now().Add(probeInterval))
+	maintenance := fake.Now().Add(taskRelayInterval)
+	fake.AwaitArmedAt(t, "the task relay's first maintenance period", maintenance)
 
 	// The daemons create the bucket again: a new epoch, its revisions from 1.
 	if err := js.DeleteKeyValue(testnats.Context(t), legiontasks.Bucket); err != nil {
@@ -666,6 +669,20 @@ func TestTaskRelayFrameNamesTheRevisionAndEpoch(t *testing.T) {
 	revision = putTask(t, kv, claim, 6)
 	if revision != 1 {
 		t.Fatalf("the bucket created again wrote its first value at revision %d, want 1", revision)
+	}
+	// A live watcher detects the new epoch at its normal probe. If deletion ended the watcher,
+	// only the relay's maintenance pass can replace it; drive that armed period after observing
+	// the terminal state, when no watcher read can arm a claim bound during the move.
+	fake.Advance(probeInterval)
+	ended := testwait.Until(t, "the task watcher to read the new epoch or end with the deleted bucket", func() (error, bool) {
+		rig.tasks.mu.Lock()
+		watcher, current := rig.tasks.watcher, rig.tasks.epoch
+		rig.tasks.mu.Unlock()
+		err := watcher.Err()
+		return err, current == epoch || err != nil
+	})
+	if ended != nil {
+		fake.Set(maintenance)
 	}
 	session.next(t).require(t, claim, legiontasks.OpPut, epoch, 1, encodedTask(t, 6))
 	putRelayed(t, session, kv, claim, epoch, 7)
@@ -803,13 +820,13 @@ func TestTaskRelayForgetsAPurgedDeleteAtItsScheduledRead(t *testing.T) {
 func TestTaskRelayOnlyTheOwningListenerPublishes(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
+	_, kv := createTaskBucket(t, url)
 	owner := newTaskRigOn(t, url, "test-machine", taskRelayReadInterval)
 	owner.relays.setOwned(true)
 	elsewhere := newTaskRigOn(t, url, "other-machine", taskRelayReadInterval)
 	elsewhere.relays.setOwned(true)
 	// A rolling deploy's second task of the owner's machine, which does not hold the binding yet.
 	successor := newTaskRigOn(t, url, "test-machine", taskRelayReadInterval)
-	_, kv := createTaskBucket(t, url)
 	const sessionID = "ses_task_owned"
 	claim := "legion-infra-infra-2811-1-merger"
 	session := startTaskStandIn(t, url, sessionID)
@@ -1030,7 +1047,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 	})
 
 	t.Run("once an interval", func(t *testing.T) {
-		const interval = taskTestInterval
+		const interval = taskRelayInterval
 		// The intervals the row moves the relays' clock through, one at a time.
 		const ticks = 10
 		seed, public := testnats.User(t)
@@ -1271,12 +1288,12 @@ func TestTaskRelayWaitsQuietlyForAnAbsentBucket(t *testing.T) {
 		})
 		return got
 	}
-	due := fake.Now().Add(taskTestInterval)
+	due := fake.Now().Add(taskRelayInterval)
 	fake.AwaitArmedAt(t, "the task relay's first tick, armed once its first look was answered", due)
 	before := looksReach("the copy of the task relay's first look", opened+1)
 	for tick := int64(1); tick <= 10; tick++ {
-		fake.Advance(taskTestInterval)
-		due = due.Add(taskTestInterval)
+		fake.Advance(taskRelayInterval)
+		due = due.Add(taskRelayInterval)
 		fake.AwaitArmedAt(t, fmt.Sprintf("the task relay's tick %d, armed once the look of tick %d was answered", tick+1, tick), due)
 		if got := looksReach(fmt.Sprintf("the copy of the look of tick %d", tick), before+tick) - before; got != tick {
 			t.Fatalf("after %d intervals the task relay looked the bucket up %d more times, want once at each interval", tick, got)
@@ -1312,7 +1329,7 @@ func TestTaskRelayWaitsQuietlyForAnAbsentBucket(t *testing.T) {
 	js, kv := createTaskBucket(t, rig.url)
 	revision := putTask(t, kv, claim, 9)
 	// The relay's next look, at the next interval, opens the bucket.
-	fake.Advance(taskTestInterval)
+	fake.Advance(taskRelayInterval)
 	session.next(t).require(t, claim, legiontasks.OpPut, taskEpoch(t, js), revision, encodedTask(t, 9))
 }
 
@@ -1322,9 +1339,9 @@ func TestTaskRelayWaitsQuietlyForAnAbsentBucket(t *testing.T) {
 // the task relay among its bounds (holdRigDeliveryBounds). config is the copy of the rig's harness
 // configuration that the session relays start under; it is made again from the held one, keeping
 // its machine and edge. clk is the clocktest.Fake a row moves, which the relays' configuration
-// takes in place of the held clock, and which holds the claim read's bound while the row moves it
-// less than that bound lasts. With none (nil) the relays keep the held clock, whose timers are
-// clock.Real's, so the task relay's interval and scheduled read still run in real time.
+// takes in place of the held clock. A row moves it less than a claim-read bound, or only after
+// the prior pass has settled with no claim read pending. With none (nil), the relays keep the
+// held clock's real timers and the normal maintenance and scheduled-read periods.
 func holdTaskRigBounds(t *testing.T, rig *sessionConsumerRig, config *listenerDeliveryHandlerConfig, clk clock.Clock) {
 	t.Helper()
 	holdRouteBounds(rig.deps)

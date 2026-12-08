@@ -21,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -134,13 +135,15 @@ func keptLaneHeadReads(t *testing.T, client *bus.Client, role string) func() int
 		t.Fatalf("watch the stored-message reads: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(releaseFlush)
+	if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the watch of the stored-message reads: %v", err)
 	}
 	var reads int64
 	return func() int64 {
 		t.Helper()
-		if err := client.Conn.Flush(); err != nil {
+		if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 			t.Fatalf("flush the stored-message reads: %v", err)
 		}
 		for {
@@ -524,7 +527,10 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 			}
 			read := reads()
 			clk.Advance(roleKeepDrainRetryPause)
-			testwait.Eventually(t, "the handover's read of role "+role+"'s kept lane after its pause", func() bool { return reads() > read })
+			testwait.Until(t, "the handover's read of role "+role+"'s kept lane after its pause", func() (int64, bool) {
+				got := reads()
+				return got, got > read
+			})
 			clk.Advance(roleKeepDrainRetryPause)
 			if err := testwait.Receive(t, "the handover to end with its window", ended); err == nil {
 				t.Fatalf("the handover of role %s waited out its pause of %s and read the lane again, and reported nothing; want it to report the read that failed: the claim record names %s",
@@ -568,7 +574,9 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 					t.Fatalf("subscribe to the role topic's exception lane: %v", err)
 				}
 				t.Cleanup(func() { _ = probe.Unsubscribe() })
-				if err := rig.harness.client.Conn.Flush(); err != nil {
+				flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+				defer releaseFlush()
+				if err := rig.harness.client.Conn.FlushWithContext(flushCtx); err != nil {
 					t.Fatalf("flush the probe: %v", err)
 				}
 
@@ -756,7 +764,9 @@ func TestARoleCopySurplusClaimGetsNoRoleDelivery(t *testing.T) {
 		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := rig.harness.client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := rig.harness.client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the probe: %v", err)
 	}
 

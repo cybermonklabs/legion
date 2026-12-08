@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -55,7 +56,9 @@ func captureAgentLane(t *testing.T, url, sessionID string) <-chan contracts.Enve
 	}); err != nil {
 		t.Fatalf("subscribe %s to %s: %v", sessionID, agent, err)
 	}
-	if err := conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscription of %s to %s: %v", sessionID, agent, err)
 	}
 	return items
@@ -72,7 +75,9 @@ func subscribeCore(t *testing.T, url, subject string) *natsgo.Subscription {
 		t.Fatalf("subscribe to %s: %v", subject, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscription to %s: %v", subject, err)
 	}
 	return subscription

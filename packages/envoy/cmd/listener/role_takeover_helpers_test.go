@@ -762,13 +762,11 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 // server's heartbeats, since a restart at the ack floor sends a session its unanswered frames again
 // and a row that counts each frame once would fail.
 //
-// options apply after these, and an option replaces an earlier one of its kind: a row that needs
-// one of these bounds to end, as one that freezes the server does, passes the real clock there,
-// bus.WithClock(clock.Real()) for the client's own bounds and
-// bus.WithPublishAcknowledgementClock(clock.Real()) for a stored publish's bound and a publish
-// window's acknowledgement wait. A row that puts back the real clock and needs the bus's own 36 s
-// start's hang guard on it passes bus.WithStartHangGuard(0) too, in place of startGuardAtGiveUp,
-// as stored_copy_answer_test.go's frozen row does.
+// options apply after these, and an option replaces an earlier one of its kind. A row that needs
+// a client's own bound to end passes bus.WithClock(clock.Real()); one that needs a stored publish
+// or its acknowledgement wait to end passes bus.WithPublishAcknowledgementClock(clock.Real()).
+// bus.WithWindowClock(clock.Real()) restores the confirmation flush's real bound as well.
+// The start guard still runs to the shared give-up unless the row explicitly replaces it.
 func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	t.Helper()
 	return answeredClient(t, append([]bus.ConnectOption{

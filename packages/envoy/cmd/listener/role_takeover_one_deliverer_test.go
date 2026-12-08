@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -833,7 +834,9 @@ func newRelayBench(b *testing.B) *relayBench {
 	}); err != nil {
 		b.Fatalf("subscribe the stand-in to its relay subject: %v", err)
 	}
-	if err := standIn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(b))
+	defer releaseFlush()
+	if err := standIn.FlushWithContext(flushCtx); err != nil {
 		b.Fatalf("flush the stand-in's subscription: %v", err)
 	}
 	serve := func(path, body string) {

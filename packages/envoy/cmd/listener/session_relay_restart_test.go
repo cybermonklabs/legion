@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -220,7 +221,9 @@ func startBurstStandIn(t *testing.T, url string, capacity int) *burstStandIn {
 	}); err != nil {
 		t.Fatalf("subscribe the stand-in to every relay subject: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the stand-in's subscription: %v", err)
 	}
 	return standIn

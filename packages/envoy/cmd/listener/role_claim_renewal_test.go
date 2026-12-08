@@ -21,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/alonetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -366,7 +367,9 @@ func watchConsumerConfigs(t *testing.T, conn *natsgo.Conn, consumer string) *con
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
 		w.subs = append(w.subs, sub)
 	}
-	if err := conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the consumer create subscriptions: %v", err)
 	}
 	return w
@@ -381,7 +384,9 @@ func watchConsumerConfigs(t *testing.T, conn *natsgo.Conn, consumer string) *con
 // request answered so far is in the subscriptions' queues.
 func (w *consumerConfigs) read(t *testing.T) (configs, filters int) {
 	t.Helper()
-	if err := w.conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := w.conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the consumer create subscriptions: %v", err)
 	}
 	ctx := testwait.Context(t)

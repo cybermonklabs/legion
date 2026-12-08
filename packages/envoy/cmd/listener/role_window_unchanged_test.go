@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -257,7 +258,9 @@ func TestARoleHolderInsideTheLiveWindowReadsLiveOnEveryRoleRoute(t *testing.T) {
 		publisher := testnats.Connect(t, rig.url)
 		t.Cleanup(publisher.Close)
 		item := publishRoleMessage(t, publisher, role, "on the role lane")
-		if err := publisher.Flush(); err != nil {
+		flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+		defer releaseFlush()
+		if err := publisher.FlushWithContext(flushCtx); err != nil {
 			t.Fatalf("flush the core publish on %s: %v", item.Topic, err)
 		}
 		forwarded := rig.awaitHeldForSession(t, holder, item.EventID, "the role lane's forward")

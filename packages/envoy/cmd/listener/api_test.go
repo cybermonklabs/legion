@@ -868,7 +868,7 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 	deliveryClock := clocktest.New(time.Now())
 	open := func(name string) *listenerDeps {
 		t.Helper()
-		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}, stores...)...)
+		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t))}, stores...)...)
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
 		}
@@ -1425,7 +1425,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 	t.Run("role delivery", func(t *testing.T) {
 		t.Parallel()
 		harness := newListenerDeliveryHarness(t)
-		claimant := &listenerDeps{client: harness.client, registry: harness.registry, delivery: &harness.config}
+		claimant := holdRouteBounds(&listenerDeps{client: harness.client, registry: harness.registry, delivery: &harness.config})
 		var err error
 		// The claimant is another listener of the harness's machine, so it stamps on the harness's
 		// session clock.
@@ -1725,7 +1725,7 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 		sessionTTL = stagedAhead
 	)
 	sessionClock := clocktest.New(time.Now())
-	firstRegistry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	firstRegistry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open first role registry: %v", err)
 	}
@@ -1765,7 +1765,7 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	var elapsed atomic.Int64
 	opened := time.Now()
 	clock := func() time.Time { return opened.Add(time.Duration(elapsed.Load())) }
-	restoredRegistry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock), store.WithRequestWait(untilGiveUp(t)))
+	restoredRegistry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("restore role registry: %v", err)
 	}
@@ -3407,7 +3407,7 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	if err := sessions.Put("ses_live", session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
 		t.Fatalf("register ses_live: %v", err)
 	}
-	legionAgents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	legionAgents, err := legionagents.Open(t.Context(), client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, handoffRegistryOptions(t)...)...)
 	if err != nil {
 		t.Fatalf("open legion agent registry: %v", err)
 	}
@@ -4612,7 +4612,7 @@ func TestSessionEntryRouteAnswersTheSameBodyAsTheSessionsRow(t *testing.T) {
 		map[string][]string{"ses_listed": nil},
 		[]string{"ses_listed"})
 	claimRoles(t, registry, "ses_listed", "reviewer")
-	state := &listenerDeps{registry: registry, sessions: sessions}
+	state := holdRouteBounds(&listenerDeps{registry: registry, sessions: sessions})
 
 	list := httptest.NewRecorder()
 	sessionsHandler(registry, sessions, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))

@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -251,7 +252,9 @@ func receiveRoleForwards(t *testing.T, conn *natsgo.Conn, sessionID string) <-ch
 		t.Fatalf("subscribe as %s: %v", sessionID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscription as %s: %v", sessionID, err)
 	}
 	return frames
@@ -467,7 +470,9 @@ func TestRoleLaneForwardsAndStoresEachRoleMessageOnceAcrossTwoListeners(t *testi
 	for i := range messages {
 		published = append(published, publishRoleMessage(t, client.Conn, role, "role lane message "+strconv.Itoa(i)))
 	}
-	if err := client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the role messages: %v", err)
 	}
 	frames := gatherForwards(t, holderFrames, messages)
@@ -609,7 +614,9 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 	for i := range messages {
 		published = append(published, publishRoleMessage(t, client.Conn, role, "machine group message "+strconv.Itoa(i)))
 	}
-	if err := client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the role messages: %v", err)
 	}
 	received := gatherForwards(t, frames, 2*messages)
@@ -685,7 +692,9 @@ func TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe to the role's exceptions: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 

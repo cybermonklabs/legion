@@ -28,6 +28,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -163,7 +164,9 @@ func TestRenameUnsetPublishesTheCurrentNameAlone(t *testing.T) {
 	// as it takes the publish, ahead of its answer to a later flush of that connection, and the
 	// connection puts each message on its subscriber's channel as it reads it, so after the flush
 	// a copy under the former name would already be waiting for S1 or S2.
-	if err := rig.client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := rig.client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscribers' connection: %v", err)
 	}
 	rig.s1.empty(t, rig.listener)
@@ -332,7 +335,9 @@ func subscribeRename(t *testing.T, client *bus.Client, name string, subjects ...
 		}
 		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
-	if err := client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("%s: flush its subscriptions: %v", name, err)
 	}
 	return sub

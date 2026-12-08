@@ -76,11 +76,11 @@ func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 	return stalledSessionsRigOn(t, testnats.URL(t))
 }
 
-// stalledSessionsRigOn is stalledSessionsRig on the server uri names, one the test can stop
-// answering under live connections (testnats.Server.Freeze). Its bus client takes heldClient's
-// options: requests wait to the shared give-up, and the client's own bounds, acknowledgement wait
-// and pull stall are held. A frozen server cannot end a pull at its wall-clock stall. Its two
-// registries take the same request wait as the client (client.RequestWait()).
+// stalledSessionsRigOn is stalledSessionsRig on the server uri names, which a test may put behind
+// a listenerRelay to hold selected answers. Its bus client takes heldClient's options: requests
+// wait to the shared give-up, and the client's own bounds, acknowledgement wait and pull stall are
+// held. Its two registries take the client's request wait; the interest registry's claim timers
+// are held to the give-up too.
 func stalledSessionsRigOn(t *testing.T, uri string) (*listenerDeps, *stateClock) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
@@ -88,7 +88,7 @@ func stalledSessionsRigOn(t *testing.T, uri string) (*listenerDeps, *stateClock)
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(client.RequestWait()))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(client.RequestWait()), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}

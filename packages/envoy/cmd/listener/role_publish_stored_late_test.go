@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -234,7 +235,9 @@ func TestASenderChosenKeyCannotForgeAWithdrawalMark(t *testing.T) {
 	if err := rig.lane.Publish(item.Topic, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.lane.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := rig.lane.FlushWithContext(flushCtx); err != nil {
 		t.Fatal(err)
 	}
 	waitForKeptRoleMessage(t, rig.harness.client, role, item.EventID)

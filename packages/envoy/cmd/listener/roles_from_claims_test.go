@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
@@ -39,7 +40,9 @@ func publishedSender(t *testing.T, state *listenerDeps, source, target string) *
 		t.Fatalf("subscribe to %s: %v", target, err)
 	}
 	defer func() { _ = probe.Unsubscribe() }()
-	if err := state.client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := state.client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	recorder := httptest.NewRecorder()

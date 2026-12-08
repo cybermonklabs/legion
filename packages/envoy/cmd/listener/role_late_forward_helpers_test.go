@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -278,7 +279,9 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 		t.Fatalf("watch the publishes on %s: %v", lane, err)
 	}
 	t.Cleanup(func() { _ = publishes.Unsubscribe() })
-	if err := rig.lane.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := rig.lane.FlushWithContext(flushCtx); err != nil {
 		t.Fatal(err)
 	}
 	return cost
@@ -287,7 +290,9 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 // counts waits for the watch's subscription handlers before reading their counters.
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {
 	t.Helper()
-	if err := rig.lane.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := rig.lane.FlushWithContext(flushCtx); err != nil {
 		t.Fatal(err)
 	}
 	handled := make(chan struct{})
