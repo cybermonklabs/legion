@@ -156,10 +156,8 @@ const PICKER: RefPickerWords = {
   stoppedRole: BOX_PICKER_LINES.stopped_role,
 };
 
-/** The names a screen reader reads the write line by, and its field's description, which says
- *  what its keys do; the edit line's say Enter saves (`EDIT_NAMES`). */
-const WRITE_NAMES: OutlineNames = {
-  description: CONTROL_LABELS.composer_keys,
+/** The names a screen reader reads the box by, on the write line and on the edit line. */
+const NAMES: OutlineNames = {
   field: {
     ask: CONTROL_LABELS.composer_question,
     comment: CONTROL_LABELS.composer_comment,
@@ -168,7 +166,6 @@ const WRITE_NAMES: OutlineNames = {
   form: CONTROL_LABELS.composer_form,
   targets: CONTROL_LABELS.composer_mentioned,
 };
-const EDIT_NAMES: OutlineNames = { ...WRITE_NAMES, description: CONTROL_LABELS.composer_keys_edit };
 
 /** Where the box stands on the page, as the slot reads it off the address (`slots/foot.tsx`). */
 export interface BoxPlace {
@@ -487,7 +484,7 @@ function WriteLine({
     endMark: CONTROL_LABELS.target_end_mark,
     kept: { issue: ANSWER_LINES.kept_on_issue, statement: ANSWER_LINES.kept_on_statement },
     kinds: writesKinds ? KINDS : [],
-    names: WRITE_NAMES,
+    names: NAMES,
     picker: PICKER,
     placeholder: placeholderOf(aim?.placeholder ?? "issue", place.phone),
     retry: CONTROL_LABELS.retry,
@@ -599,7 +596,7 @@ function EditLine({
     end: back,
     endMark: CONTROL_LABELS.target_end_mark,
     kinds: [],
-    names: EDIT_NAMES,
+    names: NAMES,
     picker: PICKER,
     placeholder: placeholderOf("edit", place.phone),
     retry: CONTROL_LABELS.retry,

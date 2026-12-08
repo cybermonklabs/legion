@@ -5,7 +5,7 @@ import {
   type DispatchWritingBoxRow,
   dispatchWritingBox,
 } from "@legion/contracts";
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 
 import type { MessageDeliveryMode } from "../web/src/api/types";
 import { BOX_PICKER_LINES, CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
@@ -255,21 +255,18 @@ export const BUS_BOXES: readonly DispatchWritingBox[] = coveredBoxes().filter((b
   rowsOfBox(box).some((row) => BUS_WRITES.includes(row.write))
 );
 
-/** The words a box says in place of the picker's and the field's own, where its page holds it to
- *  words of its own (decision 527): the issue page's box describes its field by what its keys do
- *  (`description`), reads the list of who its comment is delivered to by the page's name for it
- *  and each party in it by its name, never its address (`targets`), and says the page's own line
- *  where the picker has no rows (`empty`). Each is read from the page's lists. Every other box
- *  says `session:<id>` and `REF_PICKER_WORDS.empty`. */
+/** The words a box says in place of the picker's own, where its page holds it to words of its
+ *  own: the issue page's box reads the list of who its comment is delivered to by
+ *  the page's name for it and each party in it by its name, never its address (`targets`), and
+ *  says the page's own line where the picker has no rows (`empty`). Each is read from the page's
+ *  lists. Every other box says `session:<id>` and `REF_PICKER_WORDS.empty`. */
 interface OwnWords {
-  readonly description: string;
   readonly empty: string;
   readonly targets: string;
 }
 
 const OWN_WORDS: Partial<Record<DispatchWritingBox, OwnWords>> = {
   "issue-page-composer": {
-    description: CONTROL_LABELS.composer_keys,
     empty: BOX_PICKER_LINES.empty,
     targets: CONTROL_LABELS.composer_mentioned,
   },
@@ -287,27 +284,6 @@ async function ownWordsOf(field: Locator): Promise<OwnWords | undefined> {
     }
   }
   return undefined;
-}
-
-/** The description of a box its page holds to words of its own (`OWN_WORDS`): the line the box
- *  points `aria-describedby` at says what the box's keys do. */
-export async function expectDescription(
-  page: Page,
-  field: Locator,
-  box: DispatchWritingBox,
-  write: DispatchWriting
-): Promise<void> {
-  const own = OWN_WORDS[box];
-  if (own === undefined) return;
-  const ownIds = ((await field.getAttribute("aria-describedby")) ?? "")
-    .split(/\s+/)
-    .filter((id) => id !== "");
-  expect(ownIds, `${box}: the box names no line under it`).not.toEqual([]);
-  const ownLines = page.locator(ownIds.map((id) => `[id="${id}"]`).join(","));
-  await expect(
-    ownLines.filter({ hasText: own.description }),
-    `${box} writing ${write}: its description`
-  ).toHaveText([own.description]);
 }
 
 /** The three doors over the same rows, each in its own order, and the words the box shows when

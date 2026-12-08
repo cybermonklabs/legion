@@ -216,23 +216,30 @@ While a dialog is open, only its own keys work.
 
 ## Writing
 
-These keys belong to the message boxes rather than to a page. `?` lists the list keys of the last
-two rows under **Writing**, and none of the other keys in this table. The live view's message box
-is the exception to the `Enter` row only: there `Enter` sends, as at the agent's terminal,
-`Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
+These keys belong to the message boxes rather than to a page. `?` lists, under **Writing**, the
+keys that send and start a new line, and the list keys of the last two rows. Two boxes send on
+`Enter`: the live view's message box, as at the agent's terminal, and the box at the bottom of the
+issue page, where `Enter` also saves a comment being edited. In those two boxes, `Shift+Enter`
+starts a new line. It also does what the two `Enter` rows for a list item say. `Ctrl+Enter` sends
+there, as in every box. In every other box, `Shift+Enter` starts a plain new line, in a list item
+too.
 
 | Keys | Action |
 | --- | --- |
 | `Ctrl+Enter` | Send |
-| `Enter` | New line |
-| `Enter` in the live view's message box | Send |
-| `Shift+Enter` in the live view's message box | New line |
+| `Enter` in every other box | New line |
+| `Enter` in the live view's message box or the box at the bottom of the issue page | Send, or save an edited comment |
+| `Shift+Enter` in the live view's message box or the box at the bottom of the issue page | New line |
 | After `/` in the live view's Send or Aside box | Arrow keys choose a command; `Tab` or `Enter` picks it; `Escape` closes the list |
+| `Enter` at the end of a list item | Start the next item of the list, with the same indent and marker. A number counts on, up to 999999999, and a task item gets an empty box. |
+| `Enter` on an empty list item | End the list: the item's marker goes, and no line is added. |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |
 | `Tab` / `Shift+Tab` in a list item | Indent or outdent one level, with descendants. An item that cannot move keeps the focus. |
 | `Control+M`, then `Tab` / `Shift+Tab` | Leave a list using the next key. On a Mac, use Control, not Command. |
 
-These list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
+The `Tab` and `Shift+Tab` list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
+The two `Enter` rows for a list item are those of the message boxes.
 A new numbered sublist starts at 1.
-Outside a list, `Tab` and `Shift+Tab` move focus as before.
+One undo takes back one list key.
+Outside a list, `Tab` and `Shift+Tab` move focus as before, and a new line has no marker.
 Another key, or leaving the box, cancels a pending `Control+M` exit.

@@ -222,6 +222,24 @@ test("the caret inside a written mention opens no list, and Enter is the host's"
   }
 });
 
+// Enter is this box's newline key, so it alone continues a list. Shift+Enter at the end of a
+// list item keeps its plain new line, with no marker.
+test("Shift+Enter at the end of a list item adds a plain line where Enter is the newline key", async () => {
+  const user = userEvent.setup();
+  const { restore } = renderField();
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("- One");
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    await waitFor(() => expect(field.value).toBe("- One\n"));
+    expect(field.selectionStart).toBe("- One\n".length);
+  } finally {
+    restore();
+  }
+});
+
 // A door opens in a link's address on a trigger typed there, and its pick writes the address
 // alone: the link around it already has its words, so a party is no mention there.
 test("a door opens in a link's address, and a party picked there is its bare address", async () => {

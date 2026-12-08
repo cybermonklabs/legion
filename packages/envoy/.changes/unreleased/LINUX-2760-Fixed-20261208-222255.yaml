@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch's writing boxes continue a list on the box's newline key: the next item keeps its
+  indent and marker, a numbered item counts on up to 999999999, and a task item gets an empty
+  box. On an empty item, the newline key removes the marker and adds no line. One undo restores
+  the text before the key, including words just typed. The newline key is Enter, or Shift+Enter
+  in the agent live view and the issue-page foot composer, where Enter still sends. Shift+Enter
+  in every other box stays a plain new line. The writing boxes no longer display default
+  keyboard and attachment instructions, including hidden keyboard help. The global keys list
+  and Keyboard page hold the send and newline keys, and the comments docs explain pasting or
+  dropping attachments. Actual refusal reasons and accessible names stay.
+time: 2026-12-08T22:22:55Z
+custom:
+  Issue: LINUX-2760

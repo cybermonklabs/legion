@@ -1264,14 +1264,11 @@ test("an edit saves the comment's words", async () => {
   await waitFor(() => expect(focusedRowId()).toBe("comment-2"));
 });
 
-// R7 and decision 527: with the look, the field's description and the list of mention targets
-// are off screen and still read out - the description, the page's own words of what the line's
-// keys do, as the field's description, the list by its name and each target by its name, never
-// its address - and a row of the reference picker carries no `title`, the page drawing no
-// tooltips (`NoTooltips`). A session's row, whose name two sessions can share, draws the
-// session's full id on screen instead, in a line of the row that is its description and no part
-// of its name.
-test("the look keeps the hint and the targets off screen, and a picker row has no title", async () => {
+// The look keeps the list of mention targets off screen and still read out, by its name and each
+// target by its name, never its address. A reference picker row carries no title: the page draws
+// no tooltips (`NoTooltips`). A session's row draws the session's full id on screen instead, as
+// its description and no part of its name.
+test("the look keeps the targets off screen, and a picker row has no title", async () => {
   const user = userEvent.setup();
   const hit: SearchResult = {
     href: "/issues/CORE-2/comments/comment-7",
@@ -1284,15 +1281,7 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   searchRead.mockResolvedValue(searchResponse([hit]));
   renderPage();
   const field = writeField();
-
-  const described = (field.getAttribute("aria-describedby") ?? "").split(/\s+/).flatMap((id) => {
-    const line = id === "" ? null : document.getElementById(id);
-    return line === null ? [] : [line];
-  });
-  const hint = described.find((line) => line.textContent === CONTROL_LABELS.composer_keys);
-  expect(hint).toBeDefined();
-  expect(hint).toHaveClass("sr-only");
-  expect(composerBox().contains(hint ?? null)).toBe(true);
+  expect(field).not.toHaveAttribute("aria-describedby");
 
   await user.click(field);
   await user.paste(`${PLANNER_MENTION} `);

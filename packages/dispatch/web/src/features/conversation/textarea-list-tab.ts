@@ -141,26 +141,39 @@ interface SourceEdit {
   readonly text: string;
 }
 
+/** The list item whose own line starts at `start`, where `candidate` reads that line's marker,
+ *  and how an offset of the source it was read from maps onto `text`. */
+function locateLine(
+  text: string,
+  start: number,
+  candidate: ListMarker
+): { readonly found: Located; readonly original: (offset: number) => number } | undefined {
+  const line = text.slice(0, start).split("\n").length;
+  const found = locate(fromMarkdown(text).children, line);
+  if (found !== undefined) return { found, original: sameOffset };
+  if (!candidate.empty) return undefined;
+  // A bare nested marker can be a lazy paragraph continuation, and one with no space after it
+  // a setext underline. Probe its list context with content, but build the edit only from the
+  // original, still-empty source.
+  const probeAt = candidate.end;
+  const probe = candidate.padding === "" ? " x" : "x";
+  const probed = `${text.slice(0, probeAt)}${probe}${text.slice(probeAt)}`;
+  const inProbe = locate(fromMarkdown(probed).children, line);
+  if (inProbe?.parent === undefined) return undefined;
+  return {
+    found: inProbe,
+    original: (offset) => (offset > probeAt ? offset - probe.length : offset),
+  };
+}
+
 /** Moves the item's source subtree and, on lift, adopts its later siblings at their old depth. */
 export function listTabEdit(text: string, caret: number, outdent: boolean) {
   const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
   const candidate = markerLine(text, start);
   if (candidate === undefined) return undefined;
-  const line = text.slice(0, start).split("\n").length;
-  let found = locate(fromMarkdown(text).children, line);
-  let original = sameOffset;
-  if (found === undefined && candidate.empty) {
-    // A bare nested marker can be a lazy paragraph continuation, and one with no space after it
-    // a setext underline. Probe its list context with content, but build the edit only from the
-    // original, still-empty source.
-    const probeAt = candidate.end;
-    const probe = candidate.padding === "" ? " x" : "x";
-    const probed = `${text.slice(0, probeAt)}${probe}${text.slice(probeAt)}`;
-    found = locate(fromMarkdown(probed).children, line);
-    if (found?.parent === undefined) return undefined;
-    original = (offset) => (offset > probeAt ? offset - probe.length : offset);
-  }
-  if (found === undefined) return undefined;
+  const located = locateLine(text, start, candidate);
+  if (located === undefined) return undefined;
+  const { found, original } = located;
   const quotes = found.quotes;
   const current = marker(text, found.item, quotes);
   if (current === undefined) return undefined;
@@ -263,6 +276,50 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   return { end, map, replacement, start };
 }
 
+/** What the newline key does with the caret at the end of a list item's own line: it starts the
+ *  next item of that list, with the item's indent and kind of marker. A numbered item counts on,
+ *  and a task item, checked or not, is followed by an empty box. On an empty item it ends the
+ *  list: the item's marker goes and no line is added. Undefined everywhere else, and after item
+ *  999999999, the largest number CommonMark reads: there the newline is the browser's own. */
+export function listNewlineEdit(text: string, caret: number): SourceEdit | undefined {
+  const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
+  const candidate = markerLine(text, start);
+  if (candidate === undefined || caret !== candidate.end) return undefined;
+  const found = locateLine(text, start, candidate)?.found;
+  if (found === undefined) return undefined;
+  // The item starts before the probe `locateLine` may add, where both sources are one.
+  const head = marker(text, found.item, found.quotes);
+  if (head === undefined) return undefined;
+  if (head.empty) return { end: head.end, start: start + head.prefixEnd, text: "" };
+  const words = text.slice(head.at + head.token.length + head.padding.length, head.end);
+  const box = /^\[[ xX]\]([ \t]+)/.exec(words);
+  let token = head.token;
+  if (found.list.ordered) {
+    const next = Number(head.token.slice(0, -1)) + 1;
+    // CommonMark reads at most nine digits as a list number, so after 999999999 the newline is
+    // the browser's own: a ten-digit number would be no marker.
+    if (next > 999_999_999) return undefined;
+    token = `${next}${head.token.at(-1)}`;
+  }
+  const item = `${token}${head.padding}${box === null ? "" : `[ ]${box[1]}`}`;
+  return { end: caret, start: caret, text: `\n${text.slice(start, head.at)}${item}` };
+}
+
+/** Whether the list keys leave a press alone: one another key handler took, one of an input
+ *  method's composition, and any press in a box that takes no typing now. */
+function leftAlone(
+  event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
+  field: HTMLTextAreaElement
+): boolean {
+  return (
+    event.defaultPrevented ||
+    inputMethodKey(event) ||
+    field.disabled ||
+    field.readOnly ||
+    field.closest('[aria-disabled="true"]') !== null
+  );
+}
+
 /** Runs after reference-picker keys. The browser owns both the edit and its undo history. */
 export function textareaListKey(
   event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
@@ -270,15 +327,7 @@ export function textareaListKey(
 ): boolean {
   const tab = event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey;
   const exit = armsListTabExit(event);
-  if (
-    (!tab && !exit) ||
-    event.defaultPrevented ||
-    inputMethodKey(event) ||
-    field.disabled ||
-    field.readOnly ||
-    field.closest('[aria-disabled="true"]') !== null
-  )
-    return false;
+  if ((!tab && !exit) || leftAlone(event, field)) return false;
   if (exit) {
     armListTabExit(field);
     event.preventDefault();
@@ -312,4 +361,43 @@ export function textareaListKey(
     field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
   }
   return inserted;
+}
+
+/** The key that adds a line in a box: Enter, or Shift+Enter where the box sends on Enter. */
+export type NewlineKey = "Enter" | "Shift+Enter";
+
+/** The box's newline key in a list (`listNewlineEdit`). The host names its newline key and calls
+ *  this once its own send keys and the reference picker have passed the press. Any other Enter,
+ *  Shift+Enter in a box whose newline key is Enter included, keeps its own meaning. The browser
+ *  owns both the edit and its undo history, so one undo takes back the one key. */
+export function textareaListNewline(
+  event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
+  field: HTMLTextAreaElement,
+  newlineKey: NewlineKey
+): boolean {
+  if (event.key !== "Enter" || event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (event.shiftKey !== (newlineKey === "Shift+Enter")) return false;
+  const { selectionStart, selectionEnd } = field;
+  if (leftAlone(event, field) || selectionStart !== selectionEnd) return false;
+  const edit = listNewlineEdit(field.value, selectionStart);
+  if (edit === undefined) return false;
+  // Native insertText can truncate the new item at maxLength. The browser's own newline then
+  // adds what still fits, as it does outside a list.
+  const maxLength = field.maxLength;
+  if (maxLength >= 0 && field.value.length - (edit.end - edit.start) + edit.text.length > maxLength)
+    return false;
+  // A collapsed insertText joins the typing before it into one undo step. Selecting, the caret
+  // alone included, closes that typing first, so undo restores the words typed before the key.
+  field.setSelectionRange(edit.start, edit.end);
+  const edited =
+    edit.text === ""
+      ? field.ownerDocument.execCommand("delete")
+      : field.ownerDocument.execCommand("insertText", false, edit.text);
+  if (!edited) {
+    field.setSelectionRange(selectionStart, selectionEnd);
+    return false;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
 }

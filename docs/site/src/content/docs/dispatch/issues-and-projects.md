@@ -466,6 +466,8 @@ Select words of a comment, a reply or a message in the Conversation and choose *
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.
 
+Paste or drop a picture into the box to show it inline, or any other file to attach it.
+
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send. `Enter` alone starts a new line.
 
 ## Pins

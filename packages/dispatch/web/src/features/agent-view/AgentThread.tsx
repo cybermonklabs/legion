@@ -72,7 +72,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
-import { textareaListKey } from "../conversation/textarea-list-tab";
+import { textareaListKey, textareaListNewline } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
@@ -1120,6 +1120,10 @@ export function AgentThread({
               onFocus={() => setTyping(true)}
               onKeyDownCapture={(event) => {
                 referenceKeys.current?.(event);
+                // Enter sends here (`submitMode`), so Shift+Enter is the box's newline key. It
+                // continues a list with a reference or command list open too: assistant-ui leaves
+                // a modified Enter to the input.
+                if (textareaListNewline(event, event.currentTarget, "Shift+Enter")) return;
                 if (event.key !== "Tab" && !armsListTabExit(event)) return;
                 // assistant-ui takes Tab in an open reference or command list on its bubble handler.
                 if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {

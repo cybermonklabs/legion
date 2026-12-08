@@ -239,7 +239,7 @@ function ComposerDiscardQuestion({
 }
 
 /** While Send refuses, the line under it says why - on screen, for a reader with no pointer to
- *  hover it - and once the draft can go, how to send it. */
+ *  hover it. A draft that can go has no line: how to send is on the help page, not on the box. */
 function ComposerSendHint({
   footId,
   footTone,
@@ -249,9 +249,9 @@ function ComposerSendHint({
   readonly footTone: string;
   readonly submitReason: string | undefined;
 }): ReactNode {
-  return (
+  return submitReason === undefined ? null : (
     <p className={`text-xs ${footTone}`} id={footId}>
-      {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
+      {submitReason}
     </p>
   );
 }
@@ -374,10 +374,8 @@ export interface OutlineAnswers {
 }
 
 /** What the issue page's box is named by, in its host's words: the form, the field by what it
- *  writes, the list of who the write is delivered to, and the field's description, which says
- *  what the line's keys do. */
+ *  writes, and the list of who the write is delivered to. */
 export interface OutlineNames {
-  readonly description: string;
   readonly field: { readonly ask: string; readonly comment: string; readonly edit: string };
   readonly form: string;
   readonly targets: string;
@@ -515,9 +513,8 @@ export interface OutlineLook {
   /** The kinds the line writes; none while it has a target, which takes a comment, or while the
    *  issue is closed. */
   readonly kinds: readonly OutlineKind[];
-  /** What the form, the field and the list of who the write is delivered to are named by, and
-   *  what the field's description says of its keys, in the host's words (`OutlineNames`). With
-   *  none, the composer's own names, and the field has no description. */
+  /** What the form, the field and the list of who the write is delivered to are named by, in
+   *  the host's words (`OutlineNames`). With none, the composer's own names. */
   readonly names?: OutlineNames;
   /** The words the reference picker in the line draws (`RefPickerWords`). With none, the
    *  picker's own. */
@@ -1006,7 +1003,8 @@ export function MentionComposer({
     [owner.kind, seedMentions]
   );
   const seededFor = useRef(seedKey);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `seedKey` is the trigger; the draft, the seed and the owner are read as they stand at the change
+  // `seedKey` is the trigger; the draft, the seed and the owner are read as they stand at the
+  // change.
   useLayoutEffect(() => {
     if (seededFor.current === seedKey) return;
     seededFor.current = seedKey;
@@ -1166,7 +1164,7 @@ export function MentionComposer({
   // typed (`keepDraft` in `useKeptDrafts`), so the margin asks for it first: this is what answers.
   // A composer with no name of its own holds no send another surface can send again, so it
   // registers nothing.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the name's hash is its identity; the key array itself is rebuilt by some hosts on every render
+  // The name's hash is its identity; the key array itself is rebuilt by some hosts on every render.
   useEffect(() => {
     if (mutationKey === undefined) return;
     return registerComposer({ keepDraft, mutationKey });
@@ -1792,13 +1790,13 @@ function OutlineControls({
       <div className={`${pageComposer.line} flex-wrap`}>
         <MentionField
           body={body}
-          description={outline.names?.description}
           fieldRef={field}
           held={sending}
           issueKey={pickerIssue}
           label={bodyLabel}
           labelHidden
           look={pageComposer.field}
+          newlineKey="Shift+Enter"
           onChange={onBodyChange}
           onDrop={homes.drop}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
@@ -2143,7 +2141,6 @@ function ComposerControls({
       <ComposerFoot
         compact={compact}
         footId={controls.footId}
-        footTone={tones.foot}
         held={controls.sending}
         hint={
           <ComposerSendHint

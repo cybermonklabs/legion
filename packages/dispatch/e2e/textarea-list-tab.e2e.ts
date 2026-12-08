@@ -6,6 +6,7 @@ import { getAsk, listComments } from "./api";
 import { pressMenuItem } from "./ask-card";
 import { barAction, openSpec, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
+import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
@@ -23,13 +24,22 @@ const boxes = [
   "agent live composer",
 ] as const;
 type Box = (typeof boxes)[number];
+/** The eight boxes and the new issue page's line at the foot of its outline (`withIssuePage`),
+ *  which sends on Enter as the live composer does. */
+type Surface = Box | "issue page composer";
 const lists = [
   { kind: "bullet", parent: "- ", child: "- ", target: "- ", width: 2 },
   { kind: "numbered", parent: "10. ", child: "1. ", target: "11. ", width: 4 },
   { kind: "task", parent: "- [ ] ", child: "- [x] ", target: "- [ ] ", width: 2 },
 ] as const;
 
-async function openBox(page: Page, world: BoxWorld, box: Box) {
+/** Enter sends in the live composer and on the issue page's line, so their newline key is
+ *  Shift+Enter. Every other box sends on Ctrl/Cmd+Enter and adds a line on Enter. */
+function sendsOnEnter(box: Surface): boolean {
+  return box === "agent live composer" || box === "issue page composer";
+}
+
+async function openBox(page: Page, world: BoxWorld, box: Surface) {
   let field: Locator;
   let scope: Locator;
   if (box === "agent live composer") {
@@ -57,6 +67,12 @@ async function openBox(page: Page, world: BoxWorld, box: Box) {
     await page.locator(`[data-thread-party="session:${SESSION.session_id}"]`).click();
     scope = page.locator('[data-thread-box="new"]');
     field = scope.getByRole("textbox", { exact: true, name: "Message" });
+  } else if (box === "issue page composer") {
+    await withIssuePage(page.context(), "alice");
+    await page.goto(`/issues/${world.host}/conversation`);
+    await expectIssuePageDrawn(page);
+    scope = page.getByTestId("issue-composer");
+    field = scope.locator("[data-issue-composer] textarea");
   } else if (box === "reply") {
     await openSpec(page, world.host, ANCHOR);
     const card = page.locator(`[data-margin-item="${world.anchored}"]`);
@@ -101,6 +117,42 @@ function strings(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (value === null || typeof value !== "object") return [];
   return Object.values(value).flatMap(strings);
+}
+
+/** Sends `field`'s draft with its box's send key, and reads `markdown` in what Dispatch stored or
+ *  delivered for it. */
+async function expectSent(
+  page: Page,
+  world: BoxWorld,
+  box: Surface,
+  field: Locator,
+  markdown: string
+) {
+  const endpoint =
+    box === "ask answer"
+      ? `/asks/${world.ask}/answer`
+      : box === "decline note"
+        ? `/asks/${world.ask}/decline`
+        : box === "broadcast"
+          ? "/broadcasts"
+          : box === "message" || box === "agent live composer"
+            ? "/messages"
+            : "/comments";
+  const response = page.waitForResponse(
+    (answer) =>
+      answer.request().method() === "POST" && new URL(answer.url()).pathname.endsWith(endpoint)
+  );
+  await field.press(sendsOnEnter(box) ? "Enter" : "ControlOrMeta+Enter");
+  expect((await response).ok()).toBe(true);
+  if (box === "ask answer" || box === "decline note") {
+    await expect.poll(async () => strings(await getAsk(world.ask))).toContain(markdown);
+  } else if (box === "broadcast" || box === "message" || box === "agent live composer") {
+    await expect
+      .poll(async () => (await getSentMessages()).map((sent) => sent.message))
+      .toContain(markdown);
+  } else {
+    await expect.poll(async () => strings(await listComments(world.host))).toContain(markdown);
+  }
 }
 
 for (const box of boxes) {
@@ -155,18 +207,28 @@ for (const box of boxes) {
       await field.press("ControlOrMeta+z");
       await expect(field).toHaveValue(moved);
 
-      // Enter is still Send in the live composer. Its existing newline is Shift+Enter.
+      // The box's newline key alone makes the new empty item: Enter, or Shift+Enter where Enter
+      // sends. Shift+Tab leaves an item at the first level where it is, and Tab nests it.
+      const newline = sendsOnEnter(box) ? "Shift+Enter" : "Enter";
       await field.fill(`${list.parent}Parent`);
       await field.press("End");
-      await field.press(box === "agent live composer" ? "Shift+Enter" : "Enter");
-      await field.pressSequentially(list.target);
+      await field.press(newline);
+      await expect(field).toHaveValue(`${list.parent}Parent\n${list.target}`);
       await field.press("Shift+Tab");
       await expect(field).toHaveValue(`${list.parent}Parent\n${list.target}`);
       await expect(field).toBeFocused();
       await field.press("Tab");
       const nestedEmptyMarker = list.target.replace(/^\d+/, "1");
-      await expect(field).toHaveValue(`${list.parent}Parent\n${indent}${nestedEmptyMarker}`);
+      const nestedEmpty = `${list.parent}Parent\n${indent}${nestedEmptyMarker}`;
+      await expect(field).toHaveValue(nestedEmpty);
       await expect(field).toBeFocused();
+      // Right after its parent's words CommonMark can read a bare nested marker as more of those
+      // words, yet the newline key still ends the list there, as an undo step of its own.
+      await field.press(newline);
+      await expect(field).toHaveValue(`${list.parent}Parent\n`);
+      await expectCaret(field, `${list.parent}Parent\n`.length);
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(nestedEmpty);
 
       for (const key of ["Tab", "Shift+Tab"]) {
         await field.fill("Plain text");
@@ -218,33 +280,138 @@ for (const box of boxes) {
       await page.screenshot({ path: screenshot });
       await expectCaret(field, at + list.width);
       await info.attach("List edit", { contentType: "image/png", path: screenshot });
-      const endpoint =
-        box === "ask answer"
-          ? `/asks/${world.ask}/answer`
-          : box === "decline note"
-            ? `/asks/${world.ask}/decline`
-            : box === "broadcast"
-              ? "/broadcasts"
-              : box === "message" || box === "agent live composer"
-                ? "/messages"
-                : "/comments";
-      const response = page.waitForResponse(
-        (answer) =>
-          answer.request().method() === "POST" && new URL(answer.url()).pathname.endsWith(endpoint)
-      );
-      await field.press(box === "agent live composer" ? "Enter" : "ControlOrMeta+Enter");
-      expect((await response).ok()).toBe(true);
-      if (box === "ask answer" || box === "decline note") {
-        await expect.poll(async () => strings(await getAsk(world.ask))).toContain(nested);
-      } else if (box === "broadcast" || box === "message" || box === "agent live composer") {
-        await expect
-          .poll(async () => (await getSentMessages()).map((sent) => sent.message))
-          .toContain(nested);
-      } else {
-        await expect.poll(async () => strings(await listComments(world.host))).toContain(nested);
-      }
+      await expectSent(page, world, box, field, nested);
     });
   }
+}
+
+/** Each kind of list as the newline key continues it: the first item typed, the item the key makes
+ *  after it, the second item once Tab nested it under the first, and the items the key makes after
+ *  the second and the third. */
+const continuations = [
+  { kind: "bullet", first: "- ", next: "- ", child: "  - ", second: "  - ", third: "  - " },
+  {
+    kind: "numbered",
+    first: "1. ",
+    next: "2. ",
+    child: "   1. ",
+    second: "   2. ",
+    third: "   3. ",
+  },
+  {
+    kind: "task",
+    first: "- [ ] ",
+    next: "- [ ] ",
+    child: "  - [ ] ",
+    second: "  - [ ] ",
+    third: "  - [ ] ",
+  },
+] as const;
+
+for (const box of [...boxes, "issue page composer"] as const) {
+  for (const list of continuations) {
+    // SLOW(>=2s): Opens the real writing surface, types a list with its newline key and Tab, undoes each key, then reads its stored or delivered write.
+    test(`${box}: ${list.kind} list continues on the newline key, with native undo and sent Markdown`, async ({
+      page,
+    }) => {
+      const world = await seedWritingBoxes();
+      const { field, scope } = await openBox(page, world, box);
+      if (box === "ask answer") {
+        await scope.getByRole("radio", { exact: true, name: "Ship" }).check();
+      }
+      // Enter is Send in the live composer and on the issue page's line: Shift+Enter is their
+      // newline key.
+      const newline = sendsOnEnter(box) ? "Shift+Enter" : "Enter";
+      const one = `${list.first}One`;
+      const two = `${one}\n${list.child}Two`;
+      const three = `${two}\n${list.second}Three`;
+      /** The newline key at the end of `before` makes `after`. One undo takes back the key alone,
+       *  with the words typed before it kept, and the key then makes `after` again. */
+      const continueList = async (before: string, after: string) => {
+        await field.press(newline);
+        await expect(field).toHaveValue(after);
+        await expectCaret(field, after.length);
+        await field.press("ControlOrMeta+z");
+        await expect(field).toHaveValue(before);
+        await expectCaret(field, before.length);
+        await field.press(newline);
+        await expect(field).toHaveValue(after);
+      };
+      await field.focus();
+      // Real typing before each key, so the undo after it has typing to keep apart from the key.
+      await field.pressSequentially(one);
+      if (!sendsOnEnter(box)) {
+        // Shift+Enter is no newline key where Enter adds a line: it adds a plain line, no marker.
+        await field.press("Shift+Enter");
+        await expect(field).toHaveValue(`${one}\n`);
+        await field.press("Backspace");
+        await expect(field).toHaveValue(one);
+      }
+      await continueList(one, `${one}\n${list.next}`);
+      await field.pressSequentially("Two");
+      await field.press("Tab");
+      await expect(field).toHaveValue(two);
+      await expectCaret(field, two.length);
+      await continueList(two, `${two}\n${list.second}`);
+      await field.pressSequentially("Three");
+      await expect(field).toHaveValue(three);
+      await continueList(three, `${three}\n${list.third}`);
+      // On the empty item the newline key ends the list: its marker goes, and no line is added.
+      await field.press(newline);
+      await expect(field).toHaveValue(`${three}\n`);
+      await expectCaret(field, three.length + 1);
+      // That is an undo step of its own, before the step of the key that made the item.
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(`${three}\n${list.third}`);
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(three);
+      await expectCaret(field, three.length);
+      // At the end of a list item, Enter still sends where it sends, and Ctrl/Cmd+Enter elsewhere.
+      await expectSent(page, world, box, field, three);
+    });
+  }
+}
+
+// A ten-digit number is no list marker, so the newline key adds a plain line and the list keeps
+// its one item.
+// SLOW(>=2s): Opens a real comment and presses Enter after the largest number CommonMark reads.
+test("comment: after item 999999999 the newline key adds a plain line", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  await field.focus();
+  await field.pressSequentially("999999999. One");
+  await field.press("Enter");
+  await expect(field).toHaveValue("999999999. One\n");
+  await expectCaret(field, "999999999. One\n".length);
+});
+
+for (const box of ["agent live composer", "issue page composer"] as const) {
+  // The picker leaves a modified Enter to the box, so Shift+Enter, the box's newline key, starts
+  // the next item there too, keeps the focus and sends nothing.
+  // SLOW(>=2s): Opens a real box that sends on Enter, opens its reference picker in a list item, and waits out the window a send would land in.
+  test(`${box}: Shift+Enter with the reference picker open continues the list and sends nothing`, async ({
+    page,
+  }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, box);
+    const posts: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && /\/(messages|comments)$/.test(path)) posts.push(path);
+    });
+    await field.fill("- Parent\n- ");
+    await field.pressSequentially("@zephyr");
+    const zephyr = refPicker(page).getByRole("option", { name: /Zephyr bot/ });
+    await expect(zephyr.first()).toBeVisible();
+    await field.press("Shift+Enter");
+    const continued = "- Parent\n- @zephyr\n- ";
+    await expect(field).toHaveValue(continued);
+    await expectCaret(field, continued.length);
+    // A send leaves in the task of the key that made it, so 500 ms of real time is many frames
+    // past where its request would show.
+    await page.waitForTimeout(500);
+    expect(posts).toEqual([]);
+  });
 }
 
 // SLOW(>=2s): Opens a real comment and checks native maxlength boundaries without truncating its text.

@@ -59,13 +59,36 @@ export const SCOPE_ORDER: readonly KeymapScope[] = [
 type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "label">;
 
 /**
- * The list keys that writing boxes and editors take for themselves, which `?` lists after the
- * scopes, under "Writing". They are no keymap bindings, since a binding would take `Tab` from the
- * box, so the registry never describes them and they always apply. `Control` is written out
- * because the exit is the Control key on a Mac too, where `$mod` shows as Command. Each direction
- * of the exit has a row of its own: both on one row are wider than a phone's screen.
+ * The keys that writing boxes and editors take for themselves, which `?` lists after the scopes,
+ * under "Writing": the keys that send and add a line, then the list keys. Enter sends or saves in
+ * two boxes, the live view's and the one at the bottom of the issue page, whose newline key is
+ * Shift+Enter, so each such row names its boxes. They are no keymap bindings, since a binding
+ * would take `Enter` or `Tab` from the box, so the registry never describes them and they always
+ * apply. `Control` is written out because the exit is the Control key on a Mac too, where `$mod`
+ * shows as Command. Each direction of the exit has a row of its own: both on one row are wider
+ * than a phone's screen.
  */
 const WRITING_KEYS: readonly ShortcutRow[] = [
+  { enabled: true, id: "send", keys: ["$mod+Enter"], label: "Send" },
+  {
+    enabled: true,
+    id: "send-on-enter",
+    keys: ["Enter"],
+    label: "Send or save in the live view's box and the issue page's bottom box",
+  },
+  {
+    enabled: true,
+    id: "new-line",
+    keys: ["Enter"],
+    label: "New line, or the next list item, in every other box",
+  },
+  {
+    enabled: true,
+    id: "new-line-where-enter-sends",
+    keys: ["Shift+Enter"],
+    label:
+      "New line, or the next list item, in the live view's box and the issue page's bottom box. A plain new line in every other box",
+  },
   { enabled: true, id: "indent", keys: ["Tab"], label: "Indent a list item" },
   { enabled: true, id: "outdent", keys: ["Shift+Tab"], label: "Outdent a list item" },
   {
@@ -240,7 +263,7 @@ export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
           {keyTokens(chord).map((token, position) => (
             <kbd
               className={kbdClass}
-              // biome-ignore lint/suspicious/noArrayIndexKey: a chord can repeat a key (g g), and its place tells the two apart.
+              // A chord can repeat a key (g g), and its place tells the two apart.
               key={`${position}:${token}`}
             >
               {token}

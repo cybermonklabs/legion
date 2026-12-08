@@ -382,13 +382,6 @@ export default {
       composer_form: "Draft",
       composer_edit: "Edit comment",
       composer_mentioned: "Mentioned",
-      /** The field's description, which a screen reader reads beside its name for a reader who
-       *  cannot see the chips: what the line's keys do, on the write line and on the line that
-       *  edits a comment. */
-      composer_keys:
-        "Enter sends and Shift+Enter starts a new line; @ links an agent, a role or a person, # an issue, and [[ anything else",
-      composer_keys_edit:
-        "Enter saves and Shift+Enter starts a new line; @ links an agent, a role or a person, # an issue, and [[ anything else",
       /** The words of the state mark before an agent: its accessible name (`AgentName`'s
        *  `stateWords`), which a screen reader reads on the box's target line, and which the agent
        *  rows of the box's picker carry in their marks too, though no screen reader reads it
