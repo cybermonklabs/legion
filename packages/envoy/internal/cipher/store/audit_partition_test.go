@@ -10,3 +10,7 @@ import (
 func TestTheAuditCodeRunsOnAMonthPartitionedTable(t *testing.T) {
 	auditpartitiontest.RunCodeOnAMonthPartitionedTable(t)
 }
+
+func TestEveryNamedPartitionIsProtected(t *testing.T) {
+	auditpartitiontest.RunEveryNamedPartitionIsProtected(t)
+}

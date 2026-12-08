@@ -276,7 +276,7 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	}
 	frozen := partitionBackfill(t, in, dsn, db)
 	winnersKept := partitionFrozenSubset(beforeFacts, frozen)
-	mutations := partitionBackfillRefusals(t, db)
+	mutations := auditpartitiontest.BackfillRefusalProblems(t, ctx, db)
 	repeated := partitionBackfill(t, in, dsn, db)
 	if selected["partition-backfill-immutable"] {
 		e.judge("partition-backfill-immutable", caseName, winnersKept && frozen == repeated && len(mutations) == 0, "same real backfill before/after conversion; immutable facts/freeze times; all mutations refused", map[string]any{"existing_winners_unchanged": winnersKept, "repeat_unchanged": frozen == repeated, "mutation_problems": mutations})
@@ -426,32 +426,6 @@ func partitionFrozenSubset(before, after string) bool {
 		}
 	}
 	return len(a) > 0
-}
-
-func partitionBackfillRefusals(t *testing.T, db *pgx.Conn) []string {
-	t.Helper()
-	ctx := testwait.Context(t)
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	var problems []string
-	for _, sql := range []string{`update audit_facts_backfill set facts='{}'`, `update audit_facts_backfill set frozen_at=now() where false`, `delete from audit_facts_backfill`, `delete from audit_facts_backfill where false`, `truncate audit_facts_backfill`} {
-		sp, err := tx.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, mutationErr := sp.Exec(ctx, sql)
-		if err := sp.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		var pgErr *pgconn.PgError
-		if !errors.As(mutationErr, &pgErr) || pgErr.Code != "23514" {
-			problems = append(problems, sql+" was not refused with 23514")
-		}
-	}
-	return problems
 }
 
 func partitionArchiveIdentities(t *testing.T, in auditInputs, db *pgx.Conn, bucket *gcstest.GCS) []string {
