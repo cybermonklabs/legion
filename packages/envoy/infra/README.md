@@ -4290,8 +4290,8 @@ Before it registers anything, each naming its input: `certificateArn` and `tailn
 neither; an `existingDatabase` field left out, or `existingDatabase` beside
 `databaseStorageAwsManagedKey`; `certificateArn` without a `hostname`, or a load balancer input on a tailnet; `tailnet` beside
 `vpcId` and `subnetIds`; `existingDatabase` or `peers` without `vpcId` and `subnetIds`, since each
-names a group in your VPC; a peer key repeated, `database` or `https` (the task's own HTTPS egress
-is `<N>-task-egress-https`), or with no group or port; an `image`
+names a group in your VPC; a peer key as `aws:Dispatch` refuses one (not lowercase letters, digits
+and hyphens, or repeated, `database` or `https`), or a peer with no group or port; an `image`
 not by digest; `vpcId` or `subnetIds` alone; `existingDatabase` beside `databaseMaxCapacity`, or a
 master user that is not a PostgreSQL role; the sign-in trio incomplete; `apiAccounts`, `services`,
 `serviceLogins` or `podTokenAudience` without `eksOidcIssuerUrl`, or an entry that is not a
