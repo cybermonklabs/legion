@@ -109,16 +109,13 @@ type brokerBuild struct {
 
 type brokerLoadBalancer struct {
 	alb         *lb.LoadBalancer
-	group       pulumi.StringOutput
 	listener    *lb.Listener
 	targetGroup *lb.TargetGroup
 	rule        *lb.ListenerRule
 }
 
 func (b *brokerBuild) tags(suffix string) pulumi.StringMap {
-	t := map[string]string{"service": b.s.name + suffix}
-	maps.Copy(t, b.args.BaseTags)
-	return pulumi.ToStringMap(t)
+	return serviceTags(b.args.BaseTags, b.s.name+suffix)
 }
 
 // place is where a run-once task of this component runs, with the way out it waits for.
@@ -136,18 +133,14 @@ func (b *brokerBuild) logGroup(part, group string, days int, service string) (*c
 // alarmOn registers logical, paging and clearing on the alarm topic, tagged service tagService
 // (relative to the component's name when relative).
 func (b *brokerBuild) alarmOn(logical, tagService string, args *cloudwatch.MetricAlarmArgs, relative bool) error {
-	tags := b.tags("")
+	service := tagService
 	if relative {
-		tags = b.tags(tagService)
-	} else {
-		t := map[string]string{"service": tagService}
-		maps.Copy(t, b.args.BaseTags)
-		tags = pulumi.ToStringMap(t)
+		service = b.s.name + tagService
+		if args.Name == nil {
+			args.Name = pulumi.String(b.s.physical(strings.TrimPrefix(logical, b.s.name+"-")))
+		}
 	}
-	if args.Name == nil && relative {
-		args.Name = pulumi.String(b.s.physical(strings.TrimPrefix(logical, b.s.name+"-")))
-	}
-	args.AlarmActions, args.OkActions, args.Tags = pulumi.Array{b.alarmTopic}, pulumi.Array{b.alarmTopic}, tags
+	args.AlarmActions, args.OkActions, args.Tags = pulumi.Array{b.alarmTopic}, pulumi.Array{b.alarmTopic}, serviceTags(b.args.BaseTags, service)
 	_, err := cloudwatch.NewMetricAlarm(b.ctx, logical, args, b.child...)
 	return err
 }
@@ -311,11 +304,12 @@ func (b *brokerBuild) newLoadBalancer() error {
 	if err != nil {
 		return err
 	}
-	b.lb = &brokerLoadBalancer{alb: alb, group: sg.ID().ToStringOutput(), listener: listener}
-	if err := b.groupRule(s.logical("task-ingress-alb"), "ingress", b.taskGroup, b.lb.group, brokerPort); err != nil {
+	b.lb = &brokerLoadBalancer{alb: alb, listener: listener}
+	group := sg.ID().ToStringOutput()
+	if err := b.groupRule(s.logical("task-ingress-alb"), "ingress", b.taskGroup, group, brokerPort); err != nil {
 		return err
 	}
-	return b.groupRule(s.logical("alb-egress-task"), "egress", b.lb.group, b.taskGroup, brokerPort)
+	return b.groupRule(s.logical("alb-egress-task"), "egress", group, b.taskGroup, brokerPort)
 }
 
 func joinPairs(m map[string]string, subjectKeys bool) string {
@@ -425,12 +419,13 @@ func (b *brokerBuild) newService() error {
 		waits = append(waits, tailnetState.write)
 		volumes = append(volumes, tailnetState.volume())
 	}
-	task, err := ecs.NewTaskDefinition(b.ctx, s.logical("broker-task"), &ecs.TaskDefinitionArgs{
-		Family: pulumi.String(s.physical("broker")), Cpu: pulumi.String("256"), Memory: pulumi.String("512"),
-		NetworkMode: pulumi.String("awsvpc"), RequiresCompatibilities: pulumi.StringArray{pulumi.String("FARGATE")},
-		ExecutionRoleArn: b.roles.execution.Arn, TaskRoleArn: b.roles.task.Arn, ContainerDefinitions: b.containerDefinitions(),
-		Volumes: volumes, Tags: b.tags(""),
-	}, withOpts(b.child, pulumi.DependsOn(waits), b.keptPolicies())...)
+	taskArgs := fargateTask{
+		family: s.physical("broker"), cpu: "256", memory: "512",
+		executionRoleArn: b.roles.execution.Arn, taskRoleArn: b.roles.task.Arn,
+		containerDefinitions: b.containerDefinitions(), tags: b.tags(""),
+	}.args()
+	taskArgs.Volumes = volumes
+	task, err := ecs.NewTaskDefinition(b.ctx, s.logical("broker-task"), taskArgs, withOpts(b.child, pulumi.DependsOn(waits), b.keptPolicies())...)
 	if err != nil {
 		return err
 	}
@@ -675,12 +670,14 @@ func (b *brokerBuild) newBackup() error {
 			}, true, dump, true),
 		}, core.PyJSONOptions{}), nil
 	}).(pulumi.StringOutput)
-	backupTask, err := ecs.NewTaskDefinition(b.ctx, s.logical("backup-task"), &ecs.TaskDefinitionArgs{
-		Family: pulumi.String(s.physical("backup")), Cpu: pulumi.String("256"), Memory: pulumi.String("1024"),
-		NetworkMode: pulumi.String("awsvpc"), RequiresCompatibilities: pulumi.StringArray{pulumi.String("FARGATE")},
-		ExecutionRoleArn: execution.Arn, TaskRoleArn: task.Arn, ContainerDefinitions: definitions,
-		Volumes: ecs.TaskDefinitionVolumeArray{ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(volume)}}, Tags: b.tags("-backup"),
-	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{attach, write}))...)
+	backupArgs := fargateTask{
+		family: s.physical("backup"), cpu: "256", memory: "1024",
+		executionRoleArn: execution.Arn, taskRoleArn: task.Arn,
+		containerDefinitions: definitions, tags: b.tags("-backup"),
+	}.args()
+	backupArgs.Volumes = ecs.TaskDefinitionVolumeArray{ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(volume)}}
+	backupTask, err := ecs.NewTaskDefinition(b.ctx, s.logical("backup-task"), backupArgs,
+		withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{attach, write}))...)
 	if err != nil {
 		return err
 	}

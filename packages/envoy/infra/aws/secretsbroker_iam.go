@@ -56,7 +56,7 @@ func callerAdministrators(account, arn string) []string {
 	return []string{arn}
 }
 
-// ids is the broker's brokerIDs as one output.
+// resolveIDs sets account and ids, the broker's brokerIDs as one output.
 func (b *brokerBuild) resolveIDs() {
 	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
 	b.account = caller.AccountId()
@@ -144,6 +144,12 @@ func arnCondition(op string, patterns []string) core.Object {
 	return core.Object{{Key: op, Value: core.Object{{Key: "aws:PrincipalArn", Value: patterns}}}}
 }
 
+// denyCondition is a Deny's condition: the request carries a principal ARN, and it matches none of
+// patterns.
+func denyCondition(patterns []string) core.Object {
+	return append(arnCondition("ArnNotLike", patterns), core.Field{Key: "Null", Value: core.Object{{Key: "aws:PrincipalArn", Value: "false"}}})
+}
+
 func everyone() core.Object { return core.Object{{Key: "AWS", Value: "*"}} }
 
 // keyPolicy is a key's policy: the administrators hold kms:*, then grants, then the metadata reads,
@@ -162,11 +168,10 @@ func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Obj
 			{Key: "Resource", Value: "*"}, {Key: "Condition", Value: arnCondition("ArnLike", b.args.MetadataReaders)},
 		})
 	}
-	deny := arnCondition("ArnNotLike", append(slices.Clone(id.admins), grantees...))
-	deny = append(deny, core.Field{Key: "Null", Value: core.Object{{Key: "aws:PrincipalArn", Value: "false"}}})
 	statements = append(statements, core.Object{
 		{Key: "Sid", Value: "DenyEveryoneElse"}, {Key: "Effect", Value: "Deny"}, {Key: "Principal", Value: everyone()},
-		{Key: "Action", Value: deniedKeyActions}, {Key: "Resource", Value: "*"}, {Key: "Condition", Value: deny},
+		{Key: "Action", Value: deniedKeyActions}, {Key: "Resource", Value: "*"},
+		{Key: "Condition", Value: denyCondition(append(slices.Clone(id.admins), grantees...))},
 	})
 	return core.PyJSON(core.Object{{Key: "Version", Value: "2012-10-17"}, {Key: "Id", Value: policyID}, {Key: "Statement", Value: statements}},
 		core.PyJSONOptions{EnsureASCII: true})
@@ -247,7 +252,7 @@ func (b *brokerBuild) masterSecretPolicy(id brokerIDs) string {
 		return core.Object{
 			{Key: "Sid", Value: sid}, {Key: "Effect", Value: "Deny"}, {Key: "Principal", Value: everyone()},
 			{Key: "Action", Value: action}, {Key: "Resource", Value: "*"},
-			{Key: "Condition", Value: append(arnCondition("ArnNotLike", allowed), core.Field{Key: "Null", Value: core.Object{{Key: "aws:PrincipalArn", Value: "false"}}})},
+			{Key: "Condition", Value: denyCondition(allowed)},
 		}
 	}
 	var others []string
@@ -276,7 +281,7 @@ func (b *brokerBuild) backupBucketPolicy(id brokerIDs, bucket string) string {
 		return core.Object{
 			{Key: "Sid", Value: sid}, {Key: "Effect", Value: "Deny"}, {Key: "Principal", Value: "*"}, action,
 			{Key: "Resource", Value: resources},
-			{Key: "Condition", Value: append(arnCondition("ArnNotLike", exempt), core.Field{Key: "Null", Value: core.Object{{Key: "aws:PrincipalArn", Value: "false"}}})},
+			{Key: "Condition", Value: denyCondition(exempt)},
 		}
 	}
 	return policyDocument(

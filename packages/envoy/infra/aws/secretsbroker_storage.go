@@ -330,11 +330,10 @@ func (b *brokerBuild) newBootstrap() error {
 			{Key: "logConfiguration", Value: awslogs(v[0].(string), v[3].(string), container)},
 		}}, core.PyJSONOptions{}), nil
 	}).(pulumi.StringOutput)
-	task, err := ecs.NewTaskDefinition(b.ctx, s.logical("db-bootstrap-task"), &ecs.TaskDefinitionArgs{
-		Family: pulumi.String(s.physical("db-bootstrap")), Cpu: pulumi.String("256"), Memory: pulumi.String("512"),
-		NetworkMode: pulumi.String("awsvpc"), RequiresCompatibilities: pulumi.StringArray{pulumi.String("FARGATE")},
-		ExecutionRoleArn: role.Arn, ContainerDefinitions: definitions, Tags: b.tags("-db"),
-	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{attach, read}))...)
+	task, err := ecs.NewTaskDefinition(b.ctx, s.logical("db-bootstrap-task"), fargateTask{
+		family: s.physical("db-bootstrap"), cpu: "256", memory: "512",
+		executionRoleArn: role.Arn, containerDefinitions: definitions, tags: b.tags("-db"),
+	}.args(), withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{attach, read}))...)
 	if err != nil {
 		return err
 	}

@@ -98,8 +98,8 @@ var dispatchBootstrapTemplate = template.Must(template.New("dispatch_bootstrap.s
 // name: a role named dispatch_password, dispatch_username or dispatch_database would otherwise take
 // the variable the template sets after it, and the GRANT would name the login's password as a role,
 // which PostgreSQL prints back in the error the bootstrap's log keeps. bundle, the RDS roots of the
-// task's region, is empty for a host outside RDS, which the component holds no CA for: the session
-// is then encrypted and unverified, as it was, rather than refused.
+// host's region, is empty for a host outside RDS, which the component holds no CA for: the session
+// is then encrypted and unverified rather than refused.
 func bootstrapScript(bundle string, connectRoles []string) string {
 	sets, vars, places := "", make([]string, len(connectRoles)), make([]string, len(connectRoles))
 	for i, r := range connectRoles {
