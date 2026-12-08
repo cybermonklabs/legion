@@ -28,6 +28,8 @@ body: |-
   A settled accept answer finishes a saved withdrawal under the attempt owner, even inside the Stop window. Startup and later flushes then ask no recovery question for that attempt.
   Native receipt confirmation waits for the attempt owner without delaying the native observation callback. A malformed targeted frame also reads saved state and live holds under that owner before it may post an error.
   Every recovery caller supplies a running-command predicate, read only after its step acquires the owner.
+  Stop removes a command's queued prompt without marking its Send Not run once the command has a result or saved start evidence. A held or failed result keeps its reply recovery; an unstarted queued input is still withdrawn.
+  A restored tagged native user row is already-written evidence even while recovery authorizes its legacy receipt. Stop cannot withdraw it, and recovery confirms it without writing another user turn.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

@@ -164,6 +164,67 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
   expect(warnings).toEqual([]);
 });
 
+test("a restored legacy native row is not a Stop candidate or withdrawable while recovery authorizes its receipt", async () => {
+  const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
+  const recovering = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  const records: unknown[] = [];
+  const warnings: unknown[] = [];
+  const client = {
+    recoverMessageDelivery: async () => {
+      requests.push("recover");
+      recovering.resolve();
+      await release.promise;
+      return { message_id: MESSAGE, body: "stored words", delivery: "steer", write_receipt: "pending" };
+    },
+    confirmMessageDeliveryWritten: async () => {
+      requests.push("written");
+    },
+  } as unknown as DispatchClient;
+  const receipts = new NativeWriteReceipts({
+    env: { DISPATCH_STATE_DIR: stateRoots() },
+    dispatch: async () => client,
+    append: (_session, type, data) => {
+      if (type === NATIVE_WRITE_RECEIPT_ENTRY) records.push(data);
+    },
+    outcomeSaved: () => true,
+    commandRunning: () => false,
+    answerWithdrawal: async () => {
+      throw new Error("a saved native row cannot owe a withdrawal answer");
+    },
+    warn: (error) => warnings.push(error),
+  });
+  receipts.restore(
+    SESSION,
+    [
+      customEntry(HANDLED_ATTEMPT_ENTRY, { message_id: MESSAGE, attempt: 1 }),
+      customEntry(WRITE_RESERVATION_ENTRY, { message_id: MESSAGE, attempt: 1, requested: true }),
+    ],
+    [{ type: "message", message: { role: "user", tag: MESSAGE, content: "stored words" } }]
+  );
+  receipts.flush();
+  try {
+    await recovering.promise;
+    expect(requests).toEqual(["recover"]);
+    expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([]);
+    expect(receipts.written(address)).toBe(true);
+    expect(receipts.withdraw(address)).toBe(false);
+    expect(receipts.withdrawn(address)).toBe(false);
+    expect(records).toEqual([]);
+  } finally {
+    release.resolve();
+    await actOnAttempt(handledAttemptKey(MESSAGE, 1), () => undefined);
+  }
+  expect(requests).toEqual(["recover", "written"]);
+  expect(receipts.confirmed(address)).toBe(true);
+  expect(records).toEqual([{ ...address, state: "written" }, { ...address, state: "confirmed" }]);
+  receipts.flush();
+  await actOnAttempt(handledAttemptKey(MESSAGE, 1), () => undefined);
+  expect(requests).toEqual(["recover", "written"]);
+  expect(warnings).toEqual([]);
+});
+
 // A Stop's withdrawal is on disk before the receipt reads as withdrawn, and a withdrawal whose
 // record cannot be written leaves the receipt as it was: the Stop's answer names only what a
 // restart would find withdrawn. A restart finds the withdrawal's answer owed, so recovery may still

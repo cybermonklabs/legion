@@ -263,6 +263,7 @@ export class NativeWriteReceipts {
       if (
         receipt.restored &&
         receipt.address.session_id === session &&
+        !this.written(receipt.address) &&
         (receipt.state === "reserved" || receipt.state === "accepted")
       )
         yield receipt.address;
@@ -283,7 +284,7 @@ export class NativeWriteReceipts {
    *  receipt as it was, when that record cannot be written. */
   withdraw(address: CommandAddress): boolean {
     const receipt = this.entry(address);
-    if (receipt.state === "written" || receipt.state === "confirmed") return false;
+    if (this.written(address) || receipt.state === "confirmed") return false;
     if (receipt.state === "withdrawn") return true;
     const record: NativeRecord = { ...receipt.address, state: "withdrawn" };
     this.writeRecord(this.file(receipt.address), record);
@@ -428,8 +429,11 @@ export class NativeWriteReceipts {
     return state === "accepted" || state === "written";
   }
 
+  /** Native evidence also includes an old tagged row whose acceptance recovery is still pending.
+   *  It prevents a duplicate handoff or withdrawal, but only recovery may authorize its receipt. */
   written(address: CommandAddress): boolean {
-    return this.receipts.get(commandAddressKey(address))?.state === "written";
+    const receipt = this.receipts.get(commandAddressKey(address));
+    return receipt?.state === "written" || receipt?.recoverNative === true;
   }
 
   /** Whether Dispatch holds this attempt's native write, reply or host failure. */
@@ -502,7 +506,7 @@ export class NativeWriteReceipts {
           receipt.dirty = true;
           this.persist(receipt);
         },
-        nativeWritten: () => true,
+        nativeWritten: () => this.written(receipt.address),
         settleNativeWrite: async (_key, confirm) => {
           this.seen(receipt.address);
           this.persist(receipt);

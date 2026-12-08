@@ -4,6 +4,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandReceipt,
+  CommandOutcomes,
   commandReceipts,
   readLateCommandReceipt,
   recordLateCommandReceipt,
@@ -49,3 +50,15 @@ for (const outcome of [
     expect(readLateCommandReceipt(env, { ...address, attempt: 3 })).toBeUndefined();
   });
 }
+
+test("command result evidence survives its answered record, even without a classified outcome", () => {
+  const outcomes = new CommandOutcomes({ save: () => undefined, warn: () => undefined });
+  outcomes.complete({ ...address, state: "answered" });
+  expect(outcomes.hasResult(address)).toBe(false);
+  const replied = { ...address, attempt: 3 };
+  outcomes.complete({ ...replied, state: "reply-pending", body: "Model selection is pending." });
+  expect(outcomes.hasResult(replied)).toBe(true);
+  outcomes.complete({ ...replied, state: "answered" });
+  expect(outcomes.hasResult(replied)).toBe(true);
+  expect(outcomes.hasResult({ ...replied, session_id: "ses_other" })).toBe(false);
+});

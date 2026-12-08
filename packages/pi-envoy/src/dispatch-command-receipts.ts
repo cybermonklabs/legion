@@ -148,6 +148,9 @@ export function savedCommandOutcome(command: CommandReceipt) {
 
 interface HeldOutcome {
   readonly command: CommandReceipt;
+  // A posted reply may have no classified command outcome. Keep its result evidence when the
+  // reply-pending record becomes answered: its generated prompt may still be queued.
+  readonly hasResult: boolean;
   saved: boolean;
 }
 
@@ -166,12 +169,25 @@ export class CommandOutcomes {
     return this.outcomes.get(commandAddressKey(address))?.command;
   }
 
+  /** A command result this process observed, even after its reply was posted. */
+  hasResult(address: CommandAddress): boolean {
+    return this.outcomes.get(commandAddressKey(address))?.hasResult === true;
+  }
+
   /** Records and saves `command`; false, recording nothing, once its attempt has finished. */
   complete(command: CommandReceipt): boolean {
     const key = commandAddressKey(command);
     // A late host answer must not overwrite an already restored terminal outcome.
     if (commandFinished(this.outcomes.get(key)?.command)) return false;
-    const outcome: HeldOutcome = { command, saved: false };
+    const outcome: HeldOutcome = {
+      command,
+      hasResult:
+        this.outcomes.get(key)?.hasResult === true ||
+        command.state === "reply-pending" ||
+        command.state === "succeeded" ||
+        ("command_outcome" in command && command.command_outcome !== undefined),
+      saved: false,
+    };
     this.outcomes.set(key, outcome);
     this.save(outcome);
     return true;

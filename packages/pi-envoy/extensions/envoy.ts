@@ -5080,15 +5080,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const reply of turn.stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
   };
 
+  interface StopWithdrawal {
+    readonly withdrawn: Map<string, PendingDispatchInput | undefined>;
+    readonly interrupted: Set<string>;
+  }
+
   // Host removal and cancellation happen before abort, with no durable disposition yet.
   // A withdrawal failure must never prevent the caller from making the actual abort call.
   const withdrawForStop = (
     context: SessionContext | undefined,
     turn: AgentStreamTurn
-  ): Map<string, PendingDispatchInput | undefined> => {
+  ): StopWithdrawal => {
     const removed = new Map<string, PendingDispatchInput | undefined>();
+    const interrupted = new Set<string>();
+    const withdrawal = { withdrawn: removed, interrupted };
     try {
-      if (typeof context?.withdrawQueued !== "function") return removed;
+      if (typeof context?.withdrawQueued !== "function") return withdrawal;
       const owner = relay?.sessionID === turn.session ? relay : undefined;
       const typed = unwritten.typedTurns(turn.session);
       const inputs = [...(owner?.pendingInputs ?? [])].filter(
@@ -5100,16 +5107,40 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const withdrawn = new Set(
         context.withdrawQueued(tags, { forInterrupt: true }).withdrawn.map(({ tag }) => tag)
       );
+      // Removing a command's generated prompt interrupts its work, not the Send that already
+      // produced a result. A live spent input can still be in host preparation: only the host's
+      // returned tag proves that input had not started. A saved spent command with no live owner
+      // must instead retain its interruption/result recovery.
+      const reached = new Set<string>();
+      for (const saved of dispatchCommands.values()) {
+        if (saved.session_id !== turn.session) continue;
+        const command = commandOutcomes.get(saved) ?? saved;
+        if (
+          commandOutcomes.hasResult(command) ||
+          command.state === "reply-pending" ||
+          command.state === "succeeded" ||
+          command.state === "shell-started" ||
+          command.state === "shell-launching" ||
+          (command.state === "spent" && !ownedCommands.has(commandAddressKey(command))) ||
+          ("command_outcome" in command && command.command_outcome !== undefined)
+        ) reached.add(command.message_id);
+      }
       for (const [held, input] of inputs) {
         const messageID = input.address.message_id;
         if (input.state === "handed" && !withdrawn.has(messageID)) continue;
+        if (reached.has(messageID)) {
+          if (withdrawn.has(messageID)) interrupted.add(messageID);
+          continue;
+        }
         removed.set(messageID, input.state === "accepted" ? input : undefined);
         input.cancellation.abort();
         input.claim.releaseReservation();
         owner?.waitingHandoffs.delete(held);
       }
       for (const messageID of typed) {
-        if (withdrawn.has(messageID) && !removed.has(messageID)) removed.set(messageID, undefined);
+        if (!withdrawn.has(messageID)) continue;
+        if (reached.has(messageID)) interrupted.add(messageID);
+        else if (!removed.has(messageID)) removed.set(messageID, undefined);
       }
     } catch (error) {
       logger.warn("envoy: could not withdraw queued Dispatch inputs for Stop", {
@@ -5117,7 +5148,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionID: turn.session,
       });
     }
-    return removed;
+    return withdrawal;
   };
 
   // A command a Stop withdrew never runs, and the Stop's answer is all Dispatch is told of it:
@@ -5151,7 +5182,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // instead (`answerWithdrawnSend`).
   const finishStopWithdrawal = (
     turn: AgentStreamTurn,
-    removed: ReadonlyMap<string, PendingDispatchInput | undefined>,
+    withdrawal: StopWithdrawal,
     aborted: boolean
   ): void => {
     const failed = (messageID: string, error: unknown): void => {
@@ -5161,6 +5192,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionID: turn.session,
       });
     };
+    // The queued work is gone in both cases. Only an unstarted Send receives a withdrawal
+    // record or appears in the Stop answer; a command result keeps its own reply and recovery.
+    for (const messageID of withdrawal.interrupted) {
+      if (!aborted) unwritten.releaseTurn(messageID);
+      else void unwritten.turnWithdrawn(messageID).catch((error: unknown) => failed(messageID, error));
+    }
+    const removed = withdrawal.withdrawn;
     for (const [messageID, input] of removed) {
       try {
         if (!aborted) {
@@ -5258,7 +5296,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     const withdrawal = withdrawForStop(context, turn);
-    stop.withdrawn.push(...withdrawal.keys());
+    stop.withdrawn.push(...withdrawal.withdrawn.keys());
     // Armed once the answer's withdrawals are known, so the timer reads the cutoff it expires at.
     timeAgentStreamInterrupts(turn, stop);
     try {

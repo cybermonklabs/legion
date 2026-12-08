@@ -1524,6 +1524,70 @@ describe("the live view's stop", () => {
     expect(relayAnswers("withdraw-slash-claim")).toEqual(["received", "done"]);
   });
 
+  for (const posting of ["held", "failed", "posted"] as const) {
+    test(`Stop interrupts a command's queued prompt without withdrawing its ${posting} result`, async () => {
+      const body = "/force:read read the file";
+      const output = "Next turn forced to use read.";
+      const release = Promise.withResolvers<void>();
+      const host = createQueuedInputHost(async () => ({ handled: "prompt", output }));
+      const slug = `stop-command-result-${posting}`;
+      const row = await bootStop(slug, {
+        ...host,
+        accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+        idle: () => false,
+        replyRefusal: async (count) => {
+          if (count === 1 && posting === "held") await release.promise;
+          if (count <= 2 && posting === "failed")
+            return Response.json({ code: "INVALID_REPLY", error: "report refused" }, { status: 400 });
+          return undefined;
+        },
+      });
+      await watch();
+      await row.emit("agent_start");
+      row.agent.push(directDispatchEnvelope("steer", slug, { body }), `_INBOX.${slug}`);
+      try {
+        await row.delivered(1);
+        await row.replied(posting === "failed" ? 2 : 1);
+        if (posting === "posted") {
+          await until("the command result to finish posting", () =>
+            readLateCommandReceipt(process.env, {
+              session_id: session, message_id: DIRECT_MESSAGE_ID, attempt: 1,
+            })?.state === "answered"
+          );
+        }
+        expect(host.queued.map(({ tag }) => tag)).toEqual([DIRECT_MESSAGE_ID]);
+        await interrupt(running(), `${slug}-stop`);
+        await row.emit("agent_end");
+        expect(host.queued).toEqual([]);
+        expect(host.calls.map(({ kind }) => kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+        expect(answers(`${slug}-stop`)).toEqual([stopped]);
+        expect(stopEntries(row.fixture)).toEqual([]);
+        expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).not.toBe("withdrawn");
+      } finally {
+        release.resolve();
+      }
+      await settle();
+      await row.heartbeat();
+      await until("the command reply to finish after Stop", () =>
+        readLateCommandReceipt(process.env, {
+          session_id: session, message_id: DIRECT_MESSAGE_ID, attempt: 1,
+        })?.state === "answered"
+      );
+      await row.heartbeat();
+      expect(row.replies).toHaveLength(posting === "failed" ? 3 : 1);
+      expect(row.replies[0]).toEqual({
+        path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+        body: {
+          actor: { kind: "session", id: session }, attempt: 1, body: output, command_outcome: "ran",
+        },
+      });
+      expect(row.replies.at(-1)).toEqual(row.replies[0]);
+      expect(row.inputs).toHaveLength(1);
+      expect(row.fixture.userMessages).toEqual([]);
+      expect(row.fixture.deliveries).toEqual([]);
+    });
+  }
+
   test("a written Send is not offered for withdrawal, and taken input is not named in the answer", async () => {
     const host = createQueuedInputHost();
     const { agent, delivered, emit, fixture } = await bootStop("written-and-taken", {
@@ -2733,6 +2797,73 @@ describe("the live view's stop", () => {
     expect(fixture.deliveries).toEqual([]);
   });
 
+  test("a frame meeting saved unconfirmed native-written evidence flushes one owned receipt and never writes again", async () => {
+    const slug = "saved-written-frame-flush";
+    const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+    const host = createQueuedInputHost();
+    let recoveries = 0;
+    let confirmations = 0;
+    const confirming = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const row = await bootStop(slug, {
+      ...host,
+      accept: () => ({ accepted: true, writeReceipt: "pending" }),
+      dispatch: async (url, init) => {
+        if (url.pathname.endsWith("/recover")) recoveries++;
+        else if (url.pathname.endsWith("/written")) {
+          confirmations++;
+          if (confirmations === 1)
+            return keyedLayer(() => Response.json(
+              { code: "RECEIPT_FAILED", error: "receipt was not stored" }, { status: 400 }
+            ), { judged: () => true })(url, init);
+          confirming.resolve();
+          await release.promise;
+        } else return undefined;
+        return keyedLayer(() => acceptResponse(1, {
+          accepted: true,
+          writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+        }), { judged: () => true })(url, init);
+      },
+    });
+    row.agent.push(directDispatchEnvelope("steer", slug));
+    await row.delivered(1);
+    await settle();
+    host.write(DIRECT_MESSAGE_ID);
+    await row.emit("message_end", {
+      message: { role: "user", tag: DIRECT_MESSAGE_ID, content: DIRECT_MESSAGE_BODY, timestamp: 10 },
+    });
+    await actOnAttempt(key, () => undefined);
+    await settle();
+    expect(confirmations).toBe(1);
+    expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("written");
+    const inbox = `_INBOX.${slug}`;
+    row.agent.push(directDispatchEnvelope("steer", `${slug}-again`), inbox);
+    let ownerEntered = false;
+    let owner: Promise<void> | undefined;
+    try {
+      await settled("the saved-written branch's receipt confirmation", confirming.promise);
+      owner = actOnAttempt(key, () => { ownerEntered = true; });
+      await settle();
+      expect(ownerEntered).toBe(false);
+      expect(recoveries).toBe(1);
+      expect(confirmations).toBe(2);
+      expect(row.inputs).toHaveLength(1);
+      expect(row.fixture.userMessages).toEqual([]);
+      expect(row.fixture.deliveries).toEqual([]);
+    } finally {
+      release.resolve();
+      await owner;
+    }
+    await until("the saved-written frame and confirmation to settle", () =>
+      relayAnswers(inbox).includes("done") &&
+      JSON.parse(readFileSync(sendRecord(), "utf8")).state === "confirmed"
+    );
+    await row.heartbeat();
+    expect(confirmations).toBe(2);
+    expect(row.inputs).toHaveLength(1);
+    expect(row.replies).toEqual([]);
+  });
+
   test("a restored unwritten Send is withdrawn while its recovery answer is held", async () => {
     const recovering = Promise.withResolvers<void>();
     const recovered = Promise.withResolvers<void>();
@@ -2781,6 +2912,64 @@ describe("the live view's stop", () => {
     expect(restored.sends).toEqual([]);
     expect(host.queued).toEqual([]);
     expect(restored.replies).toEqual([]);
+  });
+
+  test("Stop before a new frame leaves a restored legacy native row alone while startup recovery is held", async () => {
+    const recovering = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const host = createQueuedInputHost();
+    let recoveries = 0;
+    let confirmations = 0;
+    const row = await bootStop("legacy-native-stop", {
+      ...host,
+      idle: () => false,
+      entries: [
+        { type: "custom", customType: HANDLED_ATTEMPT_ENTRY, data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 } },
+        { type: "custom", customType: WRITE_RESERVATION_ENTRY, data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true } },
+        { type: "message", message: { role: "user", tag: DIRECT_MESSAGE_ID, content: "stored words" } },
+      ],
+      dispatch: async (url, init) => {
+        if (url.pathname.endsWith("/recover")) {
+          recoveries++;
+          recovering.resolve();
+          await release.promise;
+        } else if (url.pathname.endsWith("/written")) confirmations++;
+        else return undefined;
+        return keyedLayer(() => acceptResponse(1, {
+          accepted: true, body: "stored words",
+          writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+        }), { judged: () => true })(url, init);
+      },
+    });
+    try {
+      await settled("startup recovery of the saved native row", recovering.promise);
+      await watch();
+      await row.emit("agent_start");
+      await interrupt(running(), "legacy-native-stop-answer");
+      await row.emit("agent_end");
+      expect(answers("legacy-native-stop-answer")).toEqual([stopped]);
+      expect(stopEntries(row.fixture)).toEqual([]);
+      expect(row.fixture.entries.some(({ customType, data }) =>
+        customType === NATIVE_WRITE_RECEIPT_ENTRY &&
+        typeof data === "object" && data !== null && "state" in data && data.state === "withdrawn"
+      )).toBe(false);
+    } finally {
+      release.resolve();
+    }
+    await until("the saved native row to be confirmed", () =>
+      existsSync(sendRecord()) && JSON.parse(readFileSync(sendRecord(), "utf8")).state === "confirmed"
+    );
+    expect(recoveries).toBe(1);
+    expect(confirmations).toBe(1);
+    const inbox = "_INBOX.legacy-native-after-stop";
+    row.agent.push(directDispatchEnvelope("steer", "legacy-native-after-stop"), inbox);
+    await until("the returned legacy frame to settle", () => relayAnswers(inbox).includes("done"));
+    await row.heartbeat();
+    expect(recoveries).toBe(1);
+    expect(confirmations).toBe(1);
+    expect(row.inputs).toEqual([]);
+    expect(row.sends).toEqual([]);
+    expect(row.replies).toEqual([]);
   });
 
   for (const route of ["startup", "returned spent", "returned pending"] as const) {
@@ -6093,6 +6282,59 @@ describe("envoy OMP extension", () => {
     } finally {
       release();
       await original.fixture.handlers.get("session_shutdown")?.({}, original.context);
+    }
+  });
+
+  test("a slash accept answered after relay closure posts one not-sent refusal and no host input or card", async () => {
+    const slug = "slash-accept-closed-relay";
+    const body = "/compact";
+    const accepting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const row = await bootDirectSession(slug, {
+      accept: async () => {
+        accepting.resolve();
+        await release.promise;
+        return { accepted: true, body, writeReceipt: "pending" };
+      },
+      sendUserInput: async () => { throw new Error("a closed relay ran the slash command"); },
+    });
+    const inbox = `_INBOX.${slug}`;
+    row.agent.push(directDispatchEnvelope("steer", slug, { body }), inbox);
+    try {
+      await settled("the slash accept before relay closure", accepting.promise);
+      await row.fixture.handlers.get("session_switch")?.(
+        { reason: "new" }, sessionContext("ses_after_slash_accept")
+      );
+      release.resolve();
+      await row.replied(1);
+      await until("the closed-relay slash refusal to be saved", () =>
+        readLateCommandReceipt(process.env, {
+          session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1,
+        })?.state === "answered"
+      );
+      await row.fixture.handlers.get("session_switch")?.({ reason: "resume" }, row.context);
+      const returned = natsState.controls.get("notifications.agent.ses_delivery");
+      if (returned === undefined || returned === row.agent) throw new Error("no returned relay");
+      returned.push(directDispatchEnvelope("steer", `${slug}-again`, { body }), `${inbox}.again`);
+      await until("the refused returned slash frame to settle", () => natsState.published.some(
+        (packet) => packet.subject === `${inbox}.again` && new TextDecoder().decode(packet.data) === "done"
+      ));
+      await row.heartbeat();
+      expect(row.replies).toEqual([{
+        path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+        body: {
+          actor: { kind: "session", id: "ses_delivery" }, attempt: 1,
+          body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent",
+        },
+      }]);
+      expect(row.accepts).toHaveLength(1);
+      expect(row.inputs).toEqual([]);
+      expect(row.sends).toEqual([]);
+      expect(row.fixture.userMessages).toEqual([]);
+      expect(row.fixture.deliveries).toEqual([]);
+    } finally {
+      release.resolve();
+      await row.fixture.handlers.get("session_shutdown")?.({}, row.context);
     }
   });
 
