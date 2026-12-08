@@ -336,6 +336,7 @@ func (w *Withheld) Release() {
 		return
 	}
 	w.released = true
+	w.awaited = nil
 	// The queues are put to under w's lock, so an operation that hold refuses once the release has
 	// begun is queued after every one released here.
 	for _, op := range w.ops {
@@ -355,32 +356,32 @@ func (w *Withheld) reads(fromServer bool) bool {
 // (reads): a client's publish on w's subject for a Withhold and a WithholdReply, a server's message
 // on it for a WithholdDeliveries, and a server's message on the reply subject of a publish a
 // WithholdReply judged (await).
-func (w *Withheld) judges(fromServer bool, subject string) bool {
+func (w *Withheld) judges(fromServer bool, subject []byte) bool {
 	switch {
 	case !w.reads(fromServer):
 		return false
 	case w.kind == holdReplies && fromServer:
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		return !w.released && w.awaited[subject]
+		return !w.released && w.awaited[string(subject)]
 	}
-	return w.subject == subject
+	return w.subject == string(subject)
 }
 
 // await has a WithholdReply hold the server's answers on reply, the reply subject of a publish it
 // judged, until Release; a publish with no reply subject has no answer to hold. WithholdReplyAfter's
 // first passing matching publishes leave their answers unheld.
-func (w *Withheld) await(reply string) {
+func (w *Withheld) await(reply []byte) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.released || reply == "" {
+	if w.released || len(reply) == 0 {
 		return
 	}
 	if w.passing > 0 {
 		w.passing--
 		return
 	}
-	w.awaited[reply] = true
+	w.awaited[string(reply)] = true
 }
 
 // hold holds back op, an operation read from queue's connection direction, and reports true, or
@@ -712,7 +713,7 @@ func (s *streamOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		s.payload = size + len("\r\n")
 		switch {
 		case !kept:
-		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.judges(s.fromServer, string(s.line[subject[0]:subject[1]])) }):
+		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.judges(s.fromServer, s.line[subject[0]:subject[1]]) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
 			s.subject, s.reply, s.body = subject, reply, len(s.line)
 		default:
@@ -730,7 +731,7 @@ func (s *streamOperations) readLine(out, piece []byte, withholds []*Withheld) []
 // held by the first such Withhold that holds it (hold, which WithholdAfter's passing publishes
 // refuse).
 func (s *streamOperations) withhold(withholds []*Withheld, queue *relayQueue) bool {
-	subject := string(s.message[s.subject[0]:s.subject[1]])
+	subject := s.message[s.subject[0]:s.subject[1]]
 	body := s.message[s.body : len(s.message)-len("\r\n")]
 	held := false
 	for _, w := range withholds {
@@ -742,7 +743,7 @@ func (s *streamOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 			held = held || w.hold(queue, s.message)
 		case !bytes.Contains(body, w.contains):
 		case w.kind == holdReplies:
-			w.await(string(s.message[s.reply[0]:s.reply[1]]))
+			w.await(s.message[s.reply[0]:s.reply[1]])
 		case !held:
 			held = w.hold(queue, s.message)
 		}
@@ -778,7 +779,7 @@ func mayBeOperation(line []byte, name string) bool {
 	return len(line) <= len(name) || line[len(name)] == ' ' || line[len(name)] == '\t'
 }
 
-// messageLine is the package's one reading of a message line. It reads line, a whole PUB or HPUB
+// messageLine is streamOperations' parser for a message line. It reads line, a whole PUB or HPUB
 // line of a client's, LF included, as nats-server v2.15.1 does, or with fromServer a whole MSG or
 // HMSG line the server sends its client. The server's parser (PUB_ARG and HPUB_ARG,
 // server/parser.go) takes the LF off the line and, once a CR has come among the arguments after
@@ -839,12 +840,18 @@ func messageLine(line []byte, fromServer bool) (subject, reply [2]int, size int,
 	}
 	// least is how many fields the line has with no reply subject: its operation, its subject, its
 	// subscription where the server sends it, its header size where it carries headers, and its size.
-	name, least := "a "+plain, 3+sid
+	least := 3 + sid
 	if headers {
-		name, least = "an "+headed, least+1
+		least++
+	}
+	name := func() string {
+		if headers {
+			return "an " + headed
+		}
+		return "a " + plain
 	}
 	if count != least && count != least+1 {
-		return subject, reply, 0, fmt.Errorf("%s line has %d arguments: %q", name, count-1, line)
+		return subject, reply, 0, fmt.Errorf("%s line has %d arguments: %q", name(), count-1, line)
 	}
 	if count == least+1 {
 		reply = fields[2+sid]
@@ -858,10 +865,10 @@ func messageLine(line []byte, fromServer bool) (subject, reply [2]int, size int,
 		field := fields[count-2]
 		headerSize, valid := messageSize(line[field[0]:field[1]])
 		if !valid {
-			return subject, reply, 0, fmt.Errorf("%s line's header size is not a count of bytes: %q", name, line)
+			return subject, reply, 0, fmt.Errorf("%s line's header size is not a count of bytes: %q", name(), line)
 		}
 		if headerSize > size {
-			return subject, reply, 0, fmt.Errorf("%s line's %d header bytes are more than its %d bytes in all: %q", name, headerSize, size, line)
+			return subject, reply, 0, fmt.Errorf("%s line's %d header bytes are more than its %d bytes in all: %q", name(), headerSize, size, line)
 		}
 	}
 	return fields[1], reply, size, nil

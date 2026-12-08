@@ -3540,9 +3540,10 @@ type registeredSession struct {
 	// filter (planWithoutLeftOut), with what made it go, which the handler names in a warning and
 	// a WARN line each.
 	leftOut []filterLeftOut
-	// rowWrite is the write of the interest row the pass made (store.RowWrite), the zero one where
-	// it wrote none, which an edge-forwarded registration refused after it takes back
-	// (registerSession).
+	// rowWrite is the interest-row write an edge-forwarded pass made (store.RowWrite), which
+	// registerSession takes back if another credential took the session. It is zero when the
+	// pass wrote no row and for every registration not edge-forwarded, whose UpsertPlanned
+	// tracks no write to undo.
 	rowWrite store.RowWrite
 }
 
@@ -3866,7 +3867,8 @@ func (d *listenerDeps) registerPass(
 	item := store.Interest{SessionID: body.SessionID, MachineID: machineID, Dir: body.Dir}
 	var row store.Interest
 	var err error
-	if hold.binding() != nil {
+	binding := hold.binding()
+	if binding != nil {
 		row, registered.rowWrite, err = d.registry.UpsertPlannedWrite(ctx, item, plan)
 	} else {
 		row, err = d.registry.UpsertPlanned(ctx, item, plan)
@@ -3900,7 +3902,7 @@ func (d *listenerDeps) registerPass(
 		registered.epochChanged = err != nil || previous.Delivery != session.DeliveryConsumer || previous.Epoch != outcome.epoch
 	}
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, person)
-	entry.Edge = hold.binding()
+	entry.Edge = binding
 	// The relay subject the answer names is spelled from the entry before the entry is written,
 	// so a registration whose subject cannot be spelled (deliverySubjectOf) writes no entry that
 	// promises a subject nothing sends on.

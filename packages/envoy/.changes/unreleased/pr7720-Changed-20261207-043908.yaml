@@ -70,12 +70,15 @@ body: |-
   filters and frames are held to its record's projects. A role claim, an unsubscribe or a
   registration's interest row written for an agent token is written back at the revision it landed
   at once another credential took the session first, a write whose answer was lost and which a
-  read after it finds landed among them. A later edge-forwarded request on a session
-  another token or another credential registered, its interests read included, is refused `403
-  session_not_bound`, a second first registration of an id while the first is in flight is refused
-  `503 first_registration_in_flight` with `Retry-After`, a session's delete by its token removes the
-  record only while it is still bound to that token, and another credential's registration,
-  heartbeat or role claim ends the binding. An edge-bound session's frames go on
+  read after it finds landed among them.
+  A write whose answer was lost is identified by the unique `Nats-Msg-Id` it was stored under,
+  so a later writer's identical row keeps its revision and value.
+  A later edge-forwarded request on a session another token or another credential registered,
+  its interests read included, is refused `403 session_not_bound`. A second first registration
+  of an id while the first is in flight is refused `503 first_registration_in_flight` with
+  `Retry-After`. A session's delete by its token removes the record only while it is still bound
+  to that token, and another credential's registration, heartbeat or role claim ends the binding.
+  An edge-bound session's frames go on
   `notifications.envoy.deliver.<token id>.<session id>`, its consumer holds at most 16 frames in
   flight (what the edge's socket holds of the largest frames), and no task frame is published to it.
   Each edge-forwarded request and edge check

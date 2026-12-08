@@ -18,12 +18,12 @@ import (
 // allows, or whitespace) is ErrInvalidSubject, each refused before anything is sent. nats.go's own
 // refusal of a key outside its alphabet is named the ErrInvalidKey it is (invalidKey), so every
 // key a call refuses however often it is named is an ErrRefused. A write (Put, PutString, Create,
-// Update) is held to the longest subject any call on its key builds, a watcher's create request, so
-// a key written through it stays readable, watchable and deletable, and a value the bus refuses for
-// its size, past the server's max payload or the bucket's largest value, is ErrTooLarge naming the
-// size and the bound (tooLarge). Any other call is held only to the subject it builds itself, so
-// a key an earlier build stored past the write bound still lists and deletes, and still reads
-// while its get fits: a store serves it or skips it, and a reaper removes it.
+// Update, UpdateWithMsgID) is held to the longest subject any call on its key builds, a watcher's
+// create request, so a key written through it stays readable, watchable and deletable, and a value
+// the bus refuses for its size, past the server's max payload or the bucket's largest value, is
+// ErrTooLarge naming the size and the bound (tooLarge). Any other call is held only to the subject
+// it builds itself, so a key an earlier build stored past the write bound still lists and deletes,
+// and still reads while its get fits: a store serves it or skips it, and a reaper removes it.
 //
 // Every read and write goes through the bucket's legacy nats.KeyValue, except these. What
 // nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's
@@ -34,11 +34,12 @@ import (
 // reads of one key's messages on the bucket's stream make nats.go's legacy GetLastMsg or GetMsg
 // call on that jetstream context's connection: the leader-answered reads of one key
 // (leaderMessage, for NewestFromLeader, ReadFromLeader, GetFromLeader and GetLatestFromLeader,
-// and for GetRevisionFromLeader) and GetLatest's marker
-// read (newestMessage, for newestMarker) each make one. nats.go's legacy KV watcher, which its
-// legacy Watch, History and Keys all run, arms an init timer while its scan is pending whose
-// callback can send on the channels the subscription's end has just closed, a "send on closed
-// channel" panic in a goroutine nats.go owns (the `initDoneTimer.Reset` of
+// and for GetRevisionFromLeader) and GetLatest's marker read (newestMessage, for newestMarker)
+// each make one. UpdateWithMsgID, an Update with a header nats.go's KV handle has no way to send,
+// makes the legacy PublishMsg nats.go's Update makes on that same connection. nats.go's legacy KV
+// watcher, which its legacy Watch, History and Keys all run, arms an init timer while its scan is
+// pending whose callback can send on the channels the subscription's end has just closed, a "send
+// on closed channel" panic in a goroutine nats.go owns (the `initDoneTimer.Reset` of
 // `(*kvs).WatchFiltered` in v1.55.0). The jetstream package's watcher has no
 // such timer and closes its updates only on the subscription goroutine's own exit (its own
 // `(*kvs).WatchFiltered`). So the legacy handle is held unexported and KeyValue forwards only the
@@ -62,7 +63,7 @@ type KeyValue struct {
 	// bucket's largest value and internal/kvchunk's PurgeMarkers (through Streams) reach the
 	// bucket's stream through it, each fetching the stream afresh; Status reads it through the
 	// legacy handle instead. leaderMessage, and newestMessage for GetLatest's marker read, take
-	// its connection for their reads of one key's messages.
+	// its connection for their reads of one key's messages, and UpdateWithMsgID for its publish.
 	streams jetstream.JetStream
 	// owner is the client that owns the connection streams is on, found once when the handle is
 	// built (clientOwning), whose record of the server's refusals the handle's calls read
@@ -835,14 +836,92 @@ func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
 // key a write to which is still in process (10164) does not, so it is wrapped here as nats.go's
 // Create wraps it (kv.go:741-750).
 func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error) {
+	return kv.update(key, value, func() (uint64, error) { return kv.legacy.Update(key, value, last) })
+}
+
+// UpdateWithMsgID is Update with msgID stored beside value as the message's Nats-Msg-Id, the header
+// a JetStream publish is named by (window.sendJetStream, RequestOptions.MsgID), for a writer that
+// must tell its own write from every other once that write's answer is lost: a read of the key from
+// the stream's leader answers the id with the revision and the value of the one message it is
+// stored with (ReadFromLeader, LeaderEntry.MsgID). msgID names this one write and is fresh for it:
+// the stream answers a write sent under an id it stored within its duplicate window as that earlier
+// write, storing nothing, and an empty msgID, which names no write, is refused before anything is
+// sent (ErrRefused). Every other write of the key stores headers of its own, an Update's and every
+// write nats.go makes carrying no id at all, and a write the bucket refuses stores nothing, so the
+// key's newest message carries msgID while, and only while, this write is the key's newest.
+//
+// The write is the one nats.go's Update sends, a publish of value to the key's subject whose
+// Nats-Expected-Last-Subject-Sequence is last, 0 included (nats.go@v1.55.0 kv.go:779-808): nats.go's
+// legacy PublishMsg, which sends again a publish no stream responded to, as Update's does, on the
+// connection the handle reads its stream through (JetStreamOn) and within the client's JetStream
+// wait (jetStreamWait), since nats.go's KV handle takes no header. nats.go's key alphabet check and
+// its naming of a wrong last sequence (mapRevisionMismatch, kv.go:757-774) are made here as its
+// Update makes them, so every check, refusal and error of Update is this one's too (update). A
+// handle whose legacy half makes such a write itself (MsgIDUpdates) is written through it.
+func (kv KeyValue) UpdateWithMsgID(key string, value []byte, last uint64, msgID string) (uint64, error) {
+	if msgID == "" {
+		return 0, fmt.Errorf("%w: key %s of KV bucket %s", errUpdateWithoutMsgID, key, kv.Bucket())
+	}
+	return kv.update(key, value, func() (uint64, error) {
+		if updates, ok := kv.legacy.(MsgIDUpdates); ok {
+			return updates.UpdateWithMsgID(key, value, last, msgID)
+		}
+		if !natsKeyValid(key) {
+			return 0, nats.ErrInvalidKey
+		}
+		js, err := JetStreamOn(kv.streams.Conn(), nats.MaxWait(kv.owner.jetStreamWait()))
+		if err != nil {
+			return 0, err
+		}
+		ack, err := js.PublishMsg(&nats.Msg{Subject: "$KV." + kv.Bucket() + "." + key, Data: value},
+			nats.ExpectLastSequencePerSubject(last), nats.MsgId(msgID))
+		if err != nil {
+			return 0, revisionMismatch(err)
+		}
+		return ack.Sequence, nil
+	})
+}
+
+// errUpdateWithoutMsgID is the ErrRefused of an UpdateWithMsgID given no id, which would store a
+// message no read could tell from any other writer's.
+var errUpdateWithoutMsgID error = refusal("an update without a " + nats.MsgIdHdr)
+
+// MsgIDUpdates is a bucket handle that makes an update under a Nats-Msg-Id itself
+// (UpdateWithMsgID), in place of the publish: the fault seam for a test's wrapper of a handle
+// (NewKeyValue), as LeaderReads is for a read from the leader. UpdateWithMsgID asks this seam
+// after the bus's key-subject and message-id checks, instead of the native legacy publish path.
+// The seam supplies legacy key-alphabet validation, as a wrapped Update does. No nats.go handle
+// implements it, so every production update under an id uses the publish.
+type MsgIDUpdates interface {
+	UpdateWithMsgID(key string, value []byte, last uint64, msgID string) (uint64, error)
+}
+
+// update is the write of Update and UpdateWithMsgID, which send makes: key's checks before
+// anything is sent (write), the server's refusal of the key's subject read once send is left
+// unanswered (refusedAfterOn), a wrong last sequence matched as nats.ErrKeyExists under either
+// code, nats.go's refusals before a send named (kvAnswer), and a value refused for its size named
+// the ErrTooLarge it is (tooLarge).
+func (kv KeyValue) update(key string, value []byte, send func() (uint64, error)) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Update(key, value, last) })
+	revision, err := refusedAfterOn(kv, kv.keySubjects(key), send)
 	if errors.Is(err, nats.ErrKeyRevisionMismatch) && !errors.Is(err, nats.ErrKeyExists) {
 		err = fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+}
+
+// revisionMismatch is err, the answer of a publish made as nats.go's Update makes it, with
+// nats.ErrKeyRevisionMismatch wrapped in where it is the stream's wrong last sequence under either
+// code, as nats.go's Update wraps its own (mapRevisionMismatch).
+func revisionMismatch(err error) error {
+	var apiErr *nats.APIError
+	if errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence ||
+		apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant) {
+		return fmt.Errorf("%w: %w", err, nats.ErrKeyRevisionMismatch)
+	}
+	return err
 }
 
 // IsCASConflict reports whether err is JetStream's refusal of a conditional write over a record
@@ -856,10 +935,10 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 // winner has landed. nats.go v1.55.0 names a Create's conflict nats.ErrKeyExists and an Update's,
 // Delete's or Purge's nats.ErrKeyRevisionMismatch, under either code, but nats.ErrKeyExists itself
 // matches an error by its code, 10071 alone: a lost Delete or Purge on a replicated bucket is not
-// nats.ErrKeyExists. This package's Update is the exception: it wraps its refusal in
-// nats.ErrKeyExists whichever code the stream sent (Update). A conflict is therefore asked of this
-// and never of nats.ErrKeyExists. A publish's 10164 nats.go names nothing, so it is matched by its
-// code.
+// nats.ErrKeyExists. This package's Update and UpdateWithMsgID are the exception: each wraps its
+// refusal in nats.ErrKeyExists whichever code the stream sent (update). A conflict is therefore
+// asked of this and never of nats.ErrKeyExists. A publish's 10164 nats.go names nothing, so it is
+// matched by its code.
 func IsCASConflict(err error) bool {
 	return errors.Is(err, nats.ErrKeyExists) || errors.Is(err, nats.ErrKeyRevisionMismatch) || errors.Is(err, wrongLastSequenceReplicated)
 }

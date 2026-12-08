@@ -148,6 +148,16 @@ func (r *Registry) malformedRecordAs(msg, sessionID string, revision uint64, err
 // session from it. A session id under the chunk keys' prefix is refused (kvchunk.ReservedKey): no
 // record stands there.
 func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Interest, record []byte, revision uint64, replaced kvchunk.Layout) (kvchunk.Written, uint64, error) {
+	return r.putInterestWithMsgID(ctx, sessionID, row, record, revision, replaced, "")
+}
+
+// putInterestWithMsgID is putInterestAt whose head, where msgID is not empty, is stored under
+// msgID as its Nats-Msg-Id (bus.KeyValue.UpdateWithMsgID), with the same compare-and-swap at
+// revision: the one mark by which a read of the row tells that head from any other writer's, the
+// very same bytes included (landedRow). Its chunks carry none, since each is named by its write's
+// own generation. An empty msgID is putInterestAt's Update, which every write but a checked one
+// makes (putInterestLanded).
+func (r *Registry) putInterestWithMsgID(ctx context.Context, sessionID string, row Interest, record []byte, revision uint64, replaced kvchunk.Layout, msgID string) (kvchunk.Written, uint64, error) {
 	kv, epoch := r.watcher.Handle()
 	view := func(room int) ([]byte, error) {
 		return ChunkedRecordView(room, row.Topics, func(topics []string) ([]byte, error) {
@@ -156,9 +166,13 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 			return json.Marshal(seen)
 		})
 	}
-	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(head []byte) (uint64, error) {
-		return kv.Update(sessionID, head, revision)
-	}, r.now, r.logger(), interestRecord)
+	head := func(value []byte) (uint64, error) {
+		if msgID == "" {
+			return kv.Update(sessionID, value, revision)
+		}
+		return kv.UpdateWithMsgID(sessionID, value, revision, msgID)
+	}
+	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, head, r.now, r.logger(), interestRecord)
 	return written, epoch, err
 }
 

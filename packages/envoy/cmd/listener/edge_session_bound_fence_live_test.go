@@ -316,8 +316,8 @@ func TestEdgeSessionBoundDeregistrationLandedAfterAnotherCredentialTookTheSessio
 	awaitHeld(t, rowAnswer, "the deregistration's provisional write over the in-house row")
 	restartRead.Release()
 	awaitHeld(t, restartAnswer, "B's relay restart's answer carrying the provisional row")
-	// B's next row read is its fence, after it has made its consumer call. Hold it so the test
-	// observes that call's filter, not a later correction from the restored row.
+	// B's next row read is its fence, after it has made its consumer call. Hold it so B's filter
+	// stays narrowed until the message below is stored.
 	fenceRead := proxyB.Withhold(rowReadSubject, "")
 	t.Cleanup(fenceRead.Release)
 	rowAnswer.Release()
@@ -328,7 +328,6 @@ func TestEdgeSessionBoundDeregistrationLandedAfterAnotherCredentialTookTheSessio
 	}
 	restartAnswer.Release()
 	awaitHeld(t, fenceRead, "B's fence after its delayed restart of "+sessionID+"'s consumer")
-	t.Logf("while B's post-restart fence is held, %s's filter is %v", sessionID, rig.hub.consumerOf(t, sessionID).Config.FilterSubjects)
 	duringRestart := rig.storeComment(t, boundUnseen, boundUnseen+"-83")
 	fenceRead.Release()
 	testwait.Until(t, "B's restart fence to restore "+sessionID+"'s in-house topic", func() ([]string, bool) {
