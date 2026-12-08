@@ -261,7 +261,7 @@ func (state *startupState) serve() {
 	// wait renews the queue's claim on the rows it waits to embed, and a canary that meets an
 	// outage backs the pace off. A nil embedder (meaning search off) stays nil rather than becoming
 	// a non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: state.wakes.embeddings}.Paced())
+	state.startEmbeddingQueue()
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
@@ -286,6 +286,13 @@ func (state *startupState) serve() {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
+}
+
+// startEmbeddingQueue logs the launch on the boot goroutine, so its order against
+// registration does not depend on when the queue goroutine runs.
+func (state *startupState) startEmbeddingQueue() {
+	slog.Info("dispatch: starting embedding queue")
+	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
 }
 
 const (

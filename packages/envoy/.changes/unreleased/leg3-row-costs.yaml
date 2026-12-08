@@ -1,5 +1,5 @@
 kind: Fixed
-body: Slow leg-3 Go tests across startup, sessionanswers, architecture, dispatch-modules, processes, and cmd/dispatch now eliminate avoidable wait, build, fixture, and cold-template overhead at their causes without weakening assertions, and storetest supports eager FromEmpty Built templates while excerpt-writes.sh runs its registration check in one psql session. Storetest verifies eager-Built and Open/OpenFrom/OpenFilled construction, cloning, and cleanup in one child process.
+body: Slow leg-3 Go tests across startup, sessionanswers, architecture, dispatch-modules, processes, and cmd/dispatch now eliminate avoidable wait, build, fixture, and cold-template overhead at their causes without weakening assertions, and storetest supports eager FromEmpty Built templates while excerpt-writes.sh runs its registration check in one psql session. Storetest verifies eager-Built and Open/OpenFrom/OpenFilled construction, cloning, and cleanup in one child process. Embedding startup logs each queue launch synchronously, so its two-process regression checks registration order without a scheduling hold and keeps its coverage and vector checks.
 time: 2026-12-08T19:06:34Z
 custom:
     Issue: INFRA-6318
