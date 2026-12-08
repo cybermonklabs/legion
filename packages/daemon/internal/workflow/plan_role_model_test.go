@@ -21,6 +21,7 @@ import (
 func listingModels(models ...string) *Engine {
 	engine := returnEngine()
 	engine.cfg.Deployment.Models = models
+	engine.cfg.Deployment.ModelsShown = (config.Config{Models: models}).ModelsShown()
 	return engine
 }
 

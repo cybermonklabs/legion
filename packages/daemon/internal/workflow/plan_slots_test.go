@@ -199,7 +199,7 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 		deployment                 plan.Deployment
 	}{
 		{name: "a configured model stays listed", role: "prober", model: "m-one",
-			deployment: plan.Deployment{Models: []string{"m-one"}}},
+			deployment: plan.Deployment{Models: []string{"m-one"}, ModelsShown: []string{"m-one"}}},
 		{name: "a configured pod volume still collides", role: "prober", refusal: "whose slot would hold the volume gh-prober",
 			deployment: plan.Deployment{PodSlots: true, PodVolumes: []string{"gh-prober"}}},
 		{name: "tmux still reserves the reviewer directory", role: "reviewer-gh", refusal: "the name of the GitHub directory",

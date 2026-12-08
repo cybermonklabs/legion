@@ -864,10 +864,10 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 
 // The settings show a role's model as written, and a model that holds a token's run in any case
 // (redact.TokenShaped) as its key `roles.<name>.model` alone, on the role and among the listed
-// models (ModelsShown): the loader takes any string there, a credential pasted where the model
-// goes among them, and the state route serves the settings to any caller. The bytes hold no
-// 8-character piece of either token. The tokens are made up, and joined so that no scanner of
-// this file reads one.
+// models (config.Config.ModelsShown): the loader takes any string there, a credential pasted
+// where the model goes among them, and the state route serves the settings to any caller. The
+// bytes hold no 8-character piece of either token. The tokens are made up, and joined so that no
+// scanner of this file reads one.
 func TestSettingsNameATokenShapedRoleModelByItsKey(t *testing.T) {
 	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
 	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"roles:\n"+

@@ -437,10 +437,10 @@ func productionCheckLine(key string, project config.Project) string {
 
 // modelsLine is `legion config check`'s line for the models a role an owner's plan defines may
 // name (config.Config.ListedModels), in their order, or `none` where there is no such model. Each
-// is shown as the state's settings show it (api.ModelsShown), so a token pasted where a model goes
-// is named by its key here too, as on the role's own line (roleLine).
+// is shown as the state's settings show it (config.Config.ModelsShown), so a token pasted where a
+// model goes is named by its key here too, as on the role's own line (roleLine).
 func modelsLine(cfg config.Config) string {
-	models := api.ModelsShown(cfg)
+	models := cfg.ModelsShown()
 	if len(models) == 0 {
 		return "models: none"
 	}

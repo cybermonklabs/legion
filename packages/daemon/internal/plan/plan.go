@@ -250,8 +250,11 @@ type Plan struct {
 // of the key owner is held to that model (agentReasons).
 type Deployment struct {
 	Roles map[string]RoleDef
-	// Models are the models the deployment lists.
+	// Models are the raw model names the deployment accepts (Lists), never printed by Listed.
 	Models []string
+	// ModelsShown is the safe display list from config.Config.ModelsShown, in Models order.
+	// Listed prints only this list, never falling back to raw Models when it is omitted.
+	ModelsShown []string
 	// PodVolumes are the names of the operator's volumes every issue pod carries
 	// (runtime.kubernetes.pod.volumes), none under a runtime that builds no pods: a slot of an
 	// agent of a plan whose volume takes one of them is refused (slotReasons).

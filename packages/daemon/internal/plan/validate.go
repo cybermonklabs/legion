@@ -507,25 +507,12 @@ func (d Deployment) Lists(model string) bool {
 	return model == "" || slices.Contains(d.Models, model)
 }
 
-// Listed is d's models as a reason writes them, withholding token-shaped values by entry number.
+// Listed is the deployment's already-safe display list as a refusal or task-stop reason writes it.
 func (d Deployment) Listed() string {
-	if len(d.Models) == 0 {
+	if len(d.ModelsShown) == 0 {
 		return "it lists none"
 	}
-	var shown strings.Builder
-	shown.WriteString("it lists ")
-	for i, model := range d.Models {
-		if i != 0 {
-			shown.WriteString(", ")
-		}
-		if redact.TokenShaped(model) {
-			shown.WriteString("models entry ")
-			shown.WriteString(strconv.Itoa(i + 1))
-		} else {
-			shown.WriteString(model)
-		}
-	}
-	return shown.String()
+	return "it lists " + strings.Join(d.ModelsShown, ", ")
 }
 
 // modelReasons adds to found Validate's causes in the models of roles, each role a step names as

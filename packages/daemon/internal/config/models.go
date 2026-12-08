@@ -8,6 +8,8 @@ import (
 	"unicode"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 // readModels reads the ordered, unique model names. No key and an empty list both list none.
@@ -78,4 +80,23 @@ func (c Config) ListedModels() []string {
 		}
 	}
 	return listed
+}
+
+// ModelsShown is ListedModels as settings, `legion config check`, plan refusals and task-stop
+// reasons may print it: each model as written, or, where it holds a token's run
+// (redact.TokenShaped), its source key instead. An explicit model is `models entry <n>`, counted
+// from 1, and an inherited model is `roles.<name>.model` (Role.ModelShown), naming the first role
+// that lists it. Only the printing narrows, never the list a plan is judged by.
+func (c Config) ModelsShown() []string {
+	models := c.ListedModels()
+	for i, model := range models {
+		switch {
+		case !redact.TokenShaped(model):
+		case i < len(c.Models):
+			models[i] = fmt.Sprintf("models entry %d", i+1)
+		default:
+			models[i] = c.Roles[slices.IndexFunc(c.Roles, func(role Role) bool { return role.Model == model })].ModelShown()
+		}
+	}
+	return models
 }

@@ -24,6 +24,23 @@ var builtin = Deployment{Roles: BuiltinRoles()}
 // blocks names it (FromBlocks, ParentOf).
 const planDocument = "dispatch://ACME-1/artifact/plan-md"
 
+// Listed prints only the supplied safe list; an omitted display list never exposes raw membership.
+func TestListedUsesOnlyTheSafeModelList(t *testing.T) {
+	t.Parallel()
+	pasted := "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"
+	d := Deployment{Models: []string{pasted}}
+	if got := d.Listed(); got != "it lists none" {
+		t.Fatalf("Listed() without a safe list = %q, want it lists none", got)
+	}
+	if !d.Lists(pasted) || !d.Lists("") {
+		t.Fatal("omitting the display list changed raw or default model membership")
+	}
+	d.ModelsShown = []string{"m-one", "roles.checker.model", "models entry 2"}
+	if got, want := d.Listed(), "it lists m-one, roles.checker.model, models entry 2"; got != want {
+		t.Fatalf("Listed() = %q, want %q", got, want)
+	}
+}
+
 // What no release carries out, as this release checks it: a step that names a role neither the
 // deployment nor the plan defines is refused, naming the step, its task and the role. Validate
 // refuses no plan for a step that it lacks, so each plan of Legion's own roles passes it whatever
@@ -292,7 +309,7 @@ func TestValidateRefusesAKeyLongerThanAnAgentsName(t *testing.T) {
 // owner), a type no list holds, a role with no type or no model, and a prompt of 900,000 bytes are
 // taken: the launch's own bound decides a prompt.
 func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
-	listing := Deployment{Roles: BuiltinRoles(), Models: []string{"m-one", "m-two"}}
+	listing := Deployment{Roles: BuiltinRoles(), Models: []string{"m-one", "m-two"}, ModelsShown: []string{"m-one", "m-two"}}
 	withRoles := func(steps string, roles ...PlanRole) Plan {
 		p := oneTask("a", steps)
 		p.Roles = roles
@@ -307,7 +324,7 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 	// tmux keeps a claim's GitHub directory beside its files as `<claim>-gh`; a pod keeps it in a
 	// volume of its own, and carries the operator's pod volumes beside its slots' volumes.
 	tmux := func(roles ...string) Deployment {
-		d := Deployment{Roles: BuiltinRoles(), Models: listing.Models, GHDirBesideFiles: true}
+		d := Deployment{Roles: BuiltinRoles(), Models: listing.Models, ModelsShown: listing.ModelsShown, GHDirBesideFiles: true}
 		for _, name := range roles {
 			d.Roles[name] = RoleDef{Name: name, Type: TypeTesting}
 		}
@@ -460,7 +477,7 @@ func TestSlotChecksKeepLegionsClaimRoles(t *testing.T) {
 func TestValidateRefusesAPlanRoleNamedAfterARoleOfTheDeployment(t *testing.T) {
 	roles := BuiltinRoles()
 	roles["checker"] = RoleDef{Name: "checker", Type: TypeTesting, Backend: planRoleBackend}
-	deployment := Deployment{Roles: roles, Models: []string{"m-one"}}
+	deployment := Deployment{Roles: roles, Models: []string{"m-one"}, ModelsShown: []string{"m-one"}}
 	defining := func(name string) Plan {
 		p := oneTask("a", "implementer "+name)
 		p.Roles = []PlanRole{{Name: name, Type: TypeTesting, Model: "m-one"}}
@@ -486,7 +503,7 @@ func TestValidateRefusesOneAgentOnRolesOfTwoModels(t *testing.T) {
 		implementer := roles["implementer"]
 		implementer.Backend = implementerBackend
 		roles["implementer"] = implementer
-		return Deployment{Roles: roles, Models: []string{"m-one", "m-two"}}
+		return Deployment{Roles: roles, Models: []string{"m-one", "m-two"}, ModelsShown: []string{"m-one", "m-two"}}
 	}
 	withRoles := func(steps string, roles ...PlanRole) Plan {
 		p := oneTask("a", steps)
@@ -663,7 +680,7 @@ func TestARetroOfAnotherRoleIsNotCarriedOutYet(t *testing.T) {
 func TestSupportedTakesARoleBlock(t *testing.T) {
 	p := oneTask("a", "implementer prober")
 	p.Roles = []PlanRole{{Name: "prober", Type: TypeTesting, Model: "m-one", Prompt: "# Prober\n\nProbe the change."}}
-	d := Deployment{Roles: BuiltinRoles(), Models: []string{"m-one"}}
+	d := Deployment{Roles: BuiltinRoles(), Models: []string{"m-one"}, ModelsShown: []string{"m-one"}}
 	if r := Supported(p, d); len(r) != 0 {
 		t.Errorf("Supported(implementer prober) with the role block prober = %+v, want none", r)
 	}

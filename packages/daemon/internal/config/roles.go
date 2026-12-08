@@ -322,11 +322,12 @@ func typeList(types []plan.Type) string {
 // Deployment is what a plan is judged against: the roles a step of a plan may name, Legion's own
 // (plan.BuiltinRoles) and each role of `roles`, each with its type, its model ("" for Legion's
 // own, which start on the default model) and its harness (BackendFor); the models a role may name
-// (ListedModels); under the kubernetes runtime the names of the operator's pod volumes
-// (runtime.kubernetes.pod.volumes), which every issue pod carries beside its slots' volumes; and
-// whether the runtime keeps a claim's GitHub directory beside the claim's files, as tmux does
-// (runtime.GHConfigDir) and a pod, whose directory is a volume of its own, does not. It names no
-// phase for a role of the deployment: how a step runs is decided by its role.
+// (ListedModels), with their safe display names (ModelsShown); under the kubernetes runtime the
+// names of the operator's pod volumes (runtime.kubernetes.pod.volumes), which every issue pod
+// carries beside its slots' volumes; and whether the runtime keeps a claim's GitHub directory
+// beside the claim's files, as tmux does (runtime.GHConfigDir) and a pod, whose directory is a
+// volume of its own, does not. It names no phase for a role of the deployment: how a step runs
+// is decided by its role.
 func (c Config) Deployment() plan.Deployment {
 	roles := plan.BuiltinRoles()
 	for name, role := range roles {
@@ -336,7 +337,7 @@ func (c Config) Deployment() plan.Deployment {
 	for _, role := range c.Roles {
 		roles[string(role.Name)] = role.Def(c.BackendFor(role.Name))
 	}
-	d := plan.Deployment{Roles: roles, Models: c.ListedModels(), GHDirBesideFiles: c.Runtime.Kubernetes == nil}
+	d := plan.Deployment{Roles: roles, Models: c.ListedModels(), ModelsShown: c.ModelsShown(), GHDirBesideFiles: c.Runtime.Kubernetes == nil}
 	if c.Runtime.Kubernetes != nil {
 		d.PodSlots = true
 		for _, volume := range c.Runtime.Kubernetes.Pod.Volumes {

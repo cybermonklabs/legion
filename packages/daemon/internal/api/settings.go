@@ -156,9 +156,9 @@ type Settings struct {
 	RolePromptFiles map[string]string `json:"role_prompt_files,omitempty"`
 	// Models are the models a role an owner's plan defines may name (config.Config.ListedModels):
 	// `models`, then each model a role of `roles` names that `models` lacks, in the file's order,
-	// the list the owner is told and register_plan judges a plan by, each shown as ModelsShown
-	// shows it. It is absent while there is no such model, as `github_apps` is absent while the
-	// file configures no App.
+	// the list the owner is told and register_plan judges a plan by, each shown as
+	// config.Config.ModelsShown shows it. It is absent while there is no such model, as
+	// `github_apps` is absent while the file configures no App.
 	Models []string `json:"models,omitempty"`
 	// WorkerStallBackstopHours is `worker_stall_backstop_hours`, how long after a role's last
 	// recorded step the daemon ends that turn itself, by role, in hours as the file names them,
@@ -652,7 +652,7 @@ func SettingsOf(cfg config.Config) Settings {
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),
-		Models:                                  ModelsShown(cfg),
+		Models:                                  cfg.ModelsShown(),
 		RepositoryRenames:                       repositoryRenamesOf(cfg.RepositoryRenames),
 		Hooks:                                   hooksSettingsOf(cfg.Hooks),
 	}
@@ -713,26 +713,6 @@ func SettingsOf(cfg config.Config) Settings {
 		settings.RoleTypes = append(settings.RoleTypes, string(roleType))
 	}
 	return settings
-}
-
-// ModelsShown is the listed models (config.Config.ListedModels) as a reader of the settings may
-// print them: each as written, or, where it holds a token's run (redact.TokenShaped), its key in
-// its place, `models entry <n>` for the nth entry of `models`, as a provider key's variable is
-// shown, and `roles.<name>.model` (config.Role.ModelShown) for a model a role of `roles` names
-// and `models` lacks. The state's settings and `legion config check`'s models line print it; only
-// the printing narrows, never the list a plan is judged by.
-func ModelsShown(cfg config.Config) []string {
-	models := cfg.ListedModels()
-	for i, model := range models {
-		switch {
-		case !redact.TokenShaped(model):
-		case i < len(cfg.Models):
-			models[i] = fmt.Sprintf("models entry %d", i+1)
-		default:
-			models[i] = cfg.Roles[slices.IndexFunc(cfg.Roles, func(role config.Role) bool { return role.Model == model })].ModelShown()
-		}
-	}
-	return models
 }
 
 // repositoryRenamesOf is the configured equivalence as the state shows it: one `{from, to}` per

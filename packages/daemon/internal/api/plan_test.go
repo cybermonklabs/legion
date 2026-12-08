@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -1052,7 +1053,7 @@ func TestRegisterPlanWithholdsTokenShapedConfiguredModels(t *testing.T) {
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{facts}, Dispatch: statuses,
-		Deployment: plan.Deployment{Models: []string{"m-one", pasted, "provider/gpt-4o"}},
+		Deployment: (config.Config{Models: []string{"m-one", pasted, "provider/gpt-4o"}}).Deployment(),
 	}).Handler
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	role := dispatch.DocumentBlock{ID: "prober", Type: plan.RoleBlockType,

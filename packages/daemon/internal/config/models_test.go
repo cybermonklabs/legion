@@ -153,3 +153,66 @@ func TestTheDeploymentListsItsModelsAndHarnesses(t *testing.T) {
 		t.Error("Deployment() of roles.owner holds no role owner")
 	}
 }
+
+// Every display keeps the first configured source of a model, without changing raw membership.
+// Explicit entries precede inherited models, duplicate roles add no entry, and an empty model is
+// the default rather than an entry. The made-up token shapes are valid configured model names.
+func TestModelsShownKeepsEachModelsSourceAndMembership(t *testing.T) {
+	for _, file := range []string{"", "models: []\n", "roles: {checker: {type: testing, prompt_file: checker.md}}\n"} {
+		cfg, err := Load(rolesFile(t, file), noEnv)
+		if err != nil {
+			t.Fatalf("Load with no model: %v", err)
+		}
+		if got := cfg.ModelsShown(); got != nil {
+			t.Errorf("ModelsShown() with no model = %v, want nil", got)
+		}
+		if got := cfg.Deployment().Listed(); got != "it lists none" {
+			t.Errorf("Deployment().Listed() with no model = %q, want it lists none", got)
+		}
+	}
+	for _, token := range fakeTokens() {
+		t.Run(token.shape, func(t *testing.T) {
+			other := "provider/" + token.text
+			roles := "roles:\n" +
+				"  checker: {type: testing, prompt_file: checker.md, model: \"" + token.text + "\"}\n" +
+				"  audit: {type: testing, prompt_file: audit.md, model: \"" + other + "\"}\n" +
+				"  duplicate: {type: testing, prompt_file: duplicate.md, model: \"" + token.text + "\"}\n" +
+				"  critic: {type: review, prompt_file: critic.md, model: critic-model}\n" +
+				"  empty: {type: testing, prompt_file: empty.md}\n"
+			for _, tc := range []struct {
+				name, file string
+				raw, shown []string
+			}{
+				{name: "inherited", file: roles,
+					raw: []string{token.text, other, "critic-model"}, shown: []string{"roles.checker.model", "roles.audit.model", "critic-model"}},
+				{name: "explicit before inherited", file: "models: [m-one, \"" + token.text + "\"]\n" + roles,
+					raw: []string{"m-one", token.text, other, "critic-model"}, shown: []string{"m-one", "models entry 2", "roles.audit.model", "critic-model"}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					cfg, err := Load(rolesFile(t, tc.file), noEnv)
+					if err != nil {
+						t.Fatalf("Load: %v", err)
+					}
+					if got := cfg.ModelsShown(); !slices.Equal(got, tc.shown) {
+						t.Errorf("ModelsShown() = %q, want %q", got, tc.shown)
+					}
+					if got := cfg.ListedModels(); !slices.Equal(got, tc.raw) {
+						t.Errorf("ListedModels() after displaying = %q, want %q", got, tc.raw)
+					}
+					deployment := cfg.Deployment()
+					if !slices.Equal(deployment.Models, tc.raw) || !slices.Equal(deployment.ModelsShown, tc.shown) {
+						t.Errorf("Deployment() models = %q, shown = %q, want %q and %q", deployment.Models, deployment.ModelsShown, tc.raw, tc.shown)
+					}
+					if got, want := deployment.Listed(), "it lists "+strings.Join(tc.shown, ", "); got != want {
+						t.Errorf("Deployment().Listed() = %q, want %q", got, want)
+					}
+					for _, model := range append(slices.Clone(tc.raw), "") {
+						if !deployment.Lists(model) {
+							t.Errorf("Deployment().Lists(%q) = false, want true", model)
+						}
+					}
+				})
+			}
+		})
+	}
+}
