@@ -565,8 +565,9 @@ const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
  * only the name text truncates. The badge follows the time in a `--copy-box`-high wrapper,
  * centred in every state and absent from layout while empty. Nothing reserves badge width
  * before it appears. Dots belong to the part after them (`SEPARATOR`); provenance's leading
- * dot is hidden on its own narrow line. Each word and dot keeps the host's text marks, and
- * `data-quote-skip` excludes the header from Quote reply selections.
+ * dot is hidden on its own narrow line, as is the state label's dot where no kind precedes it.
+ * Each word and dot keeps the host's text marks, and `data-quote-skip` excludes the header from
+ * Quote reply selections.
  */
 function CardAskHeader({
   agentNames = "live",
@@ -667,15 +668,17 @@ function CardAskHeader({
   return (
     <div className={layout("row")} data-ask-card-row="" {...facts.attributes}>
       {/* Narrow grid rows keep kind/state/copy above provenance in every badge state. The left
-          wrapper becomes `contents` so both groups use the full grid width; its wide floats and
-          hidden label/copy room remain unchanged from 32rem. DOM order stays kind, provenance,
-          state/copy, then the question. */}
+          wrapper becomes `contents` without clipping so both groups use the full grid width;
+          its clipping, wide floats and hidden label/copy room remain unchanged from 32rem.
+          DOM order stays kind, provenance, state/copy, then the question. */}
       <div
         className={`min-w-0 text-xs leading-(--copy-box) ${layout("end")} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
         data-ask-card-end=""
         data-quote-skip=""
       >
-        <span className={`${CLIPPED_START} ${layout("left")}`}>
+        <span
+          className={`${CLIPPED_START} @max-[32rem]/ask-body:[clip-path:none] ${layout("left")}`}
+        >
           {leads && labelled ? (
             // The room the label and the copy control take at the right of the end's first line:
             // the same dot, the label's words in the label's own type and padding, and a box of
@@ -752,7 +755,7 @@ function CardAskHeader({
           <span className={`flex shrink-0 items-center gap-x-1 ${layout("label")}`}>
             {label === null ? null : (
               <>
-                {dot}
+                {leads ? dot : <span className="contents @max-[32rem]/ask-body:hidden">{dot}</span>}
                 <span
                   className={`inline-block shrink-0 rounded-full px-1 text-xs leading-5 font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
                   {...label.attributes}

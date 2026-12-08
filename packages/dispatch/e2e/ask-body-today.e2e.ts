@@ -503,10 +503,9 @@ interface LineSurface {
   ): Promise<{ asker?: string; card: Locator; question: string }>;
 }
 
-/** The asker's own element (`AskHeader.tsx`'s `named`) is the sibling just before the span
- *  that holds the time and its dot. */
+/** The asker's marked name inside the header's provenance group, in either tooltip mode. */
 function askerBesideTheTime(body: Locator): Locator {
-  return body.locator("time").first().locator("xpath=../preceding-sibling::*[1]");
+  return body.locator("[data-ask-card-asked] [data-ask-asker-name]").first();
 }
 
 const LINE_SURFACES: readonly LineSurface[] = [
