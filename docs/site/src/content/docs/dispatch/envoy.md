@@ -584,9 +584,11 @@ bucket again, the copy cannot see the heartbeats that could renew a session. If 
 a read of its bucket before that moment, the listener still answers from it within the copy's
 stale bound, 2 minutes from that moment or half the bucket's `MaxAge` when that is shorter (see
 [Health and readiness](#health-and-readiness)), and those answers measure each age at that moment.
-So a session that read `live` then still reads `live` in them. A copy still on its first read gets
-no such exception. Once a completed read restores following, or past that bound, those answers
-measure each age at the current time again.
+So a session that read `live` then still reads `live` in them. A session that stopped registering
+after that moment can also keep reading `live` in them until a completed read restores following
+or the copy passes that bound. A copy still on its first read gets no such exception. Once a
+completed read restores following, or past that bound, those answers measure each age at the
+current time again.
 
 The role claim reaper, a deregistration, an unsubscribe and an edge listener's registration of
 another project's role release a role claim. The reaper keeps a claim renewed inside the live

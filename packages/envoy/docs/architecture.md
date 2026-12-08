@@ -114,19 +114,22 @@ and from nothing else — never from whether a cache, a list or the bucket's key
 | `unresponsive` | Its last registration is older than the live window and newer than `ENVOY_SESSION_GONE_HORIZON` (a Go duration, default 1h). It is not dead: it keeps its role claims and its issue claims, a message sent to it is stored and reaches it when it answers again, and nothing starts a replacement for it |
 | `gone` | Its last registration is older than the gone horizon, or the registry holds no record of it |
 
-The listener's session copy measures each row's age at the current time, except during a stale
+The session registry's readers of its copy (`session.SessionRegistry`'s `List`, `LiveCount`,
+`Get`, `Lookup` and `LastSeen`) measure each row's age at the current time, except during a stale
 episode in which the copy can still be served. A stale episode begins when the copy stops
 following its bucket, for any reason "Listener API" above lists, and ends when a completed read
 restores following. The copy can still be served during an episode only if one of its reads
-completed before the episode began, so a copy on its first read gets no exception. It also stops
-being served once the episode is longer than the stale bound: 2 minutes, or half the bucket's
-`MaxAge` when that is shorter.
+completed before the episode began, so a copy on its first read gets no exception. The copy also
+stops being served once the episode is longer than the stale bound: 2 minutes, or half the
+bucket's `MaxAge` when that is shorter.
 
-While it can still be served, the copy measures each row's age at the moment the episode began,
-since it cannot see the heartbeats that could renew a session during the episode. So a row that
-read `live` when the episode began still reads `live` in the session list, in the copy's
-one-session lookups and in the `envoy_active_sessions` gauge. After a completed read restores
-following, or past the stale bound, the copy measures age at the current time again.
+While the copy can still be served, those five readers measure each row's age at the moment the
+episode began, since the copy cannot see the heartbeats that could renew a session during the
+episode. So a row that read `live` when the episode began still reads `live` to them:
+`GET /v1/sessions` lists it (`List`), and the `envoy_active_sessions` gauge counts it
+(`LiveCount`). A session that stopped registering after the episode began can also keep reading
+`live` to them until a completed read restores following or the episode passes the stale bound.
+After either, they measure age at the current time again.
 
 Every list row, every one-session lookup, every send or publish refusal that names a session and
 every role answer carries that session's `state` and `last_seen`. A role answer names the holder's

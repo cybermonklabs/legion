@@ -660,8 +660,9 @@ func (r *SessionRegistry) following() bool {
 // (kvwatch.Watcher.StaleEpisode), so a re-read drops no row for age while it runs: a row that read
 // live then still reads live until a read completes. The watcher says when the episode began and
 // whether the copy is served in one reading, so a disconnect during a read's completion, which
-// leaves the episode running, keeps that moment. Otherwise it is now: while the copy follows, and
-// once it is refused past the stale bound, when a reader that does not ask Servable first would
+// leaves the episode running, keeps that moment. Otherwise it is now: while the copy follows,
+// while a cold copy has completed no read yet (StaleEpisode reports it not servable), and once
+// the copy is refused past the stale bound, when a reader that does not ask Servable first would
 // otherwise read a session live for as long as no read completes. A row the read delivers, or a
 // write the copy takes meanwhile, carries a later registration and reads live by its own. A
 // registry built from a struct literal, which only a test does, has no watcher and judges at now.
@@ -1589,9 +1590,9 @@ func (r *SessionRegistry) applyRead(sessionID string, epoch uint64, got nats.Key
 
 // uncachedLocked answers entry, a read of the bucket the cache did not take (applyRead, for
 // Refresh and RefreshFromLeader alike: the epoch moved, or the revision fence dropped it). A
-// delete or purge marker, and a value that does not decode, which applying evicts, are not found,
-// and so is a row past its TTL, measured as the cache measures one (decodeLocked) but judged at
-// now, the time applyRead took before it applied the read. A read the cache takes is answered by
+// delete or purge marker, and a value that does not decode, are not found here, and so is a row
+// past its TTL, measured as the cache measures one (decodeLocked) but judged at now, the time
+// applyRead took before it offered the read to the cache. A read the cache takes is answered by
 // Get instead, which judges the deadline at the moment judgedAtLocked names, so during a stale
 // episode the copy serves, this answers not found for a row whose deadline passed only since the
 // episode began, where Get would still answer it. Callers hold r.mu.
