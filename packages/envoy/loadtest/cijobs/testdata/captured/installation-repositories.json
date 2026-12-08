@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Date: Tue, 08 Dec 2026 00:49:37 GMT
+X-Accepted-Github-Permissions: allows_permissionless_access=true
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 12620
+X-Ratelimit-Reset: 1796693017
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 2380
+
+{"repositories":[{"archived":false,"full_name":"owner-1970d637/repo-1614ceee","id":5251111915,"name":"repo-1614ceee","owner":{"login":"owner-1970d637"},"private":false},{"archived":false,"full_name":"owner-1970d637/repo-e6de2630","id":7398835963,"name":"repo-e6de2630","owner":{"login":"owner-1970d637"},"private":false},{"archived":false,"full_name":"owner-1970d637/repo-71318126","id":450573450,"name":"repo-71318126","owner":{"login":"owner-1970d637"},"private":false},{"archived":true,"full_name":"owner-1970d637/repo-ed2b902a","id":7627203784,"name":"repo-ed2b902a","owner":{"login":"owner-1970d637"},"private":true}],"total_count":4}

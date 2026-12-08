@@ -1,0 +1,1 @@
+{"time":"2026-12-08T00:00:00Z","level":"INFO","msg":"github_rate_reading","program":"daemon","process":"host-1","project":"project-a","app_id":"0000000001","app_slug":"app-1","owner":"","installation_id":"","installations":0,"before_reset":false,"error":"GET /app/installations listed no installation of the App"}

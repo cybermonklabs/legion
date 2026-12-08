@@ -1,0 +1,11 @@
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json; charset=utf-8
+Date: Tue, 08 Dec 2026 00:45:48 GMT
+X-Accepted-Github-Permissions: checks=read
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 12771
+X-Ratelimit-Reset: 1796693017
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 2229
+
+{"documentation_url":"https://docs.github.com/rest","message":"No commit found for SHA: 0000000000000000000000000000000000000000","status":"422"}

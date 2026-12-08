@@ -1,0 +1,7 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 12000
+X-Ratelimit-Reset: 1796691600
+
+[{"environments":[{"name":"environment-e8b956ba"}],"state":"approved","user":{"id":9954361384,"login":"user-c6c289e4"}}]

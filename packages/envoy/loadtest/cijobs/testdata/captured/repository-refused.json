@@ -1,0 +1,5 @@
+{
+  "stdout": "",
+  "stderr": "legion gh: the gh call: GitHub answers 404 for owner-a/repo-0001, so the repository does not exist or this credential cannot read it\n",
+  "exit": 2
+}

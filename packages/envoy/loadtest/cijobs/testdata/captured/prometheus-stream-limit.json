@@ -1,0 +1,1 @@
+{"data":{"result":[{"metric":{"pod":"server-0"},"value":[1796677200,"44023414784"]},{"metric":{"pod":"server-1"},"value":[1796677200,"44023414784"]},{"metric":{"pod":"server-2"},"value":[1796677200,"44023414784"]}],"resultType":"vector"},"status":"success"}

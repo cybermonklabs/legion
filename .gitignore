@@ -68,6 +68,8 @@ Temporary Items
 # Logs
 logs
 *.log
+# Captured CI log fixtures are test inputs.
+!packages/envoy/loadtest/cijobs/testdata/captured/*.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

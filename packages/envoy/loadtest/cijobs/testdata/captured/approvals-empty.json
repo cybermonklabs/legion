@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Date: Tue, 08 Dec 2026 00:45:43 GMT
+X-Accepted-Github-Permissions: actions=read
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 12788
+X-Ratelimit-Reset: 1796693017
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 2212
+
+[]

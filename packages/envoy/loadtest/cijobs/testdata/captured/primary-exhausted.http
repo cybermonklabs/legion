@@ -1,0 +1,7 @@
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 0
+X-Ratelimit-Reset: 1796691600
+
+{"message":"API rate limit exceeded"}

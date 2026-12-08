@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Date: Tue, 08 Dec 2026 00:45:44 GMT
+X-Accepted-Github-Permissions: actions=read
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 12784
+X-Ratelimit-Reset: 1796693017
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 2216
+
+{"environments":[{"name":"environment-afa28766","protection_rules":[{"type":"branch_policy"}]},{"name":"environment-9d934208","protection_rules":[{"type":"branch_policy"}]},{"name":"environment-a4d451ec","protection_rules":[{"type":"branch_policy"}]}],"total_count":3}

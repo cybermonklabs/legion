@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Date: Tue, 08 Dec 2026 00:57:19 GMT
+X-Accepted-Github-Permissions: deployments=read
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 12279
+X-Ratelimit-Reset: 1796693017
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 2721
+
+[{"created_at":"2026-12-08T00:30:46Z","id":4492360603,"log_url":"https://github.com/cybermonklabs/legion/actions/runs/8555317789/job/7427088756","state":"success","target_url":"https://github.com/cybermonklabs/legion/actions/runs/8555317789/job/7427088756"},{"created_at":"2026-12-08T00:30:35Z","id":9439391153,"log_url":"https://github.com/cybermonklabs/legion/actions/runs/8555317789/job/7427088756","state":"in_progress","target_url":"https://github.com/cybermonklabs/legion/actions/runs/8555317789/job/7427088756"},{"created_at":"2026-12-08T00:29:02Z","id":6195140100,"log_url":"https://github.com/cybermonklabs/legion/actions/runs/8555317789/job/7427088756","state":"queued","target_url":"https://github.com/cybermonklabs/legion/actions/runs/8555317789/job/7427088756"},{"created_at":"2026-12-08T00:29:01Z","id":691521465,"log_url":"https://github.com/cybermonklabs/legion/actions/runs/8555317789/job/7427088756","state":"waiting","target_url":"https://github.com/cybermonklabs/legion/actions/runs/8555317789/job/7427088756"}]
