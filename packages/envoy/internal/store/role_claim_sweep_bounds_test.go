@@ -57,13 +57,14 @@ const (
 	// walkedAwayDeadline is the request the deregistration is given, which the case moves past
 	// once the listing has been handed walkedAwayHanded entries.
 	walkedAwayDeadline = 150 * time.Millisecond
-	// walkedAwayCeiling is the most entries a stopped listing may have been handed. The request
-	// above ends after walkedAwayHanded of them, so this leaves an order of magnitude, and it is
+	// walkedAwayCeiling is the most claims a stopped listing's scan may have read. The request
+	// above ends after walkedAwayHanded entries, so this leaves an order of magnitude, and it is
 	// half the bucket, so a listing that read the bucket to its end cannot pass under it.
 	walkedAwayCeiling = walkedAwayClaims / 2
-	// walkedAwayDrift is how many entries the fake may forward after the scan has stopped: the
-	// one that can already be in flight on its way to the drain when the stop lands, and one
-	// more for the reader of these numbers.
+	// walkedAwayDrift is how many more claims the listing's scan may read once the deregistration
+	// has answered: the one it refuses, and one more for an entry it had been handed and had not
+	// yet read when the answer was counted. What the scan's retirement takes from the fake while
+	// its stop runs is forwarded but never read (pacedWatchKV), so it counts toward none of them.
 	walkedAwayDrift = 2
 )
 
@@ -181,20 +182,26 @@ func TestTheDeregistrationFallbackAnswersItsRequestWhileItsListingIsStillStalled
 }
 
 // pacedWatchKV hands out a watcher over the real bucket that forwards an entry only for each one
-// the case has let it forward (hand), and counts what it has forwarded, so a case reads how much
-// of the bucket a listing was handed and decides when it is handed more. It is earlyEndKV's
-// opposite number: that one stalls a scan, so the scan's visit function never runs, and this one
-// feeds a scan, so its visit function runs on every entry it is handed and a scan that stops has
-// to stop itself.
+// the case has let it forward (hand), and counts what it has forwarded and how much of that was
+// read, so a case reads how much of the bucket a listing was handed and scanned and decides when
+// it is handed more. It is earlyEndKV's opposite number: that one stalls a scan, so the scan's
+// visit function never runs, and this one feeds a scan, so its visit function runs on every entry
+// it is handed and a scan that stops has to stop itself.
 //
-// The forwarding stops the moment the watcher is stopped, which is what a scan that ends does
-// (kvwatch.scanFirstDelivery's done, through drainScan: Stop, then a drain of what is left), and
-// the stop is read before each step of an entry's forwarding, so only the entry already on its way
-// when the stop lands can be forwarded after it. Entries nats.go has already buffered are then
-// read off the real watcher without forwarding them - leaving them unread would park nats.go's
-// delivery goroutine for good on a full buffer - and ended closes once the forwarding has
-// returned, after which the count stands still: a count that climbed until then is a listing that
-// went on reading the bucket.
+// A scan that ends hands its watcher to its retirement (kvwatch.scanFirstDelivery): the stop runs
+// on a goroutine of its own, and until it lands the retirement reads the watcher's updates and
+// drops what it takes unread (kvwatch.drainAfterStop). So entries the case has let through can
+// still be forwarded after the scan has stopped, to a reader that never looks at them. The fake
+// therefore counts two things: every entry it forwarded, and every forwarded entry that was read,
+// which is an entry any of whose fields was asked for (scannedEntry). The scan reads each entry it
+// takes (kvwatch.JetStreamEntry), and the retirement reads none, so the second count is how much
+// of the bucket the listing scanned, and the first, less the second, is what its retirement
+// dropped. The forwarding stops the moment the watcher is stopped, and the stop is read before
+// each step of an entry's forwarding. Entries nats.go has already buffered are then read off the
+// real watcher without forwarding them - leaving them unread would park nats.go's delivery
+// goroutine for good on a full buffer - and ended closes once the forwarding has returned, after
+// which both counts stand still: a read count that climbed until then is a listing that went on
+// reading the bucket.
 type pacedWatchKV struct {
 	jetstream.KeyValue
 
@@ -205,6 +212,8 @@ type pacedWatchKV struct {
 
 	mu        sync.Mutex
 	forwarded int
+	// read is how many of the forwarded entries had a field read (scannedEntry).
+	read int
 }
 
 // newPacedWatchKV is a pacedWatchKV over kv that the case may let forward the whole walked-away
@@ -254,7 +263,7 @@ func (k *pacedWatchKV) Watch(ctx context.Context, keys string, opts ...jetstream
 				return
 			}
 			select {
-			case paced.updates <- entry:
+			case paced.updates <- k.scanned(entry):
 				k.mu.Lock()
 				k.forwarded++
 				k.mu.Unlock()
@@ -271,6 +280,61 @@ func (k *pacedWatchKV) count() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.forwarded
+}
+
+// reads is how many of the entries the fake has handed its caller were read: the entries the
+// listing's scan took, as against those its retirement dropped (scannedEntry).
+func (k *pacedWatchKV) reads() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.read
+}
+
+// scanned is entry as the fake forwards it: one that counts itself read at the first call of any
+// of its methods, and the nil that ends the bucket's existing keys as it is, since a scan reads
+// that one by its being nil.
+func (k *pacedWatchKV) scanned(entry jetstream.KeyValueEntry) jetstream.KeyValueEntry {
+	if entry == nil {
+		return nil
+	}
+	return &scannedEntry{KeyValueEntry: entry, kv: k}
+}
+
+// scannedEntry is an entry pacedWatchKV forwards, which adds one to the fake's read count the
+// first time any of its fields is asked for. A scan reads every entry it takes: it converts each
+// one before it counts or visits it (kvwatch.JetStreamEntry, in kvwatch.scanFirstDelivery). The
+// retirement that reads a stopped scan's watcher drops what it takes without looking at it
+// (kvwatch.drainAfterStop), so an entry only that retirement took is never counted read.
+type scannedEntry struct {
+	jetstream.KeyValueEntry
+
+	kv   *pacedWatchKV
+	once sync.Once
+}
+
+func (e *scannedEntry) markRead() {
+	e.once.Do(func() {
+		e.kv.mu.Lock()
+		e.kv.read++
+		e.kv.mu.Unlock()
+	})
+}
+
+func (e *scannedEntry) Bucket() string { e.markRead(); return e.KeyValueEntry.Bucket() }
+
+func (e *scannedEntry) Key() string { e.markRead(); return e.KeyValueEntry.Key() }
+
+func (e *scannedEntry) Value() []byte { e.markRead(); return e.KeyValueEntry.Value() }
+
+func (e *scannedEntry) Revision() uint64 { e.markRead(); return e.KeyValueEntry.Revision() }
+
+func (e *scannedEntry) Created() time.Time { e.markRead(); return e.KeyValueEntry.Created() }
+
+func (e *scannedEntry) Delta() uint64 { e.markRead(); return e.KeyValueEntry.Delta() }
+
+func (e *scannedEntry) Operation() jetstream.KeyValueOp {
+	e.markRead()
+	return e.KeyValueEntry.Operation()
 }
 
 // awaitHanded waits through the shared wait (testwait.Until) until the fake has handed its caller
@@ -320,26 +384,29 @@ func (w *pacedWatcher) halted() bool {
 // The watch here hands the scan the bucket one claim at a time, each only once the case has let
 // it (pacedWatchKV): walkedAwayHanded claims while the request runs, and, once the case has moved
 // the request past its deadline on the case's fake clock, the rest of the bucket. So the scan's
-// visit function runs on every entry it is handed, and a scan that stops itself is handed at
-// most two more than walkedAwayHanded, the entry it refuses and the one already on its way to the
-// drain when it stops, where one that does not is handed the whole bucket.
+// visit function runs on every entry it reads, and a scan that stops itself reads at most one
+// more claim once its request has ended, the one it refuses, where one that does not reads the
+// whole bucket. Its retirement can still take a few more entries from the fake while its stop
+// runs, and drops them unread, so the fake counts what the scan read apart from what it forwarded
+// (pacedWatchKV).
 //
 // The two subtests hold the two halves of that, and each is driven the only way that can hold
 // its half. Called directly, roleClaimsUntil answers its own caller, so the answer is the half a
-// direct call holds - the request's error and no claims - and the listing is over by the time
-// that call returns: nothing is left reading the bucket, so there is nothing after the answer to
-// check. Through a deregistration, which is the production shape, the listing runs inside
+// direct call holds - the request's error and no claims - and the listing's scan is over by the
+// time that call returns. Retirement may still read and drop raw entries without processing
+// them, so the ceiling counts claims the scan read, not entries forwarded during retirement.
+// Through a deregistration, which is the production shape, the listing runs inside
 // bus.Bounded, which answers its caller at the request's end and leaves the listing's goroutine
-// running behind that answer: there the answer says nothing about the bucket, and what the fake
-// is handed after it is the whole question the scan's own stop exists for. That is read once the
+// running behind that answer: there the answer says nothing about the bucket, and what the scan
+// reads after it is the whole question the scan's own stop exists for. That is read once the
 // fake's forwarding has ended, which it does only as the listing's scan ends: stopped by the
 // scan's own stop, or at the bucket's end for a listing that read it all.
 //
 // Delete the ctx.Err() check in roleClaimsUntil and each subtest fails on its own half. The
 // direct call reads the bucket to its end and answers all walkedAwayClaims claims and no error,
 // so its error, its claims and its ceiling all fail. The deregistration still answers at its
-// deadline, because bus.Bounded answers it, and its listing goes on being handed the bucket
-// behind that answer, so what fails there is the check after the answer.
+// deadline, because bus.Bounded answers it, and its listing goes on reading the bucket behind
+// that answer, so what fails there is the check after the answer.
 func TestARoleListingTheRequestWalkedAwayFromStopsReadingTheBucket(t *testing.T) {
 	t.Parallel()
 	const session = "ses_walked_away"
@@ -350,7 +417,7 @@ func TestARoleListingTheRequestWalkedAwayFromStopsReadingTheBucket(t *testing.T)
 	putRoleClaimsInParallel(t, reg.roles().Legacy(), roles, holderOf, reg.now)
 	putInterest(t, rawInterests, Interest{SessionID: session, MachineID: "m1", Topics: []string{"notifications.chat"}}, reg.now)
 	// Through the bucket's own watch the listing is complete, which is what makes the counts
-	// below a reading of how much of the bucket the stopped listing was handed rather than of
+	// below a reading of how much of the bucket the stopped listing scanned rather than of
 	// how much of it there is.
 	seeded, err := reg.roleClaimsUntil(context.Background())
 	if err != nil {
@@ -384,12 +451,12 @@ func TestARoleListingTheRequestWalkedAwayFromStopsReadingTheBucket(t *testing.T)
 		watch.hand(walkedAwayHanded)
 		watch.awaitHanded(t, walkedAwayHanded)
 		clock.Advance(walkedAwayDeadline)
-		// The rest of the bucket, its end marker included: only a listing that reads past its
-		// request is handed it.
+		// The rest of the bucket, its end marker included: the scan must stop reading claims
+		// even if its retirement keeps taking forwarded entries while its Stop is in flight.
 		watch.hand(walkedAwayClaims + 1 - walkedAwayHanded)
 		got := testwait.Receive(t, "the listing whose request ended to answer", listed)
-		handed := watch.count()
-		t.Logf("the listing answered %v, having been handed %d of the bucket's %d claims", got.err, handed, walkedAwayClaims)
+		handed, read := watch.count(), watch.reads()
+		t.Logf("the listing answered %v, having read %d of the bucket's %d claims, of %d entries the fake had handed it", got.err, read, walkedAwayClaims, handed)
 
 		// A listing short of the bucket is not a reading of it, so it is an error and no
 		// claims, and the error is the request's: a caller cannot tell a partial list from a
@@ -400,9 +467,9 @@ func TestARoleListingTheRequestWalkedAwayFromStopsReadingTheBucket(t *testing.T)
 		if got.claims != nil {
 			t.Fatalf("the refused listing returned %d claims, want none", len(got.claims))
 		}
-		if handed > walkedAwayCeiling {
-			t.Fatalf("the stopped listing had been handed %d of the bucket's %d claims by the time it answered, want no more than %d: a listing that was handed most of the bucket after a request that ended %d claims in is one that read past its request",
-				handed, walkedAwayClaims, walkedAwayCeiling, walkedAwayHanded)
+		if read > walkedAwayCeiling {
+			t.Fatalf("the stopped listing had read %d of the bucket's %d claims by the time it answered, want no more than %d: a listing that read most of the bucket after a request that ended %d claims in is one that read past its request",
+				read, walkedAwayClaims, walkedAwayCeiling, walkedAwayHanded)
 		}
 	})
 
@@ -423,8 +490,8 @@ func TestARoleListingTheRequestWalkedAwayFromStopsReadingTheBucket(t *testing.T)
 		watch.awaitHanded(t, walkedAwayHanded)
 		clock.Advance(walkedAwayDeadline)
 		err := testwait.Receive(t, "the deregistration to answer once its request's deadline passed", removed)
-		answered := watch.count()
-		t.Logf("the deregistration answered %v, its listing having been handed %d of the bucket's %d claims", err, answered, walkedAwayClaims)
+		answered, answeredRead := watch.count(), watch.reads()
+		t.Logf("the deregistration answered %v, its listing having read %d of the bucket's %d claims, of %d entries the fake had handed it", err, answeredRead, walkedAwayClaims, answered)
 
 		// The fallback answers its request rather than the bucket, in the wording the route
 		// reports. That bound is the stalled-listing case's subject, and it is held here only
@@ -442,14 +509,17 @@ func TestARoleListingTheRequestWalkedAwayFromStopsReadingTheBucket(t *testing.T)
 		// deregistration: the listing's goroutine outlives the answer, so it is let have the
 		// rest of the bucket, and the bucket is read again once the fake's forwarding has ended,
 		// which it does only as the listing's scan ends. A listing still reading it would by
-		// then have been handed every claim.
+		// then have read every claim. What the fake forwarded beyond what was read is what the
+		// scan's retirement took and dropped while its stop ran (kvwatch.drainAfterStop), or the
+		// end of the bucket's keys for a scan that reached it, and is logged, not limited.
 		watch.hand(walkedAwayClaims + 1 - walkedAwayHanded)
 		testwait.Receive(t, "the listing's watch to end, stopped by its scan or at the bucket's end", watch.ended)
-		after := watch.count()
-		t.Logf("once the listing's watch had ended, the bucket had been read for %d claims, up from %d", after, answered)
-		if after > answered+walkedAwayDrift {
+		after, afterRead := watch.count(), watch.reads()
+		t.Logf("once the listing's watch had ended, the bucket had been read for %d claims, up from %d; the fake had handed %d entries, up from %d, %d of them never read",
+			afterRead, answeredRead, after, answered, after-afterRead)
+		if afterRead > answeredRead+walkedAwayDrift {
 			t.Fatalf("the bucket was read for %d more claims after the deregistration answered (%d, up from %d), want no more than %d: the listing went on scanning the bucket for a caller that has its answer",
-				after-answered, after, answered, walkedAwayDrift)
+				afterRead-answeredRead, afterRead, answeredRead, walkedAwayDrift)
 		}
 	})
 }
