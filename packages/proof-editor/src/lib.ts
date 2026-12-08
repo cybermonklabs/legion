@@ -107,7 +107,11 @@ import {
   type HostBlockRenderer,
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
+import { caretBeforeEnterPlugin } from "./caret-before-enter";
+import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { clipboardPastePlugin } from "./clipboard-paste";
+import type { CodeHighlighter } from "./code-highlighting";
+import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import { commentOnSelection, dispatchActionBarPlugin, setAccess } from "./dispatch-action-bar";
@@ -204,6 +208,7 @@ export type {
   BlockTypeSchema,
   HostBlockRenderer,
 } from "./block-schema";
+export type { CodeHighlighter, CodeToken } from "./code-highlighting";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type {
   MarkAction,
@@ -331,6 +336,8 @@ export interface CreateProofEditorOptions {
   /** The host's Mermaid renderer, which draws each mermaid code block's diagram. Without one a
    *  document's mermaid blocks show their source. */
   drawMermaid?: MermaidDrawer;
+  /** The host's syntax highlighter. Without one, code keeps its uncoloured presentation. */
+  highlightCode?: CodeHighlighter;
   /**
    * The host's own node views and plugins, installed on the view before the document is built.
    *
@@ -851,6 +858,7 @@ async function theConstruction(
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(codeHighlightingPlugin(opts.highlightCode))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)
@@ -860,6 +868,10 @@ async function theConstruction(
     .use(trailingNewlineInputPlugin)
     // A character the reader typed leaves their caret after it, whatever the browser left
     .use(caretAfterTypingPlugin)
+    // Another person's change keeps the caret the browser shows, read by ProseMirror or not
+    .use(caretThroughTheirChangesPlugin(opts.ydoc))
+    // Enter acts at the caret the browser shows, also where it is handled before the keydown read
+    .use(caretBeforeEnterPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
