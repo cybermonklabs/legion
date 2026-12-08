@@ -946,7 +946,7 @@ The production check keeps the recorded merge's identity, even when a read count
 Only the look's production target and its `after_merge` result basis use that accepted later merge.
 The task lists the recorded pull request and its merge separately from that production target.
 Checks owned by CI contribute to that target even though the task does not list them as work for the look.
-A later read opens no second check or look for the same recorded merge and generation.
+A read that counts at a later containing merge does not by itself open a second check beside the open one or restart that check's current look.
 A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the task's result basis.
 A check whose `subject` is `production` or `graph` is recorded at the commit of the build that the live system runs, which holds that basis.
 The task keeps the recorded merge as the result basis for `default_branch` checks.

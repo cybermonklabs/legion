@@ -839,7 +839,10 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 // A check Dispatch answers unknown because it could not place a result, or could not make a read,
 // is read again on the backoff (D4): the read queues one more read, due a minute on, and the same
 // answer read again queues the next one further out, as long after the read as the answer has
-// stood. A check with no result waits for evidence, so its read queues no read again.
+// stood. So is such a check at a later merge, one the record does not name, that the read's
+// ancestry proves holds the recorded merge (record.MergeAncestry): the read counts, and the stored
+// wait holds Dispatch's unknown, not an unread read. A check with no result waits for evidence, so
+// its read queues no read again.
 func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{dispatch.PassStandsReasonNotPlaced, dispatch.PassStandsReasonReadFailed} {
@@ -860,6 +863,37 @@ func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 			again := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
 			if len(again) != 1 || again[0].nextAt.Sub(rig.now) <= time.Minute {
 				t.Fatalf("close_read rows after the same answer again = %+v, want one due more than a minute after %s", again, rig.now)
+			}
+		})
+		t.Run("proved later basis "+reason, func(t *testing.T) {
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			rig.mergeRoot()
+			rig.ranOut(waitRoot, "close_read")
+			unknown := answerOf(waitRoot, nil, check("c-after", waitLaterMerge, dispatch.PassStandsUnknown, reason))
+			unknown.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}
+			counted := func(after string) {
+				t.Helper()
+				wait := rig.stored(waitRoot)
+				if wait.Unread != nil || len(wait.Checks) != 1 || wait.Checks[0].ID != "c-after" || wait.Checks[0].When != dispatch.CheckAfterMerge ||
+					wait.Checks[0].Answer != dispatch.PassStandsUnknown || wait.Checks[0].Reason != reason {
+					t.Fatalf("the stored wait after %s: unread %+v, checks %+v; want the read counted at %s, which holds %s, and c-after unknown for %s",
+						after, wait.Unread, wait.Checks, waitLaterMerge, waitRootMerge, reason)
+				}
+			}
+			rig.read(waitRoot, unknown)
+			counted("the proved unknown answer")
+			rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+			if len(rows) != 1 || !rows[0].nextAt.Equal(rig.now.Add(time.Minute)) {
+				t.Fatalf("close_read rows after the proved unknown answer = %+v, want one due a minute after %s", rows, rig.now)
+			}
+			rig.ranOut(waitRoot, "close_read")
+			rig.now = rows[0].nextAt
+			rig.read(waitRoot, unknown)
+			counted("the same proved answer again")
+			again := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+			if len(again) != 1 || again[0].nextAt.Sub(rig.now) <= time.Minute {
+				t.Fatalf("close_read rows after the same proved answer again = %+v, want one due more than a minute after %s", again, rig.now)
 			}
 		})
 	}
