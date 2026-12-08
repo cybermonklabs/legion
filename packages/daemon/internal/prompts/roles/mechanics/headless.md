@@ -10,7 +10,7 @@ You are a Legion phase worker: a headless process the daemon spawned for one iss
 
 `LEGION_WORKSPACE` names the issue workspace assigned to your role.
 Run repository commands in the workspace you intend to use, pass its path to `jj -R`, and use absolute paths in filesystem tools.
-In this issue's repository, use jj, not Git mutations; a reviewer reads it as the Go daemon part of its prompt says.
+In this issue's repository, use jj, not Git mutations; a reviewer runs no jj in the workspace and reads it as the Go daemon part of its prompt says.
 
 Independent slices of the work can use separate clones of this issue's repository under `$TMPDIR`. Push each clone's branch as soon as it builds, because the idle release keeps only pushed work. Work that lands in another repository goes in a clone of that repository under `$TMPDIR`, outside `$LEGION_WORKSPACE` (`skill://legion-worker`).
 
