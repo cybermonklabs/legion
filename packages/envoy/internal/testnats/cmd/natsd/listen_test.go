@@ -240,48 +240,61 @@ func requireNatsInfo(t *testing.T, address string) string {
 // Given no -a, natsd listens on a loopback address of its own, claimed for its process while it
 // runs, and names that address on the line a script reads its port from. A client that dials
 // 127.0.0.1 at the same port does not reach natsd: the stray client of another stack, which dials
-// the address its own server had, is out of its reach. That is a fact the client is given, not a
-// silence it waits out: its dial is refused, or the server that answers there is another one,
-// whose first line is no INFO naming natsd's server_id, since natsd writes that INFO first. Its
-// control: the address the log names answers with natsd's own INFO, which names natsd's server_id.
+// the address its own server had, is out of its reach. The test controls what that client meets
+// there rather than reading whatever else holds the port: it first holds a port the kernel chooses
+// on 127.0.0.1 with a listener of its own, which writes heldLine to each connection it accepts, and
+// starts natsd on that port. natsd's named address then answers with natsd's own INFO, which names
+// its server_id, and 127.0.0.1 at that port answers with heldLine. While the held listener listens,
+// no other socket can bind 127.0.0.1 at that port (a second socket shares a listening socket's exact
+// address only when both set SO_REUSEPORT, and net.Listen sets SO_REUSEADDR alone) and a dial to
+// 127.0.0.1 reaches a listener on 127.0.0.1 before any wildcard listener. So no silent peer can
+// intercept the dial, and a natsd that listens on 127.0.0.1 cannot start on the held port, failing
+// at natsdStart with natsd's own message.
 func TestNatsdListensOnALoopbackAddressOfItsOwnAndNamesIt(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux brings up every address of 127.0.0.0/8; elsewhere natsd listens on 127.0.0.1")
 	}
-	cmd, address := startNatsd(t, "-p", "-1", "-store_dir", t.TempDir())
+	const heldLine = "not natsd: the listener this test holds on 127.0.0.1\n"
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err, "hold a port on 127.0.0.1")
+	t.Cleanup(func() { _ = held.Close() })
+	go func() {
+		for {
+			conn, err := held.Accept()
+			if err != nil {
+				return // The cleanup closed the listener.
+			}
+			_, _ = conn.Write([]byte(heldLine))
+			_ = conn.Close()
+		}
+	}()
+	heldPort := fmt.Sprint(held.Addr().(*net.TCPAddr).Port)
+	cmd, address, err := natsdStart(t, nil, "-p", heldPort, "-store_dir", t.TempDir())
+	if err != nil {
+		t.Fatalf("natsd could not listen at its own address on port %s, the port this test holds on 127.0.0.1: %v", heldPort, err)
+	}
 	host, port, err := net.SplitHostPort(address)
 	require.NoError(t, err)
 	ip := net.ParseIP(host)
 	require.NotNil(t, ip, "natsd named %q, no IP address", host)
 	require.True(t, ip.IsLoopback(), "natsd listens on %s, no loopback address", host)
 	require.NotEqual(t, "127.0.0.1", host, "natsd still listens on 127.0.0.1")
+	require.Equal(t, heldPort, port, "natsd, given -p %s, listens on another port", heldPort)
 	id := requireNatsInfo(t, address)
 	stray := net.JoinHostPort("127.0.0.1", port)
-	var strayID string
-	var dialErr, lineErr error
-	testwait.Returns(t, fmt.Sprintf("%s to refuse a dial or write its first line", stray), func() {
+	var line string
+	var strayErr error
+	testwait.Returns(t, fmt.Sprintf("the listener this test holds at %s to write its line", stray), func() {
 		conn, err := net.Dial("tcp", stray)
 		if err != nil {
-			dialErr = err
+			strayErr = err
 			return
 		}
 		defer conn.Close()
-		// natsd writes its INFO first whatever its client sends, and a server that waits for its
-		// client to speak first (HTTP, Postgres) answers this PING or closes.
-		if _, lineErr = conn.Write([]byte("PING\r\n")); lineErr != nil {
-			return
-		}
-		strayID, lineErr = natsServerID(conn)
+		line, strayErr = bufio.NewReader(conn).ReadString('\n')
 	})
-	// A first line that is no INFO naming a server_id, or a write or a read that ended with no line
-	// (EOF, a reset), is another server's. A holder of 127.0.0.1 at this port that accepts, ignores
-	// the PING and never writes still keeps this row waiting until testwait gives up at the
-	// binary's deadline.
-	if dialErr != nil {
-		require.ErrorIs(t, dialErr, syscall.ECONNREFUSED, "the dial of %s neither connects nor is refused", stray)
-	} else if lineErr == nil {
-		require.NotEqual(t, id, strayID, "the dial of %s reaches this natsd (server_id %s)", stray, id)
-	}
+	require.NoError(t, strayErr, "the dial of %s, which this test holds", stray)
+	require.Equal(t, heldLine, line, "the dial of %s reaches a server other than the listener this test holds there (natsd's INFO names server_id %s)", stray, id)
 
 	claim := filepath.Join(testport.ClaimDir(), host)
 	raw, err := os.ReadFile(claim)
