@@ -921,13 +921,10 @@ async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): P
  *  page's icon rail (`IconRail.tsx`) holds the number only in its Inbox link's accessible name,
  *  which draws nothing and moves no layout, so it carries no mark and this wait does not read it.
  *
- *  Such a page needs no window. The quiet window stands for the gap between a write's answer and
- *  the refetch its socket event starts, and on a replay no such event follows a write: the frames
- *  of the page's sockets are a recording's, sent as the page connects and subscribes and in
- *  answer to its own frames (`e2e/layout-sockets.ts`). So the number changes only through a
- *  read: a first read, a refetch or the credential list's poll. A recording run reaches the
- *  harness itself, and is the one run of these rows in which a write's event can come after this
- *  wait.
+ *  Such a page needs no window. The quiet window covers the gap between a write's answer and
+ *  the refetch its socket event starts. The stub layer sends declared frames from typed builders,
+ *  not events from stored writes. The number changes only through a read: a first read, a
+ *  refetch or the credential list's poll.
  *
  *  The requests in flight are still read, because a write under `/api/v1/me/` that moves the
  *  number is no read and marks nothing while it is out. They are read before the mark: a read
