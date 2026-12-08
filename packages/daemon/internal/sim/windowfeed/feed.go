@@ -210,7 +210,6 @@ func (f *Feed) At(at time.Time) ([]View, error) {
 		return nil, err
 	}
 	f.viewsOnce.Do(f.indexViews)
-	// Pulls that link one issue share its projection within this call.
 	issues := make(map[string]*Issue)
 	views := make([]View, 0, len(f.repos))
 	for i, selected := range f.repos {
@@ -423,8 +422,9 @@ func (f *Feed) pullAt(p *window.PullRequest, base string, at time.Time, issues m
 	if observed(p.Created, at) {
 		created, open := p.Created, true
 		out.Created, out.Open = &created, &open
-	} else {
-		out.Missing = append(out.Missing, Missing{"open", "creation time not recorded"})
+	}
+	if p.Created.IsZero() {
+		out.Missing = append(out.Missing, Missing{"created", "creation time not recorded"})
 	}
 	if observed(p.Closed, at) {
 		closed, open := p.Closed, false
@@ -437,20 +437,36 @@ func (f *Feed) pullAt(p *window.PullRequest, base string, at time.Time, issues m
 			out.Missing = append(out.Missing, Missing{"merge_commit", "not recorded at merge"})
 		}
 	}
-	if p.Closed.IsZero() && p.Merged.IsZero() && p.State != "open" {
+	unknownLifecycle := p.Closed.IsZero() && p.Merged.IsZero() && p.State != "open"
+	if unknownLifecycle {
 		out.Open = nil
-		out.Missing = append(out.Missing, Missing{"open", "terminal or unknown state without a lifecycle time"})
+	}
+	if out.Open == nil {
+		reason := "no creation, close or merge observed by this moment"
+		if unknownLifecycle {
+			reason = "terminal or unknown state without a lifecycle time"
+		}
+		out.Missing = append(out.Missing, Missing{"open", reason})
 	}
 	if out.HeadSHA == "" {
 		out.Missing = append(out.Missing, Missing{"head_sha", "no head observed by this moment"})
 	}
-	if p.Base == "" || p.Base != base {
+	baseChangePending := false
+	for _, changed := range p.BaseChanges {
+		if changed.After(at) {
+			baseChangePending = true
+		} else if !changed.IsZero() {
+			out.BaseChanges = append(out.BaseChanges, changed)
+		}
+	}
+	if baseChangePending {
+		out.Missing = append(out.Missing, Missing{"base_branch", "the recorded base is the one after a base change this moment has not reached"})
+	} else if p.Base == "" || p.Base != base {
 		out.Missing = append(out.Missing, Missing{"base_branch", "missing or different from recorded default branch"})
 	}
 	untimedReview := false
 	for _, review := range p.Reviews {
 		if observed(review.At, at) {
-			// A dismissal recorded for a later time stays unread until it happens.
 			if !observed(review.Dismissed, at) {
 				review.Dismissed = time.Time{}
 			}
@@ -466,11 +482,6 @@ func (f *Feed) pullAt(p *window.PullRequest, base string, at time.Time, issues m
 		out.Missing = append(out.Missing, Missing{"workflow_observations", "no timed runs reached; absence is not passing checks"})
 	}
 	out.OtherProject = p.OtherProject
-	for _, changed := range p.BaseChanges {
-		if observed(changed, at) {
-			out.BaseChanges = append(out.BaseChanges, changed)
-		}
-	}
 	active, exited, noEntry, noCause, noCommit := false, false, false, false, false
 	for i := range p.QueueStays {
 		stay := &p.QueueStays[i]
@@ -486,10 +497,8 @@ func (f *Feed) pullAt(p *window.PullRequest, base string, at time.Time, issues m
 				ExitCauseSource: stay.ExitCauseSource, GitHubReason: stay.GitHubReason,
 				Merged: stay.Merged, MergeCommit: stay.MergeCommit}
 		case stay.Entered.IsZero():
-			// An exit recorded without an entry shows nothing of its stay before that exit.
 			continue
 		default:
-			// Every exit field, the removal EventID among them, stays unread until the exit.
 			active = true
 		}
 		if stay.Entered.IsZero() {
@@ -585,7 +594,7 @@ func runsAt(runs []window.CheckRun, at time.Time) []window.CheckRun {
 			run.Created = time.Time{}
 		}
 		if !observed(run.Started, at) {
-			run.Started = time.Time{}
+			run.Started, run.Attempt = time.Time{}, 0
 		}
 		if !observed(run.Ended, at) {
 			run.Ended, run.Status, run.Conclusion = time.Time{}, "", ""

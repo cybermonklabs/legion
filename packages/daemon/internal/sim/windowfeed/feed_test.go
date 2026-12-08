@@ -77,6 +77,16 @@ func hasMissing(missing []Missing, field string) bool {
 	return slices.ContainsFunc(missing, func(m Missing) bool { return m.Field == field })
 }
 
+func countMissing(missing []Missing, field string) int {
+	count := 0
+	for _, m := range missing {
+		if m.Field == field {
+			count++
+		}
+	}
+	return count
+}
+
 func encoded(t *testing.T, v any) []byte {
 	t.Helper()
 	body, err := json.Marshal(v)
@@ -275,6 +285,10 @@ func TestFeedKeepsRawReviewsAndTimedWorkflowObservations(t *testing.T) {
 	dismissal := moment(t, "11:10:00")
 	second := &w.Repositories["acme/repo-1"].PullRequests[1]
 	second.Reviews = []window.Review{{ID: 4, At: moment(t, "10:40:00"), Actor: "person-2", Head: "h0000002", State: "APPROVED", Dismissed: dismissal}}
+	rerunStarted := moment(t, "11:00:00")
+	first := &w.Repositories["acme/repo-1"].PullRequests[0]
+	first.Checks = append(first.Checks, window.CheckRun{ID: 5, Name: "rerun workflow", Attempt: 2,
+		Created: moment(t, "10:40:00"), Started: rerunStarted})
 	f := newFeed(t, &w)
 	before := viewAt(t, f, "10:39:59").PullRequests[0]
 	if len(before.Runs) != 0 || len(before.Reviews) != 1 {
@@ -287,6 +301,28 @@ func TestFeedKeepsRawReviewsAndTimedWorkflowObservations(t *testing.T) {
 	started := viewAt(t, f, "10:45:00").PullRequests[0].Runs[0]
 	if started.Started.IsZero() || !started.Ended.IsZero() || started.Status != "" {
 		t.Fatalf("started = %+v", started)
+	}
+	for _, row := range []struct {
+		clock   string
+		attempt int
+		started time.Time
+	}{
+		{"10:41:00", 0, time.Time{}},
+		{"10:59:59", 0, time.Time{}},
+		{"11:00:00", 2, rerunStarted},
+	} {
+		run := viewAt(t, f, row.clock).PullRequests[0].Runs[1]
+		if run.Attempt != row.attempt || !run.Started.Equal(row.started) {
+			t.Fatalf("rerun at %s = %+v", row.clock, run)
+		}
+		body := encoded(t, run)
+		var members map[string]any
+		if err := json.Unmarshal(body, &members); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := members["attempt"]; ok != (row.attempt != 0) || ok && got != float64(row.attempt) {
+			t.Fatalf("rerun at %s encodes as %s", row.clock, body)
+		}
 	}
 	dismissed := viewAt(t, f, "11:00:00").PullRequests[0]
 	if len(dismissed.Reviews) != 2 || dismissed.Reviews[0].State != "APPROVED" || dismissed.Reviews[1].State != "DISMISSED" {
@@ -376,10 +412,12 @@ func TestFeedNamesUnknownFactsWithoutInventingCleanValues(t *testing.T) {
 	t.Parallel()
 	w := fixture(t)
 	r := w.Repositories["acme/repo-1"]
+	closedAt := moment(t, "11:30:00")
 	r.PullRequests = append(r.PullRequests,
 		window.PullRequest{Number: 30, OtherProject: true, Created: moment(t, "10:00:00"), State: "open", Base: "main"},
 		window.PullRequest{Number: 40, Issue: "ACME-404", State: "closed", Base: "release"},
-		window.PullRequest{Number: 50, State: "open"})
+		window.PullRequest{Number: 50, State: "open"},
+		window.PullRequest{Number: 60, State: "closed", Closed: closedAt})
 	w.Unreadable = []window.UnreadableInput{{Kind: "git", Subject: "acme/repo-1#30", Reason: "missing-head"}, {Kind: "repository", Subject: "acme/repo-2", Reason: "skipped"}, {Kind: "ancestor", Subject: "ACME-404", Reason: "missing-history"}}
 	w.MissingAncestors = []string{"ACME-404"}
 	f := newFeed(t, &w)
@@ -390,6 +428,9 @@ func TestFeedNamesUnknownFactsWithoutInventingCleanValues(t *testing.T) {
 	}
 	if unknown.Open != nil || unknown.Issue == nil || !hasMissing(unknown.Issue.Missing, "board_rank") || !hasMissing(unknown.Missing, "base_branch") {
 		t.Fatalf("unknown issue = %+v", unknown)
+	}
+	if count := countMissing(unknown.Missing, "open"); count != 1 {
+		t.Fatalf("untimed closed pull names open %d times: %+v", count, unknown)
 	}
 	if noCreation.Open != nil || !hasMissing(noCreation.Missing, "open") || noCreation.Attribution != "unknown" {
 		t.Fatalf("creation unknown = %+v", noCreation)
@@ -402,6 +443,48 @@ func TestFeedNamesUnknownFactsWithoutInventingCleanValues(t *testing.T) {
 			t.Errorf("missing unsupported input %s", field)
 		}
 	}
+	for _, row := range []struct {
+		clock  string
+		closed bool
+	}{{"11:29:59", false}, {"11:30:00", true}} {
+		pulls := viewAt(t, f, row.clock).PullRequests
+		p := pulls[len(pulls)-1]
+		if p.Number != 60 || p.Created != nil || countMissing(p.Missing, "created") != 1 {
+			t.Fatalf("unrecorded creation at %s = %+v", row.clock, p)
+		}
+		if row.closed {
+			if p.Open == nil || *p.Open || p.Closed == nil || !p.Closed.Equal(closedAt) || hasMissing(p.Missing, "open") {
+				t.Fatalf("close without creation at %s = %+v", row.clock, p)
+			}
+		} else if p.Open != nil || p.Closed != nil || countMissing(p.Missing, "open") != 1 {
+			t.Fatalf("unreached close without creation at %s = %+v", row.clock, p)
+		}
+	}
+	t.Run("recorded bases across a retarget", func(t *testing.T) {
+		w := fixture(t)
+		pulls := w.Repositories["acme/repo-1"].PullRequests
+		retargeted := moment(t, "11:00:00")
+		pulls[0].Base, pulls[1].Base = "main", "release"
+		for i := range pulls {
+			pulls[i].BaseChanges = []time.Time{retargeted}
+		}
+		f := newFeed(t, &w)
+		for _, clock := range []string{"10:59:59", "11:00:00"} {
+			v := viewAt(t, f, clock)
+			main, release := v.PullRequests[0], v.PullRequests[1]
+			beforeChange := retargeted.After(v.At)
+			if hasMissing(main.Missing, "base_branch") != beforeChange || countMissing(release.Missing, "base_branch") != 1 {
+				t.Fatalf("base change pending %t at %s: main %+v; release %+v", beforeChange, clock, main, release)
+			}
+			if beforeChange {
+				for _, gap := range main.Missing {
+					if gap.Field == "base_branch" && !slices.Contains(release.Missing, gap) {
+						t.Fatalf("future recorded bases have different gaps at %s: main %+v; release %+v", clock, main.Missing, release.Missing)
+					}
+				}
+			}
+		}
+	})
 	// A future head/course must stay unread, even when its object is already in the window.
 	r.PullRequests[0].Heads[0].At = moment(t, "11:00:00")
 	w.Issues["ACME-1"].Priority[0].At = moment(t, "11:00:00")

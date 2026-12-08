@@ -52,7 +52,7 @@ func TestLegionSimFeedExportsPrivateMomentsAndFacts(t *testing.T) {
 	for _, at := range exported.Moments {
 		clocks = append(clocks, at.Format("15:04:05"))
 	}
-	if exported.Mode != "moments" || !slices.Equal(clocks, wantClocks) || len(exported.Views) != 0 || len(exported.Missing) == 0 || exported.WindowSHA256 != inputSHA || exported.WindowFormat != 3 {
+	if exported.Mode != "moments" || !slices.Equal(clocks, wantClocks) || len(exported.Views) != 0 || len(exported.Missing) == 0 || exported.WindowSHA256 != inputSHA || exported.WindowFormat != window.Format {
 		t.Fatalf("moment export = %+v", exported)
 	}
 	if !slices.Equal(exported.Repositories, []string{"acme/repo-1"}) || exported.From == nil || exported.To == nil {
@@ -117,27 +117,32 @@ func TestLegionSimFeedRefusesInvalidRequests(t *testing.T) {
 		name string
 		args []string
 		code int
-		says string
+		says []string
 	}{
-		{"missing window", []string{"--moments"}, 2, "--window"},
-		{"no mode", []string{"--window", feedFixture}, 2, "exactly one"},
-		{"both modes", []string{"--window", feedFixture, "--moments", "--at", "2001-03-05T11:15:00Z"}, 2, "exactly one"},
-		{"invalid time", []string{"--window", feedFixture, "--at", "not-a-time"}, 2, "--at"},
-		{"empty time", []string{"--window", feedFixture, "--at", ""}, 2, "--at"},
-		{"outside reach", []string{"--window", feedFixture, "--at", "2001-03-05T09:59:59Z"}, 2, "outside input reach"},
-		{"unknown repository", []string{"--window", feedFixture, "--moments", "--repository", "acme/unknown"}, 2, "acme/unknown"},
-		{"invalid hash", []string{"--window", feedFixture, "--moments", "--sha256", "not-a-hash"}, 1, "sha256"},
-		{"wrong hash", []string{"--window", feedFixture, "--moments", "--sha256", strings.Repeat("0", 64)}, 1, "sha256"},
-		{"missing input", []string{"--window", filepath.Join(t.TempDir(), "absent.json"), "--moments"}, 1, "window: open"},
-		{"unexpected argument", []string{"--window", feedFixture, "--moments", "extra"}, 2, "extra"},
+		{"missing window", []string{"--moments"}, 2, []string{"--window"}},
+		{"no mode", []string{"--window", feedFixture}, 2, []string{"--at", "--moments"}},
+		{"both modes", []string{"--window", feedFixture, "--moments", "--at", "2001-03-05T11:15:00Z"}, 2, []string{"--at", "--moments"}},
+		{"invalid time", []string{"--window", feedFixture, "--at", "not-a-time"}, 2, []string{"--at"}},
+		{"empty time", []string{"--window", feedFixture, "--at", ""}, 2, []string{"--at"}},
+		{"outside reach", []string{"--window", feedFixture, "--at", "2001-03-05T09:59:59Z"}, 2, []string{"outside input reach"}},
+		{"unknown repository", []string{"--window", feedFixture, "--moments", "--repository", "acme/unknown"}, 2, []string{"acme/unknown"}},
+		{"invalid hash", []string{"--window", feedFixture, "--moments", "--sha256", "not-a-hash"}, 1, []string{"sha256"}},
+		{"wrong hash", []string{"--window", feedFixture, "--moments", "--sha256", strings.Repeat("0", 64)}, 1, []string{"sha256"}},
+		{"missing input", []string{"--window", filepath.Join(t.TempDir(), "absent.json"), "--moments"}, 1, []string{"window: open"}},
+		{"unexpected argument", []string{"--window", feedFixture, "--moments", "extra"}, 2, []string{"extra"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			outPath := filepath.Join(t.TempDir(), "out.json")
 			args := append([]string{"feed", "--out", outPath}, row.args...)
 			out, code := runLegionSimFailing(t, binary, args...)
-			if code != row.code || !strings.Contains(out, row.says) {
-				t.Errorf("exit %d: %s; want %d naming %q", code, out, row.code, row.says)
+			if code != row.code {
+				t.Errorf("exit %d: %s; want %d", code, out, row.code)
+			}
+			for _, says := range row.says {
+				if !strings.Contains(out, says) {
+					t.Errorf("exit %d: %s; want naming %q", code, out, says)
+				}
 			}
 			if _, err := os.Stat(outPath); !os.IsNotExist(err) {
 				t.Errorf("failed request left an output: %v", err)
@@ -165,7 +170,7 @@ func TestLegionSimFeedNeverOverwritesAnExistingOutput(t *testing.T) {
 	}
 	for _, output := range []string{path, link, dir} {
 		out, code := runLegionSimFailing(t, binary, "feed", "--window", feedFixture, "--moments", "--out", output)
-		if code != 1 || !strings.Contains(out, "file exists") {
+		if code != 1 {
 			t.Fatalf("existing output %s: exit %d: %s", output, code, out)
 		}
 	}

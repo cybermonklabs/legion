@@ -564,7 +564,12 @@ Repository and pull-number order are presentation order, not merge-window rank.
 Each view includes the recorded default branch, its observed base SHA where branch attribution is explicit, observed pull requests and merge groups, queue stays, reviews, workflows and linked issue priority/rank courses.
 Pull requests and groups remain in the view after a recorded close, merge or group end, so those boundary observations and workflow results remain readable.
 `open` and queue `member` are nullable; an unobserved value is not `false`.
-Future heads, priority/rank changes, workflow end results and queue exit details, the removal `eventId` among them, are withheld until their recorded times.
+A pull with no recorded creation time names `created` missing.
+It names `open` missing only while its open state is unknown.
+Future heads and priority/rank changes stay hidden until their recorded times.
+A workflow run's start time and attempt number appear only from its recorded latest start.
+Final workflow results appear only from the recorded end.
+Queue exit details, including the removal `eventId`, appear only from the recorded exit.
 Queue membership is unknown before the first observed entry or exit, true during a recorded stay and false at its exit unless another observed stay is active.
 A recorded exit with no recorded entry appears from that exit with no `entered` field and a named `queue_entry` missing declaration; before that exit the feed shows nothing of the stay.
 Every other queue-stay field keeps the window's JSON name, and its recorded value once reached.
@@ -579,6 +584,9 @@ Workflow names are not required-check context names; final workflow status and c
 A reached merge with no recorded merge commit names `merge_commit` missing, and a reached queue exit with no recorded cause names `queue_exit_cause` missing; the source of an exit cause stays optional.
 A reached queue exit marked merged with no recorded merge commit names `queue_merge_commit` missing, whether or not the pull's own merge time has been reached or recorded.
 `baseBranch` and a pull request's `recordedBase` are recorded metadata, not a historical ref-name course.
+`recordedBase` is the pull request's base at collection.
+While a recorded base change remains in the future, the pull names `base_branch` missing.
+It does not compare that later base with the default branch at the earlier moment.
 The base SHA is the commit the window's reader `Repository.BaseAt` selects on the recorded default branch at that moment, and the current pull head uses `PullRequest.HeadAt`.
 That reader skips a commit recorded on another branch, so a real earlier commit labeled with the default branch is exported when a later commit belongs to another branch.
 A selected commit that names no branch, which the reader accepts from windows written by hand, stays unknown: the view omits `baseSha` and names `base_sha` missing, and the feed infers no branch and searches for no replacement commit.

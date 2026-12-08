@@ -56,11 +56,10 @@ func newFeedCommand(stdout io.Writer) *cobra.Command {
 			var at time.Time
 			if !moments {
 				var err error
-				at, err = time.Parse(time.RFC3339, atText)
+				at, err = readTime("--at", atText)
 				if err != nil {
-					return usageError{fmt.Errorf("--at %q: %w", atText, err)}
+					return err
 				}
-				at = at.UTC()
 			}
 			w, sum, err := window.Read(windowPath, expectedSHA)
 			if err != nil {
