@@ -448,6 +448,7 @@ function stubThreadAndStaleApproval(): () => void {
         approval: {
           at: "2026-09-10T00:00:00Z",
           by: { id: "alice", kind: "user" as const },
+          carries_version: null,
           latest_version: 3,
           state: "stale",
           version: 2,
@@ -602,7 +603,7 @@ test("the header keeps state actions available while approval awaits", async () 
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
@@ -639,7 +640,7 @@ const unwrittenSteps: ApprovalGateLine[] = [
 test("the header draws a gated root issue's steps where the header's one chip sat", async () => {
   const spec = {
     ...issue.artifacts[0],
-    approval: { latest_version: 1, state: "awaiting" },
+    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
   };
   const restore = stubHeader({
     ...issue,
@@ -720,7 +721,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
@@ -985,7 +986,7 @@ test("the header keeps an unrequested draft approval passive", async () => {
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "draft" },
+        approval: { carries_version: null, latest_version: 1, state: "draft" },
       },
     ],
   });
@@ -1116,7 +1117,10 @@ test("the approval chip's keys press its own actions, and only while those take 
   const restore = stubHeader({
     ...issue,
     artifacts: [
-      { ...issue.artifacts[0], approval: { latest_version: 2, state: "stale", version: 1 } },
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 2, state: "stale", version: 1 },
+      },
     ],
     open_asks: [approvalAsk()],
   });
@@ -1300,7 +1304,12 @@ const CHANGE_REASON = "Name the rollback path.";
 function awaitingApprovalIssue(): IssueDetails {
   return {
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state: "awaiting" } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+      },
+    ],
     open_asks: [approvalAsk()],
   };
 }
@@ -1310,7 +1319,12 @@ function awaitingApprovalIssue(): IssueDetails {
 function answeredApprovalIssue(state: "approved" | "changes_requested"): IssueDetails {
   return {
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state, version: 1 } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state, version: 1 },
+      },
+    ],
     open_asks: [],
   };
 }
@@ -1320,6 +1334,7 @@ const changeRequest: ArtifactReview = {
   actor: { id: "alice", kind: "user" },
   artifact_id: "artifact-1",
   ask_id: "ask-approval",
+  carries_version: null,
   content_sha256: null,
   content_sha256_source: null,
   created_at: "2026-09-11T00:00:00Z",

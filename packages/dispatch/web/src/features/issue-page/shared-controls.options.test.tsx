@@ -28,7 +28,6 @@ import type {
   AnswerAskInput,
   ArchitectureSource,
   Artifact,
-  ArtifactApproval,
   ArtifactReview,
   Ask,
   AskRead,
@@ -126,6 +125,7 @@ import {
   splitToken,
   threadOf,
   tokens,
+  type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
@@ -145,11 +145,11 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 // pace with, so the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
-function specEntry(approval?: ArtifactApproval): StepEntry {
+function specEntry(approval?: UncarriedApproval): StepEntry {
   return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
 }
 
-function verificationEntry(approval?: ArtifactApproval): StepEntry {
+function verificationEntry(approval?: UncarriedApproval): StepEntry {
   return {
     document: doc(VERIFICATION_ID, "verification.md", approval),
     label: "Verification",
@@ -3076,6 +3076,7 @@ test("the default shapes keep their recorded class strings", async () => {
     actor: { id: "bob", kind: "user" },
     artifact_id: "artifact-reviewed",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -4607,6 +4608,7 @@ function specReview(state: ArtifactReview["state"], reason: string | null = null
     actor: { id: "alice", kind: "user" },
     artifact_id: SPEC_ID,
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
