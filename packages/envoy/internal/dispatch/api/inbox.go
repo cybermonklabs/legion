@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -249,9 +250,13 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	gated := 0
 	for index := range asks {
 		if issue := asks[index].Issue; issue != nil {
 			asks[index].ApprovalGate = gates[issue.Key]
+		}
+		if len(asks[index].ApprovalGate) > 0 {
+			gated++
 		}
 		asks[index].Thread = threads[asks[index].ID]
 		// The row's shape is taken once the ask is final: attachAskReadFields has just written
@@ -264,5 +269,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteInboxGated(r.Context(), gated)
+	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
+	accesslog.NoteInboxQuoted(r.Context(), 0)
 	WriteJSON(w, http.StatusOK, asks)
 }

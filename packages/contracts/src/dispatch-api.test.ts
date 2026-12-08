@@ -8,6 +8,7 @@ import {
   type Anchor,
   type AnchorInput,
   type AnswerAskInput,
+  ArtifactApprovalSchema,
   type ArtifactBlock,
   ArtifactReviewEventPayloadSchema,
   type ArtifactText,
@@ -75,6 +76,7 @@ import {
   type TmuxPlace,
   type UserStateUpdatedEventPayload,
   type UserThreadStateUpdatedEventPayload,
+  WrittenArtifactReviewEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
 
@@ -93,6 +95,56 @@ test("review event validation preserves approved byte hashes and their provenanc
     artifact_id: "doc-1",
     version: 2,
   });
+});
+
+// A review's carries_version is the version of the person's approval that Dispatch carried to it,
+// however many carries stand between, null on every other review; the payload of a Dispatch
+// released before it holds no such key.
+test("a review's carries_version is a version or null, and a payload of an earlier Dispatch may lack it", () => {
+  const payload = {
+    artifact_id: "doc-1",
+    name: "spec.md",
+    version: 3,
+    actor: { kind: "user", id: "alice" },
+    reason: null,
+    ask_id: null,
+    kind: "person",
+  } as const;
+  for (const carries of [2, null]) {
+    expect(
+      WrittenArtifactReviewEventPayloadSchema.parse({ ...payload, carries_version: carries })
+        .carries_version
+    ).toBe(carries);
+    expect(
+      ArtifactReviewEventPayloadSchema.parse({ ...payload, carries_version: carries })
+        .carries_version
+    ).toBe(carries);
+    expect(
+      ArtifactApprovalSchema.parse({
+        state: "approved",
+        latest_version: 3,
+        version: 3,
+        carries_version: carries,
+      }).carries_version
+    ).toBe(carries);
+  }
+  expect(ArtifactReviewEventPayloadSchema.parse(payload)).not.toHaveProperty("carries_version");
+  expect(WrittenArtifactReviewEventPayloadSchema.parse(payload)).not.toHaveProperty(
+    "carries_version"
+  );
+  for (const carries of [1.5, "2"]) {
+    expect(
+      WrittenArtifactReviewEventPayloadSchema.safeParse({ ...payload, carries_version: carries })
+        .success
+    ).toBe(false);
+    expect(
+      ArtifactApprovalSchema.safeParse({
+        state: "approved",
+        latest_version: 3,
+        carries_version: carries,
+      }).success
+    ).toBe(false);
+  }
 });
 
 test("a project.access_changed payload names the project and the change, and no access list", () => {
