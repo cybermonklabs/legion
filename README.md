@@ -229,9 +229,9 @@ shows; a plan test can fail on another major. On a host without Docker, the daem
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
 (`go test -p 1`).
-A Legion issue pod carries `nats-server` v2.15.3:
+Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-or, on a host without one, as
+and otherwise as
 `go run github.com/nats-io/nats-server/v2@v2.15.3 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:

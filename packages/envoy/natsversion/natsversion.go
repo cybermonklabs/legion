@@ -32,7 +32,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
+	"math"
 	"strings"
 	"time"
 
@@ -84,31 +84,65 @@ func fixed(major, minor, patch int, prerelease bool) bool {
 	}
 }
 
-// Parse reads major.minor.patch from version, a leading v dropped, and whether it is a prerelease:
-// a `-` after the patch's digits (-RC.1). Build metadata after a `+` is not a prerelease. ok is
-// false for a version it cannot read. Refusal reads a version with it, and so does the daemon's
-// test fixture (packages/daemon/internal/testnats), which refuses a server older than 2.15.3, so
-// the two read a server's version alike.
+// Parse reads major, minor and patch from version, and whether it is a prerelease, only when the
+// whole of version is one: an optional single leading v; three components separated by `.`, each
+// of ASCII digits, with no sign and no leading zero but a lone 0, and small enough for an int;
+// then an optional prerelease, a `-` and dot-separated identifiers of [0-9A-Za-z-] (-RC.1), none
+// empty; then optional build metadata, a `+` and such identifiers (+build.1); and nothing else.
+// prerelease is whether the prerelease part is there; build metadata is not a prerelease. ok is
+// false for any other text, however much of a release it starts with (2.15.3garbage, 2.15.3+,
+// 02.15.3), since such a version is not known to be that release. Refusal reads a version with
+// it, and so does the daemon's test fixture (packages/daemon/internal/testnats), which refuses a
+// server older than 2.15.3, so the two read a server's version alike.
 func Parse(version string) (major, minor, patch int, prerelease, ok bool) {
-	fields := strings.SplitN(strings.TrimPrefix(version, "v"), ".", 3)
-	if len(fields) != 3 {
+	release, build, hasBuild := strings.Cut(strings.TrimPrefix(version, "v"), "+")
+	core, pre, prerelease := strings.Cut(release, "-")
+	if (prerelease && !identifiers(pre)) || (hasBuild && !identifiers(build)) {
 		return 0, 0, 0, false, false
 	}
-	if end := strings.IndexFunc(fields[2], func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
-		prerelease = fields[2][end] == '-'
-		fields[2] = fields[2][:end]
-	}
-	var err error
-	if major, err = strconv.Atoi(fields[0]); err != nil {
-		return 0, 0, 0, false, false
-	}
-	if minor, err = strconv.Atoi(fields[1]); err != nil {
-		return 0, 0, 0, false, false
-	}
-	if patch, err = strconv.Atoi(fields[2]); err != nil {
+	majorText, rest, _ := strings.Cut(core, ".")
+	minorText, patchText, _ := strings.Cut(rest, ".")
+	major, majorOK := component(majorText)
+	minor, minorOK := component(minorText)
+	patch, patchOK := component(patchText)
+	if !majorOK || !minorOK || !patchOK {
 		return 0, 0, 0, false, false
 	}
 	return major, minor, patch, prerelease, true
+}
+
+// component reads one of a version's three numbers, and is false unless text is ASCII digits,
+// with no sign and no leading zero but a lone 0, of a number an int holds.
+func component(text string) (int, bool) {
+	if text == "" || (len(text) > 1 && text[0] == '0') {
+		return 0, false
+	}
+	number := 0
+	for i := range len(text) {
+		digit := int(text[i]) - '0'
+		if digit < 0 || digit > 9 || number > (math.MaxInt-digit)/10 {
+			return 0, false
+		}
+		number = number*10 + digit
+	}
+	return number, true
+}
+
+// identifiers is whether text is one or more dot-separated identifiers, each one or more of
+// [0-9A-Za-z-], as a version's prerelease and its build metadata are.
+func identifiers(text string) bool {
+	for {
+		identifier, rest, more := strings.Cut(text, ".")
+		if identifier == "" || strings.ContainsFunc(identifier, func(r rune) bool {
+			return r != '-' && (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z')
+		}) {
+			return false
+		}
+		if !more {
+			return true
+		}
+		text = rest
+	}
 }
 
 // VersionWait bounds how long ConnectedRefusal waits for a connection to report its server's

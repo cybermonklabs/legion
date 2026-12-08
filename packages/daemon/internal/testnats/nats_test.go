@@ -621,10 +621,9 @@ func TestCreateStreamRefusesAStreamThatIsNotEmpty(t *testing.T) {
 			config := jetstream.StreamConfig{Name: row.stream, Subjects: []string{"full.>"}}
 			// The row before this one deleted its stream, the account's last. On a server older
 			// than 2.15.3 that delete's cleanup could take the account's streams directory from
-			// under this create (CreateStream's doc says how), and a direct create failed there
-			// with "err_code=10049 description=error creating store for stream". Image and every
-			// external server the pool takes is 2.15.3 or later, whose delete starts no directory
-			// cleanup, so CreateStream makes this create once.
+			// under this create (CreateStream's doc says how). Image and every external server the
+			// pool takes is 2.15.3 or later, whose delete starts no directory cleanup, so
+			// CreateStream makes this create once.
 			stream := CreateStream(t, js, config)
 			t.Cleanup(func() {
 				if err := js.DeleteStream(context.Background(), row.stream); err != nil {

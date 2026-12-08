@@ -245,16 +245,8 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 		// just as often after the purge, so a sequence check would bring the random failures back
 		// by another door.
 		//
-		// Measured in an issue pod on 2026-11-10 (dispatch://INFRA-2583), against nats-server
-		// 2.10.22, of the 2.10 line this package's image then ran (Image runs v2.15.3 now), one
-		// round being create, publish 12, delete, create again, read. Under a load of four busy
-		// loops on its two CPUs, 9 of 10,000 rounds of delete-then-create came back holding all 12
-		// messages, and 0 of 10,000 rounds that purged first did. A run that also read the store
-		// directory immediately before each delete found the rename collision itself: of 6,000
-		// rounds, 28 met a .<name> the previous delete had not finished removing, and all 19 of the
-		// rounds that recovered anything were among those 28. The purge is a lookup of the stream
-		// and one purge request per stream, and the server answers the purge when the store is
-		// empty.
+		// The purge is a lookup of the stream and one purge request per stream, and the server
+		// answers the purge when the store is empty.
 		stream, err := js.Stream(ctx, name)
 		if err != nil {
 			return fmt.Errorf("take the NATS server's stream %s to empty it: %w", name, err)
@@ -695,8 +687,7 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 // The stream the create answers is read once and must be empty; the purge in empty says how a
 // create can come back holding an earlier stream's store. A stream handed to a test holding an
 // earlier test's messages makes that test count them as its own, so the failure names them here,
-// instead of surfacing as a count the test reads later: in the failure this guard was written
-// for, the row took its stream at consumer_lag_test.go:30 and read the count at :50.
+// instead of surfacing as a count the test reads later.
 func CreateStream(t testing.TB, js jetstream.JetStream, config jetstream.StreamConfig) jetstream.Stream {
 	t.Helper()
 	stream, err := js.CreateStream(t.Context(), config)
