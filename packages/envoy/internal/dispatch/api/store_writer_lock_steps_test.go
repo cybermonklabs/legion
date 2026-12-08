@@ -72,9 +72,12 @@ const storeStepWait = 20 * time.Second
 //     BlockIndexing.Queue) under the revision fence and appends what it stated under the event
 //     that recorded the version: an upload creating an issue's document (storeArtifact), an edit
 //     of a project document (editArtifact, through commitArtifactVersionEvent), and an issue's
-//     create with its spec (createIssue). The upload and the create also write the node of what
-//     they create - the document's, and the issue's and its spec's - before the row that names
-//     it, and so before the version whose insert writes the fence row, which names that row.
+//     create with its spec (createIssue), within the inline bound and past it, where the create's
+//     pass writes the nodes of the spec's requirements, checks and plan tasks and appends what it
+//     stated under issue.created (docs' CreatedSpecNodes.QueueCausedStart). The upload and the
+//     create also write the node of what they create - the document's, and the issue's and its
+//     spec's - before the row that names it, and so before the version whose insert writes the
+//     fence row, which names that row.
 //
 // The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
 // graphstore's TestEveryStoreWriteTakesOneLockOrder reads: the owner's lock comes first; a node's
@@ -115,7 +118,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.issuePatchForRun(), rig.askEditForRun(), rig.commentEditForRun(),
 		rig.messageEditForRun(), rig.commentDeleteForRun(), rig.messageDeleteForRun(),
 		rig.askFollow(), rig.askCreate(), rig.approvalRetry(), rig.approvalFollowerRetry(), rig.approvalHandBack(),
-		rig.documentUpload(), rig.documentEdit(), rig.issueCreate(),
+		rig.documentUpload(), rig.documentEdit(), rig.issueCreate(), rig.issueCreatePastTheBound(),
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheWrittenOrderAdmits(t, writer)
@@ -1342,6 +1345,63 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 				write: func() error {
 					return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
 						"project": r.project, "title": title, "spec": "# Spec\n\n" + heldBlockMarkdown("What "+title+" holds."), "force": true,
+					}, "alice"), http.StatusCreated)
+				},
+			}
+		},
+	}
+}
+
+// issueCreatePastTheBound is issueCreate for a spec of more blocks than a write indexes in its own
+// request (docs' deferBlockIndexBlocks): a requirement of id heldBlockID and a list past the bound.
+// The create leaves the spec's block rows to the block-index reconciliation, as a seed or upload
+// past the bound does, and its pass over the spec's requirements, checks and plan tasks writes the
+// requirement's node itself after the version's insert (docs' CreatedSpecNodes, indexBeside), then
+// appends what it stated under issue.created right after the issue's and the spec's own node facts
+// (CreatedSpecNodes.QueueCausedStart). It takes issueCreate's steps but the block rows. The
+// requirement's node is held by that node, as the held block of issueCreate is, and the tuple
+// append by its table, where the create waits at the issue's and the spec's node facts, the first
+// of the appends the one batch sends in that order.
+func (r *storeWriterRig) issueCreatePastTheBound() storeWriter {
+	const nodes = "the issue's and its spec's nodes"
+	return storeWriter{
+		name: "createIssue past the inline bound", projectOwner: true,
+		steps: []storeStep{
+			ownerLockStep(store.ProjectOwner(r.project)),
+			{
+				name: nodes, order: nodeStep,
+				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
+			},
+			{
+				name: "the issue's row", order: projectionStep, names: nodes,
+				hold: holdTableWrites("issues"), at: "insert into issues (",
+				takes: []tableLock{{"issues", rowExclusiveMode}},
+			},
+			{
+				name: "the spec's row", order: projectionStep, names: nodes,
+				hold: holdTableWrites("artifacts"), at: "insert into artifacts (",
+				takes: []tableLock{{"artifacts", rowExclusiveMode}},
+			},
+			newFenceStep(),
+			heldBlockNodesStep(),
+			eventAppendStep(),
+			blockTuplesStep(),
+		},
+		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
+			title := r.fresh("The lock steps of an issue created past the bound")
+			var next int
+			if err := r.database.Pool.QueryRow(ctx, `select next_number from projects where key = $1`, r.project).Scan(&next); err != nil {
+				t.Fatalf("read the number project %s gives its next issue: %v", r.project, err)
+			}
+			key := fmt.Sprintf("%s-%d", r.project, next)
+			spec := "# Spec\n\n:::requirement{#" + heldBlockID + "}\nWhat " + title + " holds.\n:::\n\n" +
+				deferralList(itemsOverTheBlockBound, "")
+			return storeWriterRun{
+				made: r.heldBlockNode(graphstore.ArtifactRefKey(key, r.project, "", "spec")),
+				write: func() error {
+					return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
+						"project": r.project, "title": title, "spec": spec, "force": true,
 					}, "alice"), http.StatusCreated)
 				},
 			}

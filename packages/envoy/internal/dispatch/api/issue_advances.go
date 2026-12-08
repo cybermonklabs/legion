@@ -141,20 +141,16 @@ func writeIssueAdvances(
 	return nil
 }
 
-// queueNewIssueAdvances leaves the final tuple queued with the writes that follow it. Each
-// earlier tuple must land before the next priority's liveness check, as in writeIssueAdvances.
-// ids is nonempty, and the new issue has nothing to retract.
-func queueNewIssueAdvances(
-	ctx context.Context, tx pgx.Tx, b *store.WriteBatch, issue string, ids []string, actor model.Actor, at time.Time,
-) error {
-	last := len(ids) - 1
-	if err := writeIssueAdvances(ctx, tx, issue, nil, ids[:last], actor, at); err != nil {
-		return err
+// queueNewIssueAdvances states each checked priority relation of an issue this transaction just
+// inserted. Its own insert proves the issue exists; the caller reads the priorities before its
+// project owner lock, which does not protect priority liveness.
+func queueNewIssueAdvances(b *store.WriteBatch, issue string, ids []string, actor model.Actor, at time.Time) error {
+	for _, id := range ids {
+		if err := prioritystore.QueueAdvance(b, issue, id, actor, at); err != nil {
+			return err
+		}
 	}
-	if err := requireLivePriority(ctx, tx, ids[last]); err != nil {
-		return err
-	}
-	return prioritystore.QueueAdvance(b, issue, ids[last], actor, at)
+	return nil
 }
 
 // requireIssueForAdvances refuses a relation whose issue does not exist. prioritystore holds no

@@ -595,7 +595,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// the version holding it, and the settlement opens the ask, in the notes and part of them,
 		// and follows it for that session.
 		Name: "docs/settlement.go#appendCausedEvents", Database: r.database,
-		Sites: []string{"docs/settlement.go#appendCausedEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#Queue",
+		Sites: []string{"docs/settlement.go#appendCausedEvents", "docs/ask_blocks.go#createMintedAskBlock", "asks/followers.go#Queue",
 			"asks/followers.go#queueFollow"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{

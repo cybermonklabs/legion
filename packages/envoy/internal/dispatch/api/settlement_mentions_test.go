@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Part (2) of c-index-after-commit (Verification v22): the reconciliation that pays the owed index
-// of a version of more than 2,000 blocks - an issue's spec created past the bound, and a project
-// document uploaded past it - appends one artifact.references_indexed on the version's own stream,
+// The reconciliation that pays the owed index of a version of more than 2,000 blocks -
+// an issue's spec created past the bound, and a project document uploaded past it - appends one
+// artifact.references_indexed on the version's own stream,
 // the issue's for the spec and the document's own for the project document, whose
 // references_changed names the target the new block mention points at, and stamps that version's
 // new block_refs row, and the tuple it projects, with the event's id, while the tuple's graph

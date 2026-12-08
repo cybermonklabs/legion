@@ -278,7 +278,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				issue := createInteractionIssue(t, f.handler, "OWNQ", "A requested spec", "A spec")
 				return ownWrite{person: "alice", rootID: requestApproval(t, f.handler, issue.PrimaryArtifactID).ID}
 			}},
-		{name: "ask block", site: "docs/ask_blocks.go#createAskBlock insert asks", route: "POST /api/v1/artifacts/{id}/edits",
+		{name: "ask block", site: "docs/ask_blocks.go#createMintedAskBlock insert asks", route: "POST /api/v1/artifacts/{id}/edits",
 			drive: func(t *testing.T) ownWrite {
 				issue := createInteractionIssue(t, f.handler, "OWNB", "A decision block", "Context\n")
 				asks := insertDecisionBlocks(t, f.handler, issue.Key, issue.PrimaryArtifactID, waveAsk, 2,

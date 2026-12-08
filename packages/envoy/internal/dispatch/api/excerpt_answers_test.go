@@ -797,6 +797,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		t.Run(drain.name, func(t *testing.T) {
 			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held()})
 			service := deps.Docs.(*docs.Service)
+			installAPIRefsUpdateTrigger(t, database)
 
 			createReferenceAPIProject(t, handler, "CORE")
 			createReferenceAPIProject(t, handler, "OPS")
@@ -876,13 +877,19 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("settlement references_changed = %+v, want the newly referenced issue %s", changed, targetKey)
 			}
 
-			// Editing an uncited paragraph must preserve the served excerpt and its feed stamp.
+			// Editing an uncited paragraph must update no refs row and preserve the served excerpt
+			// and its feed stamp.
+			seq := latestAPIRefsUpdateSeq(t, database)
 			edited := editDocument(t, handler, doc.ID, map[string]any{
 				"ops":     []map[string]any{{"op": "replace", "find": "Uncited paragraph one.", "with": "Uncited paragraph two."}},
 				"summary": "Edit uncited paragraph",
 			})
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit uncited paragraph: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			updates := apiRefsUpdatesSince(t, database, seq)
+			if len(updates) != 0 {
+				t.Fatalf("next rendered version updated %d refs rows, want 0: %+v", len(updates), updates)
 			}
 			afterEdit := readArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: targetKey}]
 			if !reflect.DeepEqual(afterEdit, row) {

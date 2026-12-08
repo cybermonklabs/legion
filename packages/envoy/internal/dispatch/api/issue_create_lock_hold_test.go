@@ -99,7 +99,9 @@ func TestACreateRefusesAnInvalidSpecWhileItsProjectsLocksAreHeld(t *testing.T) {
 	}
 }
 
-func TestACreateStoresTheTaskCountItPreparedBeforeItsLocks(t *testing.T) {
+// A create that waits behind its project's owner lock goes in once the lock is let go, and stores
+// its spec's task count at the spec's first version.
+func TestACreateThatWaitsForItsProjectsOwnerLockStoresItsSpecsTaskCount(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	const project = "TASKS"
