@@ -250,39 +250,27 @@ func keyedBlockArm(blockKind, ids, source string) string {
 			where ` + source
 }
 
-// keyedTupleArm is graph_edges' arms over the projected links of the store (migration
-// 20261206174111, which restates 20261126050007's view with a document block's links in an arm of
-// their own; the store's own class beside them is keyedStoreArm's) for the edges that end at the
-// block k.node_id, of storage kind blockKind: the links of the block_refs rows that name their
-// node, read by the row's target through block_refs_to_source as the arm beside it reads the rows
-// that name none. Such a row is the projection of the tuple of the node it names (node_kind and
-// node_address), a block's link or an answered ask's shaped, and while the row stands the view
-// answers the edge from that node, as the tuple states it: while the newest tuple of its relation
-// asserts (graphstore.CurrentTupleRead), while the node is not gone, as the view keeps it, and,
-// for a pointer, while block_ref_listed lists its target among the targets its attribute declares
-// now. Its time is that tuple's. Two rows of one edge, from two documents that hold one node
-// address, answer it once, as the view does: the row of the greatest source_seq, nulls last, then
-// the least artifact_id. A block's link carries that row's source_seq, as the view's arm of a
-// document block's links answers it, and an ask's shaped its tuple's legacy_source_seq, as the
-// view's tuple arm answers it. The source's visibility is the read's filter of a source, as for
-// every other arm.
+// keyedTupleArm is graph_edges' tuple arm (migration 20261126050007, which restates
+// 20261125163554's arm with the store's own class beside it, keyedStoreArm) for the edges that
+// end at the block k.node_id, of storage kind blockKind: its class block_ref, the links of the
+// block_refs rows that name their node, read by the row's target through block_refs_to_source as
+// the arm beside it reads the rows that name none. Such a row is the projection of the tuple of
+// the node it names (node_kind and node_address), a block's link or an answered ask's shaped, and
+// while the row stands the view answers the edge from that node, as the tuple states it: while the
+// newest tuple of its relation asserts (graphstore.CurrentTupleRead), while the node is not
+// gone, as the view's join to graph_nodes keeps it, and, for a
+// pointer, while block_ref_listed lists its target among the targets its attribute declares now.
+// Its time and its sequence are that tuple's, as the view answers them. The source's visibility is
+// the read's filter of a source, as for every other arm.
 func keyedTupleArm(blockKind string) string {
-	return `select b.node_kind, b.node_address, b.kind, b.to_kind, b.to_id, newest.at,
-				case when b.node_kind = 'block' then b.source_seq else newest.legacy_source_seq end
-				from (
-					select distinct on (r.node_kind, r.node_address, r.kind)
-						r.node_kind, r.node_address, r.kind, r.to_kind, r.to_id, r.source_seq
-					from block_refs r
-					where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id and r.node_kind is not null
-						and r.kind not in ('part_of', 'in_document')
-					order by r.node_kind, r.node_address, r.kind, r.source_seq desc nulls last, r.artifact_id
-				) b
+	return `select b.node_kind, b.node_address, b.kind, b.to_kind, b.to_id, newest.at, newest.legacy_source_seq
+				from block_refs b
 				cross join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
 		`t.at, t.legacy_source_seq, t.asserted`,
 		`t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind
 					and t.to_kind = b.to_kind and t.to_id = b.to_id and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 				) newest
-				where newest.asserted
+				where b.to_kind = '` + blockKind + `' and b.to_id = k.node_id and b.node_kind is not null and newest.asserted
 				and (b.kind = 'mentions' or block_ref_listed(block_pointer_targets(b.node_address, b.kind), b.to_id))
 				and exists (select 1 from graph_nodes live
 					where live.kind = b.node_kind and live.id = b.node_address and live.state <> '` + graphstore.StateGone + `')`
