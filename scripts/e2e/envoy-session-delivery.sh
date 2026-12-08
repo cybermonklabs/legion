@@ -229,9 +229,12 @@
 # input, so it takes each one's SHA-256 in that check and logs its absolute path and SHA-256 at the
 # start of `build`, for the caller to compare with the hash its own build recorded. With any input
 # given, the build note, table.txt's first line and the --expect-lost verdict name each part's
-# source: an input by its path and SHA-256, every other part by the tree it is built from. A
-# program's SHA-256 is `sha256sum` of the file. The web directory's is the SHA-256 of the
-# sha256sum lines of its regular files sorted by path, the first field of what this prints:
+# source: an input by its path and SHA-256, every other part by the tree it is built from. The
+# plugins they name are the ones built from the plugins tree, the commit --build-from or
+# --plugins-from names, else this checkout. Under --resume-plugins-from <rev> the sessions run
+# those plugins only after window a's resume; they start on <rev>'s, which the `upgrade:` note
+# alone names. A program's SHA-256 is `sha256sum` of the file. The web directory's is the SHA-256
+# of the sha256sum lines of its regular files sorted by path, the first field of what this prints:
 #   (cd -- <dir> && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) | sha256sum
 #
 # Except for the local RUM settings above, no DISPATCH_*, ENVOY_*, NATS_*, OMP*, PI_*,
@@ -681,8 +684,11 @@ readonly plugins_tree
 # from, set once. With no prebuilt input the listener and the bridge are built from the listener
 # tree and natsd and Dispatch from this checkout, and each of the three says so in its own words.
 # With any input, all three carry one text that names every part's source, an input by its path
-# and SHA-256, so none of them calls the caller's build the tree's; the web app is in it only when
-# an input names it.
+# and SHA-256, so none of them calls the caller's build the tree's. The web app is in that text
+# whenever the run serves it (--serve), and such a run writes no table.txt and takes no
+# --expect-lost, so the web app's source reaches the build note only. The plugins in the text are
+# the plugins tree's; under --resume-plugins-from the sessions start on others, which the
+# `upgrade:` note alone names.
 # part_source PATH SHA256 ELSE: one part's source in that text, the caller's build at PATH when a
 # prebuilt input names one, else ELSE.
 part_source() {
@@ -701,8 +707,8 @@ else
   sources_note+="; envoy-dispatch: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from this checkout")"
   sources_note+="; envoy-listener: $(part_source "$prebuilt_listener" "$prebuilt_listener_sha256" "built from $tree_label")"
   sources_note+="; legion (the bridge): $(part_source "$prebuilt_legion" "$prebuilt_legion_sha256" "built from $tree_label")"
-  [[ -z "$prebuilt_web" ]] ||
-    sources_note+="; Dispatch's web app: $(part_source "$prebuilt_web" "$prebuilt_web_sha256" "")"
+  [[ -z "$serve" ]] ||
+    sources_note+="; Dispatch's web app: $(part_source "$prebuilt_web" "$prebuilt_web_sha256" "built from this checkout")"
   sources_note+="; the listener's port handling and the bridge's argv read from $tree_label"
   sources_note+="; pi-envoy and claude-envoy from $plugins_label"
   sources_table=$sources_note
