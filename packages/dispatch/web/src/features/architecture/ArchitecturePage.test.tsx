@@ -496,6 +496,16 @@ test("an answer with no dependencies, from a Dispatch before the kinds, still li
   }
 });
 
+test("a component without prose shows the empty description", async () => {
+  const pane = renderPane(fixture(), "?component=server");
+  try {
+    const details = await screen.findByTestId("component-details");
+    expect(within(details).getByText("No description in the model.")).toBeTruthy();
+  } finally {
+    pane.restore();
+  }
+});
+
 test("a work row's chevron expands the issue's children in place, dimming those counted elsewhere", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?component=web");
