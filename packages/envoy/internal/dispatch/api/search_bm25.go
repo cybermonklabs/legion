@@ -472,22 +472,24 @@ legs as (
 // an issue key, a date, a snake_case or dotted name - is the same in both, so `search_items fill`
 // and `INFRA-8556 bm25` are plain words, which match any of their words. Its columns are
 // searchEngine's: the text BM25 ranks by, the conditions, and the operator forms the tsquery holds.
-// The text BM25 ranks a query of operators by is the query's own words whose English lexeme is one
-// of its positive part's, each once, in the query's order: the positive part's lexemes are read
-// with the 'simple' configuration, which keeps a lexeme as it is, from the text of querytree, the
-// tsquery without its negated parts, and querytree answers T where nothing but negated parts is
-// left (`the -ferry`). The words go rather than the lexemes because the English stemmer is not
-// idempotent (agreed is agre, and agre is agr; university is univers, and univers is univ), and
-// both to_bm25query and plainto_tsquery stem what they are given.
+// The text BM25 ranks a query of operators by is the query's own tokens, as Postgres's English
+// parser splits them (ts_debug), whose lexemes meet its positive part's, each once, in the query's
+// order: the positive part's lexemes are read with the 'simple' configuration, which keeps a lexeme
+// as it is, from the text of querytree, the tsquery without its negated parts, and querytree
+// answers T where nothing but negated parts is left (`the -ferry`). The tokens go rather than the
+// lexemes because the English stemmer is not idempotent (agreed is agre, and agre is agr;
+// university is univers, and univers is univ), and both to_bm25query and plainto_tsquery stem what
+// they are given; and they are the parser's tokens, not a split of the text, so a token it keeps
+// whole (node.js, 1.5.1, search.go, an address) keeps the lexeme the query's tsquery holds.
 const searchEngineReadingSQL = `select case when not q.operators then $1
             when querytree(q.full)::text = 'T' then ''
-            else coalesce((select string_agg(w.word, ' ' order by w.at)
-                             from (select distinct on (lower(t.word)) t.word, t.at
-                                     from regexp_split_to_table($1, '[^[:alnum:]_]+') with ordinality as t(word, at)
-                                    where t.word <> ''
-                                      and tsvector_to_array(to_tsvector('english', t.word))
-                                          && tsvector_to_array(to_tsvector('simple', querytree(q.full)::text))
-                                    order by lower(t.word), t.at) w), '') end,
+            else coalesce((select string_agg(w.token, ' ' order by w.at)
+                             from (select distinct on (lower(d.token)) d.token, d.at
+                                     from ts_debug('english', $1) with ordinality
+                                          as d(alias, description, token, dictionaries, dictionary, lexemes, at)
+                                    where cardinality(d.lexemes) > 0
+                                      and d.lexemes && tsvector_to_array(to_tsvector('simple', querytree(q.full)::text))
+                                    order by lower(d.token), d.at) w), '') end,
        case when q.operators then q.full::text else '' end,
        q.operators and q.full::text ~ '<(-|[0-9]+)>',
        q.operators and position(' | ' in q.full::text) > 0,

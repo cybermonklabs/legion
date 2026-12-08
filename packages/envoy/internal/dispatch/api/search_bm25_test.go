@@ -281,6 +281,7 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`search_items fill`, `search_items fill`, ``, []string{}},
 		{`INFRA-8556 bm25`, `INFRA-8556 bm25`, ``, []string{}},
 		{`well-known fact`, `well-known fact`, ``, []string{}},
+		{`search.go or bm25`, `search.go bm25`, `'search.go' | 'bm25'`, []string{"or"}},
 	}
 	for _, c := range cases {
 		engine, err := readSearchEngine(t.Context(), database.Pool, c.q)
@@ -302,7 +303,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "ROPS", "Operator survey", "")
 	comments := map[string]string{}
-	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec", "the release is cut", "the beta release slipped", "the database restarted"} {
+	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec", "the release is cut", "the beta release slipped", "the database restarted", "the node.js runtime", "pin 1.5.1 everywhere", "edit search.go first"} {
 		comments[body] = searchComment(t, handler, issue.Key, "alice", body)
 	}
 	cases := []struct {
@@ -318,6 +319,9 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		{`agreed -archive`, []string{"the agreed university spec"}, []string{"the university archive"}},
 		{`release -beta`, []string{"the release is cut"}, []string{"the beta release slipped"}},
 		{`database or postgres`, []string{"the database restarted"}, nil},
+		{`node.js or deno`, []string{"the node.js runtime"}, nil},
+		{`1.5.1 or ferry`, []string{"pin 1.5.1 everywhere"}, nil},
+		{`search.go or bm25`, []string{"edit search.go first"}, nil},
 	}
 	for _, c := range cases {
 		for _, body := range c.want {
