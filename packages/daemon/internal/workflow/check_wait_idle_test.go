@@ -2,7 +2,9 @@ package workflow
 
 import (
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -23,7 +25,8 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 			if at == "lingering" {
 				base.Root.LingerUntil = &idleNow
 			}
-			for _, name := range []string{"idle", "active-look", "active-role", "paused", "operator-pause-hold", "unreported", "background", "unpushed", "delivery"} {
+			for _, name := range []string{"idle", "active-look", "paused-active-look", "pause-held-active-look", "active-role", "paused", "operator-pause-hold",
+				"operator-holds-another-role", "controller-holds-another-role", "unreported", "background", "unpushed", "delivery"} {
 				t.Run(name, func(t *testing.T) {
 					view := base
 					view.Claims = append([]pods.IdleClaim(nil), base.Claims...)
@@ -31,9 +34,36 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 					switch name {
 					case "active-look":
 						view.CheckLookOpen = true
-						want = IdleHoldInTurn
+						want = IdleHoldCheckLookOpen
 						if at != "verifying" {
 							want = IdleHoldTreeNotLive
+						}
+					case "paused-active-look":
+						// A verifying pod's open look is held after the project's pause, as every
+						// hold of the idle rule is; a left pod's look is its close's.
+						view.CheckLookOpen, view.Paused, want = true, true, IdleHoldPaused
+						if at != "verifying" {
+							want = IdleHoldTreeNotLive
+						}
+					case "pause-held-active-look":
+						view.CheckLookOpen, view.PauseHeld, want = true, true, IdleHoldPauseHeld
+						if at != "verifying" {
+							want = IdleHoldTreeNotLive
+						}
+					case "operator-holds-another-role", "controller-holds-another-role":
+						// Another role of the pod is under a suspension that holds. Only the open
+						// check keeps a done or lingering issue's pod the release's, so the pod
+						// keeps that suspension's hold, as LeftPodClose keeps a left pod; a
+						// verifying issue's pod is the workflow's, and its release reads no
+						// suspension.
+						by := supervise.SuspendedByOperator
+						if name == "controller-holds-another-role" {
+							by = supervise.SuspendedByController
+						}
+						view.Claims = append(view.Claims, pods.IdleClaim{Token: "legion-legion-legion-209-architect", Role: claim.RoleArchitect,
+							State: supervise.StateSuspended, SuspendedBy: by, UpdatedAt: idleNow.Add(-40 * time.Minute)})
+						if at != "verifying" {
+							want = IdleHoldUnownedSuspensionHolds
 						}
 					case "active-role":
 						other := view.Claims[0]

@@ -29,7 +29,10 @@ import (
 // TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds isolates one at a time.
 // It observes completed listener reports and actual pod starts. Its running-again-open-look case
 // reenters an issue while the earlier look is still open, and the new run's idle pod still goes
-// through ordinary idle release (checkerWaitNewRunReleased).
+// through ordinary idle release (checkerWaitNewRunReleased). Its retro and running-again cases
+// message the role while it holds the turn of the retro's task or of the new run's, which keeps
+// its task and what it serves (checkerWaitTurnKept). Its paused case then stops the checker while
+// the pause holds the message's wake, and resumes the project (checkerWaitStoppedWhilePaused).
 func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 	t.Parallel()
 	names := []string{"operator", "controller", "failed", "retired", "closed-check", "other-role", "running-again", "running-again-open-look", "retro", "paused"}
@@ -93,8 +96,19 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 				rig.awaitReleased(issue)
 			case "running-again":
 				checkerWaitRunsAgain(t, rig, issue)
+				// A start of the new run, which names that run and no phase, hands the checking
+				// role a task of it.
+				run := readIssue(t, rig.pool, issue.key)
+				checkerWaitTurnKept(t, rig, issue, check, "the new run's task", func() {
+					enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, issue.key, record.SuperviseRequest{
+						Op: "start", Tree: issue.tree, Role: issue.role, Generation: run.Generation, Task: "Work the new run of this issue.",
+					}, time.Now()))
+				}, func(c supervise.Claim) bool {
+					return c.Pending.Generation == run.Generation && c.Pending.CheckLook.Look == 0 && c.Pending.RetroRun == 0
+				})
 			case "retro":
-				checkerWaitOpenRetro(t, rig, issue)
+				checkerWaitTurnKept(t, rig, issue, check, "the independent retro task", func() { checkerWaitOpenRetro(t, rig, issue) },
+					func(c supervise.Claim) bool { return c.Pending.RetroRun > 0 })
 				rig.awaitReleased(issue)
 			case "paused":
 				rig.awaitReleased(issue)
@@ -141,8 +155,12 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 				t.Fatalf("message changed a held check: %+v -> %+v", snapshot, after)
 			}
 			afterIssue := readIssue(t, rig.pool, issue.key)
-			if afterIssue.Phase != beforeIssue.Phase || afterIssue.Status != beforeIssue.Status || afterIssue.Generation != beforeIssue.Generation {
+			if afterIssue.Phase != beforeIssue.Phase || afterIssue.Status != beforeIssue.Status || afterIssue.Generation != beforeIssue.Generation ||
+				!sameInstant(afterIssue.LingerUntil, beforeIssue.LingerUntil) {
 				t.Fatalf("message changed the held issue's lifecycle: %+v -> %+v", beforeIssue, afterIssue)
+			}
+			if issue.name == "paused" {
+				checkerWaitStoppedWhilePaused(t, rig, issue, check, message)
 			}
 			t.Logf("%s: claim=%+v, pod starts=%d, pod=%t, Sandbox=%t", issue.name, rig.api.claim(rig.token(target)), rig.pods.starts(issue.pod), rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil)
 		})
@@ -302,4 +320,86 @@ func checkerWaitOpenRetro(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
 	idleRigEventually(t, "the independent retro task reaching its process", func() bool {
 		return len(r.agents.prompts(issue.key, string(issue.role))) > before
 	})
+}
+
+// checkerWaitTurnKept has issue's role hold the turn it takes on the task start queues, which
+// serves names, and sends a message to the role on its topic and to its session while that turn is
+// held. Each payload must reach the role's saved session, and the claim's stored task, the look and
+// the retro its turns serve, its turn and the waiting check must stay as they were. The turn then
+// ends.
+func checkerWaitTurnKept(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck, what string, start func(), serves func(supervise.Claim) bool) {
+	t.Helper()
+	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true, ExitsAsReleasedInProduction: true})
+	start()
+	idleRigEventually(t, "a real turn of "+issue.key+" holding "+what, func() bool {
+		c := checkerWaitClaim(t, r, issue)
+		return c.State == supervise.StateWorking && c.Pending != nil && !c.Pending.ConfirmedAt.IsZero() && serves(c)
+	})
+	before := checkerWaitClaim(t, r, issue)
+	saved := readCheckOpenedAt(t, r.pool, r.records, check)
+	for _, route := range []string{"role", "direct"} {
+		// No other message of the case holds this text, so its receipt counts this one alone.
+		message := "held-turn/" + issue.name + "/" + route
+		checkerWaitSend(t, r, nil, issue, route, message)
+		checkerWaitReceipt(t, r, issue, message, before.Session)
+		after := checkerWaitClaim(t, r, issue)
+		if served, serving := after.ServingCheck(), before.ServingCheck(); after.State != supervise.StateWorking ||
+			!reflect.DeepEqual(after.Pending, before.Pending) || !serves(after) || served.Look != serving.Look ||
+			!served.OpenedAt.Equal(serving.OpenedAt) || after.ServingRetro() != before.ServingRetro() ||
+			!after.LastTurnStart.Equal(before.LastTurnStart) {
+			t.Fatalf("a %s message changed %s of %s, or its turn: %+v -> %+v", route, what, issue.key, before, after)
+		}
+		if got := readCheckOpenedAt(t, r.pool, r.records, check); !reflect.DeepEqual(got, saved) {
+			t.Fatalf("a %s message during %s changed the waiting check: %+v -> %+v", route, what, saved, got)
+		}
+	}
+	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true})
+	idleRigEventually(t, what+" of "+issue.key+" to finish", func() bool {
+		return checkerWaitClaim(t, r, issue).State == supervise.StateIdle
+	})
+}
+
+// checkerWaitStoppedWhilePaused stops issue's released checker while the project's pause holds
+// the wake that message raised, and then resumes the project, which lets the held row run. The row
+// finishes without acting: the operator's stop stands on the same session, no pod starts, no
+// process takes the message, and the check and the issue stay as they were.
+func checkerWaitStoppedWhilePaused(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck, message string) {
+	t.Helper()
+	checkerWaitOperator(t, r, issue, "stop")
+	checkerWaitState(t, r, issue, supervise.StateRetired, "")
+	heldStart := `select exists (select 1 from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and coalesce((payload->>'pause')::bigint, 0) > 0)`
+	var held bool
+	if err := r.pool.QueryRow(t.Context(), heldStart, issue.key).Scan(&held); err != nil || !held {
+		t.Fatalf("after the stop of %s the pause holds no wake of it: held=%t, error=%v", issue.key, held, err)
+	}
+	stopped := r.api.claim(r.token(issue))
+	beforeIssue := readIssue(t, r.pool, issue.key)
+	snapshot := readCheckOpenedAt(t, r.pool, r.records, check)
+	starts := r.pods.starts(issue.pod)
+	if status, body := r.api.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true); status != http.StatusOK && status != http.StatusAccepted {
+		t.Fatalf("project resume = %d %s", status, body)
+	}
+	idleRigEventually(t, "the wake the pause held for "+issue.key+" to run", func() bool {
+		var waiting bool
+		if err := r.pool.QueryRow(t.Context(), heldStart, issue.key).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return !waiting
+	})
+	after := r.api.claim(r.token(issue))
+	if after.State != stopped.State || after.SuspendedBy != stopped.SuspendedBy || after.Session != stopped.Session ||
+		r.pods.starts(issue.pod) != starts || r.kube.pod(issue.pod) || r.kube.sandbox(issue.pod) != nil {
+		t.Fatalf("the held wake overrode the operator's stop of %s: claim %+v -> %+v, pod starts %d -> %d", issue.key, stopped, after, starts, r.pods.starts(issue.pod))
+	}
+	if idleRigCount(r.agents.messages(issue.key, string(issue.role)), message) != 0 {
+		t.Fatalf("a process of %s took the message its stopped claim's held wake carried", issue.key)
+	}
+	if got := readCheckOpenedAt(t, r.pool, r.records, check); !reflect.DeepEqual(got, snapshot) {
+		t.Fatalf("the held wake changed the waiting check: %+v -> %+v", snapshot, got)
+	}
+	if got := readIssue(t, r.pool, issue.key); got.Phase != beforeIssue.Phase || got.Status != beforeIssue.Status ||
+		got.Generation != beforeIssue.Generation || !sameInstant(got.LingerUntil, beforeIssue.LingerUntil) {
+		t.Fatalf("the held wake changed the issue's lifecycle: %+v -> %+v", beforeIssue, got)
+	}
 }

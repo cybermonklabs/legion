@@ -309,7 +309,7 @@ go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
   -run '^TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod$'
 go -C packages/daemon test -count=1 -v -timeout 10m ./internal/daemon \
-  -run '^TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds$'
+  -run '^(TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds|TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded)$'
 ```
 
 Set `LEGION_TEST_PG_DSN` to an isolated test server.
@@ -318,39 +318,38 @@ Keep build output and caches under `TMPDIR`.
 Run only one test command at a time.
 A run longer than three minutes belongs in an external build Job, not an issue pod.
 CI runs these tests through `ci-job-daemon-go.yaml` in `daemon-go-race`.
-Its name-based fallback assigns the message and claim-fence proofs to leg 1, and the pod-safety and independent-hold proofs to leg 3.
 A pull request must select the slow daemon lane with `lane:daemon_go_tests` rather than assume its normal fast checks run the proof.
 
 The receiver trace must contain each distinct role-topic, direct-session and Dispatch-comment payload before and after release.
 Every resumed launch must name the retained session file in its actual `--resume` argument.
 The release trace must show stopped launcher processes and absence of both pod and Sandbox.
 The check's saved identity and schedule must remain unchanged by every message.
-Named wakes and whole-check bounds must deliver each scheduled look without overlapping role turns.
+Two checks of one role come due together while that role holds the turn of the first look it is sent: the other look waits as the claim's stored task, neither prompted nor delivered, and a message in that turn changes neither look's ownership.
+Once the turn ends, each look's fresh id reaches the role in exactly one prompt after the ones it held before.
+Every other named look, and each last look at its bound, must reach the role in one prompt counted from a baseline taken before its timer was brought due, under a nonempty id of its own.
 The schedule stage advances the workflow and supervision clocks, while the outbox still reads wall time.
 It brings each named timer and newly queued immediate effect due through `next_at`, leaving timer payloads, saved check times, retry backoffs and live leases unchanged.
+A message must leave the issue's phase, status, generation and exact linger deadline as they were stored before it.
 The safety case keeps an active role's pod and an unpushed workspace until those conditions clear.
+In a done issue and a lingering tree, where only the open check makes the pod the release's, it also keeps the pod for the operator's or the controller's suspension of another role, until that holder resumes the role.
 The fence cases preserve independent holds, failed or retired claims, other roles and closed checks.
-
-To exercise negative controls, restore each old suspension path separately.
-One is the checking role's daemon suspension, with its `IssueSuspend`, in `endLookPending`.
-The other is the `idleRole` suspension, with its `IssueSuspend`, in `checkClosed`.
-Both are in `internal/workflow/check.go`.
-Then restore the done/lingering wake refusal: remove the `CheckWakeOf` exception from `wakeReleased` (`internal/workflow/wake.go`) and from `wakeableIssue` (`internal/daemon/wake.go`).
-Each control must fail its corresponding receiver assertion.
-Retaining a pod or replacing teardown with a claim relabel must fail the process, pod or Sandbox assertion.
-Removing either protection must fail its protected-pod case.
-Changing a check from a message or dropping a scheduled look must fail the saved-record or receiver assertion.
+A checker's wake queued while its claim was `released` and run after the claim failed or was stopped, a wake a pause held among them, leaves the claim's state, budgets, failed launches, session and last start as that end left them.
+A pod that is kept, or a teardown that relabels the claim instead, fails the process, pod or Sandbox assertion.
+A message that changes a check, or a scheduled look that is dropped, fails the saved-record or receiver assertion.
 The tagged `scripts/e2e/production-check-look-id.sh` proof remains the separate check of report identity and ended-task retirement.
 
 `TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon` also drives operator and controller suspensions, real failed launches, retirement, closed-check cleanup, another done-role, two new runs, an independent retro and project pause on the Sandbox rig.
 It captures the real listener's wake report and waits for the daemon to commit it before inspecting blocked starts.
 A retirement sends no clean stop of its session, so the listener would forward a message to the retired session as a live holder and report no wake; the retired and closed-check cases free that stale role claim through the listener's forced release first.
 In the `running-again` case, the new run's checker may still hold its role live, and then the listener's 200 delivery, with no wake, ends the message's effects before its receipt is read.
+The `retro` and `running-again` cases first message the role on its topic and its session while it holds the turn of the retro's task, or of a task of the new run: each payload reaches the saved session, and the claim's stored task, the look and the retro its turns serve, and its turn stay as they were.
 The `running-again-open-look` case starts the new run while look 1 is still open.
 The new run's idle pod must still go through ordinary idle release: its launchers stop and its pod and Sandbox go.
 The earlier look's record and the new run's phase, status and generation must stay unchanged.
 The pause case enables wake pacing before boot, because a daemon with pacing disabled cannot pause its project.
+It then stops the released checker while the pause holds the message's wake, and resumes the project: the held row runs and finishes without acting, so the stop stands on the same session, no pod starts and no process takes the message.
 The protected-pod observer reads durable hold rows independently of the protected claim's credential, so an erroneous retirement cannot hide pod loss behind an authentication failure.
+It counts only a running streak of the one reason its stage names, and only the passes counted after the stage began.
 
 ```sh
 go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \

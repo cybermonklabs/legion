@@ -186,16 +186,24 @@ func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
 // wake of the pause (holdWakesUnderPause): its resume names the pause and release 0, as the resume
 // of a wake taken while the project is paused does (decision 15).
 //
-// An issue the record no longer holds, one that has left the workflow, and one whose tree
-// lingers are given no resume at all, and the mark goes all the same: those claims are a close's
-// to end. The gate is the one every path that acts on a released pod reads
-// (pods.InWorkflowNotLingering), read here inside the cancel's own transaction, because the
+// An issue the record no longer holds is given no resume at all, and neither is one that has left
+// the workflow, or whose tree lingers, where nothing still uses its pod; the mark goes all the
+// same, since those claims are a close's to end. Where an open production check or a retro after
+// the close still uses the pod of such an issue (resumeStanding), the cancel queues the resumes
+// as it does for an issue in the workflow, and only the claims that work names start again: the
+// worker claim of an open check whose look has ended, whose resume carries that check's opening
+// (DroppedWake.CheckOpenedAt) and which the outbox fences on that check and that claim
+// (workflow.CheckWakeOf), and the claims of the retro, whose resumes carry its marks
+// (retroMarks). The outbox finishes every other resume of such an issue without acting, so those
+// claims stay the close's to end. The gate is the one every path that acts on a released pod
+// reads (pods.InWorkflowNotLingering), read here inside the cancel's own transaction, because the
 // cancel of a release whose issue left the workflow runs beside that issue's close — the close's
 // rows are queued above the release's and the teardown answers Unauthorized for the same leave —
-// and a resume queued above them supersedes the close: the close's own suspension then finishes
-// without acting, its Sandbox is never deleted, and the roles of a done issue run on in it with
-// their launcher tokens and `gh` credentials. outOfWorkflow is the workflow's rule for a status
-// that takes an issue out of it (record.OutOfWorkflow), which the store does not restate.
+// and a resume queued above them that starts its role supersedes the close: the close's own
+// suspension then finishes without acting, its Sandbox is never deleted, and the roles of a done
+// issue run on in it with their launcher tokens and `gh` credentials.
+// outOfWorkflow is the workflow's rule for a status that takes an issue out of it
+// (record.OutOfWorkflow), which the store does not restate.
 //
 // The transaction takes the shared serializer before that read, as every other writer of the
 // issue's lifecycle does (ReleaseIdleIssue, IssueRelease, IssueSuspension), and the lock rather

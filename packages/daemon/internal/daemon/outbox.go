@@ -3568,7 +3568,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// row names — its look and the look's id (checkLookHolds) where a phase start is fenced on the
 	// generation and the phase. A checker's wake or a cancelled release's resume between looks
 	// (checkWaitStart) names the open check and no look: it is fenced on that check and its worker
-	// claim (workflow.CheckWakeOf). So are the two starts of the retro Legion runs after a close
+	// claim (workflow.CheckWakeOf), and brings back no claim that failed or was stopped after the
+	// wake was queued. So are the two starts of the retro Legion runs after a close
 	// (INFRA-5602): the start of the retro's agent (RetroRun), its task's or the wake of the agent
 	// the idle release released, is fenced on the run's open retro and its agent (retroHolds), and
 	// the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
@@ -3605,6 +3606,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if waiting == nil || waiting.Role != payload.Role {
 			r.log.Info("outbox checker wake no longer serves an open check; finished without acting", "row", row.ID, "issue", issue.Key, "role", payload.Role)
+			return nil
+		}
+		// The wake was queued for a released claim. One that failed, or that the operator or the
+		// controller stopped, before the row runs — a pause holds the row for as long as it
+		// stands — keeps the end it came to, and one no machine holds is no claim the wake was
+		// queued for. The row finishes here, before it records a start, provisions a workspace,
+		// creates a claim or retries one, so the stop stands and no budget a failure spent is
+		// given back.
+		if m, ok := r.supervisor.Machine(token); !ok || supervise.FailedOrRetired(m.Claim().State) {
+			r.log.Info("outbox checker wake of a claim that failed or was stopped after the wake was queued; finished without acting",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token)
 			return nil
 		}
 	case payload.RetroRun > 0:
@@ -4097,6 +4109,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			readmission := readmissionOf(payload)
 			releasedHold = !found.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
 		case supervise.StateFailed:
+			// A checker's wake between looks retries no claim, with a whole budget or with a look's
+			// one attempt: the fence above finished one that had failed when the row began, and
+			// this finishes one that failed since.
+			if checkWaitStart(payload) {
+				r.log.Info("outbox checker wake of a claim that failed; finished without acting", "row", row.ID,
+					"issue", issue.Key, "role", payload.Role, "claim", token)
+				return nil
+			}
 			// A boot rule-resume that spent its launch budget is terminal for this row: retrying it
 			// with RequestRetry would reset that budget and launch forever. The failure's workflow
 			// fact and boot report name it. Other workflow starts retain their existing retry rule.
@@ -4121,6 +4141,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
 		case supervise.StateRetired:
+			// A checker's wake between looks relaunches no retired claim, as the fence above
+			// finishes one that was retired when the row began.
+			if checkWaitStart(payload) {
+				r.log.Info("outbox checker wake of a claim that was retired; finished without acting", "row", row.ID,
+					"issue", issue.Key, "role", payload.Role, "claim", token)
+				return nil
+			}
 			// A retired claim was closed with its issue (a child closed as done) or with its tree
 			// (whose linger also removed the workspace), its agent reported its own exit (a phase
 			// worker or a child's own architect, which supervise's exit retires), or an operator

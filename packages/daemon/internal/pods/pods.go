@@ -414,9 +414,11 @@ type IdleView struct {
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
 	// deletes its Sandbox, its pod and its disk. CheckLookOpen reads the open look from the
 	// production-check record, not a queued look-bound row: that row can outlive a pending
-	// report. An active look holds the pod of the run it checks, but not the pod of a new run of
-	// the issue (workflow.IdleRelease). Between looks an open check keeps the pod eligible for
-	// ordinary release, with its workspace and other-role safety checks.
+	// report. An active look holds the pod of an issue that waits in verifying, and that of an
+	// issue out of the workflow or in a lingering tree (workflow.IdleRelease, LeftPodClose). It
+	// holds nothing of the pod of an issue that works a change again, whether a new run or its
+	// next change while the check stays open. Between looks an open check keeps the pod eligible
+	// for ordinary release, with its workspace and other-role safety checks.
 	RoleStopQueued     bool
 	IssueSuspendQueued bool
 	CheckLookOpen      bool
@@ -487,7 +489,8 @@ type IdleView struct {
 	RetroHolds bool
 	// CheckOpen keeps an issue's pod eligible for ordinary release while a production check
 	// remains open. It does not reopen the issue, and it makes no claim of the issue wakeable
-	// (Standing.CheckOpen).
+	// (Standing.CheckOpen). Where it alone keeps the pod eligible, a suspension the operator or the
+	// controller holds over any claim of the pod still keeps the pod (workflow.IdleRelease).
 	CheckOpen bool
 }
 
@@ -547,8 +550,11 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 // It is the one gate every path that acts on an idle or released pod reads — the idle rule, a
 // wake applied inside a fact, a wake the outbox takes for a delivery it holds, and the store's
 // own authorization of a release's teardown — because a pod whose tree has stopped being the
-// workflow's is a close's to stop, never a release's to take or a wake's to bring back. The store
-// is one of the four and sits below workflow, so the rule lives here, where both reach it.
+// workflow's is a close's to stop, never a release's to take or a wake's to bring back, unless an
+// open production check or a retro after the close still uses it. Such a pod is a release's to
+// take, and a wake brings back only the claim that serves that work: the check's worker between
+// looks (workflow.CheckWakeOf), or a claim the retro uses (workflow.RetroWakeOf). The store is
+// one of the four and sits below workflow, so the rule lives here, where both reach it.
 func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status string) bool) bool {
 	check := issue.CheckOpen && (issue.Phase == phase.Verifying || !issue.InWorkflow(outOfWorkflow))
 	return check || issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)

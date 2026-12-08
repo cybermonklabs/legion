@@ -31,8 +31,10 @@ import (
 const CheckLookBound = 2 * time.Hour
 
 // CheckWakeFloor is the soonest a look may follow the report that named it: a wake named less
-// than this far ahead is moved out to it (clampWake). A look costs a pod launch and an agent
-// turn, so a report naming its own moment would spend both faster than a look takes to start.
+// than this far ahead is moved out to it (clampWake). A look costs an agent turn, and a pod launch
+// where the idle release has taken the checker's pod since the report; a checker still live
+// between looks takes the look in its running session. So a report naming its own moment would
+// spend them faster than a look takes to start.
 const CheckWakeFloor = time.Minute
 
 // The causes a look is woken by: what the check's record names as its last wake, and what the
