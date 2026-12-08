@@ -265,35 +265,27 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 // verifier reads through a key cache with no minimum refresh (MinRefresh 0, every miss free to
 // read again, which is what go-oidc's own RemoteKeySet does) pays the issuer one key-set read for
 // every forged token. The one read the test above counts is that bound working, not an issuer
-// nobody asked.
+// nobody asked. The cache is the broker's own (testServer.keys), the one the test above floods,
+// with MinRefresh 0 as the only difference.
 func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefresh(t *testing.T) {
 	t.Parallel()
-	issuer := oidctest.New(t)
-	published := issuer.PublishKey(t, "signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
-	}
-	keys.MinRefresh = 0
-
 	var counting *countingAccountTokens
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.TrustedProxyHeader = "X-Forwarded-For"
-		d.Callers = []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), keys, podAudience)}
 		counting = countVerifications(d)
 	})
+	// Nothing reads the key set before the server's first check, and Keys reads MinRefresh only
+	// inside a check, so it is set here, before anything is sent.
+	ts.keys.MinRefresh = 0
 
-	// A valid token of this issuer first, as above: it caches the set, so the reads counted below
-	// are the misses' own and not a cold cache's.
-	now := time.Now()
-	valid := issuer.Claims(dispatchAccount, podAudience)
-	valid["iat"], valid["exp"] = now.Add(-5*time.Second).Unix(), now.Add(time.Hour).Unix()
-	if status, _, body := accountCall(t, ts, false, issuer.Mint(t, published, valid), listedAddress); status != http.StatusOK {
+	// The listed caller's own valid token first, as above: it caches the set, so the reads counted
+	// below are the misses' own and not a cold cache's.
+	if status, _, body := accountCall(t, ts, false, ts.uiToken, listedAddress); status != http.StatusOK {
 		t.Fatalf("the listed caller's GET /v1/pending = %d %s, want 200: the key set has to be cached before the flood", status, body)
 	}
-	verifiedBefore, fetchesBefore := counting.verified.Load(), issuer.JWKSFetches()
+	verifiedBefore, fetchesBefore := counting.verified.Load(), ts.podIssuer.JWKSFetches()
 
-	for i, forged := range forgedFlood(t, issuer, floodTokens) {
+	for i, forged := range forgedFlood(t, ts.podIssuer, floodTokens) {
 		if status, _, body := accountCall(t, ts, i%2 == 1, forged, floodAddress(i)); status != http.StatusUnauthorized || decode[wireError](t, body).Code != "ACCOUNT_TOKEN_INVALID" {
 			t.Fatalf("forged token %d from %s = %d %s, want 401 ACCOUNT_TOKEN_INVALID", i, floodAddress(i), status, body)
 		}
@@ -301,7 +293,7 @@ func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefres
 	if got := counting.verified.Load() - verifiedBefore; got != floodTokens {
 		t.Fatalf("verifications for the flood = %d, want %d: every forgery has to reach the verifier for its reads to be counted", got, floodTokens)
 	}
-	if got := issuer.JWKSFetches() - fetchesBefore; got != floodTokens {
+	if got := ts.podIssuer.JWKSFetches() - fetchesBefore; got != floodTokens {
 		t.Fatalf("the issuer's key set was read %d times for %d forged tokens against a cache with no minimum refresh, want %d: one for every token, since every miss reopens the window at once", got, floodTokens, floodTokens)
 	}
 }
