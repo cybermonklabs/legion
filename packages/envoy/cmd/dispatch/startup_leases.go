@@ -189,8 +189,8 @@ func (startup *startupState) reserveLeases() {
 	leases.architectureImport = reserve("architecture import")
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")
-	// The registry's prune (processes.RunPrune), which the registration in serve starts: reserved
-	// here so that this process's count is the same whether or not the registry admits it.
+	// The registry's prune (processes.RunPrune): reserved here so that this process's count is the
+	// same whether or not the registry admits it.
 	leases.registryPrune = reserve("process registry prune")
 	// The embeddings project_key fill (api.RunEmbeddingProjectKeyFill): it is leased like any
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it

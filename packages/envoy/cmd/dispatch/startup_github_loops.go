@@ -93,8 +93,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	}
 	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
 	// bound with the heads it did not reach still unread for the next, so the loop's lease is
-	// free when the next pass is due. ciInstance is filled in once serve registers this process,
-	// and each pass records its counts in ci_reconcile_passes under the id it then holds.
+	// free when the next pass is due.
 	ciInstance := &registeredInstance{}
 	// The CI reconciler's writers share one verify requests watch for the process's life.
 	ciVerifyWatch := newCIVerifyWatch()

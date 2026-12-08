@@ -99,9 +99,7 @@ var releasePasses = [...]releasePass{
 	// the deploy on, and this fills it for the events stored before that, in committed batches
 	// (20261204124952's comment). Its two readers are the Legion facts consumer (legionfacts.Run)
 	// and the Legion board's PhaseWorkOf, so it must finish before either starts. A step-off boot
-	// runs this pass before it starts the consumer or listens. A step-on boot waits on
-	// gate.prerequisites in main before constructing the application or starting the consumer:
-	// readiness.Check requires issue_sessions_fill to be empty, even with no dashboard index.
+	// runs this pass before it starts the consumer or listens.
 	// The release before reads events and never issue_sessions, so it serves while this runs.
 	issueSessionsReleasePass: {
 		Name: readiness.PassIssueSessionsFill,
