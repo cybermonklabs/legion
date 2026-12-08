@@ -634,6 +634,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		}
 		login = actor.ID
 	}
+	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -831,7 +832,7 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var gates []issueDesignGate
 	if body.DesignGates != nil {
-		valid, err := validDesignGates(*body.DesignGates)
+		valid, err := validDesignGates(r, *body.DesignGates)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

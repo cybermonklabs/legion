@@ -270,7 +270,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.recordDefineUse(ctx, tx, id, person.ID, where, words, defined.Calls); err != nil {
+	if err := s.recordDefineUse(ctx, tx, id, person.ID, where, words, calls); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -719,8 +719,11 @@ func recordInputs(record reviewer.Record) []string {
 
 // recordDefineUse records the Define use as person's question about words, in tx, the
 // definition's own transaction: one word_questions row with source define, the model that served
-// it named, dated by the server's clock (server.clock), whose UTC day its record is on.
-func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, calls []reviewer.Call) error {
+// it named, dated by the server's clock (server.clock), whose UTC day its record is on. calls are
+// the definition's calls as its record keeps them (callsOf), so the model the provider says served
+// the call is the one the record names, with line feeds alone; where the provider named none, the
+// configured deployment is kept as it is.
+func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, calls []reviewerCall) error {
 	served := ""
 	for _, call := range calls {
 		if call.Purpose == reviewer.PurposeDefine {

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // getDeliverySettings answers GET /api/v1/settings/delivery and GET /api/v2/settings/delivery with
@@ -71,10 +70,7 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if field := deliverySettingsLoneCR(&input); field != "" {
-		writeError(w, r, apicode.DeliverySettingsInput, loneCRRefusal(field))
-		return
-	}
+	warnDeliverySettingsLoneCR(r, &input)
 	repoOwner, repoName, err := parseSourceRepo(input.DeployRepo)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -150,11 +146,9 @@ func optionalJobName(name *string) *string {
 	return &trimmed
 }
 
-// deliverySettingsLoneCR names the first member of input that holds a lone carriage return
-// (pmdoc.HoldsALoneCR), the single texts before the lists, or answers "" where none does. Each is a
-// workflow path, a job or step name, an author or a repository that a reader matches by its exact
-// text, so putDeliverySettings refuses such a member (loneCRRefusal) before any rule trims it.
-func deliverySettingsLoneCR(input *deliverySettingsInput) string {
+// warnDeliverySettingsLoneCR checks the settings as sent, before their existing trims, and warns
+// of a lone carriage return in a workflow path, job or step name, author or repository.
+func warnDeliverySettingsLoneCR(r *http.Request, input *deliverySettingsInput) {
 	for _, text := range []struct {
 		name  string
 		value *string
@@ -166,8 +160,8 @@ func deliverySettingsLoneCR(input *deliverySettingsInput) string {
 		{"staging_apply_job_name", input.StagingApplyJobName},
 		{"pr_checks_rollup_job_name", input.PRChecksRollupJobName},
 	} {
-		if text.value != nil && pmdoc.HoldsALoneCR(*text.value) {
-			return text.name
+		if text.value != nil {
+			warnOfALoneCR(r, text.name, *text.value)
 		}
 	}
 	for _, list := range []struct {
@@ -178,11 +172,8 @@ func deliverySettingsLoneCR(input *deliverySettingsInput) string {
 		{"population_authors", input.PopulationAuthors},
 		{"excluded_repos", input.ExcludedRepos},
 	} {
-		if slices.ContainsFunc(list.values, pmdoc.HoldsALoneCR) {
-			return "each entry of " + list.name
-		}
+		warnOfALoneCR(r, list.name, list.values...)
 	}
-	return ""
 }
 
 // trimmedProductionJobNames is production_job_names as delivery_settings stores it: each name

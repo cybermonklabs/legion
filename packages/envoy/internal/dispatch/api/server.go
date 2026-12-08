@@ -1274,7 +1274,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, served)
+	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the
@@ -1804,12 +1804,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
 		return model.Actor{}, errorf(apicode.ActorKind, "bearer callers require actor.kind session")
 	}
-	// The id is the session the write records, stored as sent, so an id that holds a lone carriage
-	// return is refused (loneCRRefusal). The branch above compares the id with the session the
-	// credential proved, which holds no carriage return.
-	if pmdoc.HoldsALoneCR(supplied.ID) {
-		return model.Actor{}, errorf(apicode.ActorKind, "%s", loneCRRefusal("actor.id"))
-	}
+	warnOfALoneCR(r, "actor.id", supplied.ID)
 	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
 	return model.Actor{
 		Kind:    "session",
@@ -2297,8 +2292,8 @@ func queryNamesAsOf(raw string) bool {
 // parameter names where the caller gives it, the convention messages.go already reads; one that
 // proved a session is refused a parameter naming another, 403 ACTOR_SESSION_MISMATCH, which is
 // what bearerSessionActor answers the same disagreement in a body. On a /api/v2 route the
-// parameter is the one the decoder read (R4); on every other route it is read off the raw query,
-// as it always was. A lone CR is refused 400 INVALID_SESSION_ID before the parameter is trimmed.
+// parameter is the one the decoder read (requestSession, R4); on every other route it is read off
+// the raw query, as it always was.
 func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -2319,14 +2314,10 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	var act *model.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {
-		named := requestSessionSent(r)
-		// The act must not record a different session because a trim removed a lone CR.
-		if pmdoc.HoldsALoneCR(named) {
-			writeError(w, r, apicode.InvalidSessionID, loneCRRefusal("session"))
-			return model.Actor{}, false
-		}
+		sent := requestSessionSent(r)
+		warnOfALoneCR(r, "session", sent)
 		session := credential.Session
-		named = strings.TrimSpace(named)
+		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
 				writeError(w, r, apicode.ActorSessionMismatch, fmt.Sprintf(
@@ -2370,14 +2361,12 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // (act is nil), so there is nothing for a body to name, and its body actor is ignored here as it
 // always was.
 func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	if actor.Act == nil || supplied == nil || supplied.Kind != "session" {
-		return actor, true
+	warnLoneCRActSession(r, actor, supplied)
+	named := ""
+	if supplied != nil && supplied.Kind == "session" {
+		named = strings.TrimSpace(supplied.ID)
 	}
-	if refuseLoneCRActSession(w, r, actor, supplied) {
-		return model.Actor{}, false
-	}
-	named := strings.TrimSpace(supplied.ID)
-	if named == "" {
+	if actor.Act == nil || named == "" {
 		return actor, true
 	}
 	if actor.Act.Session != "" && actor.Act.Session != named {
@@ -2393,15 +2382,13 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 	return actor, true
 }
 
-// refuseLoneCRActSession refuses a lone CR in the body's session id when actor records an act.
-// It checks the raw id before any trim, without copying the act. The v2 ask state route also
-// checks it before a no-op comparison can bypass actSessionFromBody.
-func refuseLoneCRActSession(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) bool {
-	if actor.Act != nil && supplied != nil && supplied.Kind == "session" && pmdoc.HoldsALoneCR(supplied.ID) {
-		writeError(w, r, apicode.ActorKind, loneCRRefusal("actor.id"))
-		return true
+// warnLoneCRActSession warns of a lone CR in the body's session id when actor records an act.
+// It reads the raw id before any trim. The v2 ask state route also calls it before a no-op
+// comparison can bypass actSessionFromBody.
+func warnLoneCRActSession(r *http.Request, actor model.Actor, supplied *model.Actor) {
+	if actor.Act != nil && supplied != nil && supplied.Kind == "session" {
+		warnOfALoneCR(r, "actor.id", supplied.ID)
 	}
-	return false
 }
 
 // callerHoldsScope reports whether this request's credential holds one OAuth scope. It is the

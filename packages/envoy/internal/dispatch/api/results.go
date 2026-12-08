@@ -381,6 +381,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	input.Surface = pmdoc.LineFeeds(input.Surface)
 	input.Run = pmdoc.LineFeeds(input.Run)
 	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false
@@ -1420,14 +1421,11 @@ func nonNilStrings(values []string) []string {
 }
 
 // refuseResultScreenshots holds a result's screenshots to image documents of the recording
-// issue or of the check's issue, each named by its dispatch:// reference alone. A screenshot is
-// stored as sent, and text.ParseRef reads a reference followed by a space, a carriage return or
-// other text as that reference, so a value that is more than its reference (text.ReferenceAt) is
-// refused as one that names no image document.
+// issue or of the check's issue, named by their dispatch:// reference.
 func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
 	for _, screenshot := range screenshots {
 		ref, ok := text.ParseRef(screenshot, text.Origins{})
-		if !ok || text.ReferenceAt(screenshot, 0) != screenshot || ref.Kind != "artifact" || ref.IssueKey == "" ||
+		if !ok || ref.Kind != "artifact" || ref.IssueKey == "" ||
 			(ref.IssueKey != issueKey && ref.IssueKey != checkIssueKey) {
 			return errorf(apicode.ResultInput,
 				"screenshot %q names no image document of %s or %s", screenshot, issueKey, checkIssueKey)

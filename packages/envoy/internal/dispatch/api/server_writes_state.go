@@ -6,10 +6,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverWriteState holds keyed-write configuration and write-only test seams.
+// serverWriteState holds keyed-write configuration, write-only test seams and the log of callers
+// warned of a lone carriage return.
 type serverWriteState struct {
 	// afterIssueLoad runs in writeIssue once the write has read the issue it writes (loadIssue),
 	// holding that issue's owner lock and every lock it took before it, with the issue's key; nil,
@@ -91,4 +93,8 @@ type serverWriteState struct {
 	// settings Deps carries; nil until a hook call sets one, which is every server without
 	// TestHooksEnabled, since that mounts no hook.
 	newIssueOverride atomic.Pointer[newIssueSettings]
+	// loneCRCallers is the one log of the callers this server has warned of a lone carriage
+	// return in a write's identifier, which every route it mounts warns through (routeHandler,
+	// warnOfALoneCR), so a caller gets at most one such line every ten minutes across them all.
+	loneCRCallers auth.CallerLog
 }

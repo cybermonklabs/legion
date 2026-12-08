@@ -185,6 +185,7 @@ func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
 // delivery running behind the answer, with the sessions it left out; or the refusal.
 func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
 	body = pmdoc.LineFeeds(body)
+	warnOfALoneCR(r, "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -286,12 +287,6 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	seen := make(map[string]struct{}, len(sessionIDs))
 	requested := make([]string, 0, len(sessionIDs))
 	for _, sessionID := range sessionIDs {
-		// An id is kept as sent, in the recipients and, for an id no session holds, in the key's
-		// recovery point, so one that holds a lone carriage return is refused before the trim
-		// (loneCRRefusal).
-		if pmdoc.HoldsALoneCR(sessionID) {
-			return nil, errorf(apicode.BroadcastInput, "%s", loneCRRefusal("each session id in session_ids"))
-		}
 		trimmed := strings.TrimSpace(sessionID)
 		if trimmed == "" {
 			continue

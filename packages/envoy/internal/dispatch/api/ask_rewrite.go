@@ -346,12 +346,14 @@ type reviewerCall struct {
 	Fault            string `json:"fault,omitempty"`
 }
 
-// callsOf is calls as a record keeps them (reviewerCall).
+// callsOf is calls as a record keeps them (reviewerCall). The served model is the provider's
+// text, so it is kept with line feeds alone (pmdoc.LineFeeds), as every text a write stores is;
+// the deployment is the configured one and is kept as it is.
 func callsOf(calls []reviewer.Call) []reviewerCall {
 	read := make([]reviewerCall, len(calls))
 	for i, call := range calls {
 		read[i] = reviewerCall{
-			Purpose: call.Purpose, Deployment: call.Deployment, Served: call.Served,
+			Purpose: call.Purpose, Deployment: call.Deployment, Served: pmdoc.LineFeeds(call.Served),
 			InputTokens: call.Usage.Input, OutputTokens: call.Usage.Output,
 			CacheWriteTokens: call.Usage.CacheWrite, CacheReadTokens: call.Usage.CacheRead,
 			Fault: string(call.Fault),

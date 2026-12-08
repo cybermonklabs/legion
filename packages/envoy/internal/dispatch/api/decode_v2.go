@@ -266,15 +266,15 @@ func v2Upload(r *http.Request) *uploadFile {
 // requestSession is the session r names in its `session` query parameter, trimmed, "" where it
 // names none: on a route the decoder reads, the one it decoded (R4); on every other - a route of
 // the v1 table, a test hook, a row of the INFRA-979 tree - the raw query's, as it always was
-// (actingPerson, resolveIDPrefixes).
+// (resolveIDPrefixes, v2_threads.go).
 func requestSession(r *http.Request) string {
 	return strings.TrimSpace(requestSessionSent(r))
 }
 
 // requestSessionSent is r's `session` query parameter as the caller sent it, before the trim
 // requestSession makes: the first value the decoder read on a route it reads, else the raw
-// query's. A write that stores the session checks it here, so a trim cannot remove a carriage
-// return at either end before the check (actingPerson).
+// query's. A write that stores the session warns of a lone carriage return in this raw value,
+// before a trim could remove it (actingPerson).
 func requestSessionSent(r *http.Request) string {
 	if request, decoded := decodedV2(r); decoded {
 		if values := request.values["session"]; len(values) > 0 {

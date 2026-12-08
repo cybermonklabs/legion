@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The Delivery page's session groups (LEGION-682): a group is a stable id, a name and the agent
@@ -45,12 +44,7 @@ func (s *server) createDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	// The name is the group's identifier, which the store holds unique and apart from session
-	// titles, so one that holds a lone carriage return is refused before the trim (loneCRRefusal).
-	if pmdoc.HoldsALoneCR(input.Name) {
-		writeError(w, r, apicode.SessionGroupInput, loneCRRefusal("name"))
-		return
-	}
+	warnOfALoneCR(r, "name", input.Name)
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		writeError(w, r, apicode.SessionGroupInput, "name is required")
@@ -115,11 +109,7 @@ func (s *server) updateDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	}
 	update := delivery.SessionGroupUpdate{}
 	if input.Name != nil {
-		// Read as the create reads a name (createDeliverySessionGroupFrom).
-		if pmdoc.HoldsALoneCR(*input.Name) {
-			writeError(w, r, apicode.SessionGroupInput, loneCRRefusal("name"))
-			return
-		}
+		warnOfALoneCR(r, "name", *input.Name)
 		name := strings.TrimSpace(*input.Name)
 		if name == "" {
 			writeError(w, r, apicode.SessionGroupInput, "name must not be blank")
@@ -203,14 +193,11 @@ func sessionGroupID(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 // sessionGroupSessions trims each session id the field names and drops repeats, refusing a blank
-// one, and one that holds a lone carriage return (loneCRRefusal), read before the trim.
+// one.
 func sessionGroupSessions(w http.ResponseWriter, r *http.Request, field string, values []string) ([]string, bool) {
+	warnOfALoneCR(r, field, values...)
 	sessions := make([]string, 0, len(values))
 	for _, value := range values {
-		if pmdoc.HoldsALoneCR(value) {
-			writeError(w, r, apicode.SessionGroupInput, loneCRRefusal("each session id in "+field))
-			return nil, false
-		}
 		session := strings.TrimSpace(value)
 		if session == "" {
 			writeError(w, r, apicode.SessionGroupInput, field+" holds a blank session id")

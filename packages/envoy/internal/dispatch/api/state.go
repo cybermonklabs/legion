@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -110,6 +109,9 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if input.Dismissed != nil {
+		warnOfALoneCR(r, "dismissed", (*input.Dismissed)...)
+	}
 	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
 	var stale *userStateStale
 	if errors.As(err, &stale) {
@@ -170,14 +172,8 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 // names, each replacing the stored one, and answers the state as it now stands and the
 // user_state.updated the write announces, for its caller to append: the work of PUT
 // /api/v1/me/issues/{key}/state and of an issue mark's write under /api/v2 once each has read its
-// body and its caller. A seq that is not above the stored one is a *userStateStale. A marker that
-// holds a lone carriage return is refused 400 INVALID_STATE before any query (loneCRRefusal): each
-// marker, an ask dismissed (dismissed under /api/v1) or an item pinned (an issue mark's
-// pinned_items under /api/v2), names one item and is stored as sent.
+// body and its caller. A seq that is not above the stored one is a *userStateStale.
 func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (userIssueState, model.Event, error) {
-	if input.Dismissed != nil && slices.ContainsFunc(*input.Dismissed, pmdoc.HoldsALoneCR) {
-		return userIssueState{}, model.Event{}, errorf(apicode.InvalidState, "%s", loneCRRefusal("each marker in dismissed or pinned_items"))
-	}
 	// The read phase holds no transaction id (INFRA-636). The issue's project is read first and
 	// plainly: it names the owner whose lock the event's append would otherwise be the first to
 	// take (projectOwner, events' lockEventOwner), and a route that waited for that lock holding

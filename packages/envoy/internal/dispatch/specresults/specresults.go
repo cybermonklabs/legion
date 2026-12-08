@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
@@ -615,13 +616,18 @@ func YAMLValue(node *yaml.Node) *yaml.Node {
 	return node
 }
 
-// CutObserved is what a result keeps of what a job observed: the text whole when it is
+// CutObserved is what a result keeps of what a job observed: the text with line feeds alone
+// (pmdoc.LineFeeds), as every text a write stores is, then whole when it is
 // contracts.SpecCheckObservedMax runes or fewer, else its first contracts.SpecCheckObservedStart
 // runes, contracts.SpecCheckObservedCutNote and its last contracts.SpecCheckObservedEnd runes,
 // that many runes in all, so the stored text keeps the test's name at its start and why it failed
-// at its end, and says that the middle was cut. `dispatch result --project` cuts by the same rule
-// before it sends the text.
+// at its end, and says that the middle was cut. Both writers of a result, the results route and
+// Dispatch's read of a CI-results run, cut through it, so neither stores a carriage return of a
+// job's output; the read's report bytes, which the artifact's digest is checked against, are not
+// changed. `dispatch result --project` cuts by the same bounds before it sends the text, and
+// Dispatch converts what it receives to line feeds.
 func CutObserved(text string) string {
+	text = pmdoc.LineFeeds(text)
 	runes := utf8.RuneCountInString(text)
 	if runes <= contracts.SpecCheckObservedMax {
 		return text

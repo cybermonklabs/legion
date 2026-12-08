@@ -103,7 +103,8 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		return
 	}
 	// One valid JSON value whose first token opens an object is one JSON object. Valid JSON holds
-	// no raw control character, so a body that passes holds nothing a text column refuses.
+	// a raw control character only as whitespace between tokens, never a NUL, so a body that passes
+	// holds nothing a text column refuses.
 	if !json.Valid(body) || !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
 		writeError(w, r, apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
 		return

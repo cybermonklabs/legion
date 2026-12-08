@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -116,7 +115,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 			strings.Join(model.GatedStepsKnown, ", ")))
 		return
 	}
-	gates, err := validDesignGates(*input.Gates)
+	gates, err := validDesignGates(r, *input.Gates)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -171,15 +170,13 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 // gates the route answers (each entry's holds as it was given, nil where it gave none) and sorted
 // into the order a reader gets the set back in, model.GatedStepsKnown's, whatever order the
 // publish named the steps in: the rows are a set keyed by step, so the answer is sorted where a
-// project's list is stored in the order it was published. A set it refuses is 400 INVALID_ISSUE,
-// an artifact_id that holds a lone carriage return among them (loneCRRefusal), since the document
-// is stored and answered as sent.
+// project's list is stored in the order it was published. A set it refuses is 400 INVALID_ISSUE.
 // A gate of the retired `decisions` step, which a daemon of the release before still publishes,
 // is admitted and dropped, so writeDesignGates' delete takes the issue's stored row of the step
 // away. The answer is never nil, so an empty publish stays the publish that clears the set. Both
 // versions' writes of the set read their body's entries here, PUT
 // /api/v1/issues/{key}/design-gates and PATCH /api/v2/issues/{key}'s design_gates.
-func validDesignGates(published []issueDesignGateInput) ([]issueDesignGate, error) {
+func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issueDesignGate, error) {
 	gates := make([]issueDesignGate, 0, len(published))
 	for _, entry := range published {
 		gates = append(gates, issueDesignGate(entry))
@@ -198,9 +195,7 @@ func validDesignGates(published []issueDesignGateInput) ([]issueDesignGate, erro
 			return nil, errorf(apicode.InvalidIssue,
 				"%q names no document: artifact_id is the document that step's gate recorded", gate.Step)
 		}
-		if pmdoc.HoldsALoneCR(gate.ArtifactID) {
-			return nil, errorf(apicode.InvalidIssue, "%q: %s", gate.Step, loneCRRefusal("artifact_id"))
-		}
+		warnOfALoneCR(r, "artifact_id", gate.ArtifactID)
 	}
 	// kept for one release: steps-write-admits
 	gates = slices.DeleteFunc(gates, func(gate issueDesignGate) bool { return gate.Step == retiredDecisionsStep })

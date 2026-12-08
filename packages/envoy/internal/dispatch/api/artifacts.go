@@ -375,8 +375,9 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 		return
 	}
 	// The summary is free text, stored with line feeds alone (pmdoc.LineFeeds), as every free text
-	// a write stores is. The name is an identifier, stored as sent: each reader of the upload
-	// refused one that holds a lone carriage return before it trimmed the name (loneCRRefusal).
+	// a write stores is. The name is an identifier, trimmed and stored as before: each reader of
+	// the upload warned of one that holds a lone carriage return before it trimmed the name
+	// (warnOfALoneCR).
 	input.summary = pmdoc.LineFeeds(input.summary)
 	if input.name == "" {
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
@@ -461,6 +462,7 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		return artifactUploadInput{}, false
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
+	warnOfALoneCR(r, "name", body.Name)
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -471,14 +473,10 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 
 // jsonUploadInput is what an inline upload's decoded JSON body stores, on both versions: a markdown
 // document named body.Name. `primary` stays declared, though no upload may set it, so that it is
-// refused by name rather than ignored: an upload never makes a document the issue's primary one. A
-// name that holds a lone carriage return is refused, read before the trim (loneCRRefusal).
+// refused by name rather than ignored: an upload never makes a document the issue's primary one.
 func jsonUploadInput(body jsonArtifactUpload) (artifactUploadInput, error) {
 	if body.Primary != nil {
 		return artifactUploadInput{}, errorf(apicode.ArtifactInput, "primary is fixed at issue creation")
-	}
-	if pmdoc.HoldsALoneCR(body.Name) {
-		return artifactUploadInput{}, errorf(apicode.InvalidArtifact, "%s", loneCRRefusal("name"))
 	}
 	blank := body.Content == nil || strings.TrimSpace(*body.Content) == ""
 	var content []byte
@@ -580,12 +578,8 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 	if !read {
 		return artifactUploadInput{}, false
 	}
-	// The name is refused as jsonUploadInput refuses one, before the trim.
 	sentName := r.FormValue("name")
-	if pmdoc.HoldsALoneCR(sentName) {
-		writeError(w, r, apicode.InvalidArtifact, loneCRRefusal("name"))
-		return artifactUploadInput{}, false
-	}
+	warnOfALoneCR(r, "name", sentName)
 	name := strings.TrimSpace(sentName)
 	file, header, err := r.FormFile("file")
 	if len(r.MultipartForm.Value["content"]) > 0 {

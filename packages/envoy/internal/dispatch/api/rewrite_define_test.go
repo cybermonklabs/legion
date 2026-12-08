@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -58,6 +60,42 @@ func standInModel(url string) reviewer.Model {
 		}, ID: "reviewer", Effort: "off"},
 		Timeout: 20 * time.Second,
 	}
+}
+
+// servedAs is the URL of a proxy in front of the stand-in at standIn that answers each reply as
+// served by served: it writes served, as its JSON string, in place of named, the model each
+// request names, as an Azure deployment or a gateway alias answers with the model behind it. Its
+// requests go on a transport of its own, never http.DefaultTransport, whose idle connections
+// another test's server can close under it.
+func servedAs(t *testing.T, standIn, named, served string) string {
+	t.Helper()
+	target, err := url.Parse(standIn)
+	if err != nil {
+		t.Fatalf("read the stand-in's URL: %v", err)
+	}
+	encoded, err := json.Marshal(served)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = transport
+	proxy.ModifyResponse = func(response *http.Response) error {
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			return err
+		}
+		body = bytes.ReplaceAll(body, []byte(`"model":"`+named+`"`), append([]byte(`"model":`), encoded...))
+		response.Body = io.NopCloser(bytes.NewReader(body))
+		response.ContentLength = -1
+		response.Header.Del("Content-Length")
+		return nil
+	}
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+	return server.URL
 }
 
 // lastTenthOfADay is the time a test that reads a day fixes the server's clock at (Deps.Clock): a
@@ -188,13 +226,15 @@ func keptRewrite(t *testing.T) string {
 // rewriteRigOptions are what a rig is built with beside its defaults: the server's clock (nil is
 // clock.Real()), how long its documents settle after an edit (zero is the test server's own), the
 // share of the deployment's pacer the model group calls through (nil paces nothing) with its call
-// bound, and the stand-in's rules before its defaults.
+// bound, the stand-in's rules before its defaults, and the model the provider says served each
+// reply ("" is the deployment the request names, as the stand-in answers; else servedAs).
 type rewriteRigOptions struct {
 	clock   clock.Clock
 	settle  time.Duration
 	pace    *modelpace.Caller
 	timeout time.Duration
 	rules   []modeltest.Rule
+	served  string
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -212,7 +252,11 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	)
 	stand := modeltest.New(t, rules...)
 	listenerURL, listener := newRewriteListener(t, capabilities...)
-	group := standInModel(stand.URL)
+	modelURL := stand.URL
+	if options.served != "" {
+		modelURL = servedAs(t, stand.URL, "reviewer", options.served)
+	}
+	group := standInModel(modelURL)
 	group.Pace = options.pace
 	if options.timeout > 0 {
 		group.Timeout = options.timeout

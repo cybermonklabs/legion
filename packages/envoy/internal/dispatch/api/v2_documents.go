@@ -1130,6 +1130,7 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 // holds carries no approval, and an artifact it found only the versions before it.
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
 	body := v2Body[jsonArtifactUpload](r)
+	warnOfALoneCR(r, "name", body.Name)
 	var input artifactUploadInput
 	var err error
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {
@@ -1172,9 +1173,8 @@ type artifactUploadV2 struct {
 
 // formUploadInput is what a multipart upload stores, its declared fields and its file read by the
 // decoder: refused as multipartArtifactUpload refuses the form, a primary named, a content field
-// beside the file, no file at all, or a name that holds a lone carriage return, read before the
-// trim (loneCRRefusal). Its precondition field holds the same JSON object a JSON body's
-// precondition holds, as /api/v1's multipart precondition field does.
+// beside the file, or no file at all. Its precondition field holds the same JSON object a JSON
+// body's precondition holds, as /api/v1's multipart precondition field does.
 func formUploadInput(body jsonArtifactUpload, file *uploadFile) (artifactUploadInput, error) {
 	switch {
 	case body.Primary != nil:
@@ -1183,8 +1183,6 @@ func formUploadInput(body jsonArtifactUpload, file *uploadFile) (artifactUploadI
 		return artifactUploadInput{}, errorf(apicode.ArtifactInput, "provide either a file or inline JSON content")
 	case file == nil:
 		return artifactUploadInput{}, errorf(apicode.InvalidArtifact, "artifact file is required")
-	case pmdoc.HoldsALoneCR(body.Name):
-		return artifactUploadInput{}, errorf(apicode.InvalidArtifact, "%s", loneCRRefusal("name"))
 	}
 	name := strings.TrimSpace(body.Name)
 	return artifactUploadInput{

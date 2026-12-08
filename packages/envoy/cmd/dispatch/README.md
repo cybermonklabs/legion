@@ -7177,6 +7177,29 @@ The model group takes no effort setting.
 The test models serve Rewrite and Define's calls, so each kind's `_TOKENS_PER_MINUTE`, and the quota that paces a test model's deployment, is held to the least charge of those calls as the group's is.
 A request that names a model the list does not hold is refused `400 TEST_MODEL_REFUSED`, and so is any request with the header on a server without the test hooks, so a deployment's own model never answers a request that asked for another.
 
+## Identifier warnings
+
+The identifier fields covered by the line-ending change keep their existing status, stored bytes,
+trims and comparisons when a write sends a lone carriage return (a CR that no line feed follows).
+They are the body's `actor.id`, an acting session in `?session=` or the body, follower path
+`session_id`, artifact names, labels and the label filter, external link URLs, `fix_check`,
+session-group names and members, broadcast `session_ids`, delivery-setting paths, job names,
+authors and excluded repositories, deploy `url` and `config_fingerprint`, dismissed and pinned
+items, interrupt `turn_id`, design-gate `artifact_id`, project-controller `session`, and result
+`screenshots`.
+Stored identities are not rewritten, and existing validation still applies.
+The server logs a warning naming the mounted route (method and pattern) and field, never the
+value or an escaped spelling, request path, address or User-Agent.
+Its message says a later release will refuse the lone CR and tells the caller to remove it.
+One server logs at most one such line per caller (forwarded address and User-Agent) every 10
+minutes across all routes and fields, on the server's clock; holding a warning back changes
+nothing else in the request.
+The caller map holds at most 10,000 callers and sweeps expired entries once a window; a caller
+it cannot remember gets no line until a sweep makes room.
+The same bounded limiter serves the previous-shared-token line, whose existing behavior stays
+unchanged, including logging an unremembered caller on each request while its map is full.
+A CR LF or a line feed causes no identifier warning.
+
 ## Keyed writes
 
 Every `POST` and `PATCH` route, and on `/api/v2` `PUT` and `DELETE` routes too, takes an optional `Idempotency-Key` request header naming the intent behind the write, the same on every retry of it and new for every new one (the IETF `Idempotency-Key` draft; Google AIP-155).

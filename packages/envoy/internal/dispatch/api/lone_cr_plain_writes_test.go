@@ -20,16 +20,15 @@ import (
 // A text a caller writes with a lone carriage return into a free-text field no reader takes for
 // markdown is stored with a line feed there, as a markdown field's is
 // (TestMarkdownFieldWritesStoreLineFeeds): an issue's title, written and edited; an external link's
-// kind; a result's surface, run and negative control, and a screenshot that is a reference, a
-// carriage return and more text refused, storing nothing; a retraction's reason, the same
+// kind; a result's surface, run, negative control and retraction reason, the same
 // retraction sent again through /api/v2 changing nothing over a reason an earlier write stored with
 // its carriage return; what a CI job observed; a constraint's reference, value and where it was
 // taken; a risk's early warning and prevention; a priority's title and owner, written and edited,
 // an edit's expected.title matching a title an earlier write stored with a raw CR; and a retro's
 // rating reason, the same rating sent again through /api/v2 changing nothing over a reason stored
 // with a raw CR. Each is read back from the row the write stored, and is written through /api/v1,
-// and through /api/v2 where both serve it. An identifier's lone carriage return is refused instead
-// (TestIssueIdentifierWritesRefuseALoneCR).
+// and through /api/v2 where both serve it. Identifiers keep their existing handling and warn
+// instead (TestIssueIdentifierWritesWarnOfALoneCR).
 func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -61,11 +60,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	stored := func(t *testing.T, what, query string, args ...any) string {
 		t.Helper()
-		var text string
-		if err := database.Pool.QueryRow(t.Context(), query, args...).Scan(&text); err != nil {
-			t.Fatalf("read %s: %v", what, err)
-		}
-		return text
+		return storedText(t, database, what, query, args...)
 	}
 	attribute := func(t *testing.T, kind, id, name string) string {
 		t.Helper()
@@ -171,28 +166,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 			requireLineFeeds(t, "the result's surface", surface, sent)
 			requireLineFeeds(t, "the result's run", run, again)
 			requireLineFeeds(t, "the result's negative control", control, more)
-		}
-	}
-	screenshotTail := func(prefix string) func(t *testing.T) {
-		return func(t *testing.T) {
-			key := resultIssue(t)
-			shot := "dispatch://" + key + "/artifact/" + uploadImage(t, handler, key, "shot.png", "pixels").Artifact.Slug
-			expectRefusal(t, "a screenshot that is a reference, a carriage return and more text",
-				record(t, prefix, key, map[string]any{"screenshots": []string{shot + "\rtail"}}),
-				http.StatusBadRequest, apicode.ResultInput.Name(), "names no image document")
-			if results := countRows(t, database, `select count(*) from check_results where issue_key = $1`, key); results != 0 {
-				t.Fatalf("the refused result left %d results on %s, want none", results, key)
-			}
-			// The reference alone names the image: the refusal is of what follows it.
-			result := recorded(t, record(t, prefix, key, map[string]any{"screenshots": []string{shot}}))
-			var screenshots []string
-			if err := database.Pool.QueryRow(t.Context(), `select screenshots from check_results where id = $1::uuid`,
-				result.ID).Scan(&screenshots); err != nil {
-				t.Fatalf("read the screenshots of result %s: %v", result.ID, err)
-			}
-			if !slices.Equal(screenshots, []string{shot}) {
-				t.Errorf("the result stores the screenshots %q, want %q", screenshots, shot)
-			}
 		}
 	}
 	retractionReason := func(prefix string, status int) func(t *testing.T) {
@@ -328,8 +301,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		{"PATCH /api/v2/issues/{key}: external_links kind", externalLink("/api/v2")},
 		{"POST /api/v1/issues/{key}/results: surface, run and negative_control", resultTexts("/api/v1")},
 		{"POST /api/v2/issues/{key}/results: surface, run and negative_control", resultTexts("/api/v2")},
-		{"POST /api/v1/issues/{key}/results: a screenshot that is a reference, a CR and more text is refused", screenshotTail("/api/v1")},
-		{"POST /api/v2/issues/{key}/results: a screenshot that is a reference, a CR and more text is refused", screenshotTail("/api/v2")},
 		{"POST /api/v1/results/{id}/retract: reason", retractionReason("/api/v1", http.StatusCreated)},
 		{"PUT /api/v2/results/{id}/state retracted: reason", retractionReason("/api/v2", http.StatusOK)},
 		{"PUT /api/v2/results/{id}/state retracted again over a reason stored with a raw CR: no change", retractionRetried},
@@ -347,5 +318,62 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		{"PUT /api/v2/issues/{key}/steps/{id}/rating again over a reason stored with a raw CR: no change", ratingRetried},
 	} {
 		t.Run(entry.name, entry.write)
+	}
+}
+
+// The screenshot check still accepts a reference followed by text, including a CR and more
+// text. A CR before or inside the reference keeps the existing parse or image-lookup refusal.
+func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testing.T) {
+	// Serial: this test captures the default logger.
+	logs := identifierWarnings(t)
+	handler, database := newTestHandlerWithStore(t)
+	handler = eachIdentifierCaller(handler)
+	projects := 0
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		t.Run(prefix, func(t *testing.T) {
+			projects++
+			key := createInteractionIssue(t, handler, fmt.Sprintf("CP%c%c", 'A'+projects/26, 'A'+projects%26), "A screenshot's reference", "A spec\n").Key
+			uploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
+			shot := "dispatch://" + key + "/artifact/" + uploadImage(t, handler, key, "shot.png", "pixels").Artifact.Slug
+			for _, entry := range []struct {
+				sent  string
+				taken bool
+			}{
+				{shot[:len(shot)/2] + "\r" + shot[len(shot)/2:], false},
+				{"\r" + shot, false},
+				{shot + "\r", true},
+				{shot + "\rtail", true},
+				{shot, true},
+				{shot + "\ntail", true},
+				{shot + "\r\ntail", true},
+			} {
+				before := countRows(t, database, `select count(*) from check_results where issue_key = $1`, key)
+				events := countRows(t, database, `select count(*) from events where issue_key = $1 and type = 'result.recorded'`, key)
+				response := identifierWrite(t, logs, "POST "+prefix+"/issues/{key}/results", "screenshots", entry.sent, func() *httptest.ResponseRecorder {
+					body := resultBody("k1", "pass", headCommit, map[string]any{"screenshots": []string{entry.sent}})
+					delete(body, "role")
+					return dispatchRequest(t, handler, http.MethodPost, prefix+"/issues/"+key+"/results", body, "alice")
+				})
+				if !entry.taken {
+					expectRefusal(t, "the existing screenshot check", response, http.StatusBadRequest, apicode.ResultInput.Name(), "names no image document")
+					if countRows(t, database, `select count(*) from check_results where issue_key = $1`, key) != before ||
+						countRows(t, database, `select count(*) from events where issue_key = $1 and type = 'result.recorded'`, key) != events {
+						t.Fatal("an invalid screenshot stored a result or event")
+					}
+					continue
+				}
+				result := decodeBody[recordedResult](t, wantStatus(t, "record the screenshot", response, http.StatusCreated)).Result
+				var screenshots []string
+				if err := database.Pool.QueryRow(t.Context(), `select screenshots from check_results where id = $1::uuid`, result.ID).Scan(&screenshots); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(screenshots, []string{entry.sent}) || !slices.Equal(result.Screenshots, screenshots) {
+					t.Errorf("screenshots = %q, response %q, want %q as sent", screenshots, result.Screenshots, entry.sent)
+				}
+				if countRows(t, database, `select count(*) from events where type = 'result.recorded' and payload->>'result_id' = $1`, result.ID) != 1 {
+					t.Fatal("the result has no recording event")
+				}
+			}
+		})
 	}
 }

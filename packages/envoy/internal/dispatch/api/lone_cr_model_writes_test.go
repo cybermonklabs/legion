@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
@@ -81,4 +82,44 @@ func TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds(t *testi
 			requireLineFeeds(t, "the definition's link", stored[0].Links[0], link)
 		})
 	}
+}
+
+// The model a provider says served a call is the provider's text, and each write that keeps it
+// stores it with each lone carriage return written as a line feed: the calls an ask's rewrite
+// keeps, and the calls a definition keeps and its Define use's word question. The deployment each
+// call names is the configured one, kept as it is. The stand-in answers through a proxy that
+// names a served model holding a lone carriage return (servedAs), carried as its JSON's escape,
+// so each calls record is read back decoded from the row the write stored, and the word
+// question's model is read from its text column.
+func TestTheServedModelIsStoredWithLineFeeds(t *testing.T) {
+	t.Parallel()
+	const served = "reviewer-2026-11\rserved"
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{served: served})
+	requireCalls := func(t *testing.T, what, encoded string) {
+		t.Helper()
+		var calls []reviewerCall
+		if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
+			t.Fatalf("decode %s %s: %v", what, encoded, err)
+		}
+		if len(calls) == 0 {
+			t.Fatalf("%s are %s, want the model's calls", what, encoded)
+		}
+		for _, call := range calls {
+			if call.Deployment != "reviewer" {
+				t.Errorf("%s name the deployment %q, want reviewer, as the model group configures it", what, call.Deployment)
+			}
+			requireLineFeeds(t, what+"' served model", call.Served, served)
+		}
+	}
+	askID := rig.ask(rewriteQuestion)
+	rig.rewrite(askID)
+	rig.waitRewrite(askID, model.RewriteRewritten)
+	requireCalls(t, "the rewrite's calls", storedText(t, rig.database, "the rewrite's calls",
+		`select calls::text from ask_rewrites where ask_id = $1::uuid`, askID))
+
+	defined := rig.define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
+	requireCalls(t, "the definition's calls", storedText(t, rig.database, "the definition's calls",
+		`select calls::text from definitions where id = $1::uuid`, defined.ID))
+	requireLineFeeds(t, "the Define use's model", storedText(t, rig.database, "the Define use's model", `
+		select coalesce(model, '') from word_questions where source = 'define' and text_key = 'define:' || $1`, defined.ID), served)
 }

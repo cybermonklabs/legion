@@ -158,11 +158,7 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 	}
 	storedBody := func(t *testing.T, query, id string) string {
 		t.Helper()
-		var stored string
-		if err := database.Pool.QueryRow(t.Context(), query, id).Scan(&stored); err != nil {
-			t.Fatalf("read the stored body of %s: %v", id, err)
-		}
-		return stored
+		return storedText(t, database, "the stored body of "+id, query, id)
 	}
 	for _, routes := range []struct{ prefix, replies string }{{"/api/v1", "reply"}, {"/api/v2", "replies"}} {
 		t.Run("a free-standing ask through "+routes.prefix, func(t *testing.T) {
@@ -253,11 +249,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	stored := func(t *testing.T, what, query string, args ...any) string {
 		t.Helper()
-		var text string
-		if err := database.Pool.QueryRow(t.Context(), query, args...).Scan(&text); err != nil {
-			t.Fatalf("read %s: %v", what, err)
-		}
-		return text
+		return storedText(t, database, what, query, args...)
 	}
 	attribute := func(t *testing.T, kind, id, name string) string {
 		t.Helper()

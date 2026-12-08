@@ -15,8 +15,8 @@ import (
 // quote of such text, a comment's and an ask's, and the quotes an edit's refresh writes back over
 // ones an earlier write stored with their carriage returns, in each row and its event. Each is
 // written through /api/v1, and through /api/v2 where both serve it, and read back from the row it
-// is stored in. An identifier's lone carriage return is refused instead
-// (TestSessionAndGateIdentifierWritesRefuseALoneCR, TestDocumentAndDeliveryIdentifierWritesRefuseALoneCR).
+// is stored in. An identifier's lone carriage return keeps its existing handling and warns instead
+// (TestSessionAndGateIdentifierWritesWarnOfALoneCR, TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR).
 func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	listener := newQueueingListener(t, map[string]fakeSession{
@@ -40,11 +40,7 @@ func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	}
 	stored := func(t *testing.T, what, query string, args ...any) string {
 		t.Helper()
-		var text string
-		if err := database.Pool.QueryRow(t.Context(), query, args...).Scan(&text); err != nil {
-			t.Fatalf("read %s: %v", what, err)
-		}
-		return text
+		return storedText(t, database, what, query, args...)
 	}
 	replies := map[string]string{"/api/v1": "reply", "/api/v2": "replies"}
 	session := map[string]any{"kind": "session", "id": "s1"}

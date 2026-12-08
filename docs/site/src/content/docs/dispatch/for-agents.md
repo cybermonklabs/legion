@@ -43,6 +43,15 @@ Dispatch is a record for the people who decide, not a log of the agent's work. P
 the agent's own transcript and its pull request. Anything a person must read, answer, or approve
 goes through a `dispatch` command.
 
+Identifiers such as session ids, document names and labels keep their existing handling when a
+write sends a lone carriage return (a CR that no line feed follows); Dispatch does not rewrite
+stored identities.
+During this warning release, the server logs a warning naming the route and field, never the
+value or an escaped spelling, at most once per caller (address and User-Agent) every 10 minutes
+across all routes and fields.
+The warning says a later release will refuse the lone CR and tells the caller to remove it.
+Existing field validation and trims still apply; a CR LF or a line feed causes no warning.
+
 ## Connecting an agent
 
 An agent signs in, and no person copies a token to it.

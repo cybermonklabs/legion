@@ -93,6 +93,17 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	if call.fields.Labels != nil {
+		warnOfALoneCR(r, "labels", (*call.fields.Labels)...)
+	}
+	if call.fields.LabelsAdd != nil {
+		warnOfALoneCR(r, "labels_add", (*call.fields.LabelsAdd)...)
+	}
+	if call.fields.ExternalLinks != nil {
+		for _, link := range *call.fields.ExternalLinks {
+			warnOfALoneCR(r, "external_links.url", link.URL)
+		}
+	}
 	call.writer, call.key = writer, r.PathValue("key")
 	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
 	written, err := s.writeIssue(r.Context(), call)
@@ -340,18 +351,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	// Each link URL is stored under its repository's new name where a rename pair renames it
 	// away (refs.Renames.CanonicalURL), as every write of a stored URL is, and each kind, free
-	// text, with line feeds alone (pmdoc.LineFeeds), as every free text a write stores is. A URL
-	// that holds a lone carriage return is refused 400 INVALID_URL (loneCRRefusal): the URL is
-	// stored as sent, and the parse (validateExternalURL) trims the URL before it reads it, so a
-	// lone carriage return at either end would pass it. Both are rewritten here, before the
-	// closed-issue gate compares the links with the stored ones, so a link resent under the old
-	// name is the link the issue already has.
+	// text, with line feeds alone (pmdoc.LineFeeds), as every free text a write stores is. Both
+	// are rewritten here, before the closed-issue gate compares the links with the stored ones,
+	// so a link resent under the old name is the link the issue already has.
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
 			link := &(*input.ExternalLinks)[i]
-			if pmdoc.HoldsALoneCR(link.URL) {
-				return issueWriteResult{}, errorf(apicode.InvalidURL, "%s", loneCRRefusal("external link URL"))
-			}
 			link.URL = s.deps.Renames.CanonicalURL(link.URL)
 			link.Kind = pmdoc.LineFeeds(link.Kind)
 		}

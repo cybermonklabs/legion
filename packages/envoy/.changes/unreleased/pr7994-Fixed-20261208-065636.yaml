@@ -12,18 +12,23 @@ body: |-
   risk fields, priority titles and owners, step rating reasons, artifact summaries, token names,
   actor origins, search records, reply errors and quotes, anchor quotes, handoff bodies, a
   Define's selected words and the words, meanings and links of the definitions a model writes for
-  it. A retry or an expected title that names such a text an older write stored with a carriage
-  return still matches it.
-  A write refuses an identifier that holds a lone carriage return, a CR that no line feed follows,
-  with the field's existing 400 code, and stores nothing: the body actor's id where the credential
-  proves no session, the session an agent acting for its person names in the body or in
-  ?session=, follower session ids, session-group names and members, broadcast session ids,
-  dismissed and pinned items, a step's fix_check, a deploy's url and config_fingerprint, the
-  delivery settings' paths, job names, authors and excluded repositories, an interrupt's turn_id, a
-  design gate's artifact_id, a project controller's session, artifact names, external link URLs
-  and issue labels, the label filter included. It checks the value before any trim. Every other
-  byte of an identifier, a line feed and a CR LF included, is taken and stored as before.
-  A check result's screenshot must be exactly one reference. Architecture imports normalize lone
+  it, the test output Dispatch's read of a CI-results run keeps as a spec check result's observed,
+  from the job's report, whose bytes it leaves as they are, and the model a provider says served a
+  Define's or a Rewrite's call, in the calls each keeps and in the Define use's word question. A
+  retry or an expected title that names such a text an older write stored with a carriage return
+  still matches it.
+  Identifier fields keep their existing handling, stored bytes, trims and comparisons when sent
+  with a lone carriage return during the warning release: the body
+  actor's id where the credential proves no session, the session an agent acting for its person
+  names in the body or in ?session=, follower session ids, session-group names and members,
+  broadcast session ids, dismissed and pinned items, a step's fix_check, a deploy's url and
+  config_fingerprint, the delivery settings' paths, job names, authors and excluded repositories,
+  an interrupt's turn_id, a design gate's artifact_id, a project controller's session, artifact
+  names, external link URLs, issue labels and the label filter, and result screenshots. Dispatch
+  logs a warning naming the route and field, never the value or an escaped spelling, at most once
+  per caller (address and User-Agent) every 10 minutes across all routes and fields. The warning
+  says a later release will refuse a lone CR and tells the caller to remove it. Existing validation
+  still applies, and a CR LF or a line feed causes no warning. Architecture imports normalize lone
   CRs in projected prose while preserving CRLF pairs and raw source snapshots. Item block cuts
   keep the original stored bytes.
 time: 2026-12-08T06:56:36Z

@@ -783,9 +783,10 @@ An upload that names no token is taken for now, unchecked, since older `dispatch
 A first upload of a name replaces no version, so it names no token.
 
 `dispatch handoff-write --issue <KEY> --phase <phase> --body-file <path>` records a Legion phase
-handoff on its issue as this session: the file's text, one JSON object, is stored exactly as
-written, and each write is the phase's next version. Keep the file outside the workspace (such as
-`$TMPDIR/<KEY>-<phase>.json`), since jj snapshots every file in it.
+handoff on its issue as this session: the file's text, one JSON object, is stored as written,
+with each CR LF and lone CR of its whitespace written as a line feed, which leaves its JSON value
+unchanged, and each write is the phase's next version. Keep the file outside the workspace (such
+as `$TMPDIR/<KEY>-<phase>.json`), since jj snapshots every file in it.
 `dispatch handoff-read --issue <KEY> --phase <phase>` prints one line naming the record's version,
 id, session and time, then the body exactly as stored; `--version <n>` reads an earlier version.
 

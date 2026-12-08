@@ -21,8 +21,8 @@ import (
 // whitespace, are stored as line feeds and leave the JSON value it holds as sent. Each is written
 // through /api/v1, and through /api/v2 where both serve it, whose routes hand the text to one
 // handler body, and read back from the row it is stored in. An identifier's lone carriage return
-// is refused instead (TestDocumentAndDeliveryIdentifierWritesRefuseALoneCR,
-// TestABodyActorIDWithALoneCRIsRefusedBeforeAnyWrite).
+// keeps its existing handling and warns instead (TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR,
+// TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity).
 func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -56,11 +56,7 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 	}
 	stored := func(t *testing.T, what, query string, args ...any) string {
 		t.Helper()
-		var text string
-		if err := database.Pool.QueryRow(t.Context(), query, args...).Scan(&text); err != nil {
-			t.Fatalf("read %s: %v", what, err)
-		}
-		return text
+		return storedText(t, database, what, query, args...)
 	}
 	// origin is an actor's origin with a lone carriage return in each member, and requireOrigin
 	// fails unless held, the origin a row stores, holds each with a line feed there.

@@ -3406,9 +3406,10 @@ export class DispatchClient {
     );
   }
 
-  /** `POST /api/v1/issues/{key}/handoffs/{phase}`: records `body`, the handoff's exact text, as
-   *  the next version of the issue's phase, written by `actor`, the session it names. The text
-   *  travels as one JSON string, so the server stores the very characters it was given. */
+  /** `POST /api/v1/issues/{key}/handoffs/{phase}`: records `body`, the handoff's JSON text, as
+   *  the next version of the issue's phase, written by `actor`, the session it names. The server
+   *  stores the text as given, with each CR LF and lone CR of its whitespace written as a line
+   *  feed, which leaves its JSON value unchanged. */
   async writeHandoff(
     issue: string,
     phase: string,

@@ -289,11 +289,8 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The check a fix fixes is a block id, stored and compared as sent (commitsHeld), so one that
-	// holds a lone carriage return is refused once the writer is checked (loneCRRefusal).
-	if input.FixCheck != nil && pmdoc.HoldsALoneCR(*input.FixCheck) {
-		writeError(w, r, apicode.StepInput, loneCRRefusal("fix_check"))
-		return
+	if input.FixCheck != nil {
+		warnOfALoneCR(r, "fix_check", *input.FixCheck)
 	}
 	write := input.identityWrite()
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck

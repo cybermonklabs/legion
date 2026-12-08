@@ -10,24 +10,11 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
-)
-
-const (
-	// previousTokenLogWindow is how long a caller that authenticated with a value after the first
-	// is not logged again (MatchesSharedAgentToken).
-	previousTokenLogWindow = 10 * time.Minute
-	// previousTokenCallerBytes bounds the address, the User-Agent and the path the previous-token
-	// log keeps and writes, since the caller writes all three.
-	previousTokenCallerBytes = 256
-	// previousTokenCallers bounds how many callers the previous-token log remembers. A caller past
-	// it is logged on each request until a sweep makes room, rather than remembered.
-	previousTokenCallers = 10_000
 )
 
 // BearerToken reads a request's bearer the one way Dispatch reads it: the Authorization header
@@ -55,17 +42,8 @@ func BearerToken(r *http.Request) (token string, present bool) {
 type SharedAgentTokens struct {
 	values [][]byte
 
-	mu sync.Mutex
-	// logged is when each caller last authenticated with a later value and was logged; swept is
-	// when logged was last cleared of callers whose window had passed.
-	logged map[previousTokenCaller]time.Time
-	swept  time.Time
-}
-
-// previousTokenCaller is a caller as the previous-token log tells callers apart.
-type previousTokenCaller struct {
-	address   string
-	userAgent string
+	// callers limits the previous-token line to one per caller every callerLogWindow.
+	callers CallerLog
 }
 
 // ParseSharedAgentTokens parses the shared agent token setting: one value, or several separated
@@ -75,10 +53,7 @@ func ParseSharedAgentTokens(setting string) (*SharedAgentTokens, error) {
 	if err != nil {
 		return nil, err
 	}
-	tokens := &SharedAgentTokens{
-		values: make([][]byte, 0, len(entries)),
-		logged: map[previousTokenCaller]time.Time{},
-	}
+	tokens := &SharedAgentTokens{values: make([][]byte, 0, len(entries))}
 	for _, entry := range entries {
 		tokens.values = append(tokens.values, []byte(entry))
 	}
@@ -132,7 +107,7 @@ func splitAtEachSpace(s string) []string {
 // A bearer matching a value after the first is logged with the request's caller address
 // (ForwardedAddress: the one the middleware around the router resolved under the trusted proxy
 // ranges, which the access log and the broker's bucket key on too), its User-Agent and its path,
-// once per address and User-Agent every previousTokenLogWindow, so a rotation can see whether the
+// once per address and User-Agent every callerLogWindow, so a rotation can see whether the
 // value on its way out is still in use. The line names the value's position and never a token.
 func MatchesSharedAgentToken(r *http.Request, token string, tokens *SharedAgentTokens) bool {
 	if tokens == nil {
@@ -151,55 +126,15 @@ func MatchesSharedAgentToken(r *http.Request, token string, tokens *SharedAgentT
 }
 
 // notePreviousToken logs a request that authenticated with entry, a value after the first, unless
-// its caller was logged within the window.
+// its caller was logged within the window (CallerLog). A caller the log has no room to remember is
+// logged on each request.
 func (t *SharedAgentTokens) notePreviousToken(r *http.Request, entry int) {
-	caller := previousTokenCaller{
-		address:   clipCallerField(ForwardedAddress(r)),
-		userAgent: clipCallerField(r.UserAgent()),
-	}
-	now := time.Now()
-	t.mu.Lock()
-	last, seen := t.logged[caller]
-	if seen && now.Sub(last) < previousTokenLogWindow {
-		t.mu.Unlock()
+	address, userAgent, due, _ := t.callers.Due(r, time.Now())
+	if !due {
 		return
 	}
-	// Callers whose window has passed are cleared once a window, so the map holds only the
-	// callers of the last two windows however many come and go.
-	swept := now.Sub(t.swept) >= previousTokenLogWindow
-	if swept {
-		for logged, at := range t.logged {
-			if now.Sub(at) >= previousTokenLogWindow {
-				delete(t.logged, logged)
-			}
-		}
-		t.swept = now
-	}
-	// A stored key is a copy: the caller's fields are slices of its request's headers, which a key
-	// holding them would keep whole. A caller already remembered is refreshed even when the map
-	// is full, so it is not logged on every request until the next sweep. remembered does not need
-	// a second lookup: reaching here with seen true means now.Sub(last) >= previousTokenLogWindow
-	// (the early return above didn't fire), which is exactly the sweep's own deletion test above, so
-	// a sweep this call (swept) always deletes caller's own stale entry; one that didn't run leaves
-	// it exactly as seen found it.
-	if remembered := seen && !swept; remembered || len(t.logged) < previousTokenCallers {
-		t.logged[previousTokenCaller{
-			address:   strings.Clone(caller.address),
-			userAgent: strings.Clone(caller.userAgent),
-		}] = now
-	}
-	t.mu.Unlock()
 	slog.Warn("dispatch: request authenticated with a previous shared agent token",
-		"entry", entry, "address", caller.address, "user_agent", caller.userAgent, "path", clipCallerField(r.URL.Path))
-}
-
-// clipCallerField cuts a caller-written field to previousTokenCallerBytes, dropping a rune the cut
-// splits.
-func clipCallerField(field string) string {
-	if len(field) <= previousTokenCallerBytes {
-		return field
-	}
-	return strings.ToValidUTF8(field[:previousTokenCallerBytes], "")
+		"entry", entry, "address", address, "user_agent", userAgent, "path", clipCallerField(r.URL.Path))
 }
 
 // ForwardedAddress is the caller's address as Dispatch keys it: the access log's address

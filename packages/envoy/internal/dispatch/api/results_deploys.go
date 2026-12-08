@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -95,7 +94,7 @@ func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.DeployInput, err.Error())
 		return
 	}
-	deploy, created, err := s.recordDeploy(r.Context(), actor, input)
+	deploy, created, err := s.recordDeploy(r, actor, input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -111,7 +110,7 @@ func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	deploy, created, err := s.recordDeploy(r.Context(), actor, v2Body[deployInput](r))
+	deploy, created, err := s.recordDeploy(r, actor, v2Body[deployInput](r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -134,7 +133,8 @@ func deployStatus(created bool) int {
 // image_digest or config_fingerprint it does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves
 // the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the
 // program's current one, or a generation below the program's newest.
-func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input deployInput) (model.Deploy, bool, error) {
+func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (model.Deploy, bool, error) {
+	ctx := r.Context()
 	repo, err := s.deployRepository(input.Repo)
 	if err != nil {
 		return model.Deploy{}, false, err
@@ -148,16 +148,9 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
 		return model.Deploy{}, false, errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
 	}
-	// The url and the config fingerprint are stored as sent, and a fingerprint is compared byte
-	// for byte with the one its daemon holds, so either that holds a lone carriage return is refused
-	// (loneCRRefusal).
-	if pmdoc.HoldsALoneCR(input.URL) {
-		return model.Deploy{}, false, errorf(apicode.DeployInput, "%s", loneCRRefusal("url"))
-	}
-	if input.ConfigFingerprint != nil && pmdoc.HoldsALoneCR(*input.ConfigFingerprint) {
-		return model.Deploy{}, false, errorf(apicode.DeployInput, "%s", loneCRRefusal("config_fingerprint"))
-	}
+	warnOfALoneCR(r, "url", input.URL)
 	if input.ConfigFingerprint != nil {
+		warnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
 		if length := utf8.RuneCountInString(*input.ConfigFingerprint); length < 1 || length > deployFingerprintMax {
 			return model.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
 		}

@@ -921,14 +921,13 @@ var callerCodes = []apicode.Code{
 //   - a route that reads a JSON body or an upload: the body decoder's;
 //   - an upload to an issue: the closed-issue check's ISSUE_CLOSED and ISSUE_NOT_FOUND;
 //   - a keyed write: the keyed layer's;
-//   - a body that names its writer in an actor member (bodyNamesWriter), including an issue
-//     item of a bulk mark write: ACTOR_KIND for a lone CR in that id, or, where the route does
-//     not always act as a person, a bearer that proves no session and names none;
-//   - a route whose writer resolution reads a body actor, or that acts as a person:
-//     ACTOR_SESSION_MISMATCH for a session other than the credential proved;
-//   - a route that acts as a person, on every request or conditionally through its authorities,
-//     author-or-person or follower rules, or its declared actingSessionMismatchRefusal:
-//     INVALID_SESSION_ID for a lone CR in its raw `session` parameter (actingPerson).
+//   - a write whose body names its writer in an actor member (bodyNamesWriter): the resolution's
+//     ACTOR_SESSION_MISMATCH for an actor naming another session than the credential proved, and,
+//     where the route does not act as the person on every request, bearerSessionActor's ACTOR_KIND
+//     for a bearer that proves no session and names none;
+//   - a route that acts as the person on every request (its OAuthScopes hold person): the acting
+//     person's ACTOR_SESSION_MISMATCH for a `session` parameter naming another session than the
+//     credential proved (actingPerson).
 //
 // Answers stand outside the list, since no layer of the mount writes them for a request a
 // deployment serves: the router's guards in front of the mount (ORIGIN_REFUSED of the cookie-origin
@@ -1030,19 +1029,10 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 			apicode.RequestBodyUnreadable)
 	}
 	actsAsPerson, namesWriter := slices.Contains(route.OAuthScopes, model.ScopePerson), bodyNamesWriter(route.Body)
-	_, writesMarks := route.Body.Type.(marksPatchV2Input)
-	mayActAsPerson := actsAsPerson ||
-		slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return slices.Contains(rule.Scopes, model.ScopePerson) }) ||
-		slices.Contains(route.Refusals, actingSessionMismatchRefusal) ||
-		slices.Contains(route.Refusals, notAuthorRefusal) ||
-		slices.Contains(route.Refusals, followOfAnotherSessionRefusal)
-	if namesWriter || mayActAsPerson {
+	if namesWriter || actsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}
-	if mayActAsPerson {
-		codes = append(codes, apicode.InvalidSessionID)
-	}
-	if namesWriter || writesMarks {
+	if namesWriter && !actsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
 	named := map[string]any{}
