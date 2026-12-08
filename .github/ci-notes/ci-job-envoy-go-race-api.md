@@ -92,8 +92,13 @@ The legs name only `api_group1_test`, `api_group2_test` and `api_test`.
 Every other API unit names its targets individually.
 Only `envoy-go-race-api/check-states` reaches `api_check_states_test`.
 
-The graph selects the fixed-name job when its proof unit is reached.
-Once selected, its race step uses `whole-unit: 'true'` on `.github/actions/bazel-test` to run every target `envoy-go-race-api/check-states` declares under `--config=race`, regardless of the reached subset.
+The graph and existing lane terms still select the outer `envoy-go-race-api` caller in `.github/workflows/ci.yaml`.
+Whenever that caller runs, this fixed-name job runs without another test of its unit's presence in `bazel_units`.
+`bazel_units` lists only units with a reached target, so such a test would skip the job, and its check run would conclude `skipped`, on any run that selects the caller without reaching this unit.
+A later component can inherit a check's `ci_check` while its own diff reaches none of this unit's proof targets.
+The named check run must still prove that check at the current head: a skipped job or an earlier head's pass supplies no current-head proof.
+The legs keep their own test of the `legs` unit's presence and run only their reached targets.
+Its race step uses `whole-unit: 'true'` on `.github/actions/bazel-test` to run every target `envoy-go-race-api/check-states` declares under `--config=race`, regardless of the reached subset.
 The job cannot pass with a declared proof target left out.
 The action reads the unit's declared patterns through `bazel/bazel-select.sh units` and runs them on the unit's one leg, rather than using reached or saved target selections ([ci.md](ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel)).
 A missing unit or an expansion with no targets fails.
