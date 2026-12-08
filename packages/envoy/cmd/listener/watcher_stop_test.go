@@ -23,11 +23,10 @@ type storeOpeningRig struct {
 	open    func(t *testing.T) []any
 }
 
-// storeOpeningRigs runs every helper of this package's tests that opens a store and hands it to
-// its caller, each as its callers run it. TestEveryStoreAListenerTestOpensStopsItsWatchers reads
-// the helpers named here: a store one of them hands back is checked here, and every other open
-// must register the stop of its store's watchers itself. A helper that hands back none of the
-// stores it opens is not here, since this check reads only what a helper hands back.
+// storeOpeningRigs names the store-opening helpers checked at runtime. Each case returns the
+// stores its helpers hand back; an open not covered by these cases must register its own stop
+// (TestEveryStoreAListenerTestOpensStopsItsWatchers). Helpers that hand back none of their stores
+// cannot be checked by this table.
 var storeOpeningRigs = []storeOpeningRig{
 	{name: "newListenerDeliveryHarness", helpers: []string{"newListenerDeliveryHarnessWith"}, open: func(t *testing.T) []any {
 		harness := newListenerDeliveryHarness(t)
@@ -128,9 +127,9 @@ var storeOpeningRigs = []storeOpeningRig{
 }
 
 // A helper that opens a store stops the store's cache watchers when the test that opened it ends.
-// A watcher left running outlives its test on a connection that test closed: it reads its bucket
-// again every rereadDelay (kvwatch, 5 s), each read failing on the closed connection, and logs an
-// ERROR that it was not repaired once a minute, for the rest of the binary.
+// A watcher left running can outlive its test and report an unexpected terminal end on the
+// connection that test closed. A reread that finds a permanently closed connection records that
+// end and arms no further reread; an unrepaired end is reported once (kvwatch/repair.go).
 //
 // Each case of storeOpeningRigs runs its helpers in a subtest of its own and reads the watchers
 // once that subtest has returned, after its cleanups: every watcher of every store the helpers
