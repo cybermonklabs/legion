@@ -4015,23 +4015,7 @@ describe("label_tree", () => {
     /** D's drop line of plan.md's heading "Reading how plans went". */
     const HEADING_DROP =
       "drop skills/legion-architect/references/plan.md controls/drops/owner-cases-D-plans-heading.txt\n";
-    /** E's rule. E keeps plan.md's pointer to how Legion keeps a step's key and the key line of
-     * go/architect-common.md right under the choice paragraph E takes out: both say what Legion
-     * does with a step's agent, and ask the owner for no choice. */
-    const E_RULE: ArmRule = {
-      name: "AGENT_CHOICE",
-      names: AGENT_CHOICE,
-      keeps: [
-        [
-          "skills/legion-architect/references/plan.md",
-          "- A step's key, `<role>:<key>`, names its agent: how Legion keeps that name across versions is in `skill://legion-architect/references/plan-changes.md`.",
-        ],
-        [
-          "packages/daemon/internal/prompts/go/architect-common.md",
-          'Record a shared agent identity with the same key, as in `steps="planner:a implementer:a tester reviewer"`.',
-        ],
-      ],
-    };
+    const E_RULE: ArmRule = { name: "AGENT_CHOICE", names: AGENT_CHOICE, keeps: [] };
     /** The lines an arm takes out of and adds to ARM_FILES, each with its file. */
     interface ArmDiff {
       removed: { file: string; text: string }[];
@@ -4169,11 +4153,10 @@ describe("label_tree", () => {
     // Catches: E's manifest that no longer applies at this checkout's two files (a change of either
     // that leaves a drop's text other than once there), a drop of E that takes out more or fewer
     // lines than E's texts hold, an E that takes out a line on no choice of an agent (a drop too
-    // many, or one that reaches into the next paragraph), one that leaves a line on that choice in
-    // its tree (a drop too few, as E without its drop of the choice paragraph is), one that adds a
-    // line other than the one its sentence drop shortens (a paragraph drop that splits a line), and
-    // one that takes out plan.md's line on a step's key or the key line right under the choice
-    // paragraph, which say what Legion does with a step's agent and stay.
+    // many, or one that reaches into the next paragraph or into the key lines right under the
+    // choice paragraph), one that leaves a line on that choice in its tree (a drop too few, as E
+    // without its drop of the choice paragraph is), and one that adds a line other than the one its
+    // sentence drop shortens (a paragraph drop that splits a line).
     test("(E) takes out only the owner's sentences on the choice of an agent", () => {
       const { repo, head } = checkoutRepo();
       const work = freshDir("arm-e");
