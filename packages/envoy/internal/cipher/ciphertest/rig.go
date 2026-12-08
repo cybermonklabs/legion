@@ -216,8 +216,11 @@ type rigConfig struct {
 	maxConns       int
 	minters        map[string]requests.Minter
 	accessLifetime time.Duration
-	personPods     []personPod
-	projectAccess  *projectaccess.Client
+	// keysNow is WithKeysClock's clock for identity key-cache ages and refresh spacing; nil
+	// keeps oidc.Keys' wall-clock default.
+	keysNow       func() time.Time
+	personPods    []personPod
+	projectAccess *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
 	projectAccessNow func() time.Time
@@ -260,6 +263,12 @@ const (
 // chain each take EdgeURL as their EdgeAudience, as cmd/cipherd wires them.
 func WithEdge() Option {
 	return func(c *rigConfig) { c.edge = true }
+}
+
+// WithKeysClock sets the clock identity keys use for cache ages and refresh spacing before
+// any identity verifies a token. A nil clock keeps oidc.Keys' wall-clock default.
+func WithKeysClock(now func() time.Time) Option {
+	return func(c *rigConfig) { c.keysNow = now }
 }
 
 // WithEdgeDeviceLimit is WithEdge with limit as the edge's bucket every caller of a device
@@ -513,7 +522,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	identities := newIdentities(t, issuer, nil)
+	identities := newIdentities(t, issuer, nil, config.keysNow)
 	enr := &enroll.Service{
 		Store: st, Lease: config.lease, Pod: identities.Pods().PodVerifier([]string{podAudience}),
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
@@ -642,7 +651,7 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // adds the google provider WithGoogleIssuer describes: google as BROKER_GOOGLE_OIDC_ISSUER, its
 // machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
 // no sign-in domain.
-func newIdentities(t *testing.T, issuer, google *oidctest.Issuer) *identity.Registry {
+func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, now func() time.Time) *identity.Registry {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -662,7 +671,13 @@ func newIdentities(t *testing.T, issuer, google *oidctest.Issuer) *identity.Regi
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
 	identities, err := identityboot.Open(context.Background(), identitySettings(t, env),
-		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+		func(ctx context.Context, url string) (*oidc.Keys, error) {
+			keys, err := oidc.NewKeys(ctx, url)
+			if err == nil {
+				keys.Now = now
+			}
+			return keys, err
+		})
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
@@ -768,7 +783,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google)
+		identities = newIdentities(t, issuer, config.google, nil)
 	}
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry: identities,

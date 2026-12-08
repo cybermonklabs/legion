@@ -172,7 +172,7 @@ func (c outageClock) Sleep(ctx context.Context, d time.Duration) error {
 // takes is asserted instant by instant against the model config.Load refuses by, so the two can
 // never say different things about the same renewer.
 func TestRenewLoopOutlivesAnOutageOnlyAtTheLeaseBound(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
+	// Not parallel: renewalSession calls t.Setenv to change the process environment.
 	const sweep = 10 * time.Second
 	model := leasetime.Production()
 	floor := model.ShortestFor(leasetime.RenewerAgentSecrets, sweep)

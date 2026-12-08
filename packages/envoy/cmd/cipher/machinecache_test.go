@@ -22,7 +22,7 @@ import (
 // would trade and enroll again. The machine source refuses that before any trade, naming the
 // identity it found.
 func TestAMachineWithNowhereToKeepItsSessionTradesNothing(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at machinecache_test.go:30); it sets a package variable the package's other tests read (passwdHome set at machinecache_test.go:28).
+	// Not parallel: t.Setenv changes the process environment, and the test replaces passwdHome.
 	isolateChain(t)
 	original := passwdHome
 	passwdHome = func() string { return "" }

@@ -22,7 +22,7 @@ import (
 // for a secret carrying none, so a census of the tagged secrets counts the rows where it is not
 // null.
 func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: startSecretBrokerWith calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "xoxb-stored")
 		if _, stderr, code := runSecretOn(t, store.stores(), "create", "SLACK_TOKEN", "--owner", "ada@example.com", "--tier", "agent", "--project-channels", "slack"); code != 0 {

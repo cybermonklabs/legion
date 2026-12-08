@@ -114,7 +114,7 @@ func TestGCPSecretCreateTheStoreRefusesAsksForNoValue(t *testing.T) {
 // exits as that failure does, says the empty secret it made is deleted and nothing stays, and
 // asks the broker to reread the name once.
 func TestGCPSecretCreateThatStoresNoValueLeavesNoSecret(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	for _, row := range []struct {
 		name   string
 		stdin  string
@@ -175,7 +175,7 @@ func requireNothingLeft(t *testing.T, fake *gcptest.FakeSecretManager, broker *s
 // that a late add may still land, and asks the broker to reread too; where the list is refused it
 // says which state is unknown. Each names the command that settles it and exits 1.
 func TestGCPSecretCreateWhoseStoreAnswerIsAmbiguousNeverDeletesTheValue(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	for _, row := range []struct {
 		name          string
 		refuse, after map[string]codes.Code
@@ -237,7 +237,7 @@ func TestGCPSecretCreateWhoseStoreAnswerIsAmbiguousNeverDeletesTheValue(t *testi
 // the store - and the command that clears it, and exits 1 even where the value's own refusal is a
 // usage error, since the store now holds something it did not hold before.
 func TestGCPSecretCreateWhoseEmptySecretCannotBeDeletedNamesIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	for _, row := range []struct {
 		name, stdin string
 		refuse      []string
@@ -292,7 +292,7 @@ func TestGCPSecretCreateWhoseEmptySecretCannotBeDeletedNamesIt(t *testing.T) {
 // UpdateSecret, as IAM refuses a teammate without secretmanager.secrets.update, and the create
 // still succeeds, making no such call: a create needs that permission nowhere.
 func TestGCPSecretCreateMakesTheSecretBeforeItReadsTheValue(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdinThen, secretStdin set at secret_gcp_create_test.go:59).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdinThen replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	fake.RefuseMethods = map[string]codes.Code{"UpdateSecret": codes.PermissionDenied}
 	stores := newTestStores(t)
@@ -465,7 +465,7 @@ var createLabelValue = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // having stored nothing; where the store refuses that delete too, it says so on stderr, naming the
 // secret that stays and the command that clears it. Once the create returns, nothing is left set.
 func TestGCPSecretCreateEndedBySignalWhileReadingDeletesTheEmptySecret(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdinThen, secretStdin set at secret_gcp_create_test.go:59).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdinThen replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	for _, refuseDelete := range []bool{false, true} {
 		t.Run(fmt.Sprintf("delete refused=%t", refuseDelete), func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
@@ -509,7 +509,7 @@ func TestGCPSecretCreateEndedBySignalWhileReadingDeletesTheEmptySecret(t *testin
 // Installing the watcher before begin must not let an interrupt delete a secret this create
 // never made, even if the requested name already exists.
 func TestCreateInterruptedBeforeBeginNeverDeletesAnExistingSecret(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling ((*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read ((*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, and runChild changes runningChildren and calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	fake.Secrets[newTestID] = &gcptest.FakeSecret{Secret: &secretmanagerpb.Secret{Name: newTestID}}
 	stores := newTestStores(t)
@@ -534,7 +534,7 @@ func TestCreateInterruptedBeforeBeginNeverDeletesAnExistingSecret(t *testing.T) 
 // Refusing this create's input must not delete a value another writer added while the prompt
 // was open, or a replacement secret that now holds the name.
 func TestGCPSecretCreateDiscardPreservesConcurrentWriters(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdinThen, secretStdin set at secret_gcp_create_test.go:59).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdinThen replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	for _, replace := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replace=%t", replace), func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
@@ -590,7 +590,7 @@ func TestGCPSecretCreateLostAnswerCleanupRereadsBroker(t *testing.T) {
 }
 
 func TestGCPSecretCreateDiscardRejectsReplacementDuringDelete(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	fake.BeforeCall = func(method string) {
 		if method == "DeleteSecret" {
@@ -627,7 +627,7 @@ func (blockedStdin) Read([]byte) (int, error) { select {} }
 // exits 1 naming the window and the command to run again, with nothing stored. The create is
 // timed against its window, less the time this process was held up (endsByItsDeadline).
 func TestGCPSecretCreateValueReadEndsAtItsWindow(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (valueReadWindow set at secret_gcp_create_test.go:635); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at secret_gcp_create_test.go:657).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, the test replaces valueReadWindow, runChild calls signal.Notify in watchSignalsWhileChildRuns, and endsByItsDeadline holds the call to its measured deadline.
 	if valueReadWindow != policy.PendingValueWindow || policy.PendingValueWindow != 10*time.Minute {
 		t.Fatalf("the create reads its value for %s and the broker holds it pending for %s; want both ten minutes", valueReadWindow, policy.PendingValueWindow)
 	}
@@ -710,7 +710,7 @@ func TestGCPSecretCreateWithoutTheRightToAddAValueAsksForNone(t *testing.T) {
 // values of their own, so neither can take the other's secret for its own when it settles a lost
 // answer.
 func TestGCPSecretCreatesLabelTheirSecretsDifferently(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -745,7 +745,7 @@ func TestGCPSecretCreatesLabelTheirSecretsDifferently(t *testing.T) {
 // same identity for gcloud (the key file as CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE, the login as
 // CLOUDSDK_CORE_ACCOUNT, the configuration as CLOUDSDK_ACTIVE_CONFIG_NAME) and names it.
 func TestGCPSecretCreateRecoveryCommandsSignInAsTheCreateDid(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_create_test.go:765); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: t.Setenv changes the process environment, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	for _, mode := range []struct {
 		name   string
 		signIn func(t *testing.T, o *gcp.Options)
@@ -823,7 +823,7 @@ func TestGCPSecretCreateRecoveryCommandsSignInAsTheCreateDid(t *testing.T) {
 // never outruns, is the one to print it: the failure, with what it left, prints once, by the
 // signal's cleanup.
 func TestCreateSignalAfterAFailedBeginPrintsItsFailure(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling ((*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read ((*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, and runChild changes runningChildren and calls signal.Notify in watchSignalsWhileChildRuns.
 	fake := gcptest.NewFakeSecretManager()
 	fake.AnswerAfter = map[string]codes.Code{"CreateSecret": codes.Unavailable}
 	stores := newTestStores(t)
@@ -906,7 +906,7 @@ func TestCreateFailedBeginPrintsItsFailureOnce(t *testing.T) {
 // `versions: none`; a read back that fails says the store may still hold it, with the commands that
 // tell and clear it, and never that it stays.
 func TestGCPSecretCreateWhoseDeleteAnswerIsLostReadsTheSecretBack(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, useStdin replaces secretStdin, and runChild calls signal.Notify in watchSignalsWhileChildRuns.
 	const (
 		readBackFails   = "the read back refused"
 		versionAdded    = "another writer's version added"
@@ -999,7 +999,7 @@ func TestGCPSecretCreateWhoseDeleteAnswerIsLostReadsTheSecretBack(t *testing.T) 
 // no such key, ending the process; inside an open paste, where Ctrl-C is pasted text, finishing the
 // paste first. The prompt is stubbed to give that notice, then end as the entry's Enter does.
 func TestGCPSecretCreateDeadlineNoticeSaysTheEmptySecretStaysUntilEnter(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (readHidden set at secret_gcp_create_test.go:1030).
+	// Not parallel: gcptest.UseIdentity calls t.Setenv, the test replaces readHidden, and readHiddenAtTerminal can signal this process through promptTerminal.raise.
 	for _, row := range []struct {
 		name      string
 		notice    valueDeadlineNotice

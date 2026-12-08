@@ -13,7 +13,7 @@ import (
 // The result grant's own client: `agent-secrets result-grant -- env`, run in this process so that
 // the record its trade's client writes to is the test's, as a GitHub job runs it
 // (resultGrantEnviron) but at a broker whose listener takes the connection and never answers TLS.
-// The trade ends in net/http's own TLS handshake timeout after 500 ms, the TLSHandshakeTimeout of
+// The trade ends in net/http's own TLS handshake timeout after 50 ms, the TLSHandshakeTimeout of
 // the clone of http.DefaultTransport the test puts in its place, which cmdResultGrant reads as it
 // makes the trade's client. result-grant exits 1 and the command never runs, and the trade's client
 // (cmdResultGrant's own, over tlstimeout.Transport) records it (tlsTimeouts): one line naming
@@ -28,9 +28,12 @@ func TestTheResultGrantsTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 		t.Fatalf("http.DefaultTransport is a %T, not the *http.Transport this test clones", http.DefaultTransport)
 	}
 	quick := original.Clone()
-	quick.TLSHandshakeTimeout = 500 * time.Millisecond
+	quick.TLSHandshakeTimeout = 50 * time.Millisecond
 	http.DefaultTransport = quick
-	t.Cleanup(func() { http.DefaultTransport = original })
+	t.Cleanup(func() {
+		http.DefaultTransport = original
+		quick.CloseIdleConnections()
+	})
 	host := tlstimeouttest.Silent(t)
 	for _, pair := range resultGrantEnviron(t, "https://"+host) {
 		name, value, _ := strings.Cut(pair, "=")

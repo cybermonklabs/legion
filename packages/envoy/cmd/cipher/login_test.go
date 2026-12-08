@@ -741,6 +741,7 @@ func (observe loginPromptObserver) Write(p []byte) (int, error) {
 
 // TestLoginWithApproveFollowsTheStateTable drives the CLI against an issuer and a scripted broker.
 func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
+	// Not parallel: t.Setenv changes the process environment, run installs signal.NotifyContext, and the rows replace approvePollInterval, signInTimeout and clientConfig.
 	const (
 		person         = "person@example.com"
 		code           = "WXYZ-2345"
@@ -768,6 +769,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		wantDecisionDeadline         bool
 		ordinary, older, googleFails bool
 		earlier                      bool
+		timeout                      time.Duration
 	}{
 		{
 			name: "opening", polls: []loginTrade{
@@ -785,7 +787,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			writeLoginJSON(w, map[string]any{"error": "temporarily_unavailable"})
 		}, approved}, stdout: sessions, page: answerPage},
 		{name: "refused", polls: []loginTrade{state("refused")}, exit: 77, stderr: "refused", page: answerPage},
-		{name: "the wait runs out", polls: []loginTrade{hang}, exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true},
+		{name: "the wait runs out", polls: []loginTrade{hang}, exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true, timeout: 1500 * time.Millisecond},
 		{name: "expired", polls: []loginTrade{state("expired")}, exit: 75, stderr: "expired undecided", page: answerPage},
 		{name: "revoked while waiting", polls: []loginTrade{func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -812,6 +814,9 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			t.Cleanup(func() { clientConfig = nil })
 			oldInterval, oldTimeout := approvePollInterval, signInTimeout
 			approvePollInterval, signInTimeout = time.Millisecond, 4*time.Second
+			if row.timeout != 0 {
+				signInTimeout = row.timeout
+			}
 			t.Cleanup(func() { approvePollInterval, signInTimeout = oldInterval, oldTimeout })
 
 			verificationURI := answerPage
@@ -823,6 +828,20 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 				brokerCode = code
 			}
 			var script []loginTrade
+			polls := row.polls
+			var releasePoll chan struct{}
+			if row.timeout != 0 {
+				releasePoll = make(chan struct{})
+				polls = []loginTrade{func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case <-r.Context().Done():
+					case <-releasePoll:
+						// If login ignores its timeout, cleanup releases the hung request with
+						// a terminal answer before waiting for the command to stop.
+						state("expired")(w, r)
+					}
+				}}
+			}
 			switch {
 			case row.googleFails:
 			case row.ordinary, row.older:
@@ -832,7 +851,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 					"approve_request": map[string]any{
 						"state": "pending", "code": brokerCode, "expires_at": expiresAt, "verification_uri": verificationURI,
 					},
-				})}, row.polls...)
+				})}, polls...)
 			}
 			broker := newLoginBroker(t, script...)
 			t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
@@ -881,7 +900,24 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 					}
 				})
 			}
-			if exit := run(args, &stdout, io.MultiWriter(&stderr, google, observe)); exit != row.exit {
+			call := func() int { return run(args, &stdout, io.MultiWriter(&stderr, google, observe)) }
+			var exit int
+			if row.timeout != 0 {
+				completed := make(chan int, 1)
+				stopped := make(chan struct{})
+				t.Cleanup(func() {
+					close(releasePoll)
+					<-stopped
+				})
+				go func() {
+					defer close(stopped)
+					completed <- call()
+				}()
+				exit = testwait.Receive(t, "login --approve to return when the sign-in timeout ends its hanging poll", completed)
+			} else {
+				exit = call()
+			}
+			if exit != row.exit {
 				t.Fatalf("login exit = %d, want %d (stderr %q)", exit, row.exit, stderr.String())
 			}
 
@@ -975,6 +1011,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 
 // TestLoginWithApproveTakesNoArgument distinguishes a known boolean flag from an unknown flag.
 func TestLoginWithApproveTakesNoArgument(t *testing.T) {
+	// Not parallel: t.Setenv changes HOME, and run replaces clientConfig.
 	t.Setenv("HOME", t.TempDir())
 	t.Cleanup(func() { clientConfig = nil })
 	var stderr bytes.Buffer
@@ -1011,6 +1048,7 @@ func TestTheSignInKeyPrintsInTheFixturesShortForm(t *testing.T) {
 
 // TestTheApproveWaitPollsEveryFiveSecondsByDefault pins the interval without sleeping.
 func TestTheApproveWaitPollsEveryFiveSecondsByDefault(t *testing.T) {
+	// Not parallel: it reads approvePollInterval, which the login state-table rows replace.
 	if approvePollInterval != 5*time.Second {
 		t.Fatalf("approvePollInterval = %v, want 5s", approvePollInterval)
 	}

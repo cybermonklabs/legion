@@ -55,7 +55,7 @@ func TestIdentityOnAHelperWithoutALauncherCredential(t *testing.T) {
 // the login command. The time check rules out the 10 s wait: the command waits for nothing, timed
 // against no deadline, allowing for the time this process was held up (requireOnTime).
 func TestRegisterWaitReturnsAtOnceWithoutALauncherCredential(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
+	// Not parallel: requireCommandOnTime holds the command to onTimeWithin, which parallel load could exceed.
 	binary := buildAgentSecrets(t)
 	sock, _ := realHelper(t)
 	cmd := exec.Command(binary, "register", "--wait", "10", "--exec", "--", "sh", "-c", "echo ran")

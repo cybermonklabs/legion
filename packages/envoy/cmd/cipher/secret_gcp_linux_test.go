@@ -205,7 +205,7 @@ func (h *signInHelper) requireEndedByInterrupt(t *testing.T) {
 // interrupt against no deadline of its own (requireCommandOnTime), so a path that waits for
 // anything first fails at once.
 func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
+	// Not parallel: requireCommandOnTime holds the command to onTimeWithin, which parallel load could exceed.
 	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
 	t.Cleanup(func() { child.CleanUp(t) })
 	helper := startSignInHelper(t, child, gcloudSignInDeadline+"=1h")

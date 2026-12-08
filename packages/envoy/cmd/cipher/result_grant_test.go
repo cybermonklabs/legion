@@ -212,6 +212,7 @@ const capturedResultsHost = "dispatch.ci-results.test"
 // stand-in token endpoint answers what a real broker answered the trade (result-grant-answer.json,
 // its placeholder one of the test's own, readCapture), and DISPATCH_URL names the host it binds.
 func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
+	t.Parallel()
 	var answer map[string]any
 	if err := json.Unmarshal(readCapture(t, "result-grant-answer.json"), &answer); err != nil {
 		t.Fatalf("decode result-grant-answer.json: %v", err)
