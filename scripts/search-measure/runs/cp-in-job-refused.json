@@ -1,0 +1,67 @@
+{
+  "source": {
+    "kind": "export",
+    "night": null
+  },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
+  "rates_issue": "${env.COPY_RUN_RATES_ISSUE}",
+  "builds": [
+    {
+      "name": "main",
+      "commit": "main",
+      "production_model": true,
+      "rows": {
+        "DISPATCH_EMBEDDER": "azure",
+        "DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}",
+        "DISPATCH_AZURE_EMBED_DEPLOYMENT": "eval-embed-v-4-0",
+        "DISPATCH_AZURE_TENANT_ID": "${profile.azure.tenant_id}",
+        "DISPATCH_AZURE_CLIENT_ID": "${profile.azure.client_id}",
+        "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "{azure_token_file}",
+        "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "7312000"
+      },
+      "scripts": [
+        {
+          "path": "scripts/search-measure/copy_run_file_probe.py",
+          "args": ["--variable", "COPY_RUN_PROBE_INPUT"],
+          "files": {
+            "COPY_RUN_PROBE_INPUT": "scripts/search-measure/testdata/copy-run-probe-input.txt"
+          }
+        }
+      ]
+    },
+    {
+      "name": "head",
+      "commit": "head",
+      "production_model": true,
+      "rows": {
+        "DISPATCH_EMBEDDER": "azure",
+        "DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}",
+        "DISPATCH_AZURE_EMBED_DEPLOYMENT": "eval-embed-v-4-0",
+        "DISPATCH_AZURE_TENANT_ID": "${profile.azure.tenant_id}",
+        "DISPATCH_AZURE_CLIENT_ID": "${profile.azure.client_id}",
+        "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "{azure_token_file}",
+        "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "7312000"
+      },
+      "scripts": [
+        {
+          "path": "packages/envoy/scripts/search-smoke.sh",
+          "args": [
+            "--queries",
+            "packages/envoy/scripts/search-smoke-queries.txt",
+            "--no-snippets",
+            "--binary",
+            "{binary}"
+          ],
+          "starts_server": true
+        },
+        {
+          "path": "scripts/search-measure/copy_run_file_probe.py",
+          "args": ["--variable", "COPY_RUN_PROBE_INPUT"],
+          "files": {
+            "COPY_RUN_PROBE_INPUT": "scripts/search-measure/testdata/copy-run-probe-input.txt"
+          }
+        }
+      ]
+    }
+  ]
+}

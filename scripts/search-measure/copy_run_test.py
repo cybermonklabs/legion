@@ -10,14 +10,20 @@ import random
 import subprocess
 import tempfile
 import unittest
+from argparse import Namespace
 from contextlib import redirect_stderr
+from functools import partial
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import copy_frames
 import copy_run
+import copy_run_job as job
 import quality_set_test
+from dispatch_read import DispatchRefused
 from quality_dispatch import read_seeded_items
+from quality_judge import DEFAULT_KEY_ENV
+from quality_judge_test import PROMPT
 from quality_run import MODES, run_set, write_saved_run
 from quality_set import REFERENCE_SET_ISSUE
 from quality_score import ScoreRefused
@@ -30,6 +36,9 @@ QUOTA = "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"
 AZURE = {"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}",
          "DISPATCH_AZURE_EMBED_DEPLOYMENT": "eval-embed-v-4-0", QUOTA: "200000"}
 ENTRY = "test \"$1\" != \"\" && echo $$ $(date)"
+WORKER_KUBECTL = ["kubectl", "-n", "builds"]
+JOB_UID = "12345678-1234-1234-1234-123456789abc"
+WORKLOADS = "workloads.kueue.x-k8s.io"
 
 
 def build(name="local", commit="head", rows=DEV, **settings):
@@ -44,6 +53,8 @@ def spec(kind="seeded", builds=None, **settings):
     elif kind == "export":
         source["night"] = None
         defaults["rates_issue"] = "ACME-1"
+    if settings.get("set") is not None:
+        defaults["models_under_test"] = ["none"]
     return {"source": source, "record_issue": "ACME-2", **defaults,
             "builds": builds if builds is not None else [build()] if kind == "seeded" else [], **settings}
 
@@ -73,12 +84,15 @@ def reference_set():
 
 
 class Runner:
-    """Stand in for git, the seed binary, and the cluster's stdin and log reads."""
+    """Stand in for git, the seed binary, and both clusters' Kubernetes calls."""
 
-    def __init__(self):
+    def __init__(self, manager_kubeconfig):
+        self.manager = ["kubectl", "--kubeconfig", str(manager_kubeconfig), "-n", "builds"]
         self.kube = []
         self.git = []
         self.missing = set()
+        self.absent_commits = set()
+        self.unfetchable = set()
         self.dirty = ""
         self.heads = f"{MAIN}\trefs/heads/main\n{HEAD}\trefs/heads/example\n"
         self.frames = None
@@ -89,6 +103,16 @@ class Runner:
         self.manifests = []
         self.dry_run_status = 0
         self.seed_plan = {"total": 1000}
+        self.empty_pod_lists = 0
+        self.workload_lists = []
+        self.manager_reads = {}
+        self.placed_cluster = self.local_cluster = "example-worker"
+        self.metadata_reads = []
+        self.metadata_status = 0
+        self.job_conditions = []
+        self.pod_status = {"phase": "Running", "containerStatuses": [
+            {"name": copy_run.CONTAINER, "state": {"running": {}}},
+        ]}
 
     def completed_job(self):
         manifest = self.manifests[-1]
@@ -124,26 +148,61 @@ class Runner:
             elif operation == "ls-remote":
                 output = self.heads
             elif operation == "cat-file":
-                status = int(argv[-1] in self.missing)
+                assert argv[2] == "-e", argv
+                target = argv[-1]
+                if target.endswith("^{commit}"):
+                    status = int(target.removesuffix("^{commit}") in self.absent_commits)
+                else:
+                    status = int(target in self.missing)
+            elif operation == "fetch":
+                assert argv[2:-1] == ["--no-tags", "--quiet", "origin"], argv
+                status = int(argv[-1] in self.unfetchable)
+                if not status:
+                    self.absent_commits.discard(argv[-1])
             else:
                 raise AssertionError(argv)
         elif argv[0] == "go":
             assert argv == ["go", "run", "./cmd/dispatch-seed", "--plan", "--scale", "0.01"], argv
             output = json.dumps(self.seed_plan)
+        elif argv[0] == "curl":
+            assert argv[-3:] == ["-H", "Metadata-Flavor: Google",
+                                 "http://metadata.google.internal/computeMetadata/v1/instance/attributes/cluster-name"], argv
+            self.metadata_reads.append(argv)
+            status, output = self.metadata_status, self.local_cluster + "\n"
         elif argv[0] == "kubectl":
-            assert argv[1:3] == ["-n", "builds"], argv
-            operation = argv[3:]
+            on_worker = argv[:3] == WORKER_KUBECTL
+            prefix = WORKER_KUBECTL if on_worker else self.manager
+            assert argv[:len(prefix)] == prefix, argv
+            operation = argv[len(prefix):]
+            assert on_worker == (operation[:2] in (["get", "pod"], ["get", "pods"])), argv
             self.kube.append(operation)
+            if not on_worker and operation[0] == "get" and (reads := self.manager_reads.get(operation[1])):
+                result = reads.pop(0)
+                if isinstance(result, subprocess.SubprocessError):
+                    raise result
+                return subprocess.CompletedProcess(argv, 0, stdout=result)
             if operation[0] == "create":
                 self.manifests.append(json.loads(options["input"]))
                 if "--dry-run=server" in argv:
                     status = self.dry_run_status
                 else:
-                    output = "example-copy-run-abcde"
+                    assert operation == ["create", "-f", "-", "-o", "jsonpath={.metadata.name} {.metadata.uid}"], argv
+                    output = f"example-copy-run-abcde {JOB_UID}\n"
             elif operation[:2] == ["get", "pods"]:
-                output = json.dumps({"items": [{"metadata": {"name": "example-pod"}, "status": {
-                    "phase": "Running", "containerStatuses": [{"name": copy_run.CONTAINER, "state": {"running": {}}}],
-                }}]})
+                items = []
+                if self.empty_pod_lists:
+                    self.empty_pod_lists -= 1
+                else:
+                    items.append({"metadata": {"name": "example-pod"}, "status": self.pod_status})
+                output = json.dumps({"items": items})
+            elif operation[:2] == ["get", WORKLOADS]:
+                assert operation[2:] == ["-l", f"kueue.x-k8s.io/job-uid={JOB_UID}", "-o", "json"], argv
+                items = (self.workload_lists.pop(0) if self.workload_lists else
+                         [{"metadata": {"name": "example-workload"}, "status": {"clusterName": self.placed_cluster}}])
+                output = json.dumps({"items": items})
+            elif operation[:2] == ["get", "job"]:
+                assert operation[2:] == ["example-copy-run-abcde", "--ignore-not-found", "-o", "json"], argv
+                output = json.dumps({"status": {"conditions": self.job_conditions}})
             elif operation[:2] == ["delete", "job"]:
                 assert operation[2] == "example-copy-run-abcde", argv
             else:
@@ -164,6 +223,7 @@ class Runner:
         return subprocess.CompletedProcess(argv, status, stdout=output)
 
     def popen(self, argv, **_options):
+        assert argv[:4] == [*WORKER_KUBECTL, "logs"], argv
         self.kube.append(argv[3:])
         assert argv[-1] == "pod/example-pod", argv
         frames = self.frames if self.frames is not None else self.completed_job()
@@ -178,6 +238,7 @@ class Dispatch:
     def __init__(self, queries=None, rates=True):
         self.calls = []
         self.files = {"copy-run-times.json": ("copy-run-times-json", b'{"version":1,"restore_seconds":500}')}
+        self.documents = {"judge-prompt.md": PROMPT} if queries is not None else {}
         if queries is not None:
             self.files["set-v2.jsonl.gz"] = ("set-v2-jsonl-gz", queries)
         if rates:
@@ -187,10 +248,22 @@ class Dispatch:
         self.calls.append(path)
         if path == "/api/v1/search/coverage":
             return {"total": {"items": 40}}
-        assert path in tuple(f"/api/v1/issues/{issue}/artifacts"
-                             for issue in ("ACME-1", "ACME-2", REFERENCE_SET_ISSUE)), path
-        return [{"name": name, "slug": slug, "kind": "file", "versions": [{"number": 3}]}
-                for name, (slug, _) in self.files.items()]
+        if path.startswith("/api/v1/artifacts/") and path.endswith("/text"):
+            return {"markdown": self.documents[path.split("/")[-2]]}
+        prefix = "/api/v1/issues/"
+        assert path.startswith(prefix), path
+        issue, _, route = path.removeprefix(prefix).partition("/")
+        known = issue in ("ACME-1", "ACME-2", "ACME-9", REFERENCE_SET_ISSUE)
+        if not route:
+            if not known:
+                raise DispatchRefused(404, "not found")
+            return {"key": issue}
+        assert route == "artifacts", path
+        if not known:
+            return []
+        return ([{"name": name, "id": name, "kind": "doc"} for name in self.documents]
+                + [{"name": name, "slug": slug, "kind": "file", "versions": [{"number": 3}]}
+                   for name, (slug, _) in self.files.items()])
 
     def get_bytes(self, path):
         self.calls.append(path)
@@ -209,14 +282,19 @@ def pod(manifest):
 
 
 def manifest_set(manifest):
-    return base64.b64decode("".join(part["value"] for part in container(manifest)["env"]))
+    return base64.b64decode("".join(part["value"] for part in container(manifest)["env"]
+                                    if part["name"].startswith(job.SET_PART)))
 
 
 class CommandTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.dict(os.environ, {"TMPDIR": str(self.directory)}))
-        self.runner = Runner()
+        self.enterContext(patch.dict(os.environ, {"TMPDIR": str(self.directory),
+                                                  "ANTHROPIC_BASE_URL": "https://example.invalid",
+                                                  DEFAULT_KEY_ENV: "stand-in-key"}))
+        self.kubeconfig = self.directory / "manager kubeconfig"
+        self.kubeconfig.touch()
+        self.runner = Runner(self.kubeconfig)
         self.profile = copy_run.load_profile(PROFILE)
         self.profile_path = self.directory / "profile.json"
         self.spec_path = self.directory / "spec.json"
@@ -228,11 +306,16 @@ class CommandTest(unittest.TestCase):
         self.assertTrue(Path(path).is_relative_to(self.directory))
         self.uploads.append((issue, name, Path(path).read_bytes()))
 
-    def invoke(self, request, *flags, client=None, env=None):
+    def write_inputs(self, request):
         self.profile_path.write_text(json.dumps(self.profile), encoding="utf-8")
         self.spec_path.write_text(json.dumps(request), encoding="utf-8")
+
+    def invoke(self, request, *flags, client=None, env=None, manager=True):
+        self.write_inputs(request)
         self.out = []
         errors = io.StringIO()
+        if manager:
+            flags = ("--manager-kubeconfig", str(self.kubeconfig), *flags)
         with redirect_stderr(errors):
             self.status = copy_run.main(["run", "--profile", str(self.profile_path), "--spec", str(self.spec_path),
                                          *flags], runner=self.runner, client=client or Dispatch(),
@@ -249,6 +332,16 @@ class CommandTest(unittest.TestCase):
     def refused(self, request, reason, *flags, **options):
         self.assertEqual(self.invoke(request, *flags, **options), 1)
         self.assertIn(reason, "\n".join([*self.out, self.error]))
+        self.assertFalse(self.runner.kube)
+
+    def assert_run_refused(self, request, reason, *, client, estimate=False):
+        self.write_inputs(request)
+        args = Namespace(profile=self.profile_path, spec=self.spec_path, estimate=estimate,
+                         session="example-session", title=None, manager_kubeconfig=str(self.kubeconfig))
+        with self.assertRaises(copy_run.Refused) as refusal:
+            copy_run.run_command(args, runner=self.runner, client=client, env={}, out=Mock(),
+                                 entry_path=self.entry_path, publish=self.publish)
+        self.assertEqual(str(refusal.exception), reason)
         self.assertFalse(self.runner.kube)
 
 
@@ -271,6 +364,23 @@ class ManifestTest(CommandTest):
     def test_a_profile_missing_a_key_the_run_needs_is_refused_naming_it(self):
         del self.profile["classes"]["long_ondemand"]
         self.refused(spec(), "profile.classes.long_ondemand")
+
+    def test_a_profile_without_cluster_is_refused_before_kubectl(self):
+        del self.profile["cluster"]
+        self.refused(spec(), "profile.cluster: required")
+
+    def test_an_invalid_profile_cluster_is_refused_before_kubectl(self):
+        for cluster in ("", None, "Example-worker", "example.worker", "-worker", "worker-", "a" * 64):
+            with self.subTest(cluster=cluster):
+                self.profile["cluster"] = cluster
+                self.refused(spec(), "profile.cluster:")
+
+    def test_the_manifest_pins_the_pod_template_with_an_annotation_not_a_label(self):
+        self.profile["cluster"] = self.runner.placed_cluster = self.runner.local_cluster = "chosen-worker"
+        manifest = self.manifest(spec())
+        metadata = manifest["spec"]["template"]["metadata"]
+        self.assertEqual(metadata["annotations"]["theorem.dev/cluster"], "chosen-worker")
+        self.assertNotIn("theorem.dev/cluster", metadata["labels"])
 
     def test_the_four_run_kinds_use_the_least_privileged_account(self):
         gateway = {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
@@ -387,6 +497,73 @@ class ManifestTest(CommandTest):
             self.assertLessEqual(len(part["value"]), 100_000)
         self.assertEqual(json.loads(gzip.decompress(manifest_set(manifest)).splitlines()[1])["text"], text)
 
+    def test_script_files_reach_only_the_named_script_and_the_record_keeps_metadata(self):
+        data = random.Random(42).randbytes(262_144)
+        query_file = self.directory / "queries.txt"
+        query_file.write_bytes(data)
+        empty = self.directory / "empty.txt"
+        empty.touch()
+        variable = "DISPATCH_SEARCH_QUERIES"
+        path = "measure.py"
+        manifest = self.manifest(spec(builds=[build(scripts=[
+            {"path": path, "files": {variable: str(query_file), "EMPTY": str(empty)}},
+            {"path": path},
+        ])]))
+        command = container(manifest)
+        plan = copy_run.decode_run_plan(command["args"][0])
+        environment = {row["name"]: row["value"] for row in command["env"]}
+        self.assertEqual(len(environment), 5)
+        self.assertTrue(all(len(value) <= 100_000 for value in environment.values()))
+        self.assertNotIn(str(query_file), json.dumps(plan))
+
+        tree = self.directory / "tree"
+        tree.mkdir()
+        (tree / path).write_text(
+            'import os\nfrom pathlib import Path\n'
+            'out = Path(os.environ["TMPDIR"]) / "build-1"\n'
+            'assert not any(k.startswith("DISPATCH_EVAL_FILE_") for k in os.environ)\n'
+            f'if "{variable}" in os.environ:\n'
+            f'    queries = Path(os.environ["{variable}"])\n'
+            f'    assert queries == out / "files" / "{variable}"\n'
+            '    assert (queries.stat().st_mode & 0o777) == 0o600\n'
+            '    assert Path(os.environ["EMPTY"]).read_bytes() == b""\n'
+            '    data = queries.read_bytes()\n'
+            '    (out / "read-back").write_bytes(data)\n'
+            '    print(len(data))\n'
+            'else:\n'
+            '    assert "EMPTY" not in os.environ\n'
+            '    assert not (out / "files").exists()\n'
+            '    print("no file variables")\n', encoding="utf-8")
+        frames = io.StringIO()
+        writer = copy_frames.FrameWriter(frames)
+        run = job.CopyJob(plan, writer, self.directory, tool_tree=tree)
+        self.addCleanup(run.close)
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        build_dir = run.work / "build-1"
+        build_dir.mkdir()
+        [plan_build] = plan["builds"]
+        with patch.dict(os.environ, environment):
+            for script in plan_build["scripts"]:
+                run.run_script(script, plan_build, build_dir, tree, tree / "dispatch", "http://127.0.0.1:12345")
+        self.assertEqual((build_dir / "read-back").read_bytes(), data)
+        writer.end()
+        records = copy_frames.read_frames(frames.getvalue().splitlines())
+        self.assertEqual([(row["exit_status"], row["output"]) for row in records],
+                         [(0, "262144\n"), (0, "no file variables\n")])
+
+        [raw] = [value for _, name, value in self.uploads if name.startswith("copy-run-")]
+        record = json.loads(raw)
+        metadata = {"build": "local", "script": path}
+        self.assertEqual(record["script_files"], [
+            metadata | {"variable": variable, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
+            metadata | {"variable": "EMPTY", "size": 0, "sha256": hashlib.sha256(b"").hexdigest()},
+        ])
+        self.assertEqual({row["name"]: row["value"] for row in container(record["manifest"])["env"]},
+                         {name: "sha256:" + hashlib.sha256(value.encode()).hexdigest()
+                          for name, value in environment.items()})
+        for value in environment.values():
+            self.assertNotIn(value.encode(), raw)
+
     def test_the_run_plan_argument_rebuilds_the_plan_the_command_made(self):
         request = spec(builds=[build(commit="main", rows=DEV | {"FUTURE_FLAG": "${env.EXAMPLE}"})])
         make_plan = copy_run.build_run_plan
@@ -431,7 +608,7 @@ class ManifestTest(CommandTest):
                     check(item)
 
         check(manifest)
-        self.assertEqual([cmd[0] for cmd in self.runner.kube], ["create", "create", "get", "logs", "delete"])
+        self.assertEqual([cmd[0] for cmd in self.runner.kube], ["create", "create", "get", "get", "logs", "delete"])
 
     def test_job_and_raw_log_survive_in_output_but_job_is_deleted_on_frame_failure(self):
         self.runner.frames = ["2026-01-01T00:00:00Z not a valid frame\n"]
@@ -469,8 +646,152 @@ class ManifestTest(CommandTest):
         self.assertEqual(self.invoke(spec()), 1)
         self.assertEqual(self.runner.kube, [["create", "--dry-run=server", "-f", "-"]])
 
+    def test_main_reports_only_the_last_nonempty_kubectl_stderr_line(self):
+        message = "copy_run: kubectl failed (exit 1)"
+        for stderr, suffix in (
+            ("first line\n  Unable to connect to the server: EOF \n \n", ": Unable to connect to the server: EOF"),
+            ("x" * 310, ": " + "x" * 300),
+            (None, ""),
+            (" \n\t", ""),
+            (b"not a string", ""),
+        ):
+            with self.subTest(stderr=stderr):
+                error = subprocess.CalledProcessError(1, ["kubectl"], stderr=stderr)
+                with patch.object(copy_run, "run_command", side_effect=error):
+                    self.assertEqual(self.invoke(spec()), 1)
+                self.assertEqual(self.error, message + suffix + "\n")
+
+    def test_a_workload_on_another_worker_is_refused_and_deleted_on_the_manager(self):
+        self.runner.placed_cluster = "wrong-worker"
+        self.assertEqual(self.invoke(spec()), 1)
+        self.assertIn("was placed on wrong-worker, not the profile's worker example-worker", self.error)
+        self.assertEqual(self.runner.kube[2:], [
+            ["get", WORKLOADS, "-l", f"kueue.x-k8s.io/job-uid={JOB_UID}", "-o", "json"],
+            ["delete", "job", "example-copy-run-abcde", "--ignore-not-found"],
+        ])
+
+    def test_a_workload_on_a_worker_other_than_this_pods_is_refused_and_deleted(self):
+        self.runner.local_cluster = "another-worker"
+        self.assertEqual(self.invoke(spec()), 1)
+        self.assertIn("was placed on example-worker, not this pod's worker another-worker", self.error)
+        self.assertEqual(len(self.runner.metadata_reads), 1)
+        self.assertEqual([entry[:2] for entry in self.runner.kube[2:]], [["get", WORKLOADS], ["delete", "job"]])
+
+    def test_a_failed_or_empty_worker_metadata_read_refuses_the_run(self):
+        for status, reason in ((22, "could not read this pod's worker name"), (0, "returned an empty worker name")):
+            with self.subTest(status=status):
+                self.runner = Runner(self.kubeconfig)
+                self.runner.metadata_status = status
+                self.runner.local_cluster = ""
+                self.assertEqual(self.invoke(spec()), 1)
+                self.assertIn(reason, self.error)
+                self.assertEqual(len(self.runner.metadata_reads), 1)
+                self.assertEqual([entry[:2] for entry in self.runner.kube[2:]],
+                                 [["get", WORKLOADS], ["delete", "job"]])
+
+    def test_waits_for_placement_then_reads_logs_on_the_worker(self):
+        self.runner.empty_pod_lists = 1
+        self.runner.workload_lists = [[], [{"status": {}}]]
+        self.runner.job_conditions = [{"type": "Suspended", "status": "True"}]
+        healthz = {"kind": "healthz", "build": "local", "commit": HEAD, "status": 200,
+                   "answered_commit": HEAD, "schema_version": 27}
+        self.runner.extra_records = [healthz]
+        sleep = Mock()
+        with patch.object(copy_frames, "follow", partial(copy_frames.follow, sleep=sleep)):
+            self.assertEqual(self.invoke(spec()), 0, self.error)
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(len(self.runner.metadata_reads), 1)
+        self.assertEqual([entry[:2] for entry in self.runner.kube[2:-1]], [
+            ["get", WORKLOADS], ["get", "job"],
+            ["get", WORKLOADS], ["get", "job"],
+            ["get", WORKLOADS], ["get", "pods"], ["get", "job"],
+            ["get", WORKLOADS], ["get", "pods"], ["logs", "-f"],
+        ])
+        self.assertEqual(self.runner.kube[-1][:2], ["delete", "job"])
+        self.assertEqual([line for line in self.out if line.startswith("Worker:")],
+                         ["Worker: example-worker (Workload example-workload)"])
+        [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
+        self.assertEqual(record["placement"], {"workload": "example-workload", "cluster": "example-worker"})
+        self.assertEqual(record["builds"]["local"]["healthz"], [healthz])
+
+    def test_retries_two_failed_manager_workload_reads_then_finishes(self):
+        self.runner.manager_reads[WORKLOADS] = [
+            subprocess.CalledProcessError(1, ["kubectl"], stderr="Unable to connect to the server: EOF")
+            for _ in range(2)
+        ]
+        sleep = Mock()
+        with patch.object(copy_run, "run_job", partial(copy_run.run_job, sleep=sleep)):
+            self.assertEqual(self.invoke(spec()), 0, self.error)
+        self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+        self.assertEqual([entry[:2] for entry in self.runner.kube[2:]],
+                         [["get", WORKLOADS]] * 3 + [["get", "pods"], ["logs", "-f"], ["delete", "job"]])
+
+    def test_a_successful_manager_read_resets_the_retry_count_after_timeouts(self):
+        def timeouts():
+            return [subprocess.TimeoutExpired(["kubectl"], 65) for _ in range(5)]
+
+        self.runner.manager_reads[WORKLOADS] = timeouts() + ['{"items": []}'] + timeouts()
+        sleep = Mock()
+        with (patch.object(copy_run, "run_job", partial(copy_run.run_job, sleep=sleep)),
+              patch.object(copy_frames, "follow", partial(copy_frames.follow, sleep=Mock()))):
+            self.assertEqual(self.invoke(spec()), 0, self.error)
+        self.assertEqual(sleep.call_args_list, [call(2), call(4), call(8), call(16), call(32)] * 2)
+
+    def test_six_failed_manager_job_reads_refuse_the_run_and_delete_the_job(self):
+        eof = "Unable to connect to the server: EOF"
+        for last_failure, expected in (
+            (subprocess.CalledProcessError(1, ["kubectl"], stderr=eof + "\n\n"), eof),
+            (subprocess.CalledProcessError(1, ["kubectl"]), "none"),
+            (subprocess.TimeoutExpired(["kubectl"], 65, stderr=b"timed out\n"), "timed out"),
+        ):
+            with self.subTest(last_failure=last_failure):
+                self.runner = Runner(self.kubeconfig)
+                self.runner.workload_lists = [[]]
+                self.runner.manager_reads["job"] = [
+                    subprocess.CalledProcessError(1, ["kubectl"], stderr="earlier error")
+                    for _ in range(5)
+                ] + [last_failure]
+                sleep = Mock()
+                with self.assertRaises(copy_run.Refused) as refusal:
+                    copy_run.run_job(self.profile, {}, self.runner, manager_kubeconfig=str(self.kubeconfig),
+                                     out=Mock(), sleep=sleep)
+                self.assertEqual(str(refusal.exception),
+                                 f"could not read the conditions for Job example-copy-run-abcde "
+                                 f"after 6 failed reads: {expected}")
+                self.assertEqual(sleep.call_args_list, [call(2), call(4), call(8), call(16), call(32)])
+                self.assertEqual([entry[:2] for entry in self.runner.kube[3:-1]], [["get", "job"]] * 6)
+                self.assertEqual(self.runner.kube[-1],
+                                 ["delete", "job", "example-copy-run-abcde", "--ignore-not-found"])
+
+    def test_a_malformed_manager_response_is_not_retried(self):
+        self.runner.manager_reads[WORKLOADS] = ["not JSON"]
+        sleep = Mock()
+        with self.assertRaises(json.JSONDecodeError):
+            copy_run.run_job(self.profile, {}, self.runner, manager_kubeconfig=str(self.kubeconfig),
+                             out=Mock(), sleep=sleep)
+        sleep.assert_not_called()
+        self.assertEqual([entry[:2] for entry in self.runner.kube[2:]], [["get", WORKLOADS], ["delete", "job"]])
+
+    def test_reads_the_failed_jobs_reason_on_the_manager(self):
+        self.runner.pod_status = {"phase": "Failed", "reason": "Error"}
+        self.runner.job_conditions = [{"type": "Failed", "status": "True", "reason": "DeadlineExceeded"}]
+        self.assertEqual(self.invoke(spec()), 1)
+        self.assertIn("the Job: DeadlineExceeded", self.error)
+        self.assertEqual([entry[:2] for entry in self.runner.kube[-2:]], [["get", "job"], ["delete", "job"]])
+
 
 class RefusalTest(CommandTest):
+    def test_job_creation_requires_manager_kubeconfig_before_kubectl(self):
+        self.refused(spec(), "--manager-kubeconfig is required", manager=False)
+
+    def test_job_creation_requires_a_readable_manager_kubeconfig_file_before_kubectl(self):
+        for path in (self.directory, self.directory / "missing-kubeconfig"):
+            with self.subTest(path=path):
+                self.refused(spec(), "--manager-kubeconfig must name a readable file",
+                             "--manager-kubeconfig", str(path), manager=False)
+        with patch("copy_run.os.access", return_value=False):
+            self.refused(spec(), "--manager-kubeconfig must name a readable file")
+
     def test_every_credential_setting_of_cmd_dispatch_is_refused(self):
         # Credential inventory from packages/envoy/cmd/dispatch/settings.go, including its _FILE forms.
         for name in ("DISPATCH_SIGNIN_CLIENT_SECRET", "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE",
@@ -530,13 +851,103 @@ class RefusalTest(CommandTest):
                 cache = {"mode": "cache", "upstreams": [f"https://example.invalid:{port}/models"]}
                 self.refused(spec(cache=cache), "cache.upstreams: expected an HTTP(S) URL")
 
+    def test_script_file_variable_names_are_checked_before_kubectl(self):
+        path = self.directory / "queries.txt"
+        path.touch()
+        script = "scripts/measure.sh"
+        for name, reason in (("lower", "not a valid environment variable name"),
+                             ("9NAME", "not a valid environment variable name"),
+                             ("NAME-WITH-DASH", "not a valid environment variable name"),
+                             ("DISPATCH_PORT", "owned by the Job"),
+                             ("NATS_NKEY_SEED", "names a credential"),
+                             ("DISPATCH_CHAT_TOKEN_FILE", "names a credential"),
+                             ("FUTURE_PASSWORD", "names a credential"),
+                             ("PATH", "set by the Job for scripts"),
+                             ("DISPATCH_BENCH_DATABASE_URL", "set by the Job for scripts")):
+            with self.subTest(name=name):
+                request = spec(builds=[build(scripts=[{"path": script, "files": {name: str(path)}}])])
+                self.refused(request, reason)
+                for text in ("local", script, name):
+                    self.assertIn(text, self.error)
+
+    def test_script_files_must_name_readable_regular_files_at_most_262144_bytes(self):
+        script = {"path": "scripts/measure.sh"}
+        field = "local: scripts/measure.sh.files"
+        self.refused(spec(builds=[build(scripts=[script | {"files": []}])]), f"{field}: expected an object")
+        large = self.directory / "large.txt"
+        large.write_bytes(b"x" * 262_145)
+        pipe = self.directory / "pipe"
+        os.mkfifo(pipe)
+        paths = ((None, "expected a nonempty string"), ("", "expected a nonempty string"),
+                 ("bad\0path", "expected a nonempty string"),
+                 (self.directory, "expected a readable regular file"),
+                 (self.directory / "missing", "expected a readable regular file"),
+                 (pipe, "expected a readable regular file"), (large, "file exceeds 262,144 bytes"))
+        for path, reason in paths:
+            with self.subTest(path=path):
+                files = {"QUERIES": str(path) if isinstance(path, Path) else path}
+                self.refused(spec(builds=[build(scripts=[script | {"files": files}])]), f"{field}.QUERIES: {reason}")
+        with patch("copy_run.os.open", side_effect=PermissionError):
+            request = spec(builds=[build(scripts=[script | {"files": {"QUERIES": str(large)}}])])
+            self.refused(request, f"{field}.QUERIES: expected a readable regular file")
+
+    def test_the_combined_environment_limit_is_checked_before_kubectl(self):
+        random_bytes = random.Random(42)
+        file_data = random_bytes.randbytes(262_144)
+        path = self.directory / "queries.txt"
+        path.write_bytes(file_data)
+        file_chars = len(base64.b64encode(gzip.compress(file_data, mtime=0)))
+        query_text = base64.b64encode(random_bytes.randbytes(240_000)).decode("ascii")
+        query = quality_set_test.agent(text=query_text, context=quality_set_test.context(), **{"class": "exact"})
+        query_set = quality_set_test.data(query, meta=quality_set_test.header(2))
+        stripped = quality_set_test.json_lines(
+            {"meta": {"version": 2}},
+            {key: query[key] for key in ("id", "text", "filters")} | {"pool": list(query["pool"])},
+        )
+        set_chars = len(base64.b64encode(gzip.compress(stripped, mtime=0)))
+        for count, use_set in ((3, False), (2, True)):
+            with self.subTest(use_set=use_set):
+                files = {f"QUERIES{i}": str(path) for i in range(count)}
+                query_spec = {"issue": "ACME-2", "version": 2} if use_set else None
+                request = spec(builds=[build(scripts=[{"path": "scripts/measure.sh", "files": files}])], set=query_spec)
+                total = file_chars * count + (set_chars if use_set else 0)
+                self.refused(request, f"Job environment values total {total:,} characters. The limit is 1,000,000.",
+                             client=Dispatch(query_set))
+
+    def object_checks(self):
+        return [argv for argv in self.runner.git if argv[0] in ("cat-file", "fetch")]
+
     def test_a_named_script_its_builds_tree_lacks_is_refused_before_any_job(self):
         path = "scripts/search-measure/not-on-main.sh"
         self.runner.missing.add(f"{MAIN}:{path}")
         request = spec(builds=[build("head-script", "head", scripts=[{"path": path}]),
                                build("main-script", "main", scripts=[{"path": path}])])
         self.refused(request, f"{path} is absent from build commit {MAIN}")
-        self.assertEqual(self.runner.git[-2:], [["cat-file", "-e", f"{sha}:{path}"] for sha in (HEAD, MAIN)])
+        self.assertEqual(self.object_checks(), [["cat-file", "-e", f"{sha}^{{commit}}"] for sha in (HEAD, MAIN)]
+                         + [["cat-file", "-e", f"{sha}:{path}"] for sha in (HEAD, MAIN)])
+
+    def test_a_build_commit_the_tree_lacks_is_fetched_once_and_then_its_scripts_are_checked(self):
+        path = "scripts/search-measure/run_search.py"
+        unscripted = "c" * 40
+        self.runner.absent_commits.update((MAIN, unscripted))
+        request = spec(builds=[build("main-full", "main", scripts=[{"path": path}]),
+                               build("main-keywords", "main", scripts=[{"path": path}]),
+                               build("unscripted", unscripted)])
+        self.manifest(request)
+        held = ["cat-file", "-e", f"{MAIN}^{{commit}}"]
+        self.assertEqual(self.object_checks(), [held, ["fetch", "--no-tags", "--quiet", "origin", MAIN], held,
+                                                *[["cat-file", "-e", f"{MAIN}:{path}"]] * 2])
+
+    def test_a_build_commit_origin_does_not_give_is_refused_before_any_script_check(self):
+        path = "scripts/search-measure/run_search.py"
+        self.runner.absent_commits.add(MAIN)
+        self.runner.unfetchable.add(MAIN)
+        request = spec(builds=[build("head-script", "head", scripts=[{"path": path}]),
+                               build("main-script", "main", scripts=[{"path": path}])])
+        self.refused(request, f"main-script: build commit {MAIN} is not in the tool tree, and origin did not give it")
+        held = ["cat-file", "-e", f"{MAIN}^{{commit}}"]
+        self.assertEqual(self.object_checks(), [["cat-file", "-e", f"{HEAD}^{{commit}}"], held,
+                                                ["fetch", "--no-tags", "--quiet", "origin", MAIN], held])
 
     def test_a_script_that_starts_a_server_beside_a_dev_sign_in_build_is_refused(self):
         script = {"path": "scripts/example.sh", "starts_server": True}
@@ -566,13 +977,32 @@ class RefusalTest(CommandTest):
                 self.assertIn("Answer: refused", self.out[0])
 
     def test_estimate_creates_no_job(self):
-        self.assertEqual(self.invoke(spec(), "--estimate"), 0)
+        self.assertEqual(self.invoke(spec(), "--estimate", manager=False), 0)
         self.assertEqual(self.runner.kube, [])
         self.assertIn("Items: 1000", self.out[0])
         self.assertIn("Answer: admitted", self.out[0])
         estimate = self.out[:]
         self.manifest(spec())
         self.assertEqual(self.out[:1], estimate)
+
+    def test_estimate_does_not_validate_a_supplied_manager_kubeconfig(self):
+        self.assertEqual(self.invoke(spec(), "--estimate", "--manager-kubeconfig",
+                                     str(self.directory / "missing-kubeconfig"), manager=False), 0, self.error)
+        self.assertFalse(self.runner.kube)
+
+    def test_missing_record_or_rates_issue_is_refused_before_estimate_and_kubernetes(self):
+        for field, issues in (("record_issue", ["ACME-404"]), ("rates_issue", ["ACME-2", "ACME-404"])):
+            for estimate in (False, True):
+                with self.subTest(field=field, estimate=estimate):
+                    client = Dispatch()
+                    self.assert_run_refused(spec("export", **{field: "ACME-404"}), "ACME-404: no such issue",
+                                            client=client, estimate=estimate)
+                    self.assertEqual(client.calls, [f"/api/v1/issues/{issue}" for issue in issues])
+
+    def test_a_refused_issue_read_keeps_its_status_and_message(self):
+        client = Dispatch()
+        with patch.object(client, "get", side_effect=DispatchRefused(403, "forbidden")):
+            self.assert_run_refused(spec(), "403: forbidden", client=client)
 
     def test_export_estimate_reads_production_coverage_and_the_record(self):
         client = Dispatch()
@@ -581,6 +1011,7 @@ class RefusalTest(CommandTest):
         self.assertIn("Items: 40", self.out[0])
         self.assertIn("Restore seconds: 500", self.out[0])
         self.assertEqual(client.calls, [
+            "/api/v1/issues/ACME-2", "/api/v1/issues/ACME-1",
             "/api/v1/search/coverage", "/api/v1/issues/ACME-1/artifacts",
             "/api/v1/issues/ACME-1/artifacts/copy-run-times-json/versions/3",
             "/api/v1/issues/ACME-1/artifacts/embedder-rates-json/versions/3",
@@ -591,8 +1022,10 @@ class RefusalTest(CommandTest):
         client = Dispatch()
         rows = {key: value for key, value in AZURE.items() if key != QUOTA}
         self.refused(spec(builds=[build(rows=rows)], rates_issue="ACME-1"), QUOTA, "--estimate", client=client)
-        self.assertEqual(client.calls, ["/api/v1/issues/ACME-1/artifacts",
-                                        "/api/v1/issues/ACME-1/artifacts/copy-run-times-json/versions/3"])
+        self.assertEqual(client.calls, [
+            "/api/v1/issues/ACME-2", "/api/v1/issues/ACME-1", "/api/v1/issues/ACME-1/artifacts",
+            "/api/v1/issues/ACME-1/artifacts/copy-run-times-json/versions/3",
+        ])
 
     def test_tool_commit_must_be_clean_and_advertised_as_a_branch_head(self):
         self.runner.dirty = "?? new-file\n"
@@ -600,6 +1033,73 @@ class RefusalTest(CommandTest):
         self.runner.dirty = ""
         self.runner.heads = f"{MAIN}\trefs/heads/main\n{HEAD}\trefs/tags/example\n"
         self.refused(spec(), f"tool commit {HEAD} is not the head of a branch on origin")
+
+    def test_models_under_test_requires_a_set(self):
+        for settings in ({}, {"set": None}):
+            with self.subTest(settings=settings):
+                self.refused(spec(models_under_test=["none"], **settings), "models_under_test requires a set")
+
+    def test_a_scored_run_requires_a_nonempty_list_of_models_or_none(self):
+        missing = "specify --model-under-test at least once. Use --model-under-test none if testing no model."
+        without_models = spec(set={"issue": "ACME-2"})
+        del without_models["models_under_test"]
+        self.refused(without_models, missing)
+        for models, reason in (
+            (None, "models_under_test: expected an array"),
+            ("none", "models_under_test: expected an array"),
+            (["none", 1], "models_under_test: expected a string without NUL"),
+            ([], missing),
+            (["none", "voyage-3"], "do not combine --model-under-test none with a model name"),
+            (["unknown-model"], "unknown model name: unknown-model"),
+        ):
+            with self.subTest(models=models):
+                self.refused(without_models | {"models_under_test": models}, reason)
+
+    def test_a_model_in_either_judges_family_is_refused_before_kubernetes(self):
+        query = quality_set_test.agent(context=quality_set_test.context())
+        queries = quality_set_test.data(query, meta=quality_set_test.header(2))
+        for tested, sample, reason in (
+            ("claude-sonnet-4", None, "judge claude-opus-5-5 shares the anthropic family with a model under test"),
+            ("gpt-6", None, "second judge openai/gpt-6.2-sol shares the openai family with a model under test"),
+            ("gemini-embedding-001", "gemini-2.5-pro",
+             "second judge gemini-2.5-pro shares the google family with a model under test"),
+        ):
+            with self.subTest(tested=tested):
+                client = Dispatch(queries)
+                if sample is not None:
+                    pair = f"{query['id']}|issue:ACME-1"
+                    row = {"pair": pair, "score": 2, "model": sample}
+                    client.files["judge2-sample-v2.jsonl"] = ("judge2-sample-v2-jsonl", json.dumps(row).encode())
+                self.refused(spec(set={"issue": "ACME-2"}, models_under_test=[tested]), reason, client=client)
+
+    def test_missing_gateway_settings_are_refused_before_kubernetes(self):
+        query = quality_set_test.agent(context=quality_set_test.context())
+        client = Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2)))
+        for setting, reason in (
+            (DEFAULT_KEY_ENV, f"set the gateway key environment variable {DEFAULT_KEY_ENV}"),
+            ("ANTHROPIC_BASE_URL", "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL"),
+        ):
+            with self.subTest(setting=setting), patch.dict(os.environ):
+                del os.environ[setting]
+                self.refused(spec(set={"issue": "ACME-2"}), reason, client=client)
+
+    def test_a_missing_judge_prompt_is_refused_before_kubernetes(self):
+        query = quality_set_test.agent(context=quality_set_test.context())
+        client = Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2)))
+        client.documents.clear()
+        self.assert_run_refused(spec(set={"issue": "ACME-2"}), "ACME-2: no judge-prompt.md document", client=client)
+
+    def test_gate_and_dry_run_refuse_invalid_step_names_before_kubernetes(self):
+        client = reference_set()
+        builds = [build("main", "main"), build("change"), build("step-one")]
+        with patch("copy_run.start_check"):
+            for field in ("gate", "dry_run"):
+                for step, reason in (("main", "is reserved"), ("change", "is reserved"),
+                                     ("has space", "is not filename-safe")):
+                    with self.subTest(field=field, step=step):
+                        comparison = {"issue": "ACME-9", "aim": ["short"], "steps": {step: "step-one"}}
+                        request = spec(builds=builds, set={"issue": REFERENCE_SET_ISSUE}, **{field: comparison})
+                        self.refused(request, f"step name {step!r} {reason}", client=client)
 
     def test_a_gate_run_the_start_check_refuses_creates_no_job(self):
         with patch("copy_run.start_check", side_effect=ScoreRefused("gate refused")) as check:
@@ -658,6 +1158,9 @@ class ScoringJoinTest(CommandTest):
         query = quality_set_test.agent(context=quality_set_test.context())
         return Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2))), query
 
+    def assert_models(self, argv, models):
+        self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--model-under-test"], models)
+
     def test_saved_runs_rebuilt_from_frames_equal_the_runners_files(self):
         client, query = self.query_set()
         source = self.directory / "set.gz"
@@ -674,13 +1177,28 @@ class ScoringJoinTest(CommandTest):
             frames.append({"kind": "saved_run", "build": "local", "mode": mode,
                            "lines": [{"saved_run": saved.header}, *saved.lines]})
         self.runner.frames = self.runner.frame_log(*frames)
-        self.assertEqual(self.invoke(spec(set={"issue": "ACME-2"}), client=client), 0, self.error)
-        answers = [(name, content) for _, name, content in self.uploads if name.startswith("answers-")]
+        self.assertEqual(self.invoke(spec(set={"issue": "ACME-1"}), client=client), 0, self.error)
+        [score] = self.runner.scores
+        self.assertEqual(score[0], "score")
+        self.assertIn("--no-save", score)
+        self.assert_models(score, ["none"])
+        answers = [(issue, name, content) for issue, name, content in self.uploads if name.startswith("answers-")]
         self.assertEqual(len(answers), len(MODES))
+        self.assertEqual({issue for issue, _, _ in answers}, {"ACME-1"})
         for mode, original in files.items():
-            data, = [data for name, data in answers if name.endswith(f"-{mode}.jsonl.gz")]
+            data, = [data for _, name, data in answers if name.endswith(f"-{mode}.jsonl.gz")]
             self.assertEqual(gzip.decompress(data), gzip.decompress(original.read_bytes()))
             self.assertNotIn(query["text"].encode(), gzip.decompress(data))
+
+    def test_each_score_call_receives_model_flags_in_spec_order(self):
+        client, _ = self.query_set()
+        models = ["voyage-3", "gemini-embedding-001"]
+        request = spec(builds=[build("main", "main"), build("change")],
+                       set={"issue": "ACME-1"}, models_under_test=models)
+        self.assertEqual(self.invoke(request, client=client), 0, self.error)
+        self.assertEqual([argv[0] for argv in self.runner.scores], ["score", "score"])
+        for argv in self.runner.scores:
+            self.assert_models(argv, models)
 
     def test_a_saved_run_missing_a_query_is_refused(self):
         client, query = self.query_set()
@@ -735,11 +1253,15 @@ class ScoringJoinTest(CommandTest):
         dry_run = {"aim": ["question"], "main": "base", "change": "control"}
         builds = [build("base", "main"), build("change"), build("step-one"), build("control", "main")]
         self.runner.score_status = [(1, "Recorded\nGate verdict: fail\n"), (0, "Recorded\nDry run verdict: pass\n")]
+        models = ["voyage-3", "gemini-embedding-001"]
         with patch("copy_run.start_check") as check:
             self.assertEqual(self.invoke(spec(builds=builds, set={"issue": REFERENCE_SET_ISSUE},
-                                              gate=gate, dry_run=dry_run), client=client), 1, self.error)
+                                              gate=gate, dry_run=dry_run, models_under_test=models),
+                                         client=client), 1, self.error)
         check.assert_called_once_with("ACME-9", ["short"])
         primary, control = self.runner.scores
+        for argv in (primary, control):
+            self.assert_models(argv, models)
         self.assertEqual(primary[0], "gate")
         self.assertNotIn("--dry-run", primary)
         self.assertIn("short", primary)
@@ -753,6 +1275,38 @@ class ScoringJoinTest(CommandTest):
         self.assertLess(self.out.index("Recorded\nGate verdict: fail"), self.out.index("Recorded\nDry run verdict: pass"))
         self.assertEqual(sum(cmd[0] == "create" and "--dry-run=server" not in cmd for cmd in self.runner.kube), 1)
         self.assertEqual(self.error, "")
+
+    def test_every_scored_run_uploads_the_answers_named_in_its_run_record(self):
+        comparison = {"issue": "ACME-9", "aim": ["short"]}
+        builds = [build("main", "main"), build("change"), build("other")]
+        for field in ("score", "gate", "dry_run"):
+            with self.subTest(field=field), patch("copy_run.start_check"):
+                self.runner = Runner(self.kubeconfig)
+                self.uploads.clear()
+                options = {} if field == "score" else {field: comparison}
+                request = spec(builds=builds, set={"issue": REFERENCE_SET_ISSUE}, **options)
+                self.assertEqual(self.invoke(request, client=reference_set()), 0, self.error)
+                if field == "score":
+                    self.assertEqual([argv[0] for argv in self.runner.scores], ["score"] * len(builds))
+                else:
+                    [argv] = self.runner.scores
+                    self.assertEqual(argv[0], "gate")
+                    self.assertEqual("--dry-run" in argv, field == "dry_run")
+                    self.assert_models(argv, ["none"])
+                plan = copy_run.decode_run_plan(container(self.runner.manifests[-1])["args"][0])
+                uploads = [(issue, name) for issue, name, _ in self.uploads]
+                name = f"copy-run-{plan['run_id']}.json"
+                [(issue, data)] = [(issue, data) for issue, filename, data in self.uploads if filename == name]
+                self.assertEqual(issue, "ACME-2")
+                record = json.loads(data)
+                expected_uploads = [("ACME-2", name)]
+                for index, build_spec in enumerate(builds, 1):
+                    answers = {
+                        mode: f"answers-{plan['run_id']}-build-{index}-{mode}.jsonl.gz" for mode in MODES
+                    }
+                    self.assertEqual(record["builds"][build_spec["name"]]["answers"], answers)
+                    expected_uploads.extend((REFERENCE_SET_ISSUE, name) for name in answers.values())
+                self.assertCountEqual(uploads, expected_uploads)
 
     def test_a_scorer_error_does_not_start_the_dry_run(self):
         client = reference_set()

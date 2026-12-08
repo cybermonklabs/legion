@@ -410,12 +410,22 @@ class FollowTest(unittest.TestCase):
             {"entries": [log_entry(3, self.frames[3])]},
             {"entries": [log_entry(i, line) for i, line in enumerate(self.frames)]},
         ]
-        self.assertEqual(self.follow(job_finished=lambda: True), RECORDS)
+        self.assertEqual(self.follow(job_finished=lambda: True, job_placed=lambda: True,
+                                     worker_cluster="example-worker"), RECORDS)
         newest, whole = self.requests
         self.assertEqual((newest["orderBy"], newest["pageSize"]), ("timestamp desc", 1))
+        for request in (newest, whole):
+            self.assertIn('resource.labels.cluster_name="example-worker"', request["filter"])
         self.assertNotIn("resource.labels.pod_name", newest["filter"])
         self.assertIn(f'resource.labels.pod_name="{POD_NAME}"', whole["filter"])
         self.assertEqual(self.log_commands, [])
+
+    def test_finished_before_worker_placement_reads_no_pods_or_logs(self):
+        self.pod_lists = []
+        with self.assertRaisesRegex(MissingEndError, "Job finished before worker placement"):
+            self.follow(job_placed=lambda: False, job_finished=lambda: True)
+        self.assertEqual(self.log_commands, [])
+        self.assertEqual(self.requests, [])
 
     def test_logging_uses_metadata_token_in_stdin_not_arguments(self):
         self.states = [None]

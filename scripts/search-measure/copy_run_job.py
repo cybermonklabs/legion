@@ -7,22 +7,27 @@ A seeded Job that does not call a model service runs as build-no-identity.
 
 import base64
 import gzip
+import hashlib
+import io
 import json
 import os
 import platform
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
+import zlib
 from collections import deque
 from contextlib import closing, contextmanager
-from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 import copy_cache
 import copy_coverage
@@ -43,6 +48,15 @@ PUBLIC_REPOSITORY = "https://github.com/cybermonklabs/legion.git"
 PG_PORT = 55432
 GATEWAY_FILE = Path("/run/copy-run-gateway/token")
 SET_PART = "DISPATCH_EVAL_SET_PART_"
+FILE_PART = "DISPATCH_EVAL_FILE_"
+SCRIPT_FILE_LIMIT = 262_144
+SCRIPT_FILE_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
+INHERITED_JOB_ENV = ("PATH", "LANG", "LC_ALL", "USER", "LOGNAME")
+SCRIPT_ENV_ROWS = frozenset((*INHERITED_JOB_ENV, *"""
+    HOME TMPDIR GOCACHE GOPATH GOTOOLCHAIN DATABASE_URL FIXTURE_DATABASE_URL
+    DISPATCH_BENCH_DATABASE_URL DISPATCH_SIGNING_KEY COPY_RUN_URL COPY_RUN_TOKEN_FILE
+    DISPATCH_TOKEN_FILE
+""".split()))
 PLACEHOLDER = re.compile(
     r"\{(url|database_url|token_file|binary|tree|main_tree|out|gateway_token_file|cache_endpoint|azure_token_file)\}")
 # Every submitter in builds can read these frames. Only frame the runner's query ID and failure label.
@@ -155,6 +169,81 @@ def installed_versions(plan):
     return {"kind": "versions", "packages": dict(line.split("\t", 1) for line in versions.splitlines()),
             "pg_textsearch": textsearch, "python": platform.python_version(),
             "go": subprocess.check_output(["go", "version"], text=True).strip()}
+
+
+def bun_pin(tool_tree):
+    machine = platform.machine()
+    row = {"x86_64": "bun-linux-x64", "aarch64": "bun-linux-aarch64"}.get(machine)
+    if row is None:
+        raise JobError(f"No Bun row for machine {machine}")
+    try:
+        version = (tool_tree / ".bun-version").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        raise JobError(f"{row}: cannot read .bun-version") from None
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?", version):
+        raise JobError(f"{row}: invalid .bun-version")
+    try:
+        manifest = (tool_tree / ".github/ci-tools.yaml").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        raise JobError(f"{row}: cannot read .github/ci-tools.yaml") from None
+
+    # The tools list uses flat rows. Read only this row, not the manifest as general YAML.
+    fields = None
+    tools = selected = False
+    for line in manifest.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            if tools:
+                break
+            tools = line == "tools:"
+        elif tools and (line == "  -" or line.startswith("  - ")):
+            selected = line == f"  - name: {row}"
+            if selected:
+                if fields is not None:
+                    raise JobError(f"{row}: duplicate row in .github/ci-tools.yaml")
+                fields = {"name": row}
+        elif selected:
+            field = re.fullmatch(
+                r"""    ([a-z][a-z0-9_]*): (?:"([^"\\]*)"|'([^']*)'|([A-Za-z0-9@/._-][^#]*))""", line)
+            if field is None or field[1] in fields:
+                raise JobError(f"{row}: cannot read row in .github/ci-tools.yaml")
+            fields[field[1]] = next(value for value in field.groups()[1:] if value is not None)
+    if fields is None:
+        raise JobError(f"{row}: missing row in .github/ci-tools.yaml")
+    for key in ("version", "digest", "npm_package", "npm_member"):
+        if not fields.get(key):
+            raise JobError(f"{row}: missing {key} in .github/ci-tools.yaml")
+    if fields["version"] != version:
+        raise JobError(f"{row}: version differs from .bun-version")
+    if not re.fullmatch(r"[0-9a-f]{64}", fields["digest"]):
+        raise JobError(f"{row}: invalid sha256 digest")
+    if not re.fullmatch(r"(?:@[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]*", fields["npm_package"]):
+        raise JobError(f"{row}: invalid npm_package")
+    return row, version, fields["digest"], fields["npm_package"], fields["npm_member"]
+
+
+def extract_bun(row, archive, member, candidate, digest):
+    sha256 = hashlib.sha256()
+    try:
+        # Stream only the selected regular file; tar member names never become output paths.
+        with tarfile.open(archive, "r|gz") as package:
+            for entry in package:
+                if entry.name != member:
+                    continue
+                if not entry.isfile():
+                    raise JobError(f"{row}: npm_member is not a regular file")
+                with package.extractfile(entry) as source, candidate.open("xb") as out:
+                    while chunk := source.read(1024 * 1024):
+                        sha256.update(chunk)
+                        out.write(chunk)
+                break
+            else:
+                raise JobError(f"{row}: npm_member is missing from the package tarball")
+    except (OSError, EOFError, tarfile.TarError):
+        raise JobError(f"{row}: cannot extract npm_member from the package tarball") from None
+    if sha256.hexdigest() != digest:
+        raise JobError(f"{row}: Bun sha256 digest mismatch")
 
 
 def memory_peak(cgroup=CGROUP):
@@ -314,12 +403,55 @@ def stop_child(process):
             process.wait()
 
 
-def set_file(destination, env):
-    parts = {name[len(SET_PART):]: value for name, value in env.items() if name.startswith(SET_PART)}
+def environment_data(env, prefix, label):
+    parts = {name[len(prefix):]: value for name, value in env.items() if name.startswith(prefix)}
     if not parts or set(parts) != {str(n) for n in range(len(parts))}:
-        raise JobError("Set parts must be numbered consecutively from zero")
-    destination.write_bytes(base64.b64decode("".join(parts[str(n)] for n in range(len(parts))), validate=True))
+        raise JobError(f"{label} parts must be numbered consecutively from zero")
+    return base64.b64decode("".join(parts[str(n)] for n in range(len(parts))), validate=True)
+
+
+def set_file(destination, env):
+    destination.write_bytes(environment_data(env, SET_PART, "Set"))
     return destination
+
+
+def file_part_prefix(index):
+    return f"{FILE_PART}{index}_PART_"
+
+
+def script_file(folder, name, entry, env):
+    if not SCRIPT_FILE_NAME.fullmatch(name):
+        raise JobError("Invalid script file variable name")
+    size = entry["size"]
+    if type(size) is not int or not 0 <= size <= SCRIPT_FILE_LIMIT:
+        raise JobError(f"Script file {name}: invalid planned size")
+    try:
+        packed = environment_data(env, file_part_prefix(entry["index"]), f"Script file {name}")
+        with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
+            data = stream.read(size + 1)
+    except (ValueError, EOFError, OSError, zlib.error):
+        raise JobError(f"Script file {name}: invalid encoded data") from None
+    if len(data) != size:
+        raise JobError(f"Script file {name}: size mismatch")
+    if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        raise JobError(f"Script file {name}: sha256 mismatch")
+    path = folder / name
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+        stream.write(data)
+    return str(path)
+
+
+@contextmanager
+def staged_script_files(directory, files):
+    if not files:
+        yield {}
+        return
+    folder = directory / "files"
+    folder.mkdir(mode=0o700)
+    try:
+        yield {name: script_file(folder, name, entry, os.environ) for name, entry in files.items()}
+    finally:
+        shutil.rmtree(folder)
 
 
 def expand_placeholders(value, values):
@@ -463,11 +595,11 @@ class CopyJob:
         self.pg_data = []
         self.trees = {plan["tool_commit"]: tool_tree}
         self.binaries = {}
+        self.bun = None
         self.bearer, self.signing_key = secrets.token_hex(32), secrets.token_hex(32)
         self.token_file = self.work / "bearer"
         self.token_file.write_text(self.bearer + "\n", encoding="ascii")
-        self.env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "USER", "LOGNAME")
-                    if key in os.environ}
+        self.env = {key: os.environ[key] for key in INHERITED_JOB_ENV if key in os.environ}
         self.env.update(HOME=str(tool_tree.parent / "home"), TMPDIR=str(self.work),
                         GOCACHE=str(scratch / "go-cache"), GOPATH=str(scratch / "go"), GOTOOLCHAIN="auto")
         self.log = self.work / "commands.log"
@@ -531,6 +663,39 @@ class CopyJob:
             out.seek(0)
             return status, out.read().decode("utf-8", errors="replace") if capture else ""
 
+    def prepare_scripts(self):
+        if not any(build["scripts"] for build in self.plan["builds"]):
+            return None
+        with self.stage("bun-pin"):
+            row, version, digest, package, member = bun_pin(self.tool_tree)
+        basename = package.rsplit("/", 1)[-1]
+        url = f"https://registry.npmjs.org/{package}/-/{basename}-{version}.tgz"
+        with tempfile.TemporaryDirectory(dir=self.work) as scratch:
+            archive = Path(scratch) / "package.tgz"
+            candidate = Path(scratch) / "bun"
+            with self.stage("bun-fetch"):
+                try:
+                    status, _ = self.command(
+                        ["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+                         "--proto", "=https", "--proto-redir", "=https", "--max-time", "60",
+                         "--output", archive, url], check=False)
+                except (JobError, OSError):
+                    raise JobError(f"{row}: npm package fetch failed") from None
+                if status:
+                    raise JobError(f"{row}: npm package fetch failed (curl status {status})")
+            with self.stage("bun-install"):
+                extract_bun(row, archive, member, candidate, digest)
+                candidate.chmod(0o755)
+                status, output = self.command([candidate, "--version"], capture=True, check=False)
+                installed_version = output.strip()
+                if status or installed_version != version:
+                    raise JobError(f"{row}: bun --version did not report the pinned version")
+                destination = self.work / "bin" / "bun"
+                destination.parent.mkdir(exist_ok=True)
+                candidate.rename(destination)
+                self.bun = destination
+        return installed_version
+
     def checkout(self, commit):
         if commit not in self.trees:
             if not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -549,7 +714,10 @@ class CopyJob:
             target = self.work / "bin" / commit / (filename or program)
             target.parent.mkdir(parents=True, exist_ok=True)
             with self.stage("build", commit=commit, program=program):
-                self.command(["go", "build", "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
+                # A Dispatch server names the commit it serves on /healthz, as the image build stamps
+                # it (packages/envoy/cmd/dispatch/main.go, buildCommit); checkout holds commit to a SHA.
+                stamp = ["-ldflags", f"-X main.buildCommit={commit}"] if program == "dispatch" else []
+                self.command(["go", "build", *stamp, "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
             self.binaries[key] = target
         return self.binaries[key]
 
@@ -728,6 +896,34 @@ class CopyJob:
             time.sleep(0.05)
         return f"http://127.0.0.1:{int(port_file.read_text())}"
 
+    def healthz(self, build, url):
+        name, commit = build["name"], build["commit"]
+        target = urlsplit(url)
+        with self.stage("healthz", build=name):
+            try:
+                with closing(HTTPConnection(target.hostname, target.port, timeout=30)) as connection:
+                    connection.request("GET", "/healthz")
+                    with connection.getresponse() as response:
+                        status = response.status
+                        try:
+                            body = json.loads(response.read(65_536))
+                        except (OSError, HTTPException, ValueError, RecursionError):
+                            body = {}
+            except (OSError, HTTPException):
+                self.check()
+                raise JobError(f"{name} /healthz expected commit {commit}, but got no HTTP response") from None
+            if not isinstance(body, dict):
+                body = {}
+            claimed = body.get("commit")
+            # Keep only a commit SHA and a migration number from the response.
+            answered_commit = claimed if isinstance(claimed, str) and re.fullmatch(r"[0-9a-fA-F]{40}", claimed) else None
+            schema_version = body.get("schema_version")
+            self.emit("healthz", build=name, commit=commit, status=status, answered_commit=answered_commit,
+                      schema_version=schema_version if type(schema_version) is int else None)
+            if status != 200 or answered_commit != commit:
+                answered = answered_commit or ("null" if claimed is None else "an invalid commit")
+                raise JobError(f"{name} /healthz expected commit {commit}, answered {answered} (HTTP {status})")
+
     def coverage(self, build, url, phase):
         with self.stage(f"coverage-{phase}", build=build["name"]):
             try:
@@ -744,9 +940,10 @@ class CopyJob:
     def run_mode(self, build, url, directory, set_path, mode):
         path = directory / f"{mode}.jsonl.gz"
         error_log = directory / f"{mode}.stderr.log"
+        label = f"{self.plan['run_id']}-{directory.name}-{mode}"
         status, _ = self.command([sys.executable, self.tool_tree / "scripts/search-measure/score_set.py", "run",
                                   "--set", set_path, "--url", url, "--bearer-file", self.token_file,
-                                  "--mode", mode, "--pace", "1", "--label", build["name"], "--out", path,
+                                  "--mode", mode, "--pace", "1", "--label", label, "--out", path,
                                   "--commit", build["commit"], "--settings", json.dumps(build["rows"])],
                                  capture=True, check=False, error_log=error_log)
         if status:
@@ -768,22 +965,23 @@ class CopyJob:
                           "DISPATCH_BENCH_DATABASE_URL": self.database,
                           "DISPATCH_SIGNING_KEY": self.signing_key, "COPY_RUN_URL": url,
                           "COPY_RUN_TOKEN_FILE": str(self.token_file), "DISPATCH_TOKEN_FILE": str(self.token_file)}
+        if self.bun is not None:
+            env["PATH"] = os.pathsep.join((str(self.bun.parent), env.get("PATH", os.defpath)))
         args = [path, *(expand_placeholders(arg, values) for arg in script["args"])]
         if not os.access(path, os.X_OK):
             interpreter = {".sh": "bash", ".py": sys.executable}.get(path.suffix)
             if interpreter:
                 args.insert(0, interpreter)
         script_log = directory / "script.log"
-        status = None
-        try:
-            with script_log.open("wb") as stream:
-                status, _ = self.command(args, cwd=tree, env=env, output=stream, check=False)
-        finally:
-            # A run that ends while the script runs (the gateway token writer's stop, the
-            # deadline) still frames what the script printed: its reads are the evidence of that
-            # end. An exit status of null means the Job stopped the script.
-            self.emit("script", build=build["name"], commit=build["commit"], path=script["path"],
-                      exit_status=status, output=script_log.read_text(encoding="utf-8", errors="replace"))
+        with staged_script_files(directory, script.get("files", {})) as inputs:
+            status = None
+            try:
+                with script_log.open("wb") as stream:
+                    status, _ = self.command(args, cwd=tree, env=env | inputs, output=stream, check=False)
+            finally:
+                # If the Job stopped the script, report a null exit status and the output so far.
+                self.emit("script", build=build["name"], commit=build["commit"], path=script["path"],
+                          exit_status=status, output=script_log.read_text(encoding="utf-8", errors="replace"))
 
     def seeded_items(self, set_path, runs, url):
         if not self.seeded:
@@ -827,6 +1025,8 @@ class CopyJob:
                 url = self.boot(build, directory, tree, binary, log)
             self.coverage(build, url, "before")
             seconds = time.monotonic() - boot_at
+            # Boot returns when the port file exists. Coverage waits until Dispatch serves.
+            self.healthz(build, url)
             with self.stage("embedding-timestamp", build=name):
                 newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
             self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)
@@ -939,17 +1139,24 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
         writer.write({"kind": "start", "tool_commit": plan["tool_commit"],
                       "run_id": plan["run_id"], "source": kind})
         step = "bootstrap"
-        writer.write(installed_versions(plan))
-        writer.write(resources(step, scratch))
-        if kind == "probe":
-            step = "probe"
-            run_probe(plan, writer, scratch)
-        else:
+        versions = installed_versions(plan)
+        if kind != "probe":
             step = "source"
             job = CopyJob(plan, writer, scratch)
-            try:
+        try:
+            if job is not None:
+                bun = job.prepare_scripts()
+                if bun is not None:
+                    versions["bun"] = bun
+            writer.write(versions)
+            writer.write(resources("bootstrap", scratch))
+            if job is None:
+                step = "probe"
+                run_probe(plan, writer, scratch)
+            else:
                 job.run()
-            finally:
+        finally:
+            if job is not None:
                 job.close()
     except JobError as error:
         writer.error(str(error), step=job.failed_step if job else step)

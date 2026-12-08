@@ -278,23 +278,32 @@ python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026
 ## The copy run
 
 Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
-Use the Kubernetes context for the cluster where the evaluation account runs.
+Run the command on the worker that holds the evaluation account.
 Use `--estimate` to print the same admission calculation without contacting Kubernetes.
 
 ```bash
 python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" --estimate
 python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" \
+  --manager-kubeconfig "$MANAGER_KUBECONFIG" \
   --session "$PI_SESSION_ID" --title "Search copy comparison"
 python3 scripts/search-measure/copy_run.py check-log --log "$RAW_LOG"
 ```
 
 Without `--session`, the command uses `PI_SESSION_ID`, then `DISPATCH_SESSION_ID`.
-The command submits a server dry run before it creates a Job.
+The command uses `--manager-kubeconfig` for the server dry run and to create, read, and delete the Job on the build manager.
+The `theorem.dev/cluster` annotation on the pod template pins the Job to the worker in the profile's `cluster` field.
+The command waits while the Job is suspended in the build manager's queue.
+If a manager read keeps failing, the command waits about a minute across retries, then refuses with the read and kubectl's last error line.
+Before reading pods or logs, it checks that the manager's assigned worker matches both the profile and this pod's worker name from the metadata server.
+It refuses the run if the names differ or the metadata read fails.
+Pod and live log reads use this pod's in-cluster `kubectl`.
+If the pod is gone, the command reads only that worker's logs from Cloud Logging.
 It prints the Job name and the path of the raw log under `TMPDIR`.
 It deletes the Job after following the log, including on failure or interrupt.
 `check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
 It prints the count of each record kind, then the step and message of each error record.
 For a refused set run, the Job logs the build, mode, and refusal (query ID and failure class or status), with no other runner output.
+The Job logs each build's `/healthz` status, commits, and schema version in a `healthz` frame and requires HTTP 200 and matching commits.
 
 ### Profile
 
@@ -305,6 +314,7 @@ Use `--profile FILE` for a local copy or `--profile-artifact ISSUE/SLUG@vNUMBER`
 The run record includes the local file's path and SHA-256, or the artifact reference and version.
 
 - `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
+- `cluster` names the worker that holds the evaluation account. Use a Kubernetes name of at most 63 characters.
 - `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
 - `labels` and `pod_labels` are string maps for the Job and pod template.
   A value of `{session}` becomes the caller's session ID.
@@ -327,7 +337,7 @@ The command never uses the `default` account or creates a Secret or ConfigMap.
 
 The spec is JSON.
 Values can use `${profile.<dotted key>}` and `${env.<NAME>}`.
-Use the environment to supply non-secret settings only.
+Use `${env.<NAME>}` to supply non-secret settings only.
 The command leaves these placeholders for the Job:
 `{url}`, `{database_url}`, `{token_file}`, `{binary}`, `{tree}`, `{out}`,
 `{gateway_token_file}`, `{cache_endpoint}`, and `{azure_token_file}`.
@@ -338,6 +348,7 @@ The command leaves these placeholders for the Job:
 | `record_issue` | Issue key for the run record. |
 | `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
 | `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
+| `models_under_test` | List of model names under test. Required when `set` is not `null`, and not allowed otherwise. Use `["none"]` if the run tests no model. |
 | `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
 | `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
 | `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
@@ -346,6 +357,19 @@ The command leaves these placeholders for the Job:
 | `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
 | `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
+
+For runs with a set, the command runs the scorer's judge check before it contacts Kubernetes.
+It uses the sample's second judge if present, or the scorer's default second judge otherwise.
+The two judges must be from different model families, and neither family may match a model under test.
+The set's issue must contain the judge prompt document.
+Set `ANTHROPIC_BASE_URL` and the gateway key variable that `quality_judge.DEFAULT_KEY_ENV` names in the environment where you run the command.
+
+The command uploads each build's answers to the set's issue under the run-unique names in the run record.
+A gate or dry run also saves the answers it compares as `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`.
+The gate uses the lowercase `issue` key.
+A dry run uses the lowercase `record_issue` key.
+Step names may contain only letters `A–Z` and `a–z`, digits `0–9`, underscores, dots, and hyphens.
+The names `main` and `change` are reserved.
 
 Use `main`, `head`, or a 40-hex SHA for each build's `commit`.
 `main` means the current head of `origin`'s `main` branch.
@@ -363,10 +387,23 @@ For a set of the new store, which a night holds once the export carries `embeddi
 The Job writes the identity on that row, and for a marked build it deletes the set with its rows, so that the build embeds the whole copy into a new set.
 `corpus-copy.sh` runs the same statements (`packages/envoy/scripts/corpus-copy-current-set.sql`) at the restore.
 The Job's count of the restored copy's coverage (`restored_coverage`) reads the same current set and names it as `vector_set`, or `null` for the `embeddings` store.
-Each `scripts` entry contains a repository-relative `path`, optional string array `args`, and optional boolean `starts_server`.
+Each `scripts` entry requires a repository-relative `path`.
+Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
 The command checks the script in the commit of its own build.
 Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.
+A named script can run `bun` at the version pinned by `.bun-version` in the tool tree.
+The Job checks the binary's SHA-256 digest against `.github/ci-tools.yaml` before installing it.
 Use `{main_tree}` in a script argument to pass the worktree for the run's `main` commit.
+
+`files` maps environment variable names to local file paths, for example `{"DISPATCH_SEARCH_QUERIES": "/tmp/queries.txt"}`.
+Relative paths start from the directory where you run the command.
+Names must match `[A-Z][A-Z0-9_]*`. They cannot name credentials or variables the Job provides.
+Each path must name a readable regular file of at most 262,144 bytes.
+Together, the encoded set and file parts must fit in 1,000,000 characters of environment values.
+The Job sets each variable to the staged file's path for that script only.
+
+Do not include anything more private than the set's query texts. Every submitter in `builds` can read the Job spec that carries these files.
+The Job frames the script's stdout and stderr as usual. Do not print the file's contents.
 
 To compare search latency on one copy, add this entry to the `head` build's `scripts` list:
 
@@ -404,6 +441,7 @@ Use it to recover the end inventory when a copy Job ends early.
 ### Refusals before Kubernetes
 
 The command refuses invalid profiles and specs, missing substitution values, a dirty working copy, and an unadvertised tool commit.
+The command reads `record_issue` and `rates_issue` directly and refuses a missing issue, because Dispatch returns an empty artifact list for it.
 It refuses a missing script and names its build commit.
 A build with `DISPATCH_DEV_SIGNIN=1` cannot run a script marked `starts_server`.
 An export run cannot use `build-no-identity`, use the dev embedder, or set test settings.
@@ -449,8 +487,10 @@ Without either comparison, it prints the scores, including nDCG@10, for both mod
 Saved answers go to the set's issue. They carry identifiers and ranks, not item or query text.
 
 The command prints the name of the JSON run record on `record_issue`.
-The record includes the Job manifest, estimate, builds, coverage, step times, script results, restore report, and resources.
-The manifest in the record replaces each encoded query chunk with its SHA-256.
+The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.
+The record's `placement` gives the Workload name and the worker's cluster.
+The manifest in the record replaces each encoded set or file part with its SHA-256.
+For each file, the record lists the build, script, variable, byte size, and SHA-256 digest, not the file contents.
 The bucket report lists new object generations other than scheduled export files.
 Without both inventories, the list of unexpected objects is `null`, not empty.
 Only an export restore writes a version of `copy-run-times.json` on `rates_issue`.

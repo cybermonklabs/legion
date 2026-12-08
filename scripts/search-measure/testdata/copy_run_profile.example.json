@@ -1,5 +1,6 @@
 {
   "namespace": "builds",
+  "cluster": "example-worker",
   "service_account": "example-evaluation",
   "google_account": "evaluation@example-project.iam.gserviceaccount.invalid",
   "job_name_prefix": "example-copy-run-",

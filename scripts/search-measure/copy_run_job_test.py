@@ -2,23 +2,25 @@
 
 import base64
 import gzip
+import hashlib
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import copy_run_job as job
 import load_fixture
 import pg
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
-from copy_run import Refused, encode_run_plan, load_profile, load_spec
+from copy_run import Refused, encode_run_plan, environment_parts, load_profile, load_spec
 from quality_dispatch import read_seeded_items
 from quality_run import read_saved_run, write_saved_run
 
@@ -219,10 +221,18 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        assert self.headers["Authorization"] == "Bearer " + os.environ["DISPATCH_AGENT_TOKEN"]
+        status = 200
         path = urlsplit(self.path).path
         assert os.environ["DISPATCH_SERVER_URL"].endswith(":" + os.environ["DISPATCH_PORT"])
-        if path.endswith("/coverage"):
+        bearer = None if path == "/healthz" else "Bearer " + os.environ["DISPATCH_AGENT_TOKEN"]
+        assert self.headers["Authorization"] == bearer
+        if path == "/healthz":
+            note("healthz")
+            status = int(os.environ.get("STUB_HEALTH_STATUS", "200"))
+            reply = {"commit": json.loads(os.environ["STUB_HEALTH_COMMIT"]),
+                     "schema_version": 27 if status == 200 else None,
+                     "detail": "private health detail"}
+        elif path.endswith("/coverage"):
             note("coverage")
             reply = {"identity": os.environ["STUB_IDENTITY"],
                      "total": {"items": 2, "current": 2, "lacking": 0, "failed": 0}}
@@ -237,7 +247,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             note("item")
             reply = {"status": "todo", "title": "Seeded title"}
-        self.send_response(200)
+        self.send_response(status)
         self.end_headers()
         self.wfile.write(json.dumps(reply).encode())
 
@@ -266,7 +276,7 @@ class JobFixture(unittest.TestCase):
         self.profile = load_profile(HERE / "testdata/copy_run_profile.example.json")
         self.commit, self.other = "a" * 40, "b" * 40
         self.plan = {"source": {"kind": "seeded", "scale": 0.01}, "profile": self.profile,
-                     "tool_commit": self.commit, "main_commit": self.commit, "test": {},
+                     "tool_commit": self.commit, "main_commit": self.commit, "run_id": "example-run", "test": {},
                      "set": {"issue": "ACME-1"}, "cache": None, "gateway_token": None, "builds": []}
         self.profile["azure"]["token_path"] = "/example/azure-token"
         self.output = io.StringIO()
@@ -280,6 +290,7 @@ class JobFixture(unittest.TestCase):
         return {"name": name, "commit": commit or self.commit, "identity": identity, "mark": mark,
                 "production_model": production, "sentinel_identity": "copy-run:forced:2" if mark else None,
                 "rows": {"STUB_NAME": name, "STUB_IDENTITY": identity, "STUB_EVENTS": str(self.events),
+                         "STUB_HEALTH_COMMIT": json.dumps(commit or self.commit),
                          "DISPATCH_DEV_SIGNIN": "1"}, "scripts": []}
 
     def job(self):
@@ -290,6 +301,148 @@ class JobFixture(unittest.TestCase):
     def records(self):
         self.writer.end()
         return read_frames(self.output.getvalue().splitlines())
+
+
+class BunTest(JobFixture):
+    version = "9.8.7"
+    member = "package/bin/bun"
+    binary = f"#!/bin/sh\nprintf '%s\\n' '{version}'\n".encode()
+
+    def setUp(self):
+        super().setUp()
+        (self.tool / ".github").mkdir()
+        self.manifest = self.tool / ".github" / "ci-tools.yaml"
+        (self.tool / ".bun-version").write_text(self.version + "\n", encoding="ascii")
+        self.script = self.tool / "measure.sh"
+        self.script.write_text("printf '%s\\n' \"${PATH%%:*}\"\nbun --version\n", encoding="ascii")
+        self.plan["builds"] = [self.build("main"), self.build("head", self.other)]
+        for build in self.plan["builds"]:
+            build["scripts"] = [{"path": self.script.name, "args": []}]
+
+    def row(self, name, *, version=None, digest=None):
+        return (f"  - name: {name}\n"
+                f"    version: {version or self.version}\n"
+                f"    digest: {digest or hashlib.sha256(self.binary).hexdigest()}\n"
+                '    primary: ""\n'
+                "    # The registry package holds the binary.\n"
+                f'    npm_package: "@example/{name}"\n'
+                f"    npm_member: {self.member}\n")
+
+    def write_manifest(self, *rows):
+        self.manifest.write_text("tools:\n" + "".join(rows), encoding="utf-8")
+
+    def write_tarball(self, filename):
+        with tarfile.open(filename, "w:gz") as archive:
+            entry = tarfile.TarInfo(self.member)
+            entry.size = len(self.binary)
+            archive.addfile(entry, io.BytesIO(self.binary))
+
+    def execute_plan(self, run, *, machine="x86_64", fetch=None, execute=None):
+        def make_job(_plan, writer, _scratch):
+            run.writer = writer
+            return run
+
+        command = run.command
+
+        def invoke(args, **kwargs):
+            if args[0] == "curl":
+                self.assertIsNotNone(fetch, "Bun fetch was not expected")
+                return fetch(args[-1], args[args.index("--output") + 1])
+            return command(args, **kwargs)
+
+        output = io.StringIO()
+        with (patch("copy_run.decode_run_plan", return_value=self.plan),
+              patch.object(job.platform, "machine", return_value=machine),
+              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
+              patch.object(job, "CopyJob", side_effect=make_job),
+              patch.object(run, "command", side_effect=invoke),
+              patch.object(run, "run", side_effect=execute) as serve):
+            status = job.main(["plan"], out=output, scratch=self.scratch)
+        return status, read_frames(output.getvalue().splitlines()), serve
+
+    def test_installs_the_machine_pin_and_puts_it_first_on_each_scripts_path(self):
+        self.write_manifest(self.row("bun-linux-x64"), self.row("bun-linux-aarch64"))
+        for machine, row in (("x86_64", "bun-linux-x64"), ("aarch64", "bun-linux-aarch64")):
+            with self.subTest(machine=machine):
+                run = self.job()
+                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+                destination = run.work / "bin" / "bun"
+
+                def fetch(_url, archive):
+                    self.assertFalse(destination.exists())
+                    self.write_tarball(archive)
+                    return 0, ""
+
+                def serve():
+                    self.assertEqual(destination.read_bytes(), self.binary)
+                    self.assertEqual(destination.stat().st_mode & 0o777, 0o755)
+                    for build in self.plan["builds"]:
+                        run.run_script(build["scripts"][0], build, run.work, self.tool, self.server,
+                                       "http://127.0.0.1:12345")
+
+                fetch = Mock(side_effect=fetch)
+                status, records, served = self.execute_plan(run, machine=machine, fetch=fetch, execute=serve)
+                self.assertEqual(status, 0, records)
+                served.assert_called_once()
+                [(url, _archive)] = [call.args for call in fetch.call_args_list]
+                self.assertEqual(url, f"https://registry.npmjs.org/@example/{row}/-/{row}-{self.version}.tgz")
+                self.assertEqual([r for r in records if r["kind"] == "versions"],
+                                 [{"kind": "versions", "bun": self.version}])
+                self.assertEqual([(r["step"], r["status"]) for r in records if r["kind"] == "timing"],
+                                 [(step, "ok") for step in ("bun-pin", "bun-fetch", "bun-install")])
+                self.assertEqual([(r["output"], r["exit_status"]) for r in records if r["kind"] == "script"],
+                                 [(f"{destination.parent}\n{self.version}\n", 0)] * 2)
+
+    def test_refuses_invalid_pins_and_digest_mismatches_before_serving(self):
+        row = "bun-linux-x64"
+        valid = self.row(row)
+        for manifest, machine, step, message in (
+            (self.row(row, digest="0" * 64), "x86_64", "bun-install", f"{row}: Bun sha256 digest mismatch"),
+            (self.row(row, version="9.8.6"), "x86_64", "bun-pin", f"{row}: version differs from .bun-version"),
+            (self.row("bun-linux-aarch64"), "x86_64", "bun-pin", f"{row}: missing row in .github/ci-tools.yaml"),
+            (valid, "riscv64", "bun-pin", "No Bun row for machine riscv64"),
+            (valid.replace(f"    npm_member: {self.member}\n", ""), "x86_64", "bun-pin",
+             f"{row}: missing npm_member in .github/ci-tools.yaml"),
+            (valid + "    malformed field\n", "x86_64", "bun-pin", f"{row}: cannot read row in .github/ci-tools.yaml"),
+        ):
+            with self.subTest(message=message):
+                self.write_manifest(manifest)
+                run = self.job()
+
+                def fetch(_url, archive):
+                    self.write_tarball(archive)
+                    return 0, ""
+
+                fetch = Mock(side_effect=fetch)
+                status, records, serve = self.execute_plan(run, machine=machine, fetch=fetch)
+                self.assertEqual(status, 1, records)
+                self.assertEqual(records[-1], {"kind": "error", "step": step, "message": message})
+                self.assertEqual(fetch.call_count, int(step == "bun-install"))
+                self.assertFalse((run.work / "bin").exists())
+                serve.assert_not_called()
+
+    def test_refuses_a_failed_fetch_without_framing_transport_details(self):
+        row = "bun-linux-x64"
+        self.write_manifest(self.row(row))
+        run = self.job()
+        fetch = Mock(side_effect=OSError("private transport detail"))
+        status, records, serve = self.execute_plan(run, fetch=fetch)
+        self.assertEqual(status, 1, records)
+        fetch.assert_called_once()
+        self.assertEqual(records[-1], {"kind": "error", "step": "bun-fetch",
+                                       "message": f"{row}: npm package fetch failed"})
+        self.assertNotIn("private transport detail", json.dumps(records))
+        self.assertFalse((run.work / "bin").exists())
+        serve.assert_not_called()
+
+    def test_a_plan_with_no_named_scripts_does_not_fetch_or_report_bun(self):
+        self.plan["builds"] = [self.build("main")]
+        run = self.job()
+        status, records, serve = self.execute_plan(run)
+        self.assertEqual(status, 0, records)
+        self.assertEqual([r for r in records if r["kind"] == "versions"], [{"kind": "versions"}])
+        self.assertFalse((run.work / "bin").exists())
+        serve.assert_called_once()
 
 
 class ScoringJoinTest(JobFixture):
@@ -329,18 +482,24 @@ class ScoringJoinTest(JobFixture):
             (self.commit, "dispatch-seed"),
         ])
         self.assertEqual(self.events.read_text().splitlines(), [
-            "main:boot", "main:coverage", "main:full", "main:keywords", "main:script",
+            "main:boot", "main:coverage", "main:healthz", "main:full", "main:keywords", "main:script",
             "main:coverage", "main:stop", "clear",
-            "change:boot", "change:coverage", "change:full", "change:keywords", "change:script",
+            "change:boot", "change:coverage", "change:healthz", "change:full", "change:keywords", "change:script",
             "change:coverage", "change:pooled", "change:item", "change:stop", "clear",
         ])
         records = self.records()
+        self.assertEqual([row for row in records if row["kind"] == "healthz"], [
+            {"kind": "healthz", "build": build["name"], "commit": build["commit"], "status": 200,
+             "answered_commit": build["commit"], "schema_version": 27}
+            for build in (main, change)
+        ])
         saved = [row for row in records if row["kind"] == "saved_run"]
         self.assertEqual([(row["build"], row["mode"]) for row in saved],
                          [(name, mode) for name in ("main", "change") for mode in ("full", "keywords_only")])
         for row in saved:
             index = 1 if row["build"] == "main" else 2
             original = read_saved_run(run.work / f"build-{index}" / f"{row['mode']}.jsonl.gz")
+            self.assertEqual(original.header["label"], f"example-run-build-{index}-{row['mode']}")
             rebuilt = self.scratch / "rebuilt.gz"
             write_saved_run(rebuilt, row["lines"][0]["saved_run"], row["lines"][1:])
             self.assertEqual(read_saved_run(rebuilt), original)
@@ -365,7 +524,6 @@ class ScoringJoinTest(JobFixture):
 class RunRefusalTest(JobFixture):
     def run_with_stderr(self, mode, stderr, status):
         build = self.build("main")
-        plan = self.plan | {"run_id": "example-run"}
         set_path = self.scratch / "set.jsonl.gz"
         output = io.StringIO()
 
@@ -383,7 +541,7 @@ class RunRefusalTest(JobFixture):
                 run.run_mode(build, "http://127.0.0.1:12345", directory, set_path, mode)
 
         with (patch.object(job.CopyJob, "run", run_set),
-              patch("copy_run.decode_run_plan", return_value=plan),
+              patch("copy_run.decode_run_plan", return_value=self.plan),
               patch.object(job, "installed_versions", return_value={"kind": "versions"}),
               patch.object(job, "resources", return_value={"kind": "resources"})):
             self.assertEqual(job.main(["plan"], out=output, scratch=self.scratch), 1)
@@ -442,6 +600,38 @@ class OrderTest(JobFixture):
         self.assertIn("--set=identity=dev:later\n--set=forced=false", sql)
         self.assertLess(sql.index("DROP INDEX"), sql.index("UPDATE public.embeddings"))
         self.assertLess(sql.index("TRUNCATE public.search_coverage_counts"), sql.index("SELECT definition FROM"))
+
+    def test_healthz_refuses_a_missing_or_wrong_commit_or_failed_status(self):
+        self.plan["source"]["kind"] = "export"
+        for status, claimed, answered, detail in (
+            (200, None, None, "null"),
+            (200, self.other, self.other, self.other),
+            (503, self.commit, self.commit, self.commit),
+            (200, "https://user:secret@example.invalid", None, "an invalid commit"),
+        ):
+            with self.subTest(status=status, answer=detail):
+                self.output = io.StringIO()
+                self.writer = FrameWriter(self.output)
+                self.events.unlink(missing_ok=True)
+                run = self.job()
+                run.database = job.local_database(job.PG_PORT, "dispatch_corpus")
+                run.binaries[self.commit, "dispatch"] = self.server
+                build = self.build("main")
+                build["rows"].update(STUB_HEALTH_STATUS=str(status), STUB_HEALTH_COMMIT=json.dumps(claimed))
+                with self.assertRaises(job.JobError) as refusal:
+                    run.serve(1, build, None)
+                self.assertEqual(run.failed_step, "healthz")
+                self.assertEqual(str(refusal.exception),
+                                 f"main /healthz expected commit {self.commit}, answered {detail} (HTTP {status})")
+                records = self.records()
+                self.assertEqual([row for row in records if row["kind"] == "healthz"], [
+                    {"kind": "healthz", "build": "main", "commit": self.commit, "status": status,
+                     "answered_commit": answered, "schema_version": 27 if status == 200 else None},
+                ])
+                self.assertEqual(self.events.read_text().splitlines(),
+                                 ["main:boot", "main:coverage", "main:healthz", "main:stop"])
+                self.assertNotIn("private health detail", json.dumps(records))
+                self.assertNotIn("secret", json.dumps(records))
 
     def test_a_copy_build_exiting_before_it_serves_frames_exit_status_but_not_its_log(self):
         self.plan["source"]["kind"] = "export"
@@ -673,6 +863,22 @@ class ScriptTest(JobFixture):
                        "DISPATCH_SIGNING_KEY": run.signing_key, "COPY_RUN_URL": url,
                        "COPY_RUN_TOKEN_FILE": str(run.token_file), "STUB_NAME": None}})
 
+    def test_a_script_file_size_or_sha256_mismatch_names_the_variable(self):
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        data = b"test input\n"
+        parts = environment_parts(gzip.compress(data), job.file_part_prefix(0))
+        env = {part["name"]: part["value"] for part in parts}
+        entry = {"index": 0, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        for reason, changed in (("size", {"size": len(data) + 1}), ("sha256", {"sha256": "0" * 64})):
+            with self.subTest(reason=reason), patch.dict(os.environ, env), patch.object(run, "command") as command:
+                script = {"path": "measure.py", "args": [], "files": {"EXAMPLE_QUERIES": entry | changed}}
+                with self.assertRaisesRegex(job.JobError, f"Script file EXAMPLE_QUERIES: {reason} mismatch"):
+                    run.run_script(script, self.build("main"), run.work, self.tool, self.server,
+                                   "http://127.0.0.1:12345")
+                command.assert_not_called()
+                self.assertFalse((run.work / "files").exists())
+
     def test_a_head_script_can_read_main_without_building_it(self):
         for args in ([], ["{main_tree}"]):
             with self.subTest(args=args):
@@ -815,6 +1021,25 @@ class RoundTripRewriteTest(JobFixture):
             run.database = job.local_database(job.PG_PORT, "dispatch_seed")
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
+
+
+class BuildTest(JobFixture):
+    def test_only_the_dispatch_server_is_stamped_with_the_commit_it_serves(self):
+        run = self.job()
+        run.trees[self.commit] = self.tool
+        builds = []
+
+        def command(args, **_):
+            builds.append(args)
+            return 0, ""
+
+        with patch.object(run, "command", side_effect=command), run.stage("builds"):
+            run.build(self.commit, "dispatch", "envoy-dispatch")
+            run.build(self.commit, "dispatch-migrate")
+        self.assertEqual(builds[0][:4], ["go", "build", "-ldflags", f"-X main.buildCommit={self.commit}"])
+        self.assertEqual(builds[0][-1], "./cmd/dispatch")
+        self.assertEqual(builds[1][:3], ["go", "build", "-o"])
+        self.assertNotIn("-ldflags", builds[1])
 
 
 class RoundTripTest(unittest.TestCase):

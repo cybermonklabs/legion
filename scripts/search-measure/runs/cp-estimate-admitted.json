@@ -2,6 +2,7 @@
   "source": { "kind": "seeded", "scale": 0.01 },
   "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
   "set": { "issue": "INFRA-6826", "version": null },
+  "models_under_test": ["none"],
   "dry_run": { "aim": ["short"] },
   "builds": [
     {

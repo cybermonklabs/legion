@@ -1,0 +1,47 @@
+{
+  "source": { "kind": "seeded", "scale": 0.01 },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
+  "rates_issue": "${env.COPY_RUN_RATES_ISSUE}",
+  "set": { "issue": "INFRA-6826", "version": null },
+  "models_under_test": ["none"],
+  "builds": [
+    {
+      "name": "embed-1",
+      "commit": "main",
+      "mark": true,
+      "rows": {
+        "DISPATCH_EMBEDDER": "azure",
+        "DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}",
+        "DISPATCH_AZURE_EMBED_DEPLOYMENT": "eval-embed-v-4-0",
+        "DISPATCH_AZURE_TENANT_ID": "${profile.azure.tenant_id}",
+        "DISPATCH_AZURE_CLIENT_ID": "${profile.azure.client_id}",
+        "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "{azure_token_file}",
+        "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "7312000"
+      }
+    },
+    {
+      "name": "embed-2",
+      "commit": "main",
+      "mark": true,
+      "rows": {
+        "DISPATCH_EMBEDDER": "azure",
+        "DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}",
+        "DISPATCH_AZURE_EMBED_DEPLOYMENT": "eval-embed-v-4-0",
+        "DISPATCH_AZURE_TENANT_ID": "${profile.azure.tenant_id}",
+        "DISPATCH_AZURE_CLIENT_ID": "${profile.azure.client_id}",
+        "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "{azure_token_file}",
+        "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "7312000"
+      }
+    },
+    {
+      "name": "dev-3",
+      "commit": "main",
+      "rows": { "DISPATCH_DEV_EMBEDDER": "1", "DISPATCH_DEV_SIGNIN": "1" }
+    },
+    {
+      "name": "dev-4",
+      "commit": "main",
+      "rows": { "DISPATCH_DEV_EMBEDDER": "1", "DISPATCH_DEV_SIGNIN": "1" }
+    }
+  ]
+}

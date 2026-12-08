@@ -10,6 +10,7 @@ import math
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,26 +21,30 @@ from copy import deepcopy
 from dataclasses import asdict
 from datetime import date, datetime, time, timezone
 from pathlib import Path, PurePosixPath
+from time import sleep as _sleep
 from urllib.error import URLError
 from urllib.parse import quote
 
 import copy_cache
 import copy_frames
 import copy_rates
+import quality_judge
 import quality_run
-from copy_run_job import SET_PART, TABLES
+from copy_run_job import (FILE_PART, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT, SCRIPT_FILE_NAME, SET_PART, TABLES,
+                          file_part_prefix)
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
-from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, write_artifact
-from quality_gate import aimed_classes, start_check
-from quality_score import TOP
-from quality_set import REFERENCE_SET_ISSUE, item_key
+from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
+from quality_gate import aimed_classes, check_step_name, start_check
+from quality_score import TOP, ScoreRefused
+from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
 NO_IDENTITY = "build-no-identity"
 CONTAINER = "copy-run"
 SET_PART_SIZE = 100_000
+ENVIRONMENT_LIMIT = 1_000_000
 JOB_ROWS = frozenset("""
     DATABASE_URL DISPATCH_AGENT_TOKEN DISPATCH_PORT DISPATCH_LISTEN_HOST DISPATCH_LISTEN_FD
     DISPATCH_SERVER_URL HOME DISPATCH_NATS_DISABLED DISPATCH_IDENTITY
@@ -59,6 +64,7 @@ TOKEN_FILES = {
 }
 SUBSTITUTION = re.compile(r"\$\{(profile|env)\.([^{}]+)\}")
 SHA = re.compile(r"[0-9a-fA-F]{40}")
+_CLUSTER_NAME_URL = "http://metadata.google.internal/computeMetadata/v1/instance/attributes/cluster-name"
 
 
 class Refused(ValueError):
@@ -95,8 +101,10 @@ def _check_profile(value, rule, field):
     # Only the types and constraints used by the profile schema are needed here.
     if rule["type"] == "string":
         _string(value, field, empty="minLength" not in rule)
+        if "maxLength" in rule and len(value) > rule["maxLength"]:
+            raise Refused(f"{field}: expected at most {rule['maxLength']} characters")
         if "pattern" in rule and not re.fullmatch(rule["pattern"], value):
-            raise Refused(f"{field}: expected an image pinned by sha256 digest")
+            raise Refused(f"{field}: expected {rule['description']}")
         return
     properties = rule.get("properties", {})
     if "patternProperties" in rule:
@@ -163,6 +171,15 @@ def _check_commit(value, field):
         raise Refused(f"{field}: expected main, head or a 40-hex SHA")
 
 
+def _validate_row_name(key, field, *, allow_token_files=False):
+    if key in JOB_ROWS:
+        raise Refused(f"{field}: {key} is owned by the Job")
+    if allow_token_files and key in TOKEN_FILES:
+        return
+    if key in CREDENTIAL_ROWS or key.endswith(CREDENTIAL_SUFFIXES):
+        raise Refused(f"{field}: {key} names a credential")
+
+
 def _validate_rows(rows, name, source):
     if not isinstance(rows, dict):
         raise Refused(f"{name}.rows: expected an object")
@@ -170,19 +187,53 @@ def _validate_rows(rows, name, source):
         _string(value, f"{name}.{key}", empty=True)
         if not key or "=" in key or "\0" in key:
             raise Refused(f"{name}: invalid environment row name")
-        if key in JOB_ROWS:
-            raise Refused(f"{name}: {key} is owned by the Job")
-        if key in TOKEN_FILES:
-            if value != TOKEN_FILES[key]:
-                raise Refused(f"{name}: {key} must be {TOKEN_FILES[key]}")
-        elif key in CREDENTIAL_ROWS or key.endswith(CREDENTIAL_SUFFIXES):
-            raise Refused(f"{name}: {key} names a credential")
+        _validate_row_name(key, name, allow_token_files=True)
+        if key in TOKEN_FILES and value != TOKEN_FILES[key]:
+            raise Refused(f"{name}: {key} must be {TOKEN_FILES[key]}")
     kind = copy_rates.embedder_kind(rows)
     dev = rows.get("DISPATCH_DEV_EMBEDDER", "").strip() == "1"
     if kind == "bedrock":
         raise Refused(f"{name}: Bedrock is not supported (DISPATCH_EMBEDDER is unset or bedrock)")
     if dev and source == "export":
         raise Refused(f"{name}: DISPATCH_DEV_EMBEDDER is not allowed on a copy")
+
+
+def _read_script_file(path, field):
+    _string(path, field)
+    not_regular = f"{field}: expected a readable regular file"
+    too_large = f"{field}: file exceeds {SCRIPT_FILE_LIMIT:,} bytes"
+    try:
+        # Opening nonblocking lets us check the opened file type without waiting on a FIFO.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise Refused(not_regular)
+            if info.st_size > SCRIPT_FILE_LIMIT:
+                raise Refused(too_large)
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                data = stream.read(SCRIPT_FILE_LIMIT + 1)
+        finally:
+            os.close(fd)
+    except (OSError, UnicodeError):
+        raise Refused(not_regular) from None
+    if len(data) > SCRIPT_FILE_LIMIT:
+        raise Refused(too_large)
+    return gzip.compress(data, mtime=0), len(data), hashlib.sha256(data).hexdigest()
+
+
+def _validate_script_files(files, field):
+    if not isinstance(files, dict):
+        raise Refused(f"{field}: expected an object")
+    result = {}
+    for key, path in files.items():
+        if not SCRIPT_FILE_NAME.fullmatch(key):
+            raise Refused(f"{field}: {key!r} is not a valid environment variable name")
+        _validate_row_name(key, field)
+        if key in SCRIPT_ENV_ROWS:
+            raise Refused(f"{field}: {key} is set by the Job for scripts")
+        result[key] = _read_script_file(path, f"{field}.{key}")
+    return result
 
 
 def _validate_build(build, source):
@@ -200,7 +251,7 @@ def _validate_build(build, source):
         raise Refused(f"{name}.scripts: expected an array")
     scripts = []
     for script in build["scripts"]:
-        _object(script, f"{name}.script", required=("path",), optional=("args", "starts_server"))
+        _object(script, f"{name}.script", required=("path",), optional=("args", "starts_server", "files"))
         script = {"args": [], "starts_server": False, **script}
         path = script["path"]
         _string(path, f"{name}.script.path")
@@ -211,6 +262,8 @@ def _validate_build(build, source):
             raise Refused(f"{name}.script.starts_server: expected a boolean")
         if script["starts_server"] and build["rows"].get("DISPATCH_DEV_SIGNIN", "").strip() == "1":
             raise Refused(f"{name}: {path} starts a server beside a DISPATCH_DEV_SIGNIN=1 build")
+        if "files" in script:
+            script["files"] = _validate_script_files(script["files"], f"{name}: {path}.files")
         scripts.append(script)
     return build | {"scripts": scripts}
 
@@ -243,8 +296,10 @@ def _comparison(options, field, record_issue):
     if not isinstance(options["steps"], dict):
         raise Refused(f"{field}.steps: expected a map of step names to build names")
     for step, build in options["steps"].items():
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", step):
-            raise Refused(f"{field}.steps: expected filename-safe step names")
+        try:
+            check_step_name(step)
+        except quality_run.RunRefused as exc:
+            raise Refused(str(exc)) from None
         _string(build, f"{field}.steps.{step}")
     return options
 
@@ -253,7 +308,7 @@ def load_spec(path, profile, *, env=None):
     raw = expand(_json(path), profile, os.environ if env is None else env)
     _object(raw, "spec", required=("source", "record_issue"), optional=(
         "rates_issue", "set", "builds", "cache", "gateway_token", "test", "deadline_seconds", "probe",
-        "gate", "dry_run"))
+        "gate", "dry_run", "models_under_test"))
     spec = {"rates_issue": None, "set": None, "builds": [], "cache": None, "gateway_token": None,
             "test": {}, "probe": None, "gate": None, "dry_run": None, **raw}
     source = spec["source"]
@@ -328,6 +383,14 @@ def load_spec(path, profile, *, env=None):
         _string(spec["set"]["issue"], "set.issue")
         if spec["set"].get("version") is not None:
             _int(spec["set"]["version"], "set.version")
+        models = spec.get("models_under_test", [])
+        _strings(models, "models_under_test")
+        try:
+            quality_judge.parse_models_under_test(models)
+        except (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused) as exc:
+            raise Refused(str(exc)) from None
+    elif "models_under_test" in raw:
+        raise Refused("models_under_test requires a set")
     if spec["gate"] is not None:
         spec["gate"] = _comparison(spec["gate"], "gate", spec["record_issue"])
     if spec["dry_run"] is not None:
@@ -397,6 +460,20 @@ def _resolve_commit(commit, main, tool):
     return {"main": main, "head": tool}.get(commit, commit.lower())
 
 
+def _holds_commit(runner, tree, commit):
+    return not _git(runner, tree, "cat-file", "-e", f"{commit}^{{commit}}", check=False).returncode
+
+
+def _ensure_commit(runner, tree, commit):
+    """Whether the tool tree holds the commit, fetching it from origin first when it does not."""
+    if _holds_commit(runner, tree, commit):
+        return True
+    # A clone of one branch lacks the other build commits, main's head among them, and the
+    # per-path check would then call every script of such a commit absent.
+    _git(runner, tree, "fetch", "--no-tags", "--quiet", "origin", commit, check=False)
+    return _holds_commit(runner, tree, commit)
+
+
 def resolve_commits(spec, tree, runner):
     if _git(runner, tree, "status", "--porcelain", "--untracked-files=all").stdout:
         raise Refused("working copy is dirty; run from a clean, pushed tool commit")
@@ -409,14 +486,21 @@ def resolve_commits(spec, tree, runner):
     if "refs/heads/main" not in heads:
         raise Refused("origin does not advertise refs/heads/main")
     main_commit = heads["refs/heads/main"]
-    builds = []
-    for build in spec["builds"]:
-        commit = _resolve_commit(build["commit"], main_commit, tool_commit)
+    builds = [build | {"commit": _resolve_commit(build["commit"], main_commit, tool_commit)}
+              for build in spec["builds"]]
+    held = set()
+    for build in builds:
+        commit = build["commit"]
+        if not build["scripts"] or commit in held:
+            continue
+        if not _ensure_commit(runner, tree, commit):
+            raise Refused(f"{build['name']}: build commit {commit} is not in the tool tree, and origin did not give it")
+        held.add(commit)
+    for build in builds:
         for script in build["scripts"]:
             path = script["path"]
-            if _git(runner, tree, "cat-file", "-e", f"{commit}:{path}", check=False).returncode:
-                raise Refused(f"{build['name']}: {path} is absent from build commit {commit}")
-        builds.append(build | {"commit": commit})
+            if _git(runner, tree, "cat-file", "-e", f"{build['commit']}:{path}", check=False).returncode:
+                raise Refused(f"{build['name']}: {path} is absent from build commit {build['commit']}")
     return tool_commit, main_commit, builds
 
 
@@ -483,15 +567,32 @@ def strip_set(query_set, *, seeded):
     return gzip.compress(("\n".join(lines) + "\n").encode(), mtime=0)
 
 
-def set_environment(data):
-    if data is None:
-        return []
+def environment_parts(data, prefix=SET_PART):
     packed = base64.b64encode(data).decode("ascii")
-    return [{"name": f"{SET_PART}{index}", "value": packed[start:start + SET_PART_SIZE]}
+    return [{"name": f"{prefix}{index}", "value": packed[start:start + SET_PART_SIZE]}
             for index, start in enumerate(range(0, len(packed), SET_PART_SIZE))]
 
 
-def build_manifest(profile, spec, plan, estimate, *, set_data=None, entry_script, title):
+def pack_script_files(builds, environment):
+    plan_builds = []
+    index = 0
+    for build in builds:
+        scripts = []
+        for script in build["scripts"]:
+            files = {}
+            for name, (packed, size, digest) in script.get("files", {}).items():
+                environment.extend(environment_parts(packed, file_part_prefix(index)))
+                files[name] = {"index": index, "size": size, "sha256": digest}
+                index += 1
+            scripts.append(script | {"files": files} if files else script)
+        plan_builds.append(build | {"scripts": scripts})
+    return plan_builds
+
+
+def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, title):
+    total = sum(len(row["value"]) for row in environment)
+    if total > ENVIRONMENT_LIMIT:
+        raise Refused(f"Job environment values total {total:,} characters. The limit is {ENVIRONMENT_LIMIT:,}.")
     export = spec["source"]["kind"] == "export"
     account = service_account(profile, spec)
     gateway = _uses_gateway(spec)
@@ -530,7 +631,7 @@ def build_manifest(profile, spec, plan, estimate, *, set_data=None, entry_script
         "name": CONTAINER, "image": profile["image"],
         # Kubernetes consumes the first dollar of each pair, leaving shell expansion to bash.
         "command": ["/bin/bash", "-c", entry_script.replace("$", "$$"), CONTAINER],
-        "args": [argument], "env": set_environment(set_data), "volumeMounts": mounts,
+        "args": [argument], "env": environment, "volumeMounts": mounts,
         "resources": {"requests": {"cpu": "8" if export else "4", "memory": request_mem},
                       "limits": {"cpu": "16" if export else "8", "memory": limit_mem}},
     }
@@ -540,7 +641,9 @@ def build_manifest(profile, spec, plan, estimate, *, set_data=None, entry_script
     }, "spec": {
         "activeDeadlineSeconds": deadline, "backoffLimit": 0, "podReplacementPolicy": "Failed",
         "ttlSecondsAfterFinished": 3600,
-        "template": {"metadata": {"labels": pod_labels, "annotations": annotations}, "spec": {
+        "template": {"metadata": {
+            "labels": pod_labels, "annotations": annotations | {"theorem.dev/cluster": profile["cluster"]},
+        }, "spec": {
             "restartPolicy": "Never", "serviceAccountName": account, "automountServiceAccountToken": False,
             "enableServiceLinks": False, "securityContext": {"fsGroup": 1000},
             "activeDeadlineSeconds": deadline, "runtimeClassName": profile["runtime_class"],
@@ -568,9 +671,28 @@ def estimate_run(spec, builds, tree, runner, client):
                                rates=lambda: copy_rates.read_rate_record(artifacts) if artifacts else None)
 
 
-def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
+def _local_cluster(run):
+    try:
+        cluster = run(["curl", "--disable", "--silent", "--fail", "--max-time", "5", "--noproxy", "*",
+                       "-H", "Metadata-Flavor: Google", _CLUSTER_NAME_URL],
+                      capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        raise Refused("could not read this pod's worker name from the metadata server") from None
+    if not cluster:
+        raise Refused("the metadata server returned an empty worker name")
+    return cluster
+
+
+def _last_stderr_line(stderr):
+    if isinstance(stderr, str) and (stderr := stderr.strip()):
+        return stderr.splitlines()[-1].strip()[:300]
+    return ""
+
+
+def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started=lambda job: None,
+            placed=lambda placement: None, sleep=_sleep):
     namespace = profile["namespace"]
-    cmd = ["kubectl", "-n", namespace]
+    manager = ["kubectl", "--kubeconfig", manager_kubeconfig, "-n", namespace]
     payload = json.dumps(manifest)
     tmpdir = os.environ.get("TMPDIR")
     if not tmpdir:
@@ -578,19 +700,36 @@ def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
     with tempfile.NamedTemporaryFile(prefix="copy-run-", suffix=".log", dir=tmpdir, delete=False) as log:
         raw_log = Path(log.name)
     out(f"Raw log: {raw_log}")
-    runner.run(cmd + ["create", "--dry-run=server", "-f", "-"], input=payload, text=True,
+    runner.run(manager + ["create", "--dry-run=server", "-f", "-"], input=payload, text=True,
                stdout=subprocess.DEVNULL, check=True)
-    job = runner.run(cmd + ["create", "-f", "-", "-o", "jsonpath={.metadata.name}"],
-                     input=payload, text=True, stdout=subprocess.PIPE, check=True).stdout.strip()
-    if not job:
+    created = runner.run(manager + ["create", "-f", "-", "-o", "jsonpath={.metadata.name} {.metadata.uid}"],
+                         input=payload, text=True, stdout=subprocess.PIPE, check=True).stdout.split()
+    if not created:
         raise Refused("kubectl create did not return a Job name")
+    job = created[0]
+
+    def read_manager(description, *operation):
+        argv = [*manager, *operation]
+        max_attempts = 6
+        for failures in range(1, max_attempts + 1):
+            try:
+                return runner.run(argv, capture_output=True, text=True, check=True, timeout=65).stdout
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                if failures == max_attempts:
+                    stderr = exc.stderr
+                    # TimeoutExpired can hold bytes even with text=True.
+                    if isinstance(stderr, bytes):
+                        stderr = stderr.decode(errors="replace")
+                    line = _last_stderr_line(stderr) or "none"
+                    raise Refused(f"could not read the {description} for Job {job} "
+                                  f"after {failures} failed reads: {line}") from None
+            sleep(2 ** failures)
 
     def job_conditions():
-        result = runner.run(cmd + ["get", "job", job, "--ignore-not-found", "-o", "json"],
-                            capture_output=True, text=True, check=True, timeout=65)
-        if not result.stdout.strip():
+        output = read_manager("conditions", "get", "job", job, "--ignore-not-found", "-o", "json")
+        if not output.strip():
             return None
-        return [condition for condition in json.loads(result.stdout).get("status", {}).get("conditions", [])
+        return [condition for condition in json.loads(output).get("status", {}).get("conditions", [])
                 if condition.get("status") == "True"]
 
     def job_finished():
@@ -603,12 +742,38 @@ def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
                   if condition.get("type") in ("Failed", "FailureTarget") and condition.get("reason")]
         return failed[0] if failed else None
 
+    placement = None
+
+    def job_placed():
+        nonlocal placement
+        output = read_manager("Workload", "get", "workloads.kueue.x-k8s.io", "-l",
+                              f"kueue.x-k8s.io/job-uid={uid}", "-o", "json")
+        for workload in json.loads(output)["items"]:
+            cluster = (workload.get("status") or {}).get("clusterName")
+            if not cluster:
+                continue
+            if cluster != profile["cluster"]:
+                raise Refused(f"Job {job} was placed on {cluster}, not the profile's worker {profile['cluster']}")
+            if placement is None:
+                local_cluster = _local_cluster(runner.run)
+                if cluster != local_cluster:
+                    raise Refused(f"Job {job} was placed on {cluster}, not this pod's worker {local_cluster}")
+                name = workload["metadata"]["name"]
+                placement = {"workload": name, "cluster": cluster}
+                out(f"Worker: {cluster} (Workload {name})")
+                placed(placement)
+        return placement is not None
+
     try:
+        if len(created) != 2:
+            raise Refused(f"kubectl create did not return a UID for Job {job}")
+        uid = created[1]
         out(f"Job: {job}")
         started(job)
         records = copy_frames.follow(namespace, job, CONTAINER,
                                      raw_log, profile["cloud_logging_project"], run=runner.run,
-                                     popen=runner.popen, job_finished=job_finished, job_failure=job_failure)
+                                     popen=runner.popen, job_finished=job_finished, job_failure=job_failure,
+                                     job_placed=job_placed, worker_cluster=profile["cluster"])
         if any(record["kind"] == "error" for record in records):
             details = []
             for record in records:
@@ -622,7 +787,7 @@ def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
     finally:
         failed = sys.exc_info()[0] is not None
         try:
-            runner.run(cmd + ["delete", "job", job, "--ignore-not-found"], check=True, timeout=65)
+            runner.run(manager + ["delete", "job", job, "--ignore-not-found"], check=True, timeout=65)
         except (OSError, subprocess.SubprocessError):
             message = f"could not delete Job {job} in namespace {namespace}"
             if not failed:
@@ -653,13 +818,16 @@ def select_set(spec, builds, main_commit, read_dispatch):
             raise Refused(f"comparison build {comparison['main']} must serve the main commit")
     artifacts = SetArtifacts(selection["issue"], client=read_dispatch())
     version = selection.get("version")
-    if not comparisons:
-        return artifacts.read(version)
     # The scorer's gate command always reads the newest frozen set.
-    newest = artifacts.read()
-    if version is not None and version != newest.version:
-        raise Refused(f"gate or dry run requires the newest frozen set (version {newest.version})")
-    return newest
+    query_set = artifacts.read(None if comparisons else version)
+    if comparisons and version is not None and version != query_set.version:
+        raise Refused(f"gate or dry run requires the newest frozen set (version {query_set.version})")
+    try:
+        quality_judge.check_judging(
+            query_set, artifacts, models_under_test=quality_judge.parse_models_under_test(spec["models_under_test"]))
+    except (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused) as exc:
+        raise Refused(str(exc)) from None
+    return query_set
 
 
 def rebuild_saved_runs(records, builds, query_set, scratch):
@@ -729,6 +897,8 @@ def _score_runs(spec, builds, query_set, paths, items, runner, out):
         return 0
     by_name = {build["name"]: build for build in builds}
     shared = ["--set-issue", spec["set"]["issue"]]
+    for model in spec["models_under_test"]:
+        shared += ["--model-under-test", model]
     if items is not None:
         shared += ["--items", str(items)]
     status = 0
@@ -798,7 +968,7 @@ def _record_manifest(manifest, job):
     kept["metadata"]["name"] = job
     for container in kept["spec"]["template"]["spec"]["containers"]:
         for variable in container["env"]:
-            if variable["name"].startswith(SET_PART):
+            if variable["name"].startswith((SET_PART, FILE_PART)):
                 variable["value"] = "sha256:" + hashlib.sha256(variable["value"].encode()).hexdigest()
     return kept
 
@@ -825,19 +995,25 @@ def record_restore_time(spec, record, scratch, publish):
     _write_json(publish, spec["rates_issue"], "copy-run-times.json", value, scratch)
 
 
-def _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths):
+def _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, *, placement):
     builds = {build["name"]: {key: build[key] for key in (
         "commit", "rows", "mark", "production_model", "identity", "sentinel_identity", "vector_set")}
         for build in plan["builds"]}
     restore = [row["report"] for row in records if row["kind"] == "restore"]
     night = next((row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"), None)
-    record = {"version": 1, "job": job, "manifest": _record_manifest(manifest, job),
+    record = {"version": 1, "job": job, "placement": placement, "manifest": _record_manifest(manifest, job),
               "profile": profile_source, "source": spec["source"]["kind"], "estimate": asdict(estimate),
               "tool_commit": plan["tool_commit"], "main_commit": plan["main_commit"], "finished_at": quality_run._now(),
               "set": plan["set"], "gate": spec["gate"], "dry_run": spec["dry_run"], "builds": builds,
               "restore": restore, "export_night": night,
               "bucket": bucket_report(records, plan["profile"]["export_prefix"])}
-    kinds = {"coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
+    record["script_files"] = [
+        {"build": build["name"], "script": script["path"], "variable": name,
+         "size": entry["size"], "sha256": entry["sha256"]}
+        for build in plan["builds"] for script in build["scripts"]
+        for name, entry in script.get("files", {}).items()
+    ]
+    kinds = {"healthz", "coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
              "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
              "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready"}
     for row in records:
@@ -865,13 +1041,14 @@ def _answer_artifact(plan, path):
     return f"answers-{plan['run_id']}-{path.name}"
 
 
-def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, query_set, runner, publish, out):
+def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, query_set, runner, publish, out, *,
+                placement):
     with tempfile.TemporaryDirectory(prefix="copy-run-scoring-", dir=os.environ["TMPDIR"]) as directory:
         scratch = Path(directory)
         paths = rebuild_saved_runs(records, plan["builds"], query_set, scratch)
         items = write_seeded_items(records, scratch / "seeded-items.jsonl",
                                    seeded=query_set is not None and spec["source"]["kind"] == "seeded")
-        record = _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths)
+        record = _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, placement=placement)
         for (build, mode), path in paths.items():
             record["builds"][build].setdefault("answers", {})[mode] = _answer_artifact(plan, path)
         name = f"copy-run-{plan['run_id']}.json"
@@ -989,6 +1166,11 @@ def _profile_input(args, read_dispatch):
 def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=print, entry_path=None,
                 publish=write_artifact):
     """Run one Job, then score and publish its verified records from this process."""
+    if not args.estimate:
+        if args.manager_kubeconfig is None:
+            raise Refused("--manager-kubeconfig is required to start a Job")
+        if not Path(args.manager_kubeconfig).is_file() or not os.access(args.manager_kubeconfig, os.R_OK):
+            raise Refused("--manager-kubeconfig must name a readable file")
     runner = Subprocesses() if runner is None else runner
     env = os.environ if env is None else env
 
@@ -1004,6 +1186,13 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     tool, main, builds = resolve_commits(spec, tree, runner)
     builds = order_builds(builds, main)
 
+    try:
+        require_issue(read_dispatch(), spec["record_issue"])
+        if spec["rates_issue"] is not None:
+            require_issue(read_dispatch(), spec["rates_issue"])
+    except (SetRefused, DispatchRefused) as exc:
+        raise Refused(str(exc)) from None
+
     estimate = estimate_run(spec, builds, tree, runner, read_dispatch)
     out(copy_rates.format_estimate(estimate))
     if estimate.answer == "refused":
@@ -1016,19 +1205,27 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     if not session:
         raise Refused("set --session, PI_SESSION_ID or DISPATCH_SESSION_ID before starting a Job")
     query_set = select_set(spec, builds, main, read_dispatch)
-    set_data = None
+    environment = []
     if query_set is not None:
         spec["set"]["version"] = query_set.version
-        set_data = strip_set(query_set, seeded=spec["source"]["kind"] == "seeded")
-    plan = build_run_plan(profile, spec, builds, estimate, tool_commit=tool, main_commit=main,
+        environment = environment_parts(strip_set(query_set, seeded=spec["source"]["kind"] == "seeded"))
+    plan = build_run_plan(profile, spec, pack_script_files(builds, environment), estimate,
+                          tool_commit=tool, main_commit=main,
                           session_id=session, run_id=uuid.uuid4().hex)
     entry = Path(entry_path or HERE / "copy_run_entry.sh").read_text(encoding="utf-8")
-    manifest = build_manifest(profile, spec, plan, estimate, set_data=set_data, entry_script=entry,
+    manifest = build_manifest(profile, spec, plan, estimate, environment=environment, entry_script=entry,
                               title=args.title or "Dispatch search copy run")
     jobs = []
-    records = run_job(profile, manifest, runner, out=out, started=jobs.append)
+    placement = None
+
+    def remember_placement(observed):
+        nonlocal placement
+        placement = observed
+
+    records = run_job(profile, manifest, runner, manager_kubeconfig=args.manager_kubeconfig,
+                      out=out, started=jobs.append, placed=remember_placement)
     return _finish_run(spec, plan, estimate, profile_source, manifest, jobs[0], records,
-                       query_set, runner, publish, out)
+                       query_set, runner, publish, out, placement=placement)
 
 
 def main(argv=None, **options):
@@ -1040,6 +1237,7 @@ def main(argv=None, **options):
     profile.add_argument("--profile-artifact", metavar="ISSUE/SLUG@vNUMBER")
     run.add_argument("--spec", required=True)
     run.add_argument("--estimate", action="store_true")
+    run.add_argument("--manager-kubeconfig", metavar="PATH", help="build manager kubeconfig (required to start a Job)")
     run.add_argument("--session")
     run.add_argument("--title")
     check = commands.add_parser("check-log", help="verify a raw log's frames")
@@ -1077,7 +1275,10 @@ def main(argv=None, **options):
     except subprocess.CalledProcessError as exc:
         # Never print the command's input or environment, which can contain run data.
         tool = " ".join(exc.cmd[:2]) if exc.cmd[0] != "kubectl" else "kubectl"
-        print(f"copy_run: {tool} failed (exit {exc.returncode})", file=sys.stderr)
+        message = f"copy_run: {tool} failed (exit {exc.returncode})"
+        if tool == "kubectl" and (line := _last_stderr_line(exc.stderr)):
+            message += f": {line}"
+        print(message, file=sys.stderr)
         return 1
     except (ValueError, OSError, KeyError, RuntimeError, URLError, DispatchRefused, copy_frames.FollowError,
             subprocess.TimeoutExpired) as exc:
