@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -20,10 +19,29 @@ type DispatchUploader struct {
 	Run                CommandRunner
 }
 
-var slugSeparators = regexp.MustCompile(`[^a-z0-9]+`)
+type dispatchArtifact struct {
+	Name     string            `json:"name"`
+	Slug     string            `json:"slug"`
+	Kind     string            `json:"kind"`
+	Versions []dispatchVersion `json:"versions"`
+}
 
-func artifactSlug(name string) string {
-	return strings.Trim(slugSeparators.ReplaceAllString(strings.ToLower(name), "-"), "-")
+type dispatchVersion struct {
+	Number int    `json:"number"`
+	Token  string `json:"token"`
+}
+
+func (a dispatchArtifact) latestVersion() (dispatchVersion, error) {
+	var latest dispatchVersion
+	for _, version := range a.Versions {
+		if version.Number > latest.Number {
+			latest = version
+		}
+	}
+	if latest.Number < 1 {
+		return latest, errors.New("Dispatch artifact metadata names no stored version")
+	}
+	return latest, nil
 }
 func (d DispatchUploader) command(ctx context.Context, args ...string) ([]byte, error) {
 	binary := d.Binary
@@ -40,9 +58,6 @@ func (d DispatchUploader) command(ctx context.Context, args ...string) ([]byte, 
 		if message == "" {
 			message = strings.TrimSpace(string(out.Stdout))
 		}
-		if strings.Contains(message, "ARTIFACT_NOT_FOUND") {
-			return nil, os.ErrNotExist
-		}
 		return nil, fmt.Errorf("dispatch %s: %s", args[0], message)
 	}
 	return out.Stdout, nil
@@ -50,22 +65,20 @@ func (d DispatchUploader) command(ctx context.Context, args ...string) ([]byte, 
 func (d DispatchUploader) Put(ctx context.Context, name, path string, replace bool) error {
 	args := []string{"artifact", "--issue", d.Issue, "--name", name, "--path", path}
 	if replace {
-		raw, err := d.command(ctx, "doc-read", "--issue", d.Issue, "--artifact", artifactSlug(name))
+		artifact, err := d.artifact(ctx, name)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		if err == nil {
-			token := ""
-			for _, line := range strings.Split(string(raw), "\n") {
-				if value, ok := strings.CutPrefix(line, "Document token:"); ok {
-					token = strings.TrimSpace(value)
-				}
+			version, err := artifact.latestVersion()
+			if err != nil {
+				return err
 			}
-			if token == "" {
-				return errors.New("dispatch doc-read returned no document token")
+			args = append(args, "--force")
+			if version.Token != "" {
+				precondition, _ := json.Marshal(map[string]string{"document": version.Token})
+				args = append(args, "--precondition-json", string(precondition))
 			}
-			precondition, _ := json.Marshal(map[string]string{"document": token})
-			args = append(args, "--force", "--precondition-json", string(precondition))
 		}
 	}
 	if !replace {
@@ -88,22 +101,62 @@ func (d DispatchUploader) Put(ctx context.Context, name, path string, replace bo
 	_, err := d.command(ctx, args...)
 	return err
 }
+
+// Only a successful metadata list proves that an artifact is absent. CLI refusals
+// are errors, including a missing issue, denied access and failed downloads.
+func (d DispatchUploader) artifact(ctx context.Context, name string) (dispatchArtifact, error) {
+	base := "/api/v1/issues/" + url.PathEscape(d.Issue)
+	raw, err := d.command(ctx, "api", "--path", base+"/artifacts")
+	if err != nil {
+		return dispatchArtifact{}, err
+	}
+	var artifacts []dispatchArtifact
+	if err = json.Unmarshal(raw, &artifacts); err != nil {
+		return dispatchArtifact{}, fmt.Errorf("decode Dispatch artifact metadata: %w", err)
+	}
+	if artifacts == nil {
+		return dispatchArtifact{}, errors.New("Dispatch artifact metadata is not a list")
+	}
+	if len(artifacts) == 0 {
+		// The list route can return [] for an unknown issue as well as an empty one.
+		raw, err = d.command(ctx, "api", "--path", base)
+		if err != nil {
+			return dispatchArtifact{}, err
+		}
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err = json.Unmarshal(raw, &issue); err != nil {
+			return dispatchArtifact{}, err
+		}
+		if issue.Key == "" {
+			return dispatchArtifact{}, errors.New("Dispatch issue metadata names no issue")
+		}
+	}
+	for _, artifact := range artifacts {
+		if artifact.Name == "" || artifact.Slug == "" {
+			return dispatchArtifact{}, errors.New("Dispatch artifact metadata names no artifact")
+		}
+		if artifact.Name == name || artifact.Slug == name {
+			if artifact.Kind != "file" {
+				return dispatchArtifact{}, errors.New("Dispatch artifact is not a file")
+			}
+			return artifact, nil
+		}
+	}
+	return dispatchArtifact{}, os.ErrNotExist
+}
+
 func (d DispatchUploader) Get(ctx context.Context, name string) ([]byte, error) {
-	slug := artifactSlug(name)
-	raw, err := d.command(ctx, "read", "--issue", d.Issue, "--artifact", slug)
+	artifact, err := d.artifact(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	version := 0
-	for _, line := range strings.Split(string(raw), "\n") {
-		if value, ok := strings.CutPrefix(line, "Versions:"); ok {
-			version, _ = strconv.Atoi(strings.TrimSpace(value))
-		}
+	version, err := artifact.latestVersion()
+	if err != nil {
+		return nil, err
 	}
-	if version < 1 {
-		return nil, errors.New("dispatch read returned no artifact version")
-	}
-	return d.command(ctx, "api", "--path", "/api/v1/issues/"+url.PathEscape(d.Issue)+"/artifacts/"+url.PathEscape(slug)+"/versions/"+strconv.Itoa(version))
+	return d.command(ctx, "api", "--path", "/api/v1/issues/"+url.PathEscape(d.Issue)+"/artifacts/"+url.PathEscape(artifact.Slug)+"/versions/"+strconv.Itoa(version.Number))
 }
 
 // Upload runs separately from GitHub readers, after the installation's batch has exited.

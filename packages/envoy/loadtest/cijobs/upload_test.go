@@ -14,21 +14,21 @@ func TestDispatchUploadsUseTheDocumentTokenAndDownloadsUseTheVersion(t *testing.
 	var commands []Command
 	d := DispatchUploader{Issue: "ISSUE-1", Dir: t.TempDir(), Run: func(_ context.Context, c Command) Output {
 		commands = append(commands, c)
-		switch c.Args[0] {
-		case "doc-read":
-			return Output{Stdout: []byte("Document token: sha256:example-token\n")}
-		case "read":
-			return Output{Stdout: []byte("Versions: 7\n")}
-		case "api":
+		if c.Args[0] == "api" {
+			if strings.HasSuffix(c.Args[len(c.Args)-1], "/artifacts") {
+				return Output{Stdout: []byte(`[{"name":"state.json","slug":"state-json","kind":"file","versions":[{"number":7,"token":"sha256:example-token"}]}]`)}
+			}
 			return Output{Stdout: []byte("saved-state-bytes")}
-		default:
+		}
+		if c.Args[0] == "artifact" {
 			return Output{}
 		}
+		return Output{ExitCode: 1, Stderr: []byte("unexpected prose read")}
 	}}
 	if err := d.Put(t.Context(), "state.json", "/example/state.json", true); err != nil {
 		t.Fatal(err)
 	}
-	if len(commands) != 2 || commands[0].Args[0] != "doc-read" || !strings.Contains(strings.Join(commands[1].Args, " "), `--force --precondition-json {"document":"sha256:example-token"}`) {
+	if len(commands) != 2 || !reflect.DeepEqual(commands[0].Args, []string{"api", "--path", "/api/v1/issues/ISSUE-1/artifacts"}) || !strings.Contains(strings.Join(commands[1].Args, " "), `--force --precondition-json {"document":"sha256:example-token"}`) {
 		t.Fatalf("replacement commands %q", commandArguments(commands))
 	}
 	commands = nil
@@ -39,8 +39,11 @@ func TestDispatchUploadsUseTheDocumentTokenAndDownloadsUseTheVersion(t *testing.
 }
 func TestDispatchMissingArtifactIsNotAnEmptySuccessfulDownload(t *testing.T) {
 	t.Parallel()
-	d := DispatchUploader{Issue: "ISSUE-1", Run: func(context.Context, Command) Output {
-		return Output{ExitCode: 1, Stderr: []byte("ARTIFACT_NOT_FOUND: no artifact"), Err: errors.New("exit 1")}
+	d := DispatchUploader{Issue: "ISSUE-1", Run: func(_ context.Context, c Command) Output {
+		if strings.HasSuffix(c.Args[len(c.Args)-1], "/artifacts") {
+			return Output{Stdout: []byte(`[]`)}
+		}
+		return Output{Stdout: []byte(`{"key":"ISSUE-1"}`)}
 	}}
 	if _, err := d.Get(t.Context(), "state.json"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing artifact: %v", err)

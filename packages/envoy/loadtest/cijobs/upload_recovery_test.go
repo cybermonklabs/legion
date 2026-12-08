@@ -19,9 +19,10 @@ func TestDispatchRetriesAnAlreadyUploadedPartWithoutReplacingIt(t *testing.T) {
 	writes := 0
 	d := DispatchUploader{Issue: "ISSUE-1", Run: func(_ context.Context, c Command) Output {
 		switch c.Args[0] {
-		case "read":
-			return Output{Stdout: []byte("Versions: 1\n")}
 		case "api":
+			if strings.HasSuffix(c.Args[len(c.Args)-1], "/artifacts") {
+				return Output{Stdout: []byte(`[{"name":"part.tar.gz","slug":"part-tar-gz","kind":"file","versions":[{"number":1}]}]`)}
+			}
 			return Output{Stdout: []byte("same part bytes")}
 		default:
 			writes++
