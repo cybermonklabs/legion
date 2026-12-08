@@ -31,9 +31,9 @@ type projectionStore struct {
 	pullRequests map[string]*record.PullRequest
 	checks       []record.ProductionCheck
 	held         []record.HeldRow
-	// waitingForPod is each issue's roles whose start waits for its pod
-	// (record.Store.StartsWaitingForPod).
-	waitingForPod map[string][]claim.Role
+	// waitingForPod is each issue's starts that wait for its pod, each by its role and the claim it
+	// acts on (record.Store.StartsWaitingForPodSince).
+	waitingForPod map[string][]record.WaitingStart
 	// mirror is what Dispatch says each issue of the project waits on, as the store lists it: by
 	// key, which is the order the state's `blocked` is judged from. DispatchIssuesOf serves the rows
 	// of the keys asked for and of what they wait on, as the real store does.
@@ -108,7 +108,7 @@ func (projectionStore) PendingStatusWrites(context.Context, pgx.Tx, string) ([]r
 func (s projectionStore) HeldRows(context.Context, pgx.Tx, string, string, time.Time) ([]record.HeldRow, error) {
 	return s.held, nil
 }
-func (s projectionStore) StartsWaitingForPod(context.Context, pgx.Tx, string) (map[string][]claim.Role, error) {
+func (s projectionStore) StartsWaitingForPodSince(context.Context, pgx.Tx, string) (map[string][]record.WaitingStart, error) {
 	return s.waitingForPod, nil
 }
 
@@ -516,7 +516,7 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 // completion reported; a worker whose phase has not completed shows neither.
 func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
 	const record1 = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	tester, implementer, reviewer := claim.Token("legion-208-tester"), claim.Token("legion-208-implementer"), claim.Token("legion-208-reviewer")
+	tester, implementer, reviewer := realToken("LEGION-208", claim.RoleTester), realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleReviewer)
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "needs_review", Phase: phase.Reviewing}},
 		phases: map[string][]record.PhaseRow{"LEGION-208": {
@@ -1151,7 +1151,7 @@ func TestAdmissionActiveNamesTheIssuesHoldingARow(t *testing.T) {
 // build the view themselves, so a build that counted every move back and served none - the join
 // below left out - passes every one of them and serves a fleet with no counts in it at all.
 func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
-	implementer, tester := claim.Token("legion-208-implementer"), claim.Token("legion-208-tester")
+	implementer, tester := realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleTester)
 	counts := map[string]int{"testing-implementing": 4, "reviewing-implementing": 2}
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main",
@@ -1186,7 +1186,7 @@ func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
 // (record.Store.PlanTasksOf); its implementer's phases row counts nothing. An issue with no plan
 // rows shows the counts its implementer's phases row holds, as before plans.
 func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *testing.T) {
-	planned, unplanned := claim.Token("legion-208-implementer"), claim.Token("legion-209-implementer")
+	planned, unplanned := realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-209", claim.RoleImplementer)
 	taskMoves := map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}
 	rowMoves := map[string]int{"testing-implementing": 1}
 	issue := func(key string) record.Issue {
@@ -1301,8 +1301,8 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 // views themselves, so a build that recorded every cause and served none passes every one of
 // them.
 func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
-	running, lingering := claim.Token("legion-220-implementer"), claim.Token("legion-221-implementer")
-	unfailed := claim.Token("legion-220-tester")
+	running, lingering := realToken("LEGION-220", claim.RoleImplementer), realToken("LEGION-221", claim.RoleImplementer)
+	unfailed := realToken("LEGION-220", claim.RoleTester)
 	lingerUntil := projectedAt.Add(time.Hour)
 	failedAt := projectedAt.Add(-10 * time.Minute)
 	held := func(key string, from phase.Phase) record.Issue {
@@ -1488,24 +1488,25 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	}
 }
 
-// The served issue names each role whose start waits because the issue's pod was built before the
-// deployment defined it: such a role has no claim to show, and its start row waits on its backoff,
-// which no other part of the state lists. An issue with no such start names none, and its JSON
-// holds no such key.
-func TestTheServedIssueNamesTheRoleWhoseStartWaitsForItsPod(t *testing.T) {
+// The served issue names each start whose row waits because the issue's pod was built before the
+// deployment defined its role, by the role of its step and the token of the claim it starts: such a
+// start has no claim to show among `workers`, and its row waits on its backoff, which no other part
+// of the state lists. An issue with no such start names none, and its JSON holds no such key.
+func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
+	token := claim.Token("legion-legion-legion-208-checker")
 	store := projectionStore{
 		issues: []record.Issue{
 			{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing},
 			{Key: "LEGION-209", Project: "LEGION", Tree: "LEGION-209", Status: "in_progress", Phase: phase.Implementing},
 		},
-		waitingForPod: map[string][]claim.Role{"LEGION-208": {"checker"}},
+		waitingForPod: map[string][]record.WaitingStart{"LEGION-208": {{Role: "checker", Token: token, Slot: "checker"}}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	if waiting := got.Issues["LEGION-208"].StartWaitsForPod; !slices.Equal(waiting, []string{"checker"}) {
-		t.Errorf("LEGION-208's startWaitsForPod = %v, want [checker]", waiting)
+	if waiting := got.Issues["LEGION-208"].StartWaitsForPod; !slices.Equal(waiting, []api.StartWaitView{{Role: "checker", Token: token}}) {
+		t.Errorf("LEGION-208's startWaitsForPod = %v, want the checker's start by its token", waiting)
 	}
 	if waiting := got.Issues["LEGION-209"].StartWaitsForPod; waiting != nil {
 		t.Errorf("LEGION-209's startWaitsForPod = %v, want none", waiting)
@@ -1514,8 +1515,8 @@ func TestTheServedIssueNamesTheRoleWhoseStartWaitsForItsPod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(waiting), `"startWaitsForPod":["checker"]`) {
-		t.Errorf("LEGION-208's JSON = %s, want it to hold \"startWaitsForPod\":[\"checker\"]", waiting)
+	if !strings.Contains(string(waiting), `"startWaitsForPod":[{"role":"checker","token":"legion-legion-legion-208-checker"}]`) {
+		t.Errorf("LEGION-208's JSON = %s, want it to hold the checker's start by its role and token", waiting)
 	}
 	other, err := json.Marshal(got.Issues["LEGION-209"])
 	if err != nil {
