@@ -1339,10 +1339,11 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
 // where create database and drop database run, and its connect_timeout set to the test binary's
-// deadline less testwait's margin (testdb.WithConnectDeadline), as on every URL testdb.DatabaseOn
-// hands out: so each admin connect of the template ladder and of each copy (execOnAdmin), and each
-// pool a template or a copy opens on a URL built from it (databaseOn), ends at the shared give-up
-// rather than after pgx's own two minutes or never.
+// deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the
+// template ladder (execOnAdmin), and each pool a template opens on a URL built from it
+// (databaseOn), ends at the shared give-up rather than after pgx's own two minutes or never.
+// testdb.DatabaseOn, which makes each copy (copyOfTemplate), bounds the copy's connects the same
+// way.
 func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
 	admin, err := url.Parse(testdb.WithConnectDeadline(t, testDatabaseURL(t)))

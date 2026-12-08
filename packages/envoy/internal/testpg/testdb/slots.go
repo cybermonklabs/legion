@@ -45,8 +45,8 @@ const TestsAtWork = 8
 const (
 	// SlotsEnv names a slot count in place of the server's: a positive integer.
 	SlotsEnv = "DISPATCH_TEST_SLOTS"
-	// SlotsDirEnv names the budget root, defaulting to os.TempDir()/dispatch-test-slots when empty.
-	// Bazel actions share this root instead of TMPDIR to keep their temporary files private.
+	// SlotsDirEnv names the budget root, defaulting to os.TempDir()/dispatch-test-slots when unset
+	// or empty. A sandboxed runner can share the budget root without sharing temporary files.
 	SlotsDirEnv = "DISPATCH_TEST_SLOTS_DIR"
 	// SlotHolderEnv is the pid of the binary that holds slots, which it sets for its copies: a
 	// test binary it runs inherits it and takes none (copyOf).
@@ -468,6 +468,9 @@ func (t *take) try() (bool, error) {
 // take truncates and writes each file it locks (own). It answers an error naming the file where
 // its mode is another that this account cannot change: another account made it so.
 func openShared(path string) (*os.File, error) {
+	// Both calls mask sharedFileMode, which holds no execute bit already, because testexec's
+	// fork-lock check (withoutExecuteBit, modeOf) proves a mode has none only from literals and
+	// masks, never from a named constant.
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, sharedFileMode&^0o111)
 	if err != nil {
 		return nil, err

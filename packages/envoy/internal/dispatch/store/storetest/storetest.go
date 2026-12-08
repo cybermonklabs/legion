@@ -1008,7 +1008,7 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // after them. internal/dispatch/delivery shares one NATS server across its tests (testnats.Main):
 // func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return testnats.Main(m) })) }.
 //
-// Before that, where a test could ask for a database (eagerServer), it takes the binary's slots
+// Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
 // of the test connection budget of the server DISPATCH_TEST_DATABASE_URL names (testdb.MainSlots,
 // with no Dispatch processes; RunProcesses takes them for a package that runs some). Where the
 // take fails it answers 1 and runs neither run nor the template setup.
@@ -1030,10 +1030,10 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // and the tests skip or fail as they would, where DISPATCH_TEST_DATABASE_URL is unset or cannot be
 // parsed, and where the command line names -test.list: go test -list runs TestMain and no test,
 // and packages/envoy/scripts/database-skips.sh runs it in CI (eagerServer). It reads the command
-// line (-test.list, -test.timeout) before run, and so parses it, as m.Run would: a package whose
-// TestMain calls SetDefaultParallel calls it before Run. So a run of one test by name, even one
-// that opens no database, looks for Open's template, and makes it where the server holds none of
-// this migration set for this login.
+// line (-test.list, -test.parallel, -test.timeout) before run, and so parses it, as m.Run would: a
+// package whose TestMain calls SetDefaultParallel calls it before Run. So a run of one test by
+// name, even one that opens no database, takes its slots and looks for Open's template, and makes
+// it where the server holds none of this migration set for this login.
 //
 // After run its wait for the drops is bounded (testdb.TeardownDeadline: testdb.TeardownGrace past
 // the -timeout, counted from the start of the tests, and five minutes from their end under
