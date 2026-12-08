@@ -20,10 +20,22 @@ export function pressAsk({ ask }: AskPress): string {
 /** The newest press of one ask's write of one kind in an Inbox, and what became of it: `out`
  *  until Dispatch decides it, then `landed` where the kind keeps a landed press (`keepsLanded`),
  *  or `failed` with the error Dispatch refused it with or the reader's stop. `at` is when the
- *  press was made. The next press of the ask takes its place. */
+ *  press was made; `order` identifies that attempt across kinds, including a Retry of the same
+ *  values. The next press of the ask takes its place. */
 export type AskPressState<P> =
-  | { readonly at: number; readonly press: P; readonly state: "landed" | "out" }
-  | { readonly at: number; readonly failure: Error; readonly press: P; readonly state: "failed" };
+  | {
+      readonly at: number;
+      readonly order: number;
+      readonly press: P;
+      readonly state: "landed" | "out";
+    }
+  | {
+      readonly at: number;
+      readonly order: number;
+      readonly failure: Error;
+      readonly press: P;
+      readonly state: "failed";
+    };
 
 /** One kind of an Inbox's ask writes - its snoozes, its hand-ons, its answers, its declines, its
  *  questions back or its replies - held by ask (`useAskWrites`). */
@@ -62,6 +74,10 @@ function without<V>(entries: ReadonlyMap<string, V>, askId: string): Map<string,
   return next;
 }
 
+// Shared by kinds so an Inbox can distinguish a later Retry from the same press's earlier try,
+// even where both presses happened under the same millisecond of a held clock.
+let nextPressOrder = 0;
+
 /**
  * One kind of an Inbox's ask writes, held by ask in the Inbox's own state rather than by the
  * control that pressed. A control can go while its write is out: the reading column's head and
@@ -98,10 +114,15 @@ export function useAskWrites<TData, P, TContext = unknown>(
       const entry = current.get(askId);
       if (entry?.press !== press) return current;
       if (failure !== undefined) {
-        return new Map(current).set(askId, { at: entry.at, failure, press, state: "failed" });
+        return new Map(current).set(askId, { ...entry, failure, state: "failed" });
       }
       if (keepsLanded?.(askId) !== true) return without(current, askId);
-      return new Map(current).set(askId, { at: entry.at, press, state: "landed" });
+      return new Map(current).set(askId, {
+        at: entry.at,
+        order: entry.order,
+        press,
+        state: "landed",
+      });
     });
   const { again, mutate, stopped } = useKeyedWrite<TData, P, TContext>({
     ...options,
@@ -128,10 +149,15 @@ export function useAskWrites<TData, P, TContext = unknown>(
       if (state === "out") out.add(askId);
       if (state !== "landed") live.add(askId);
     }
-    const holdOut = (press: P) =>
-      setNewest((current) =>
-        new Map(current).set(askIdOf(press), { at: Date.now(), press, state: "out" })
-      );
+    const holdOut = (press: P) => {
+      const entry: AskPressState<P> = {
+        at: Date.now(),
+        order: ++nextPressOrder,
+        press,
+        state: "out",
+      };
+      setNewest((current) => new Map(current).set(askIdOf(press), entry));
+    };
     return {
       forget: (askId: string) =>
         setNewest((current) => {

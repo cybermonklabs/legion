@@ -83,7 +83,7 @@ func comparedTree(t *testing.T, node *Node, withSpread bool) string {
 	tree := withoutBlockIDs(node)
 	if !withSpread {
 		Walk(tree, func(n *Node) bool {
-			delete(n.Attrs, "spread")
+			n.ClearListSpread()
 			return true
 		})
 	}
@@ -112,7 +112,7 @@ func holdsSublistOpeningWith(doc *Node, block string, spread bool) bool {
 	first := sublist.Children[0]
 	blocks := first.Children
 	if spread {
-		if first.Attrs["spread"] != true || len(blocks) != 3 || TextContent(blocks[2]) != "y" {
+		if !listSpread(first).Value() || len(blocks) != 3 || TextContent(blocks[2]) != "y" {
 			return false
 		}
 		blocks = blocks[:2]
@@ -191,7 +191,7 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 			Walk(doc, func(node *Node) bool {
 				switch node.Type {
 				case "bullet_list", "ordered_list", "list_item":
-					node.Attrs["spread"] = false
+					setListSpread(node, Some(false))
 				}
 				return true
 			})
