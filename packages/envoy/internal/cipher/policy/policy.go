@@ -1,8 +1,10 @@
 // Package policy decides who may have an agent secret from two tags on the secret itself in the
 // secret store (AWS Secrets Manager's tags, or Google Secret Manager's annotations): owner
-// (shared, a person's email, or a registered service) and tier (agent or human). Loader reads every secret under the namespace prefix into a Set, refusing by name each one
-// whose tags or key the policy cannot serve, or reads one name alone (LoadOne); Current keeps the
-// latest Set, rereads it on a ticker, and merges a single name's reread into it (RefreshOne);
+// (shared, a person's email, or a registered service) and tier (agent or human). Loader reads every
+// secret under the namespace prefix into a Set, refusing by name each one whose tags or key the
+// policy cannot serve, or reads one name alone (LoadOne). Current keeps the latest Set and merges
+// a single name's reread into it (RefreshOne). A bound Current shares scheduled full loads with
+// the other processes on its database; an unbound parser or fixture reloads on its own ticker.
 // Set.Evaluate answers one requester's ask for one name.
 //
 // Who may ask follows from owner and tier, except where a secret's requesters tag names the only
@@ -37,6 +39,37 @@
 // each flip writing change rows and costing other replicas a full inline listing. The shared
 // validation pair records only a successful full load's listing start for its resulting revision.
 // Partial rereads, matching follower reads and failed or conflicting commits refresh no observation.
+//
+// The broker schedules 300-second periods aligned to the Unix epoch. A short transaction claims
+// each period before store I/O, and the guarded validation transaction marks it served. Durable
+// served state prevents staggered ticks and restarts from repeating a successful scheduled load.
+// The period row is scheduling state, never policy or freshness authority. Initialization counts
+// as initial, and boot's separate post-LISTEN full load as catch_up; neither serves a period.
+// A scheduled attempt has 120 seconds and its claim 135, each capped at period end. Known failures
+// release their claim and set shared retry delays of 15/30/60/120 seconds by attempt number,
+// abandoned attempts included. Peers discover release within five seconds; the failed claimant
+// waits five seconds beyond retry_at. Expired or replaced attempts cannot publish or validate.
+// A lost commit acknowledgment is reconciled against the durable served row, never by listing
+// again on an assumed failure. No database transaction or lock spans store I/O. The existing
+// per-Current writer lock remains.
+//
+// Head hints, reconnects and periodic checks follow the committed head. An equal whole configured
+// candidate adopts it with no listing or commit. A partial-read head starts no hint-only listing.
+// A differing candidate can verify a fully validated head with one bounded complete load, using
+// one captured head for classification, comparison and Base. It can validate only that same
+// identity; another view commits and publishes nothing. Ordinary scheduled, explicit-full,
+// operation and peer-reread catch-up loads retain their guarded committing semantics.
+// Matching followers use shared validation with no validation List of their own. Approvals and
+// releases still refuse at 600 seconds, with the existing Create, reuse and denial age exceptions
+// and no exception to the identity fence or denial's shown-scope check. A proxy's held value is
+// not a new release and retains its admission and committed-revocation checks.
+//
+// NewFullLoads declares seven bounded cause/result counters, NewStoreReads counts all actual
+// store calls including failed Lists, and NewPolicyGauges exports revision, matching validation
+// age and this process's own last served period. The served gauge is NaN before its first own
+// success, and never copies a peer's period. LoaderClaimMessage records a committed attempt's
+// fields before listing, with no UUID metric labels. Saved raw Monitoring pages can be judged by
+// scripts/policy-loader-observation.py without reading a production database, log or metrics port.
 package policy
 
 import (

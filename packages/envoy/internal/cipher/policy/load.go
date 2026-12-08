@@ -80,14 +80,14 @@ func pendingAt(created, now time.Time) bool {
 	return !created.IsZero() && now.Sub(created) < PendingValueWindow
 }
 
-// LoadFailedMessage is written, at ERROR, by the reload NewCurrent runs every interval, on the
-// first reload of a run that fails while its context is live; the previous policy stays in force,
-// and the reloads of the run after it write nothing until one loads again (LoadRecoveredMessage).
-// requests writes it too, with the name, for each requested name whose reread failed while the
-// request's context was live. The operate guide documents its text, so the text changes only with
-// that guide. No metric tells a failed load from one that loaded (broker_policy_store_reads_total
-// counts each store call, a failed one too), and no alert this repository describes reads this
-// line: a failed load is read in the log.
+// LoadFailedMessage is written, at ERROR, by NewCurrent's scheduled loader on the first load of a
+// run that fails while its context is live. A bound Current logs only loads it claimed; an unbound
+// one logs its own interval reloads. The previous policy stays in force, and later failed loads
+// write nothing until one succeeds (LoadRecoveredMessage). requests writes it too, with the name,
+// for each requested name whose reread failed while the request's context was live. The operate
+// guide documents its text, so the text changes only with that guide. NewFullLoads distinguishes
+// finished full-load outcomes; NewStoreReads counts each actual store call, failed ones too.
+// Single-name reread failures have no full-load outcome.
 const LoadFailedMessage = "agent secret policy load failed; previous policy kept"
 
 // LoadRecoveredMessage is written, at INFO, by the reload NewCurrent runs, on the first reload

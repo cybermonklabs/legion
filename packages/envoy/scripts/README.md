@@ -93,6 +93,118 @@ Exit codes: 0 means all required observations passed and causal controls were ca
 `audit-check.test.sh` tests the shared parsers against the original real test2json captures
 without a broker, database or build.
 
+## policy-loader-observation.py
+
+Judges one production window of the broker's shared policy loader from saved evidence alone.
+It reads the raw Cloud Monitoring pages of the five policy metrics and the Kubernetes inventory of
+the broker pods, and nothing else: no database, broker log, metrics port, `exec` or `port-forward`.
+It fetches no data itself.
+`docs/site/src/content/docs/broker/operate.md` ("Observing the shared load in production") says
+how to capture the inputs.
+
+```bash
+python3 packages/envoy/scripts/policy-loader-observation.py --start "$START" --end "$END" \
+  --pods "$POD_INVENTORY" --series-dir "$RAW_MONITORING_RESPONSES"
+```
+
+`--start` and `--end` are RFC 3339 UTC times (`Z` or `+00:00`, up to nine fractional digits): the
+`interval.startTime` and `interval.endTime` of every saved request.
+`--pods` is what `kubectl get pods -o json` wrote for the broker pods after `END`: a `List` of
+pods, or one `Pod`.
+Every pod in it counts: a pod with no series stays in the count and makes the window INCOMPLETE.
+
+`--series-dir` holds one directory for each metric, named by the metric, and nothing else:
+
+```text
+broker_policy_store_reads_total/page-1.json, page-2.json, ...
+broker_policy_full_loads_total/page-1.json, ...
+broker_policy_loader_served_period_start_seconds/page-1.json, ...
+broker_policy_revision/page-1.json, ...
+broker_policy_age_seconds/page-1.json, ...
+```
+
+Each `page-<n>.json` is one whole answer of `projects.timeSeries.list`, saved unchanged and
+numbered from 1 in the order of the requests.
+Each request names one metric type, `view=FULL`, the window's interval, and no alignment or
+aggregation; each request after the first names the previous answer's `nextPageToken`.
+Every page but the last has a `nextPageToken`, and the last has none.
+Numbering and continuation fields detect missing or extra pages, but a response does not echo its
+request token: retain the capture requests to establish which token each page answered.
+A metric type is `prometheus.googleapis.com/<metric>/<suffix>`, where the suffix is the one the
+live metric descriptor names (`counter` or `gauge` through Managed Service for Prometheus): read the
+descriptor, and do not guess the suffix.
+All series of one directory have one metric type.
+The two counters are `CUMULATIVE` and the three gauges `GAUGE`.
+A value is a `doubleValue` (a number, `"NaN"`, `"Infinity"` or `"-Infinity"`) or an `int64Value`.
+The command joins the parts of one series that a page break split, and adds no two series
+together.
+Identical copies of one timestamp's point count once.
+Different values or counter start times at the same timestamp make the window INCOMPLETE.
+A series belongs to the pod that its `metric.labels.pod` and `resource.labels.namespace` name.
+
+The window's periods are the 300-second periods aligned to the Unix epoch that lie wholly inside
+it, and a judgement needs two.
+Each pod must have eleven series in the window, each with a sample before the first period's start
+and a sample at or after the last period's end:
+`broker_policy_store_reads_total{read="list"}`, the seven `broker_policy_full_loads_total` series
+(`initial` with `success` and `failure`; `scheduled` with `success`, `failure` and `lost_claim`;
+`catch_up` with `success` and `failure`) and the three gauges.
+The command does not read the `describe` and `value` reads.
+
+PASS (exit 0) needs all of these:
+
+- Every pod in the inventory is Running and Ready and not terminating, and each of its containers
+  started before `START`.
+- No counter resets, and no counter starts counting inside the window.
+- No `initial` or `catch_up` count, and no `scheduled` `failure` or `lost_claim` count, rises inside
+  the window.
+- Every `broker_policy_revision` sample of every pod has the same value.
+- Every `broker_policy_age_seconds` sample is finite and below 600.
+- No pod's own served gauge moves back. NaN before its process's first own success is valid.
+- Exactly one pod's own served gauge reports each period's start.
+- For each pod, the scheduled-success count rises by the number of new periods its served gauge
+  reports, and the List count rises by the same number.
+- The scheduled successes of all pods add up to the number of periods, and each period holds one
+  List and one scheduled success.
+
+The command measures each count between a pod's own samples: from its last sample before a
+period's start to its last sample before the period's end.
+It never splits one count between periods, and it never reads a missing series as zero.
+
+FAIL (exit 1) is evidence that the shared load broke its rule:
+two pods' own served gauges report one period's start, whatever else the window shows.
+Where no INCOMPLETE finding can explain it, FAIL is also a skipped period, a scheduled-success
+count that is not the number of served periods, a List count that is not the scheduled-success
+count, or a finite age of 600 seconds or more.
+
+INCOMPLETE (exit 3) is evidence that is missing, ambiguous or not of an unchanged window:
+a missing directory, page, pod or series; a last page with a `nextPageToken`; a page that is an API
+error; a series of a pod outside the inventory or without a pod label; two raw series for one pod's
+series; a counter reset or a restart; a revision change; a failed attempt, a lost claim, an initial
+load or a catch-up load inside the window; an age that is NaN or not finite; and a gap between a
+pod's samples that can hide a served period its counter counted.
+A paginated inventory with `metadata.continue`, conflicting timestamped points and a served gauge
+that moves back or names no aligned period are also INCOMPLETE.
+An INCOMPLETE window is not a pass and not a zero: replace it with another complete window.
+Where the exporter drops NaN samples, a pod whose served gauge stayed NaN has no series, and the
+window is INCOMPLETE: choose a window after each pod has served one period.
+
+Exit 2 is a usage error, or an input the command cannot read: a file that is not unambiguous JSON
+(including duplicate object members), a stray file, a page of another metric, metric kind or
+value type, a reversed point interval, or a time that is not RFC 3339 UTC.
+
+The output has one line for each period,
+`period <start> claimant=<namespace>/<pod> lists=<n> scheduled_successes=<n>`, with `unknown` for a
+count that a pod's missing or reset series hides; one line for each finding,
+`<FAIL|INCOMPLETE|UNJUDGED> <code>: <what>`, where UNJUDGED is a FAIL condition that an INCOMPLETE
+finding can explain; and, last, `verdict: <PASS|FAIL|INCOMPLETE>`.
+
+`policy-loader-observation.test.py` drives the command over synthetic windows: the complete
+two-period window and one row for each negative control.
+`envoy-go-checks` runs its one named test,
+`python3 packages/envoy/scripts/policy-loader-observation.test.py LoaderObservationTests.test_windows -v`.
+A pass proves the command's arithmetic on synthetic data, and no production window.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs
