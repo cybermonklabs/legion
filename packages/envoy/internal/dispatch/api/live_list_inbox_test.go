@@ -107,23 +107,25 @@ func (rig *inboxViewRig) subscribe(t *testing.T, conn *fakeLiveConn, actor model
 }
 
 // settle waits for the mark intake's feed, which marks every view as it is taken, then, while no
-// view reads and each marked view's read is due ahead of the clock, moves the clock past those due
-// times, until no view is marked or reading: the reads the views' own start asked for are over,
-// and the next is one a write of the test asks for. A view due at the clock's moment starts its
-// read on its own; the clock is never moved under a read, whose listener read runs on it.
+// view reads and each marked view's read is due ahead of the clock, moves the clock to the earliest
+// of those due moments, until no view is marked or reading: the reads the views' own start asked
+// for are over, and the next is one a write of the test asks for. The clock moves there only once
+// the hub's worker has armed its timer there, since that timer counts from the clock's present as
+// it arms (hubClock.At). A view due at the clock's moment starts its read on its own; the clock is
+// never moved under a read, whose listener read runs on it.
 func (rig *inboxViewRig) settle(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the mark intake's feed", rig.taken)
 	hub := rig.served.listHub
 	testwait.Until(t, "every inbox view to have read what marked it (views marked, views reading)", func() (string, bool) {
-		now := rig.clock.Now()
 		hub.mu.Lock()
-		marked, reading, dueNow := 0, 0, false
+		marked, reading := 0, 0
+		var next time.Time
 		for _, view := range hub.views {
 			if view.marked {
 				marked++
-				if at, due := view.dueAt(hub.kinds[view.kind].floor); due && !at.After(now) {
-					dueNow = true
+				if at, due := view.dueAt(hub.kinds[view.kind].floor); due && (next.IsZero() || at.Before(next)) {
+					next = at
 				}
 			}
 			if view.reading {
@@ -131,8 +133,12 @@ func (rig *inboxViewRig) settle(t *testing.T) {
 			}
 		}
 		hub.mu.Unlock()
-		if marked > 0 && reading == 0 && !dueNow {
-			rig.clock.Advance(listInboxFloor + viewQuiet)
+		if marked > 0 && reading == 0 {
+			// The check and the move take one hold of the fake's lock, so no timer is armed or
+			// stopped between them.
+			rig.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				return next, next.After(now) && slices.ContainsFunc(armed, next.Equal)
+			})
 		}
 		return fmt.Sprintf("%d, %d", marked, reading), marked == 0 && reading == 0
 	})
@@ -1074,7 +1080,9 @@ func TestARouteStateChangeMarksTheInboxViewsThatNameTheRoute(t *testing.T) {
 			t.Fatalf("the refresher's read after %s marked %d views, want %d", step.name, read.marked, len(step.marks))
 		}
 		if len(step.marks) > 0 {
-			rig.clock.Advance(listInboxFloor + viewQuiet)
+			// The refresher reads every routeRosterTTL, longer than listInboxFloor, so each marked
+			// view is due viewQuiet after the mark.
+			rig.passQuiet(t)
 		}
 		for _, login := range step.marks {
 			rig.awaitReads(t, step.name, login, before[login]+1)
