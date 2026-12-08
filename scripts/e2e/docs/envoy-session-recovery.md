@@ -64,6 +64,7 @@ Both run the router's recovery at start and at each heartbeat, as the plugin's s
   Step (9) runs first (below), on the `take` process.
   The proxy holds the refusal reply that `prepare`'s `/` branch posts, the driver SIGKILLs the process and drops the reply, and Dispatch must store its unconfirmed outcome once the session is gone, which the live view shows as not delivered.
   The resumed process must post one reply, which Dispatch stores as the session's answer with the plugin's command refusal, and none on three later heartbeats.
+  That reply's request must report `command_outcome: "refused"`, and Dispatch's command history (`/api/v1/agents/<session>/answers?command_outcomes=true`) must store the command as refused.
 
 - `recovery-untrusted`: a plain Send that Dispatch accepts with a pending write receipt while the admission hook is ready.
   The driver SIGKILLs the process in its native queue call, which leaves an accepted, unwritten reservation in its state file.
@@ -111,6 +112,7 @@ The resume carries a prompt of its own, as a person who comes back and types: Co
 
 - `shared-recovery-slash` ((8)(f)), as `recovery-slash`: `shared-slash-never`, then the app server is resumed.
   The resumed plugin must post one reply, answered with success, and no more in five heartbeats, and Dispatch must store it as the thread's one answer to the Send: the plugin's command refusal.
+  That reply's request must report `command_outcome: "refused"`, and Dispatch's command history must store the command as refused.
   The live view, opened again, shows that answer.
 
 - `shared-recovery-untrusted` ((8)(g)), as `recovery-untrusted`: the accept is held, and the app server is resumed after the fixture has taken the trust of the plugin's `UserPromptSubmit` hook away through `config/batchWrite`; the resumed client's hook review is left with "Continue without trusting".

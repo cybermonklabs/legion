@@ -204,6 +204,7 @@ import {
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { gatedStderr } from "./stop-gates"
 import {
+  type CommandRefusalReply,
   commandRecoveryAnswer,
   createUserTurnRouter,
   type PreparedUserTurn,
@@ -1026,13 +1027,14 @@ export function createChannelDelivery(input: {
   }
 
   /** Answers a returned command's attempt, as one action on its owner (`actOnAttempt`): the
-   *  command's state, read at that turn, says whether it still needs the answer. */
+   *  command's state, read at that turn, says whether it still needs the answer, and the host's
+   *  `refusal`, where it has one, is that answer (`commandRecoveryAnswer`). */
   const settleReturnedCommand = async (
     state: UserTurnState,
     key: string,
     target: DispatchDelivery,
     recipient: string,
-    refusal?: string,
+    refusal: CommandRefusalReply | undefined,
   ): Promise<RelaySettlement> => {
     try {
       const posted = await actOnAttempt(key, () =>

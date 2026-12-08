@@ -359,9 +359,19 @@ export type PreparedUserTurn =
       readonly handoff: () => void | Promise<void> | Promise<PersonWriteOutcome>
     }
 
+/** A host's whole reply to a `/` Send it never runs: one body for every path that posts it, and
+ *  the `refused` outcome. It names no command, since a saved command receipt keeps none of the
+ *  line's text. */
+export interface CommandRefusalReply {
+  readonly body: string
+  readonly command_outcome: "refused"
+}
+
 export interface UserTurnRouter {
   recover(): Promise<void>
-  readonly commandRefusal: string | undefined
+  /** The host's reply to every `/` Send it never runs (Codex's), or undefined for a host that
+   *  runs a `/` Send (Claude Code). */
+  readonly commandRefusal: CommandRefusalReply | undefined
   /** Whether the native host still holds this attempt unwritten. The caller holds its owner. */
   holdsAttempt(key: string): boolean
   /**
@@ -1123,17 +1133,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 }
 
-/** The answer to a returned command, which never runs again: one that never started was not
- *  sent, and one a restart interrupted has no known outcome. A host's fixed refusal wins over an
- *  unknown result. A closed relay (`./envoy-channel-server`) and a restart
+/** The answer to a returned command, which never runs again. A host that never runs a `/` Send
+ *  answers with its refusal (`UserTurnRouter.commandRefusal`), whatever the command's state. On
+ *  any other host, one that never started was not sent, and one a restart interrupted has no
+ *  known outcome. A closed relay (`./envoy-channel-server`) and a restart
  *  (`recoverCommandReplies`) answer in these words. */
 export function commandRecoveryAnswer(
   status: ReturnType<UserTurnState["command"]>,
-  refusal: string | undefined,
+  refusal: CommandRefusalReply | undefined,
 ): DeliveryReplyArgs {
+  if (refusal !== undefined) return refusal
   return status === "interrupted"
-    ? { body: refusal ?? INTERRUPTED_COMMAND_REPLY }
-    : { body: refusal ?? MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" }
+    ? { body: INTERRUPTED_COMMAND_REPLY }
+    : { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" }
 }
 
 /** A restart retries missing command replies, never the command itself. Stored replies win, and
@@ -1143,7 +1155,7 @@ export function commandRecoveryAnswer(
  *  the command's state when its turn comes. */
 export async function recoverCommandReplies(
   options: Pick<UserTurnRouterOptions, "state" | "dispatch" | "warn" | "log">,
-  refusal: string | undefined,
+  refusal: CommandRefusalReply | undefined,
   actorId: string,
 ): Promise<void> {
   for (const [key] of options.state.unansweredCommands()) {

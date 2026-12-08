@@ -6,7 +6,7 @@ import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
 import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
 import { ENVOY_INBOUND_VAR } from "@legion/envoy-client/envoy-settings"
 import { NATS_AUTH_VAR } from "@legion/envoy-client/nats-credential"
@@ -35,7 +35,7 @@ import codexPkg from "../codex/package.json" with { type: "json" }
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import pkg from "../package.json" with { type: "json" }
 import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
-import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { codexCommandRefusal, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
   type ChannelNotifier,
@@ -707,18 +707,12 @@ for (const first of ["Send", "card"] as const) {
 function movedSendReply(
   messageId: string,
   recipient: string,
-  body = MOVED_ACCEPTED_SEND_REPLY,
-  outcome?: "not_sent",
+  reply: DeliveryReplyArgs = { body: MOVED_ACCEPTED_SEND_REPLY },
 ) {
   return {
     messageId,
     query: "",
-    request: {
-      actor: { kind: "session", id: recipient },
-      attempt: 1,
-      body,
-      ...(outcome === undefined ? {} : { command_outcome: outcome }),
-    },
+    request: { actor: { kind: "session", id: recipient }, attempt: 1, ...reply },
   }
 }
 
@@ -975,8 +969,9 @@ for (const host of ["Claude Code", "Codex"] as const) {
       const refusal = movedSendReply(
         FIRST_SEND,
         recipient,
-        host === "Codex" ? CODEX_COMMAND_REFUSAL : MOVED_COMMAND_REFUSAL,
-        "not_sent",
+        host === "Codex"
+          ? codexCommandRefusal()
+          : { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
       )
       expect(replies).toEqual([refusal])
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
@@ -1070,18 +1065,17 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(resumed.modCalls).toEqual([])
         expect(resumed.sideTurns).toEqual([])
         expect(resumed.writes).toEqual([])
-        // R3 recovers every missing reply, never the command. Codex always refuses remote
-        // commands; Claude distinguishes a queued command from a result lost after start.
+        // R3 recovers every missing reply, never the command. Codex answers every remote command
+        // with its one refusal; Claude distinguishes a queued command from a result lost after start.
         expect(resumed.replies).toEqual([
           movedSendReply(
             FIRST_SEND,
             recipient,
             host === "Codex"
-              ? CODEX_COMMAND_REFUSAL
+              ? codexCommandRefusal()
               : status === "started"
-                ? INTERRUPTED_COMMAND_REPLY
-                : MOVED_COMMAND_REFUSAL,
-            status === "queued" ? "not_sent" : undefined,
+                ? { body: INTERRUPTED_COMMAND_REPLY }
+                : { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
           ),
         ])
         expect((await readUserTurnState(restoredFile)).commands).toEqual([[key, "answered"]])
@@ -1120,7 +1114,10 @@ test("a held slash command replay refusal does not delay the next Claude Code ho
     reply.resolve()
     expect(await nats.settled("_INBOX.1")).toBe("done")
     expect(replies).toEqual([
-      movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL, "not_sent"),
+      movedSendReply(FIRST_SEND, recipient, {
+        body: MOVED_COMMAND_REFUSAL,
+        command_outcome: "not_sent",
+      }),
     ])
     expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
   } finally {

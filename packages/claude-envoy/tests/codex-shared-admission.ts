@@ -68,7 +68,7 @@ import {
 } from "../src/codex/codex-cli"
 import { dispatchPrompt } from "../src/codex/codex-message-id"
 import { sharedCodexRecordFile } from "../src/codex/codex-session-record"
-import { CODEX_ADMISSION_REFUSAL, CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
+import { CODEX_ADMISSION_REFUSAL, codexCommandRefusal } from "../src/codex/codex-user-turns"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const USAGE = "usage: codex-shared-admission.ts trusted|untrusted|control [--force-ready]"
@@ -867,7 +867,7 @@ ${bundle}`,
     installed,
     decisions,
     modelRequests,
-    commandRefusal: CODEX_COMMAND_REFUSAL,
+    commandRefusal: codexCommandRefusal().body,
     admissionRefusal: CODEX_ADMISSION_REFUSAL,
     evidence: root,
   })

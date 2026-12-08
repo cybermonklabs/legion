@@ -14,6 +14,7 @@ import {
   type RecoveryLines,
   type RecoverySurface,
   requireCondition,
+  requireStoredCommandRefusal,
   sendFromBrowser,
   sendRowSelector,
 } from "./session-recovery-host";
@@ -407,7 +408,13 @@ async function codexRecoverySlash(
   );
   await page.screenshot({ path: deadlineScreenshot });
   const expired = await latest(id);
+  const resumeFrom = wire.length;
   const resumed = await resumeRecovery(setup, wire, recovery, id, "ready");
+  requireOneRefusedReply(
+    wire.slice(resumeFrom),
+    id,
+    "the resumed session's refusal of the slash Send"
+  );
   const stored = await latest(id);
   const answers = await answersTo(setup, id);
   requireCondition(
@@ -419,6 +426,7 @@ async function codexRecoverySlash(
       stored.state === "sent",
     "Dispatch did not store exactly one refusal of the slash Send from the resumed session"
   );
+  await requireStoredCommandRefusal(setup, recovery.session, id);
   await complete(setup, wire, recovery, id, resumed, stored, {
     unconfirmedAfterMs,
     expired,

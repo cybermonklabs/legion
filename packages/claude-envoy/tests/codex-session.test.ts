@@ -39,7 +39,6 @@ import {
   resetUserTurnAcceptsForTests,
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn"
-import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -48,7 +47,7 @@ import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { admissionHookCommand } from "../src/codex/codex-admission"
-import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
+import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 import { dispatchPrompt, hookContextEntry } from "../src/codex/codex-message-id"
@@ -82,12 +81,17 @@ import {
 } from "../src/codex/codex-session-record"
 import {
   CODEX_ADMISSION_REFUSAL,
-  CODEX_COMMAND_REFUSAL,
+  codexCommandRefusal,
   createCodexUserTurnRouter,
 } from "../src/codex/codex-user-turns"
 import { processStarted } from "../src/session-identity"
 import { recoveryEndedLine, recoveryQueuedLine } from "../src/user-turn-router"
-import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
+import {
+  readUserTurnState,
+  type UserTurnState,
+  userTurnState,
+  userTurnStateFile,
+} from "../src/user-turn-state"
 import { FakeNats, settled, waitFor } from "./channel-session-harness"
 import { type CodexServer, codexHomes, startCodexServer } from "./codex-server-process"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -772,7 +776,7 @@ const REPLY_LANDED = new DispatchWriteLandedError(
   `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`,
 )
 
-function frame(mode: "steer" | "btw", body: string): RenderInboundResult {
+function frame(mode: "steer" | "btw", body: string, eventId = "evt-1"): RenderInboundResult {
   const delivery = {
     attempt: 1,
     body,
@@ -786,7 +790,7 @@ function frame(mode: "steer" | "btw", body: string): RenderInboundResult {
     content: body,
     delivery,
     dispatchActor: { id: "alice", kind: "user" },
-    envelope: { event_id: "evt-1", source: "dispatch" },
+    envelope: { event_id: eventId, source: "dispatch" },
   } as unknown as RenderInboundResult
 }
 
@@ -886,12 +890,12 @@ describe("the Codex router of a person's messages", () => {
     expect(delivered).toEqual([])
   })
 
-  for (const [body, command, bodySuffix] of [
-    ["/model gpt-y", "/model", ""],
-    ["/", "This message", " for a bare slash"],
-    ["/ reply with one word", "This message", " for words after a nameless slash"],
-    ["/ ", "This message", " for a space-only slash suffix"],
-    ["/ \t\r\n\u00a0", "This message", " for a whitespace-only slash suffix"],
+  for (const [body, bodySuffix] of [
+    ["/model gpt-y", ""],
+    ["/", " for a bare slash"],
+    ["/ reply with one word", " for words after a nameless slash"],
+    ["/ ", " for a space-only slash suffix"],
+    ["/ \t\r\n\u00a0", " for a whitespace-only slash suffix"],
   ] as const) {
     test(`a / message is answered that it was not run${bodySuffix}`, async () => {
       let live = "s1"
@@ -908,9 +912,7 @@ describe("the Codex router of a person's messages", () => {
       live = "s2"
       await write?.handoff()
       await waitFor(async () => replies.length === 1, "the Codex command refusal")
-      expect(replies).toEqual([
-        { body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
-      ])
+      expect(replies).toEqual([codexCommandRefusal()])
       expect(replySessions).toEqual(["s1"])
       expect(delivered).toEqual([])
     })
@@ -935,9 +937,7 @@ describe("the Codex router of a person's messages", () => {
     })
     expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
     await warned
-    expect(replies).toEqual([
-      { body: `/model was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
-    ])
+    expect(replies).toEqual([codexCommandRefusal()])
     expect(warnings).toEqual([
       `a reply to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
     ])
@@ -1373,7 +1373,7 @@ for (const [failure, error] of [
     const state = userTurnState(file, await readUserTurnState(file))
     const key = `${MESSAGE}#1`
     const body = "/unknown-command"
-    const refusal = typedInputReply(body, { error: CODEX_COMMAND_REFUSAL }) ?? CODEX_COMMAND_REFUSAL
+    const refusal = codexCommandRefusal()
     const posted: DeliveryReplyArgs[] = []
     // The session each post names as the one that accepted the Send: a reply carries its command
     // outcome only as that session (`postDispatchReply`, `../src/envoy-channel-server`).
@@ -1437,19 +1437,85 @@ for (const [failure, error] of [
     )
     expect(state.command(key)).toBe("started")
     await until("the frame's refusal to fail", () => warnings.length > 0)
-    expect(posted).toEqual([{ body: refusal, command_outcome: "refused" }])
+    expect(posted).toEqual([refusal])
 
     await router.recover()
     expect(recoveries).toBe(1)
-    expect(posted).toEqual([
-      { body: refusal, command_outcome: "refused" },
-      { body: refusal, command_outcome: "refused" },
-    ])
+    expect(posted).toEqual([refusal, refusal])
     expect(accepting).toEqual(["s1", "s1"])
     await router.recover()
     await router.recover()
     expect(recoveries).toBe(1)
     expect(posted).toHaveLength(2)
+  })
+}
+
+// A `/` Send whose command the channel recorded `queued`, or `started`, when the process died comes
+// back to the restarted process through the recovery of command replies, which a saved command
+// receipt feeds with none of the line's text. Codex runs no such command, so that reply is the
+// one every other path posts, `refused` outcome included, and it is posted once.
+for (const status of ["started", "queued"] as const) {
+  test(`a Codex / Send whose command was ${status} when its process died is refused once after the restart, as every Codex refusal is`, async () => {
+    const file = userTurnStateFile(directory, `slash-${status}-at-death`)
+    const key = `${MESSAGE}#1`
+    const died = userTurnState(file, await readUserTurnState(file))
+    await died.handle(key)
+    await died.queueCommand(key)
+    if (status === "started") {
+      await died.startCommand(
+        key,
+        () => undefined,
+        () => undefined,
+        async (start) => start(),
+      )
+    }
+    const state = userTurnState(file, await readUserTurnState(file))
+    const posted: { readonly id: string; readonly reply: Readonly<Record<string, unknown>> }[] = []
+    const warnings: string[] = []
+    const router = createCodexUserTurnRouter({
+      sessionId: () => "s1",
+      state,
+      nativeAdmission: { ready: () => true, held: () => false },
+      dispatch: async () =>
+        ({
+          deliveryReply: async (
+            _resource: string,
+            id: string,
+            reply: Readonly<Record<string, unknown>>,
+          ) => {
+            posted.push({ id, reply })
+          },
+          recoverMessageDelivery: async () => {
+            throw new Error("an answered command's attempt is recovered no more")
+          },
+        }) as unknown as DispatchClient,
+      reply: async () => {
+        throw new Error("the recovery of command replies posts through the session's Dispatch")
+      },
+      deliver: async () => {
+        throw new Error("a / Send was queued as a turn")
+      },
+      expect: () => {
+        throw new Error("a / Send expects no native row")
+      },
+      ask: async () => {
+        throw new Error("a / Send has no side question")
+      },
+      warn: (text) => {
+        warnings.push(text)
+      },
+    })
+    await router.recover()
+    await router.recover()
+    expect(posted).toEqual([
+      {
+        id: MESSAGE,
+        reply: { actor: { kind: "session", id: "s1" }, attempt: 1, ...codexCommandRefusal() },
+      },
+    ])
+    expect(state.command(key)).toBe("answered")
+    expect(state.receiptAttempts()).toEqual([])
+    expect(warnings).toEqual([])
   })
 }
 
@@ -1591,11 +1657,11 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
   expect(state.receiptConfirmed(key)).toBe(true)
 })
 
-// Between a Send's accept and the end of its queue call the frame owns the attempt's handoff, and
-// the queue call itself is one action on the attempt's owner. A recovery pass that comes while
-// Codex is still taking the Send waits, then finds the attempt the frame's or settled, and queues
-// nothing; a frame of the same Send that comes back meanwhile asks Dispatch nothing until then and
-// queues nothing either. Codex gets the Send once.
+// Between a Send's accept and the end of its queue call the frame owns the attempt's handoff: its
+// claim, which the queue call runs under (`queueToCodex`). A recovery pass that comes while Codex
+// is still taking the Send finds the attempt the frame's and queues nothing; a frame of the same
+// Send that comes back meanwhile asks Dispatch nothing and queues nothing either. Codex gets the
+// Send once.
 for (const second of ["a recovery pass", "a redelivered frame"] as const) {
   test(`${second} while a Codex frame's queue call is in flight asks Dispatch nothing meanwhile and queues nothing`, async () => {
     const file = userTurnStateFile(directory, `queue-in-flight-${second}`)
@@ -2027,12 +2093,122 @@ for (const evidence of ["recorded write", "transcript row"] as const) {
   })
 }
 
+// Codex holds a Send its frame queued until it takes the Send into a turn, and the plugin's hook
+// can become unavailable meanwhile. A recovery pass, and a frame of another event of the attempt,
+// then neither refuse the Send nor queue it again: Codex writes it, and Dispatch receives its
+// write receipt once. Codex's hold is this server's own queue call, or the hook's admission claim
+// of a live Codex, which is all a router that restarted can read of it.
+for (const path of [
+  "a recovery pass",
+  "a frame of another event",
+  "a restarted router's recovery pass",
+] as const) {
+  test(`${path} neither refuses nor queues again a Send Codex holds while its hook is unavailable, and its write receipt is posted once`, async () => {
+    const file = userTurnStateFile(directory, `held-unavailable-${path}`)
+    const body = "queued words"
+    const requests: string[] = []
+    const replies: DeliveryReplyArgs[] = []
+    const warnings: string[] = []
+    let deliveries = 0
+    let ready = true
+    let claimed = false
+    const answer = { body, delivery: "steer", message_id: MESSAGE, write_receipt: "pending" }
+    const client = {
+      acceptMessageDelivery: async () => {
+        requests.push("accept")
+        return answer
+      },
+      recoverMessageDelivery: async () => {
+        requests.push("recover")
+        return answer
+      },
+      confirmMessageDeliveryWritten: async () => {
+        requests.push("written")
+        return { ...answer, write_receipt: "written" }
+      },
+    } as unknown as DispatchClient
+    const routerOf = (state: UserTurnState, stream: CodexAgentStream) =>
+      createCodexUserTurnRouter({
+        sessionId: () => "s1",
+        state,
+        dispatch: async () => client,
+        nativeAdmission: { ready: () => ready, held: () => claimed },
+        deliver: async () => {
+          deliveries++
+        },
+        expect: stream.expect,
+        wasWritten: (id) => stream.hasWritten(id, state.messageOf),
+        reply: async (_delivery, result) => {
+          replies.push(result)
+        },
+        ask: async () => {
+          throw new Error("a plain Send has no side question")
+        },
+        warn: (text) => {
+          warnings.push(text)
+        },
+      })
+    let stream = startCodexAgentStream({ connection: fakeConnection().connection, sessionId: "s1" })
+    const streams = [stream]
+    try {
+      let state = userTurnState(file, await readUserTurnState(file))
+      const router = routerOf(state, stream)
+      const prepared = await router.prepare(
+        frame("steer", body),
+        () => undefined,
+        () => undefined,
+      )
+      await prepared?.handoff()
+      expect(deliveries).toBe(1)
+      // The next readiness lookup answers that the hook cannot take a Send.
+      ready = false
+      if (path === "a recovery pass") await router.recover()
+      else if (path === "a frame of another event") {
+        const again = await router.prepare(
+          frame("steer", body, "evt-2"),
+          () => undefined,
+          () => undefined,
+        )
+        await again?.handoff()
+      } else {
+        // The plugin server restarts while Codex lives on, and Codex's hook has claimed the
+        // Send's admission: Codex is taking the Send into a turn.
+        state = userTurnState(file, await readUserTurnState(file))
+        stream = startCodexAgentStream({ connection: fakeConnection().connection, sessionId: "s1" })
+        streams.push(stream)
+        claimed = true
+        await routerOf(state, stream).recover()
+      }
+      expect(replies).toEqual([])
+      expect(deliveries).toBe(1)
+      // Codex writes the Send: its marked row reaches the live view.
+      stream.event({
+        kind: "native-user",
+        id: "native-row",
+        at: 1,
+        text: dispatchPrompt(MESSAGE, body),
+      })
+      await until("the Send's write receipt", () => requests.includes("written"))
+      await state.idle()
+      expect(requests).toEqual(["accept", "recover", "written"])
+      expect(replies).toEqual([])
+      expect(deliveries).toBe(1)
+      expect(state.receiptAttempts()).toEqual([])
+      expect(warnings).toEqual([])
+    } finally {
+      for (const stream of streams) stream.stop()
+    }
+  })
+}
+
 // A Send whose queue call failed after Codex took it: the frame's handoff rejects, so the frame is
 // sent again, while Codex goes on to write the Send. The redelivered frame recovers the attempt,
 // and Dispatch answers it accepted and unwritten. The handoff waits for Codex's admission check,
-// which reads files and runs Codex, and meanwhile the Send's native row comes: the first frame's
-// native confirmation records the write in the turn state and posts its receipt. The handoff then
-// hands Codex nothing: the Send is queued once.
+// which reads files and runs Codex, and meanwhile the Send's native row comes, which the live
+// view reports at once (`wasWritten`). The first frame's confirmation of that write is one action
+// on the attempt's owner, which the waiting handoff holds, so no receipt posts while the check
+// waits. Once it answers, the handoff reads the write and posts its receipt, the confirmation
+// that waited posts nothing more, and the handoff hands Codex nothing: the Send is queued once.
 test("a redelivered Codex frame whose handoff waits for the admission check while the Send's native write is recorded and confirmed queues nothing again", async () => {
   const file = userTurnStateFile(directory, "written-during-admission")
   const state = userTurnState(file, await readUserTurnState(file))
@@ -2043,6 +2219,7 @@ test("a redelivered Codex frame whose handoff waits for the admission check whil
   const requests: string[] = []
   const queued: CodexInboxItem[] = []
   let native: ((row: string) => Promise<void>) | undefined
+  let rowWritten = false
   const stored = {
     body: "stored words",
     delivery: "steer",
@@ -2081,6 +2258,7 @@ test("a redelivered Codex frame whose handoff waits for the admission check whil
       queued.push(item)
       if (queued.length === 1) throw new Error("the queue call's answer was lost")
     },
+    wasWritten: (id) => rowWritten && id === MESSAGE,
     expect: (_text, _id, receipt) => {
       if (receipt.receipt === "unwritten") native = receipt.confirmWrite
     },
@@ -2109,14 +2287,19 @@ test("a redelivered Codex frame whose handoff waits for the admission check whil
   expect(again?.acceptedKind).toBe("plain")
   holdAdmission = true
   const handing = again?.handoff()
+  let confirming: Promise<void> | undefined
   try {
     await checking.promise
-    await confirmNative?.("native-row")
-    expect(state.receiptConfirmed(key)).toBe(true)
+    rowWritten = true
+    confirming = confirmNative?.("native-row")
+    await settled()
+    expect(requests).toEqual(["accept", "recover"])
+    expect(state.receiptConfirmed(key)).toBe(false)
   } finally {
     admitted.resolve()
   }
-  await handing
+  await Promise.all([handing, confirming])
+  expect(state.receiptConfirmed(key)).toBe(true)
   expect(queued).toHaveLength(1)
   expect(requests).toEqual(["accept", "recover", "written"])
 })

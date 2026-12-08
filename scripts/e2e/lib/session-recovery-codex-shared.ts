@@ -26,6 +26,7 @@ import {
   type RecoverySurface,
   requireCondition,
   requireDelivered,
+  requireStoredCommandRefusal,
   sendFromBrowser,
   sendRowSelector,
 } from "./session-recovery-host";
@@ -417,6 +418,11 @@ export async function codexSharedRecovery(
       settled.posted === 1,
       `the resumed plugin posted ${settled.posted} refusal replies, not 1`
     );
+    requireOneRefusedReply(
+      wire.slice(resumeFrom),
+      id,
+      "the resumed thread's refusal of the slash Send"
+    );
     const stored = await latest(id);
     const answers = await answersTo(setup, id);
     requireCondition(
@@ -429,6 +435,7 @@ export async function codexSharedRecovery(
         !stored.write_receipt_expired_at,
       `Dispatch did not store exactly one refusal of the slash Send from the resumed thread: ${JSON.stringify({ stored, answers })}`
     );
+    await requireStoredCommandRefusal(setup, session, id);
     const rows = userRows([fixture.transcriptPath, ...resumed.transcriptPaths], id);
     requireCondition(rows === 0, `the refused slash Send became ${rows} user rows`);
     // As a person coming back to the thread's live view.

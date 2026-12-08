@@ -159,6 +159,27 @@ export function requireCondition(condition: boolean, reason: string): void {
   if (!condition) throw new Error(reason);
 }
 
+/** Reads the command outcome Dispatch stored through its command-history API. Delivery attempts
+ *  in the thread response carry no command outcome, so a reply body alone cannot prove refusal. */
+export async function requireStoredCommandRefusal(
+  surface: RecoverySurface,
+  session: string,
+  id: string
+): Promise<void> {
+  const answer = await fetch(
+    `${surface.dispatch}/api/v1/agents/${encodeURIComponent(session)}/answers?command_outcomes=true`,
+    { headers: { "X-Dispatch-User": "live-delivery" } }
+  );
+  requireCondition(answer.ok, `stored command history read returned ${answer.status}`);
+  const history: { items: { kind: string; id: string; command_outcome?: string }[] } =
+    await answer.json();
+  const commands = history.items.filter((item) => item.kind === "message" && item.id === id);
+  requireCondition(
+    commands.length === 1 && commands[0]?.command_outcome === "refused",
+    `Dispatch did not store the command as refused: ${JSON.stringify(commands)}`
+  );
+}
+
 export interface HostSetup extends RecoverySurface {
   host: "pi" | "cc";
   stack: string;

@@ -36,7 +36,7 @@ import {
 import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
 import {
   CODEX_ADMISSION_REFUSAL,
-  CODEX_COMMAND_REFUSAL,
+  codexCommandRefusal,
   createCodexUserTurnRouter,
 } from "../src/codex/codex-user-turns"
 import { createChannelDelivery, postDispatchReply } from "../src/envoy-channel-server"
@@ -140,7 +140,7 @@ emit({
   session,
   pid: process.pid,
   subject: legacyAgentSubject(session),
-  commandRefusal: CODEX_COMMAND_REFUSAL,
+  commandRefusal: codexCommandRefusal().body,
   admissionRefusal: CODEX_ADMISSION_REFUSAL,
 })
 
