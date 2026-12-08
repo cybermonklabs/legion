@@ -89,7 +89,7 @@ func (s podSession) request(t *testing.T, ts *testServer, names ...string) wireC
 // other's grant live.
 func TestRolesAndGenerationsOfOnePodEnrollRequestAndReleaseIndependently(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	ts := newLeanTestServer(t, serverParts{provider: deviceProvider}, nil)
 	credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
 	podUID := uuid.NewString()
 	enroll := func(slot, runtimeID, token string, key *ecdsa.PrivateKey) (int, []byte) {

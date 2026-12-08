@@ -120,8 +120,15 @@ type gitHubAppFieldServer struct {
 
 func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 	t.Helper()
+	return newGitHubAppFieldServerOf(t, off, serverParts{})
+}
+
+// newGitHubAppFieldServerOf is newGitHubAppFieldServer on a test server leaving out the parts
+// parts names.
+func newGitHubAppFieldServerOf(t *testing.T, off bool, parts serverParts) *gitHubAppFieldServer {
+	t.Helper()
 	s := &gitHubAppFieldServer{}
-	s.testServer = newTestServerWith(t, func(d *api.Deps) {
+	s.testServer = newLeanTestServer(t, parts, func(d *api.Deps) {
 		local := d.Machine.Secrets.(*memory.Store)
 		// The shared App's installations, which its profiles may name: the two of every github-app
 		// fixture and the account the approval-shadow pod's call asks for, since a profile naming
@@ -644,7 +651,9 @@ func (s *gitHubAppFieldServer) requestTargeted(t *testing.T, c caller, name stri
 // no grant the other setting's pod was given, which the test checks.
 func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 	t.Parallel()
-	s := newGitHubAppFieldServer(t, false)
+	// The pods are written straight into the store and every call is theirs, so no page, OAuth
+	// provider or token of the server's issuer is reached, and the broker builds none of them.
+	s := newGitHubAppFieldServerOf(t, false, serverParts{noPage: true, provider: noProvider, noSigningKey: true})
 	earlier := ""
 	for _, off := range []bool{false, true} {
 		s.machine.GitHubAppFieldOff = off

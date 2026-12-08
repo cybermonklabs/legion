@@ -165,14 +165,15 @@ type Rig struct {
 	// owner of the fixture secrets below and the operator of the sessions a test enrolls.
 	Operator string
 	// OperatorFile already holds Operator, trimmed — ready to hand to a helper.Broker as its
-	// OperatorFile field.
+	// OperatorFile field; "" for a rig built WithAPIOnly.
 	OperatorFile string
 	// UIToken is the ServiceAccount token this Rig's APIAccount presents on the routes Dispatch's
 	// server calls (UI). It is minted once, for an hour, so a test may send it from a goroutine
 	// of its own where failing t is not allowed.
 	UIToken string
 	// ListenerToken is ListenerAccount's own token, minted the same way: a listed caller that may
-	// introspect and nothing else, for a test driving what a caller's powers refuse.
+	// introspect and nothing else, for a test driving what a caller's powers refuse; "" for a rig
+	// built WithAPIOnly.
 	ListenerToken string
 	Store         *store.Store
 	// Secrets is the memory store the broker reads, which a test writes to as a person would,
@@ -247,6 +248,8 @@ type rigConfig struct {
 	secretStore secretstore.Store
 	storeName   string
 	storeFields map[string]string
+	// apiOnly is WithAPIOnly: no operator file, ListenerToken or approval page.
+	apiOnly bool
 }
 
 // EdgeMachineLoginURL is the page a device authorization made at a Rig's edge sends its person
@@ -305,6 +308,12 @@ type providerConfig struct {
 	// google is WithGoogleIssuer's issuer; nil configures no Google issuer, as a broker with
 	// BROKER_GOOGLE_OIDC_AUDIENCE unset has none.
 	google *oidctest.Issuer
+	// noExchangeIdentities is WithoutExchangeIdentities: NewOAuthProvider builds no identity
+	// registry for the exchange.
+	noExchangeIdentities bool
+	// issuerKeys is WithIssuerKeys's key set, which the registry NewOAuthProvider builds reads
+	// the issuer's keys through; nil has it discover the issuer for a key set of its own.
+	issuerKeys *oidc.Keys
 }
 
 // WithExchangeClock sets the exchange's clock for its key-set deadline and access lifetime.
@@ -325,6 +334,26 @@ func WithExchangeClock(clk clock.Clock) ProviderOption {
 // t when it is given beside a registry NewRig built, which holds no Google issuer.
 func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
+}
+
+// WithoutExchangeIdentities builds the provider with no identity registry of its own: its token
+// exchange gets oauth.New's empty one and so takes no external token, and NewOAuthProvider reads
+// no discovery document of the issuer for one. The device grant, its refresh, introspection,
+// revocation and the trade of the provider's own access tokens keep every lifetime and setting
+// they have without it. It is for a test whose broker is sent no external token at its token
+// endpoint. NewOAuthProvider fails t when it is given beside WithGoogleIssuer or WithIssuerKeys,
+// which configure that registry, or beside a registry NewRig built.
+func WithoutExchangeIdentities() ProviderOption {
+	return func(c *providerConfig) { c.noExchangeIdentities = true }
+}
+
+// WithIssuerKeys has the identity registry NewOAuthProvider builds read the issuer's signing keys
+// through keys, a key set the caller already holds over that same issuer, rather than read the
+// issuer's discovery document again for a key set of its own. The exchange and the caller's other
+// readers of keys then share one cache, so it is for a test that asserts nothing of either cache
+// apart from the other. NewOAuthProvider fails t when it is given beside a registry NewRig built.
+func WithIssuerKeys(keys *oidc.Keys) ProviderOption {
+	return func(c *providerConfig) { c.issuerKeys = keys }
 }
 
 // WithLease sets the enrollment lease the broker grants, an hour by default, for a test whose
@@ -425,6 +454,16 @@ func WithPersonPod(account, service, person string) Option {
 // what it needs there itself.
 func WithSecretStore(name string, store secretstore.Store, fields map[string]string) Option {
 	return func(c *rigConfig) { c.secretStore, c.storeName, c.storeFields = store, name, fields }
+}
+
+// WithAPIOnly is a rig for a test that drives its broker's routes over HTTP and nothing else: it
+// writes no operator file (Rig.OperatorFile is ""), mints no ListenerToken (""), and builds no
+// approval page, as a broker with BROKER_SIGNIN=off builds none, so /approve and /signin/ are not
+// mounted, no answer names a page and Decide is refused. Everything else is as NewRig builds it:
+// the store, the identity registry, the OAuth provider and its lifetimes, the verifiers and
+// UIToken.
+func WithAPIOnly() Option {
+	return func(c *rigConfig) { c.apiOnly = true }
 }
 
 // NewRig holds two secrets the person ada@example.com owns, in a memory store (Rig.Secrets):
@@ -530,7 +569,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	identities := newIdentities(t, issuer, nil, config.keysNow)
+	identities := newIdentities(t, issuer, nil, config.keysNow, nil)
 	enr := &enroll.Service{
 		Store: st, Lease: config.lease, Pod: identities.Pods().PodVerifier([]string{podAudience}),
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
@@ -607,8 +646,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: policytest.Prefix, SettingsFields: storeFields,
-		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
-		Hold:     gate,
+		Hold: gate,
+	}
+	if !config.apiOnly {
+		deps.Approval = NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate))
 	}
 	api.Register(mux, deps)
 	if config.edge {
@@ -616,9 +657,12 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 			DeviceLimit: config.edgeDeviceLimit, DeviceLogin: config.edgeDeviceLogin})
 	}
 
-	operatorFile := filepath.Join(t.TempDir(), "operator")
-	if err := os.WriteFile(operatorFile, []byte(operator), 0o600); err != nil {
-		t.Fatal(err)
+	var operatorFile string
+	if !config.apiOnly {
+		operatorFile = filepath.Join(t.TempDir(), "operator")
+		if err := os.WriteFile(operatorFile, []byte(operator), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	rig := &Rig{
@@ -632,7 +676,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		deps: deps, providerOptions: providerOptions,
 	}
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
-	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
+	if !config.apiOnly {
+		rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
+	}
 	return rig
 }
 
@@ -658,8 +704,9 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // there is no box a person could have signed in on and no domain to hold one to. A google issuer
 // adds the google provider WithGoogleIssuer describes: google as BROKER_GOOGLE_OIDC_ISSUER, its
 // machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
-// no sign-in domain.
-func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, now func() time.Time) *identity.Registry {
+// no sign-in domain. issuerKeys, when not nil, is the key set the registry reads issuer's keys
+// through (WithIssuerKeys), in place of one it discovers issuer for.
+func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, now func() time.Time, issuerKeys *oidc.Keys) *identity.Registry {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -680,6 +727,9 @@ func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, now func() tim
 	}
 	identities, err := identityboot.Open(context.Background(), identitySettings(t, env),
 		func(ctx context.Context, url string) (*oidc.Keys, error) {
+			if issuerKeys != nil && url == issuer.URL() {
+				return issuerKeys, nil
+			}
 			keys, err := oidc.NewKeys(ctx, url)
 			if err == nil {
 				keys.Now = now
@@ -769,7 +819,8 @@ const DeviceLifetime = 15 * time.Minute
 // ExchangeAudience, and a workflow run's, for githubAudience — and lists the four accounts and the
 // one workflow the Rig's constants name, so an exchange test has an identity to be, a registered
 // one, a daemon's fixed session, a second project's, and an unlisted one to be refused as. Given
-// WithGoogleIssuer, it takes a machine's and a person's Google identity tokens too.
+// WithGoogleIssuer, it takes a machine's and a person's Google identity tokens too; given
+// WithoutExchangeIdentities, it takes none.
 func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, opts ...ProviderOption) *oauth.Provider {
 	t.Helper()
 	var config providerConfig
@@ -789,9 +840,15 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if config.identities != nil && config.google != nil {
 		t.Fatal("ciphertest.WithGoogleIssuer beside a registry NewRig built: that registry holds no Google issuer")
 	}
+	if config.noExchangeIdentities && (config.identities != nil || config.google != nil || config.issuerKeys != nil) {
+		t.Fatal("ciphertest.WithoutExchangeIdentities beside a registry NewRig built, WithGoogleIssuer or WithIssuerKeys: it builds no registry for them to configure")
+	}
+	if config.identities != nil && config.issuerKeys != nil {
+		t.Fatal("ciphertest.WithIssuerKeys beside a registry NewRig built: it keys only the registry NewOAuthProvider builds")
+	}
 	identities := config.identities
-	if identities == nil {
-		identities = newIdentities(t, issuer, config.google, nil)
+	if identities == nil && !config.noExchangeIdentities {
+		identities = newIdentities(t, issuer, config.google, nil, config.issuerKeys)
 	}
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry: identities,

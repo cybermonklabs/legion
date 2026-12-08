@@ -88,7 +88,9 @@ func (ts *testServer) launcherState(t *testing.T) string {
 // was the key.
 func TestALaunchersProofSignedWithAReadTokensKeyIsRefused(t *testing.T) {
 	t.Parallel()
-	ts := newTestServerWith(t, func(d *api.Deps) {
+	// No page signs anybody in here, and the read trade's registry reads the issuer's keys through
+	// the server's own key set rather than discovering the issuer again.
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: sharedKeysProvider}, func(d *api.Deps) {
 		// readKeyMachine's fleet, as BROKER_VM_SERVICES lists it: the google provider's listing,
 		// which the enrollment reads through the registry.
 		registry := identities(t, google.GoogleEntry{Account: readKeyMachine, Service: signInCredentialFleet})

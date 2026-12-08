@@ -33,12 +33,12 @@ const (
 	personPodOther   = "grace@example.com"
 )
 
-// newPersonPodRig is a Rig whose BROKER_POD_OPERATORS maps personPodAccount to personPodPerson.
-// It fails t unless that person is the Rig's Operator, so that the box login the Rig approves and
-// the pod's login are the same person's.
-func newPersonPodRig(t *testing.T) *ciphertest.Rig {
+// newPersonPodRig is a Rig whose BROKER_POD_OPERATORS maps personPodAccount to personPodPerson,
+// built with options beside that mapping. It fails t unless that person is the Rig's Operator, so
+// that the box login the Rig approves and the pod's login are the same person's.
+func newPersonPodRig(t *testing.T, options ...ciphertest.Option) *ciphertest.Rig {
 	t.Helper()
-	rig := ciphertest.NewRig(t, ciphertest.WithPersonPod(personPodAccount, personPodService, personPodPerson))
+	rig := ciphertest.NewRig(t, append([]ciphertest.Option{ciphertest.WithPersonPod(personPodAccount, personPodService, personPodPerson)}, options...)...)
 	if rig.Operator != personPodPerson {
 		t.Fatalf("the Rig's Operator is %s; want %s, the person BROKER_POD_OPERATORS maps %s to", rig.Operator, personPodPerson, personPodAccount)
 	}
@@ -290,7 +290,7 @@ func TestAPersonPodAccountIsRefusedThePodSessionRoute(t *testing.T) {
 // grant. It revokes that grant and the second machine's login.
 func TestAPersonPodLoginIsRefusedTheOperatorRoutesThatServeItsPersonsBox(t *testing.T) {
 	t.Parallel()
-	rig := newPersonPodRig(t)
+	rig := newPersonPodRig(t, ciphertest.WithAPIOnly())
 	box := newPersonsBox(t, rig)
 	_, _, laptop := approvedLogin(t, rig)
 	login, key := personPodTokenLogin(t, rig, personPodUID)
@@ -383,7 +383,7 @@ func TestAStalePersonPodLoginIsRefusedTheOperatorRoutesAndItsOwnPod(t *testing.T
 		{"the setting moves the account to another person", personPodOther},
 	} {
 		t.Run(change.name, func(t *testing.T) {
-			rig := newPersonPodRig(t)
+			rig := newPersonPodRig(t, ciphertest.WithAPIOnly())
 			box := newPersonsBox(t, rig)
 			login, key := personPodTokenLogin(t, rig, personPodUID)
 			podKey := newSigningKey(t)

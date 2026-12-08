@@ -73,7 +73,9 @@ func (ts *testServer) createFor(t *testing.T, sessionKey *ecdsa.PrivateKey, enro
 // pending one of the same enrollment, so the card is written afresh and owes nothing to the first.
 func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
 	t.Parallel()
-	ts := newTestServerWith(t, withJudge(t))
+	// The page stays: it is what an ordinary card's approve_url links, so both answers' approve_url
+	// checks can fail. Nothing here reaches the OAuth provider, so the broker builds none.
+	ts := newLeanTestServer(t, serverParts{provider: noProvider}, withJudge(t))
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	status, held, body := ts.createFor(t, sessionKey, enrollmentID, "export the payroll", 600, "DEEL_API_KEY")
 	if status != http.StatusOK || held.State != "pending" || held.ApproveURL != nil || held.JudgeDeciding == nil || !*held.JudgeDeciding {
@@ -201,7 +203,9 @@ func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 	type settings struct {
 		JudgeKeys map[string]judgeKey `json:"judge_keys"`
 	}
-	ts := newTestServer(t)
+	// GET /v1/settings is public and reads the policy alone: no page, OAuth provider or signed
+	// token reaches it, so the broker builds none of them.
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: noProvider, noSigningKey: true}, nil)
 	if _, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil); strings.Contains(string(body), "judge_keys") {
 		t.Errorf("GET /v1/settings with no key carrying a judge tag = %s; want no judge_keys", body)
 	}

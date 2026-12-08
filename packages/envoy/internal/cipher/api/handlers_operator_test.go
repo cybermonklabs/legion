@@ -250,7 +250,7 @@ func TestServiceCredentialIsRefusedOperatorRoutes(t *testing.T) {
 // login lists theirs.
 func TestOperatorGrantsMatchTheApproversDispatchList(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	ts := newLeanTestServer(t, serverParts{provider: deviceProvider}, nil)
 	credID, machineKey := ts.mintLauncherCredential(t, testApprover, "example-host-devbox")
 	box, boxKey := ts.enrolledBox(t, machineKey, credID, "box-"+t.Name())
 	automatic := ts.requestAs(t, boxKey, box, "WORKER_TOKEN")
@@ -289,7 +289,7 @@ func TestOperatorGrantsMatchTheApproversDispatchList(t *testing.T) {
 // grant.withheld audit row records, naming the calling machine login too.
 func TestOperatorRevokesAGrant(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	ts := newLeanTestServer(t, serverParts{provider: deviceProvider}, nil)
 	credID, machineKey := ts.mintLauncherCredential(t, testApprover, "example-host-devbox")
 	box, boxKey := ts.enrolledBox(t, machineKey, credID, "box-"+t.Name())
 	automatic := ts.requestAs(t, boxKey, box, "WORKER_TOKEN")

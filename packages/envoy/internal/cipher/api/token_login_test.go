@@ -118,7 +118,7 @@ func TestATokenLoginIsCappedAtAnHour(t *testing.T) {
 // leaves the person's credential on its key.
 func TestATokenLoginRefusesAKeyAnotherLoginHolds(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider}, nil)
 	personsID, key := ts.mintLauncherCredential(t, testApprover, "example-host-devbox")
 	status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, "", time.Hour), ts.daemonRequest(t, key))
 	if status != http.StatusConflict || decode[wireError](t, body).Code != "KEY_HOLDS_LIVE_CREDENTIAL" {

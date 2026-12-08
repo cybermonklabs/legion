@@ -266,11 +266,12 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 // read again, which is what go-oidc's own RemoteKeySet does) pays the issuer one key-set read for
 // every forged token. The one read the test above counts is that bound working, not an issuer
 // nobody asked. The cache is the broker's own (testServer.keys), the one the test above floods,
-// with MinRefresh 0 as the only difference.
+// with MinRefresh 0 as its only difference. The broker builds no page and gives its provider no
+// identity registry: the flood reaches GET /v1/pending and the introspection route alone.
 func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefresh(t *testing.T) {
 	t.Parallel()
 	var counting *countingAccountTokens
-	ts := newTestServerWith(t, func(d *api.Deps) {
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider}, func(d *api.Deps) {
 		d.TrustedProxyHeader = "X-Forwarded-For"
 		counting = countVerifications(d)
 	})

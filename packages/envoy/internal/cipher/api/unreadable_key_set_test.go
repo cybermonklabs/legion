@@ -319,7 +319,10 @@ type bodyTokenRow struct {
 // other row's token is checked against that set.
 func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 	t.Parallel()
-	shared := newGoogleRig(t)
+	// No refused row signs in on a page, and the exchange reads the cluster issuer's keys through
+	// the server's own key set: the refused rows' tokens are all refused for a key the issuer
+	// never published, whichever reader misses it.
+	shared := newGoogleRigOf(t, serverParts{noPage: true, provider: sharedKeysProvider})
 	for _, row := range []bodyTokenRow{
 		{
 			name: "service token login",
@@ -444,7 +447,10 @@ func TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp(t *testin
 		})
 	}
 	t.Run("refused", func(t *testing.T) {
-		ts := newTestServer(t)
+		// The issuer publishes no key: the forged token names one it never published either way,
+		// and the caller's check reads a real, empty key set. The token endpoint is never reached,
+		// but its provider stays, since the introspection route is mounted only with one.
+		ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider, noSigningKey: true}, nil)
 		ts.keys.FailureSpacing = 2500 * time.Millisecond
 		answeredRefusal(t, "introspection with the listed caller's token signed by a key the issuer never published",
 			introspectCall(t, ts.URL, ts.tokenSignedBy(t, neverPublished(), dispatchAccount, "", podAudience)),
@@ -681,10 +687,16 @@ type googleRig struct {
 // takes it.
 func newGoogleRig(t *testing.T) *googleRig {
 	t.Helper()
+	return newGoogleRigOf(t, serverParts{})
+}
+
+// newGoogleRigOf is newGoogleRig on a test server leaving out the parts parts names.
+func newGoogleRigOf(t *testing.T, parts serverParts) *googleRig {
+	t.Helper()
 	google := oidctest.New(t)
 	key := google.PublishKey(t, "google-key")
 	return &googleRig{
-		testServer: newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithGoogleIssuer(google)),
+		testServer: newLeanTestServer(t, parts, nil, ciphertest.WithGoogleIssuer(google)),
 		issuer:     google, key: key,
 	}
 }
