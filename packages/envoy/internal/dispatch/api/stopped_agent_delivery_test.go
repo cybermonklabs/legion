@@ -357,7 +357,7 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 	}{
 		{name: "both fields left out", notAnswering: true, session: stoppedAgent, role: handedOffRole},
 		{name: "both fields written false", notAnswering: true, writesFalse: true, session: stoppedAgent, role: handedOffRole},
-		{name: "a role no session has held, its field left out", notAnswering: true, session: unknownSession, role: unstartedRole},
+		{name: "an unheld role, its answering field left out", notAnswering: true, session: unknownSession, role: unstartedRole},
 		{name: "a session the read names no handoff for while its project answers", session: unknownSession},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

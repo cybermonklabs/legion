@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keptDeliveryKind is one kind of post whose delivery Dispatch's API publishes for a role's first
-// holder (publishForRole, internal/dispatch/api): the post's kind as the copy's source event id
+// keptDeliveryKind is one kind of post whose delivery Dispatch's API publishes for a role
+// (publishForRole, internal/dispatch/api): the post's kind as the copy's source event id
 // names it (listenerwire.DispatchPost), and what an attempt's session_id holds while it names no
 // session - null on comment_deliveries, the empty string on message_deliveries.
 type keptDeliveryKind struct {

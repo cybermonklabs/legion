@@ -130,7 +130,7 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 		published bool
 	}{
 		{
-			name: "no agent of the role has run, so kept for its first holder", role: unstartedRole,
+			name: "the listener kept it for the role (its 202)", role: unstartedRole,
 			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
 		},
 		{
@@ -239,16 +239,15 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 	}
 }
 
-// A message and a mention Dispatch kept for the first holder of a role no agent of has run name no
-// session, and the listener hands them to whichever session holds the role first. That session's
-// reply is taken: the session the listener names as the role's holder when the reply comes may
-// answer, and its reply pins the attempt to it, so the attempt reads answered, the message's thread
-// carries the reply the card shows, and every later reply is judged by the check every reply
-// passes. A session that does not hold the role is refused, and a listener that does not answer is
-// a 503 the holder retries. Once the holder has answered, a later live holder of the role may still
-// answer the attempt, as the live holder may answer any attempt sent for its role
-// (roleHolderReply): it is answered with the stored answer, and nothing it sends is stored or moves
-// the attempt off the holder.
+// A message and a mention the listener kept for a role (its 202) name no session, and the listener
+// hands them to whichever session holds the role live first. That session's reply is taken: the
+// session the listener names as the role's holder when the reply comes may answer, and its reply
+// pins the attempt to it, so the attempt reads answered, the message's thread carries the reply the
+// card shows, and every later reply is judged by the check every reply passes. A session that does
+// not hold the role is refused, and a listener that does not answer is a 503 the holder retries.
+// Once the holder has answered, a later live holder of the role may still answer the attempt, as
+// the live holder may answer any attempt sent for its role (roleHolderReply): it is answered with
+// the stored answer, and nothing it sends is stored or moves the attempt off the holder.
 func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 	t.Parallel()
 	const holder, intruder, successor = "first-reviewer", "intruder", "successor-reviewer"

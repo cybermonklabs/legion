@@ -69,10 +69,11 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	}()
 
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	identity := sendIdentity(t)
 	fake := clocktest.New(start)
 	answered := make(chan error, 1)
 	go func() {
-		_, err := New(listener.URL, WithClock(fake)).Send(context.Background(), SendInput{
+		_, err := New(listener.URL, WithClock(fake), identity).Send(context.Background(), SendInput{
 			TargetSession: "s1", Message: "held past the window", IdempotencyKey: "held:steer",
 		})
 		answered <- err
@@ -92,7 +93,7 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 
 	// The refused send's window ends when the row's own waits give up, so on a slow machine the
 	// row still reads the listener's refusal, never a window that ended before it.
-	_, err = New(listener.URL, WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t)))).Send(context.Background(), SendInput{
+	_, err = New(listener.URL, WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))), identity).Send(context.Background(), SendInput{
 		TargetSession: "s1", Message: "refused outright", IdempotencyKey: "refused:steer",
 	})
 	if err == nil || errors.Is(err, ErrReceiptTimeout) {
@@ -121,7 +122,7 @@ func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer listener.Close()
-			_, err := New(listener.URL).Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello"})
+			_, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello"})
 			if err == nil || errors.Is(err, ErrNotFound) != tc.notFound {
 				t.Fatalf("send = %v, want ErrNotFound %v", err, tc.notFound)
 			}
@@ -151,10 +152,11 @@ func TestASendsWindowRunsOnTheClientsClock(t *testing.T) {
 		listener.Close()
 	}()
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	identity := sendIdentity(t)
 	fake := clocktest.New(start)
 	sent := make(chan error, 1)
 	go func() {
-		_, err := New(listener.URL, WithClock(fake)).Send(context.Background(), SendInput{
+		_, err := New(listener.URL, WithClock(fake), identity).Send(context.Background(), SendInput{
 			TargetSession: "s1", Message: "held until the window", IdempotencyKey: "held:steer",
 		})
 		sent <- err
@@ -184,6 +186,7 @@ func TestASendsWindowRunsOnTheClientsClock(t *testing.T) {
 // the token, though net/http's error under it quotes the request URL (transportCause).
 func TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot(t *testing.T) {
 	const token = "madeUpEnvoyToken0123"
+	identity := sendIdentity(t)
 	for _, form := range []struct {
 		name string
 		url  func(host string) string
@@ -215,7 +218,7 @@ func TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot(t *testing.
 		}
 		start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 		fake := clocktest.New(start)
-		client := New(form.url(strings.TrimPrefix(listener.URL, "http://")), WithClock(fake))
+		client := New(form.url(strings.TrimPrefix(listener.URL, "http://")), WithClock(fake), identity)
 		send := func(ctx context.Context) error {
 			_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "held", IdempotencyKey: "held:steer"})
 			return err
@@ -287,7 +290,7 @@ func TestSendCarriesTheListenersDuplicateVerdict(t *testing.T) {
 	}))
 	defer listener.Close()
 
-	duplicate, err := New(listener.URL).Send(context.Background(), SendInput{
+	duplicate, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{
 		TargetSession: "s1", Message: "the stream already had this", IdempotencyKey: "already-held:steer",
 	})
 	if err != nil {
@@ -297,7 +300,7 @@ func TestSendCarriesTheListenersDuplicateVerdict(t *testing.T) {
 		t.Fatalf("send result = %#v, want the listener's duplicate verdict carried", duplicate)
 	}
 
-	fresh, err := New(listener.URL).Send(context.Background(), SendInput{
+	fresh, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{
 		TargetSession: "s1", Message: "the stream did not have this", IdempotencyKey: "fresh:steer",
 	})
 	if err != nil {
@@ -317,9 +320,10 @@ func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
 	// refused outright; both mean nothing was written, and neither may read as a receipt
 	// timeout. The window ends when the test moves the clock past it, whichever comes first.
 	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	identity := sendIdentity(t)
 	answered := make(chan error, 1)
 	go func() {
-		_, err := New("http://203.0.113.1:9", WithClock(fake)).Send(context.Background(), SendInput{
+		_, err := New("http://203.0.113.1:9", WithClock(fake), identity).Send(context.Background(), SendInput{
 			TargetSession: "s1", Message: "never left the building", IdempotencyKey: "m1:steer",
 		})
 		answered <- err
@@ -384,7 +388,7 @@ func (h *handedTransport) requests() []string {
 // The listener's address refuses every connection, so a call that went around that client fails.
 func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 	transport := &handedTransport{}
-	client := New("http://"+testport.Refused(t), WithHTTPClient(&http.Client{Transport: transport}))
+	client := New("http://"+testport.Refused(t), WithHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
 	ctx := context.WithValue(context.Background(), callerMark{}, "the caller's mark")
 	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer"}); err != nil {
 		t.Fatalf("a send through the client WithHTTPClient names = %v, want the answer its transport gave", err)
@@ -676,18 +680,22 @@ func TestUnsubscribeReportsUnavailableListener(t *testing.T) {
 	}
 }
 func TestRoleAndSendPreserveTheListenerDeliveryContract(t *testing.T) {
-	// A non-loopback listener requires the bearer on every /v1 call; the send is the one that
-	// reaches a live agent, so an unauthenticated send fails delivery in production while
-	// every read succeeds.
+	// A non-loopback listener requires a bearer on every /v1 call: a read takes the shared token,
+	// and the send, the one that reaches a live agent, takes Dispatch's own identity alone, since it
+	// carries the source dispatch (TestEverySendIsMadeOnDispatchsIdentityAlone). So a send on any
+	// other bearer fails delivery in production while every read succeeds.
 	var sent map[string]any
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer listener-token" {
-			t.Errorf("%s %s Authorization = %q, want Bearer listener-token", r.Method, r.URL.Path, got)
-		}
-		switch {
+		switch got := r.Header.Get("Authorization"); {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/legion-planner":
+			if got != "Bearer listener-token" {
+				t.Errorf("%s %s Authorization = %q, want Bearer listener-token", r.Method, r.URL.Path, got)
+			}
 			_, _ = w.Write([]byte(`{"role":"legion-planner","holder":"s1","title":"planner","dir":"/w/legion","machine_id":"m1","capabilities":["aside","btw"],"last_seen":42}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			if got != "Bearer "+testAccountToken {
+				t.Errorf("%s %s Authorization = %q, want Bearer %s, Dispatch's account token", r.Method, r.URL.Path, got, testAccountToken)
+			}
 			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
 				t.Errorf("decode delivery: %v", err)
 			}
@@ -698,16 +706,17 @@ func TestRoleAndSendPreserveTheListenerDeliveryContract(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	client := New(listener.URL, WithToken("listener-token"))
+	reader := New(listener.URL, WithToken("listener-token"))
+	sender := New(listener.URL, WithToken("listener-token"), sendIdentity(t))
 
-	holder, err := client.Role(context.Background(), "legion-planner")
+	holder, err := reader.Role(context.Background(), "legion-planner")
 	if err != nil {
 		t.Fatalf("get role: %v", err)
 	}
 	if holder.SessionID != "s1" || holder.Title != "planner" || !reflect.DeepEqual(holder.Capabilities, []string{"aside", "btw"}) {
 		t.Fatalf("holder = %#v", holder)
 	}
-	result, err := client.Send(context.Background(), SendInput{
+	result, err := sender.Send(context.Background(), SendInput{
 		TargetSession:  "s1",
 		Message:        "Can this ship?",
 		Payload:        json.RawMessage(`{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"btw"}}`),
@@ -885,10 +894,10 @@ func TestARoleRefusedForAnUnresponsiveHolderResolvesToThatHolder(t *testing.T) {
 // 502 or 504, so on a role lookup, a send and a role publish alike those are ErrUnavailable - a
 // caller's "ask again" - whatever body they carry, and the error keeps the listener's reason
 // because a person reads it. A 4xx is the listener's answer, never unavailable: that is the
-// discriminating control. Each client presents Dispatch's identity, as a deployment's does: a role
-// publish is made on it alone (PublishToRole).
+// discriminating control. Each client presents Dispatch's identity, as a deployment's does: a send
+// and a role publish are made on it alone (Send, PublishToRole).
 func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
-	identity, _ := identityTokenFile(t)
+	identity := sendIdentity(t)
 	calls := map[string]func(*Client) error{
 		"role": func(client *Client) error {
 			_, err := client.Role(context.Background(), "legion-planner")
@@ -920,7 +929,7 @@ func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
 			_, _ = w.Write([]byte(tc.body))
 		}))
 		for name, call := range calls {
-			err := call(New(listener.URL, WithAccountTokenFile(identity)))
+			err := call(New(listener.URL, identity))
 			if err == nil || errors.Is(err, ErrUnavailable) != tc.unavailable || !strings.Contains(err.Error(), tc.reason) {
 				t.Errorf("%s answered %d %s: err = %v, want ErrUnavailable %v carrying %q", name, tc.status, tc.body, err, tc.unavailable, tc.reason)
 			}
@@ -1269,7 +1278,7 @@ func TestSendCarriesTheListenersStateAndAsksConnectedOnlyWhenSet(t *testing.T) {
 				_, _ = w.Write([]byte(tc.answer))
 			}))
 			defer listener.Close()
-			result, err := New(listener.URL).Send(context.Background(), SendInput{
+			result, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{
 				TargetSession: "s1", Message: "body", IdempotencyKey: "k", ConnectedOnly: tc.connectedOnly,
 			})
 			if err != nil {
@@ -1338,9 +1347,9 @@ func TestSuccessorsReadsTheListenersListAndTellsAnUnansweredRead(t *testing.T) {
 // listener chose (a 401 for a token it refuses, a 403, its 500) and an answer that does not decode
 // are its answer, which asking again repeats. ErrUnreachable is ErrUnavailable too, with the same
 // text, so a caller that asks only for ErrUnavailable reads a take-over exactly as before. Each
-// client presents Dispatch's identity, which a role publish is made on alone (PublishToRole).
+// client presents Dispatch's identity, which a send and a role publish are made on alone.
 func TestOnlyATakeOverIsUnreachable(t *testing.T) {
-	identity, _ := identityTokenFile(t)
+	identity := sendIdentity(t)
 	calls := map[string]func(*Client) error{
 		"session": func(client *Client) error {
 			_, err := client.Session(context.Background(), "s1")
@@ -1361,7 +1370,7 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 	}
 	closed := "http://" + testport.Refused(t)
 	for name, call := range calls {
-		err := call(New(closed, WithAccountTokenFile(identity)))
+		err := call(New(closed, identity))
 		if !errors.Is(err, ErrUnreachable) || !errors.Is(err, ErrUnavailable) ||
 			!strings.HasPrefix(err.Error(), "envoy listener unavailable: ") {
 			t.Errorf("%s refused: err = %v, want ErrUnreachable and ErrUnavailable with ErrUnavailable's text", name, err)
@@ -1393,7 +1402,7 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 			_, _ = w.Write([]byte(tc.body))
 		}))
 		for name, call := range calls {
-			err := call(New(listener.URL, WithAccountTokenFile(identity)))
+			err := call(New(listener.URL, identity))
 			if err == nil || errors.Is(err, ErrUnreachable) != tc.unreachable {
 				t.Errorf("%s answered %d %s: err = %v, want ErrUnreachable %v", name, tc.status, tc.body, err, tc.unreachable)
 			}
@@ -1638,49 +1647,6 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 	}
 }
 
-// The rule that a call carrying a field the listener takes from Dispatch's identity alone is never
-// made on the shared token is kept by the one place every call is made through (post, do), not by
-// each caller: a marked call made directly through post on a client that holds only the shared
-// token, or no credential, is refused with ErrNoListenerIdentity before any request is built,
-// whichever route it names and whoever the caller is, with one Error line naming the call, and the
-// stand-in listener, which would take the shared token, is never called. The control is the same
-// call with no mark, which the shared token carries.
-func TestPostRefusesAMarkedCallOnAClientThatPresentsNoIdentity(t *testing.T) {
-	stand := &identityStand{takes: map[string]bool{"Bearer shared": true}}
-	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
-	defer listener.Close()
-	const refusal = "dispatch: a call of a caller this test stands in for is refused"
-	marked := &markedCall{refusal: refusal, detail: "a call of a caller this test stands in for", attrs: []any{"caller", "test"}}
-
-	var logs bytes.Buffer
-	logger := WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
-	for i, client := range []*Client{New(listener.URL, WithToken("shared"), logger), New(listener.URL, logger)} {
-		response, err := client.post(context.Background(), "/v1/messages/send", marked, map[string]any{"message": "m"})
-		if response != nil {
-			response.Body.Close()
-		}
-		if !errors.Is(err, ErrNoListenerIdentity) || errors.Is(err, ErrUnavailable) ||
-			!strings.Contains(err.Error(), "a call of a caller this test stands in for") {
-			t.Fatalf("client %d's marked call = %v, want ErrNoListenerIdentity naming the call, and not ErrUnavailable", i, err)
-		}
-	}
-	if got := stand.taken(); len(got) != 0 {
-		t.Fatalf("the listener was called %+v by clients with no identity, want no call", got)
-	}
-	if n := logLines(&logs, "ERROR", refusal, map[string]any{"caller": "test"}); n != 2 {
-		t.Fatalf("the clients with no identity wrote %d Error lines %q for their two refused calls, want two:\n%s", n, refusal, logs.String())
-	}
-
-	response, err := New(listener.URL, WithToken("shared")).post(context.Background(), "/v1/messages/send", nil, map[string]any{"message": "m"})
-	if err != nil {
-		t.Fatalf("control: a call with no mark on the shared token: %v", err)
-	}
-	response.Body.Close()
-	if got := stand.taken(); len(got) != 1 || got[0].authorization != "Bearer shared" {
-		t.Fatalf("control: the listener was called %+v, want one call on the shared token", got)
-	}
-}
-
 // A listener URL that carries a made-up token as its user name or in its query, with nothing
 // listening: no call's error holds any part of the token, though net/http's error quotes the
 // request URL with only a password masked, and each is still ErrUnavailable and ErrUnreachable.
@@ -1688,6 +1654,7 @@ func TestPostRefusesAMarkedCallOnAClientThatPresentsNoIdentity(t *testing.T) {
 // a listener failure with this error's text (503 ENVOY_UNAVAILABLE, 502 ENVOY_UNSUBSCRIBE_FAILED).
 func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 	const token = "madeUpEnvoyToken0123"
+	identity := sendIdentity(t)
 	refused := testport.Refused(t)
 	calls := map[string]func(*Client) error{
 		"sessions": func(client *Client) error {
@@ -1716,7 +1683,7 @@ func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 		"a token in the query":     "http://" + refused + "?token=" + token,
 	} {
 		for name, call := range calls {
-			err := call(New(listenerURL))
+			err := call(New(listenerURL, identity))
 			if !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrUnreachable) {
 				t.Fatalf("%s, %s: err = %v, want ErrUnavailable and ErrUnreachable", form, name, err)
 			}
