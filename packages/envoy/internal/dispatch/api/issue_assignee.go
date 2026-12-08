@@ -167,6 +167,10 @@ type whoamiUser struct {
 // which is what tells a job's token from a machine's that names a service and no person too,
 // whose ProjectScope is `person`, whose SignInRequired is true and whose every write Dispatch
 // refuses (writeNeedsASignedInPerson).
+//
+// Projects and TokenID answer who a personal agent token is now, which an Envoy listener reads
+// to admit an agent token: the projects the credential sees at the moment of the request and the
+// id of the token row it presents.
 type whoamiAgent struct {
 	// Cut is the past time a read-only credential reads at (model.Credential.Cut), as an RFC 3339
 	// time in UTC, and null for a credential that names no cut, which is every credential that
@@ -174,12 +178,17 @@ type whoamiAgent struct {
 	Cut *string `json:"cut"`
 	// Always "agent": whoami writes this body for every credential that is not a person's
 	// browser session, the personal token holding the person scope included.
-	Kind    string   `json:"kind" enum:"agent"`
-	Owner   *string  `json:"owner"`
-	Project *string  `json:"project"`
-	Scopes  []string `json:"scopes"`
-	Service *string  `json:"service"`
-	Session *string  `json:"session"`
+	Kind    string  `json:"kind" enum:"agent"`
+	Owner   *string `json:"owner"`
+	Project *string `json:"project"`
+	// Projects is the key of each project the credential sees at the moment of the request,
+	// sorted (seenProjects): [] for one that sees none, never null and never left out, so a
+	// reader that finds no field reads a Dispatch older than it, not a credential that sees
+	// nothing.
+	Projects []string `json:"projects" nullable:"false"`
+	Scopes   []string `json:"scopes"`
+	Service  *string  `json:"service"`
+	Session  *string  `json:"session"`
 	// ProjectScope is the project scope of an access token the secrets broker issued, as the
 	// broker answered it and read as its base word (model.Credential.ProjectScope): `named` for a
 	// token an operator's or a job's entry mapped to its project, and for an account entry's token
@@ -194,6 +203,11 @@ type whoamiAgent struct {
 	// on, answered from that same function (signInRequired), so a client reads it rather than
 	// guessing it from the owner and the service. A Dispatch that predates it omits the field.
 	SignInRequired bool `json:"sign_in_required"`
+	// TokenID is the id of the personal agent token the request presents (model.Credential.TokenID:
+	// agent_tokens.id, or agent_read_tokens.id for a read-only one), and null for every other
+	// credential: the shared token, a broker-issued token and a service-account token. It is the
+	// row's id, never the token or a part of its secret.
+	TokenID *string `json:"token_id"`
 	// Origins is the server's origins as GET /auth/whoami names them (Deps.WhoamiOrigins), absent
 	// where it names none: the dispatch command reads a dashboard link at any of them as the
 	// reference its path names, whatever address it is configured with.
@@ -224,6 +238,11 @@ type whoamiAgent struct {
 // person that token acts for is its `owner`, which the dispatch command reads. A read-only
 // credential is told read among its scopes (whoamiScopes) and the cut it reads at, null for
 // none, so a caller can see that it may only read, and at what time.
+//
+// Every credential but a person's browser session is also told the projects it sees at the
+// moment of the request (seenProjects) and the id of the personal token it presents, null for
+// any other credential (whoamiTokenID), so an Envoy listener can admit an agent token by asking
+// Dispatch, with no project list of its own. The browser's body is unchanged.
 //
 // Both forms name the server's origins as GET /auth/whoami names them (Deps.WhoamiOrigins, the
 // router's origin table), absent where it names none: the dispatch command's credential cannot
@@ -266,16 +285,23 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 		cut = new(cutText(credential.Cut))
 	}
 	_, signInRequired := s.signInRequired(r)
+	projects, err := s.seenProjects(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, whoamiAgent{
 		Cut:            cut,
 		Kind:           "agent",
 		Owner:          owner,
 		Project:        actor.Project,
+		Projects:       projects,
 		Scopes:         scopes,
 		Service:        actor.Service,
 		Session:        session,
 		ProjectScope:   projectScope,
 		SignInRequired: signInRequired,
+		TokenID:        whoamiTokenID(actor.Credential),
 		Origins:        origins,
 	})
 }
@@ -295,4 +321,42 @@ func whoamiScopes(credential *model.Credential) []string {
 		return []string{}
 	}
 	return credential.Scopes
+}
+
+// whoamiTokenID is the id of the personal agent token credential presents, as whoami and GET
+// /api/v2/me answer it as token_id (model.Credential.TokenID), and nil for every other
+// credential, a nil one included.
+func whoamiTokenID(credential *model.Credential) *string {
+	if credential == nil || credential.TokenID == "" {
+		return nil
+	}
+	return &credential.TokenID
+}
+
+// seenProjects is the key of each project the request's viewer sees now (store.ViewerFrom, which
+// access.ResolveCaller resolved for this request), sorted, and an empty list for a viewer that
+// sees none, never nil: what whoami and GET /api/v2/me answer as projects. A viewer that sees
+// every project (model.Viewer.SeesEveryProject) carries no list of them, so its projects are read
+// from the projects table on the request store under that viewer, as GET /api/v1/projects reads
+// them, in the byte order the viewer's own list is sorted in (access.VisibleProjectsSQL).
+func (s *server) seenProjects(ctx context.Context) ([]string, error) {
+	viewer, _ := store.ViewerFrom(ctx)
+	if !viewer.SeesEveryProject() {
+		if viewer.Sees == nil {
+			return []string{}, nil
+		}
+		return viewer.Sees, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select key from projects order by key collate "C"`)
+	if err != nil {
+		return nil, fmt.Errorf("read the projects the caller sees: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the projects the caller sees: %w", err)
+	}
+	if keys == nil {
+		return []string{}, nil
+	}
+	return keys, nil
 }

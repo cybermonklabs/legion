@@ -15,7 +15,13 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
-import { consumerDelivery } from "../../test/subscribe-answer";
+import {
+  consumerDelivery,
+  DEFERRED_REGISTRATIONS,
+  deferralBody,
+  deferralMessage,
+  deferralName,
+} from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { createConsumerDelivery, type RelayReply } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
@@ -23,6 +29,7 @@ import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
 import {
   type InboundOutageKind,
+  type InboundUnavailable,
   inboundUnavailable,
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
@@ -39,6 +46,7 @@ import {
   createEnvoyClient,
   type DeliveryAnswer,
   EnvoyApiError,
+  type EnvoyClient,
   EnvoySendUnconfirmedError,
   isBusUnanswered,
   type KeyTakenResult,
@@ -1795,6 +1803,35 @@ describe("EnvoyClient", () => {
     expect(isBusUnanswered(new Error(outage))).toBe(false);
   });
 
+  /** A registration of ses_sender through `client`, as a host registers with a relay that asks for
+   *  a consumer, whose failure is told to `outage`. */
+  function registerSender(client: EnvoyClient, outage: InboundUnavailable) {
+    return registerWithRelay({
+      relay: {
+        setFollowed: () => undefined,
+        unfollow: () => undefined,
+        registration: () => DELIVERY_REQUEST,
+      },
+      ownAgentSubject: "notifications.agent.ses_sender",
+      followed: () => [],
+      outage,
+      send: (topics, delivery) =>
+        client.subscribe({
+          sessionID: "ses_sender",
+          directory: "/work",
+          topics,
+          port: 0,
+          title: "",
+          driving: false,
+          delivery,
+          plugin: PLUGIN,
+        }),
+      answered: () => undefined,
+      drop: () => undefined,
+      log: () => undefined,
+    });
+  }
+
   // Finding 7 of the read-ahead at 73c124fe (dispatch://INFRA-3589, R26): the listener answers a
   // registration whose known-session record did not land with its bus-outage 503, and its route
   // may take 4.5 s, so the client's retry can then time out. The retry may have landed, and a
@@ -1835,31 +1872,7 @@ describe("EnvoyClient", () => {
         at: (ms: number) => {
           clock = ms;
         },
-        register: () =>
-          registerWithRelay({
-            relay: {
-              setFollowed: () => undefined,
-              unfollow: () => undefined,
-              registration: () => DELIVERY_REQUEST,
-            },
-            ownAgentSubject: "notifications.agent.ses_sender",
-            followed: () => [],
-            outage,
-            send: (topics, delivery) =>
-              client.subscribe({
-                sessionID: "ses_sender",
-                directory: "/work",
-                topics,
-                port: 0,
-                title: "",
-                driving: false,
-                delivery,
-                plugin: PLUGIN,
-              }),
-            answered: () => undefined,
-            drop: () => undefined,
-            log: () => undefined,
-          }),
+        register: () => registerSender(client, outage),
       };
     }
 
@@ -1962,6 +1975,56 @@ describe("EnvoyClient", () => {
         "the listener did not answer (POST http://listener/v1/messages/send got no answer: TimeoutError"
       );
     });
+  });
+
+  // A registration the listener puts off and changes nothing of the session, through the client
+  // every host registers with: the edge's 429 `agent_token_rate_limited` is not sent again, and a
+  // 503 that names its reason (`agent_tokens_at_bound`, `first_registration_in_flight`) or its
+  // code (`agent_token_unanswered`) is sent once more, as every 5xx is, and stands. No attempt
+  // waits the answer's Retry-After. The call fails with the listener's own refusal, its status and
+  // its reason or code kept and its message as the listener wrote it, and the wait its Retry-After
+  // header names kept as `retryAfterSeconds`, which no body of these names. The outage report
+  // tells it as a registration put off, in the listener's own words and with that wait.
+  describe("a registration the listener puts off", () => {
+    for (const deferral of DEFERRED_REGISTRATIONS) {
+      const attempts = deferral.status === 429 ? 1 : 2;
+      test(`a registration refused ${deferral.status} ${deferralName(deferral)} fails with that refusal after ${attempts} attempt(s), told as put off`, async () => {
+        let calls = 0;
+        const client = createEnvoyClient({
+          baseUrl: "http://listener",
+          fetch: async () => {
+            calls += 1;
+            return Response.json(deferralBody(deferral), {
+              status: deferral.status,
+              headers: { "Retry-After": String(deferral.retryAfter) },
+            });
+          },
+        });
+        const told: string[] = [];
+        const kinds: InboundOutageKind[] = [];
+        const outage = inboundUnavailable(({ kind, why }) => {
+          told.push(why);
+          kinds.push(kind);
+        });
+
+        const failure = await registerSender(client, outage).catch((thrown: unknown) => thrown);
+
+        const message = deferralMessage(deferral);
+        expect(calls).toBe(attempts);
+        expect(failure).toBeInstanceOf(EnvoyApiError);
+        expect(failure).toMatchObject({
+          message,
+          reason: deferral.reason,
+          code: deferral.code,
+          retryAfterSeconds: deferral.retryAfter,
+          details: { status: deferral.status },
+        });
+        expect([kinds, told]).toEqual([
+          ["deferred"],
+          [`${message} (the listener names a wait of ${deferral.retryAfter} s)`],
+        ]);
+      });
+    }
   });
 
   // The class of finding 7, in a removal: the listener frees the claim and writes the record
@@ -2664,6 +2727,59 @@ describe("EnvoyClient", () => {
     expect(error).toBeInstanceOf(EnvoyApiError);
     expect(error).toMatchObject({ reason: "sender_rate_limited", retryAfterSeconds: 15 });
     expect((error as Error).message).toBe(`${RATE_LIMITED_SENTENCE} (reason: sender_rate_limited)`);
+  });
+
+  // The listener names a `sender_rate_limited` wait in its body and in its Retry-After header
+  // alike (`request_record.go`). Where the two differ, the body's wait is the one kept, and the
+  // message is the listener's sentence, as it is with no header.
+  test("a refusal whose body names its wait keeps the body's wait over its Retry-After header", async () => {
+    const recorded = recordFetch([
+      Response.json(RATE_LIMITED_BODY, { status: 429, headers: { "Retry-After": "30" } }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const sent = client.send({
+      sourceSessionID: "ses_sender",
+      targetSessionID: "ses_target",
+      message: "hello",
+    });
+    const error = await sent.catch((thrown: unknown) => thrown);
+
+    expect(error).toMatchObject({ reason: "sender_rate_limited", retryAfterSeconds: 15 });
+    expect((error as Error).message).toBe(`${RATE_LIMITED_SENTENCE} (reason: sender_rate_limited)`);
+  });
+
+  // A refusal whose body names no wait keeps the one its Retry-After header names, only where
+  // that is a whole number of seconds above zero: an HTTP date, zero, a fraction or a negative
+  // number names none, and so does an answer with no header. The message is the listener's either
+  // way.
+  test("a refusal's Retry-After header is its wait only as whole seconds above zero", async () => {
+    const waits: [string, number | undefined][] = [];
+    for (const header of ["12", "Wed, 21 Oct 2026 07:28:00 GMT", "0", "1.5", "-3", "none"]) {
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async () =>
+          Response.json(
+            { error: "too many requests", reason: "agent_token_rate_limited" },
+            { status: 429, headers: header === "none" ? {} : { "Retry-After": header } }
+          ),
+      });
+
+      const refused = client.setRole({ sessionID: "ses_sender", role: "reviewer" });
+      const error = await refused.catch((thrown: unknown) => thrown);
+
+      expect((error as Error).message).toBe("too many requests (reason: agent_token_rate_limited)");
+      waits.push([header, (error as EnvoyApiError).retryAfterSeconds]);
+    }
+
+    expect(waits).toStrictEqual([
+      ["12", 12],
+      ["Wed, 21 Oct 2026 07:28:00 GMT", undefined],
+      ["0", undefined],
+      ["1.5", undefined],
+      ["-3", undefined],
+      ["none", undefined],
+    ]);
   });
 
   test("a refusal whose body does not arrive is still the listener's refusal, sent once", async () => {

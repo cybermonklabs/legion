@@ -7,7 +7,13 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
 import type { RelayTaskValue } from "@legion/envoy-client/relay-frame"
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import {
+  consumerDelivery,
+  DEFERRED_REGISTRATIONS,
+  deferralBody,
+  deferralMessage,
+  deferralName,
+} from "@legion/envoy-client/test/subscribe-answer"
 import {
   type DeliveryRequest,
   EnvoyApiError,
@@ -391,6 +397,10 @@ for (const refusal of [
   // A consumer filter past the server's max payload, which the listener used to answer 503
   // consumer_error and now answers 413: the session is told the same way.
   { status: 413, reason: "too_large" },
+  // A session at the edge that another token or credential registered, and a first registration
+  // past the most sessions one person holds at the edge: refusals, not registrations put off.
+  { status: 403, reason: "session_not_bound" },
+  { status: 429, reason: "edge_sessions_at_bound" },
 ] as const) {
   test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, and the accepted registration is told once`, async () => {
     const directory = scratchState()
@@ -549,78 +559,94 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
   }
 })
 
-// R24 of dispatch://INFRA-3589, after main's #4810, for this server: an edge listener that could
-// not read the repositories of the session's projects refuses the registration 503
-// `repositories_unknown`, and it withholds the GitHub messages. Where it already held the
-// session's registration, it kept that registration and the consumer; where it held none, the
-// session receives nothing. The client cannot tell which, so the notice and stderr say both, at
-// once, and no line says outright that the session receives nothing. The accepted registration
-// after it says that the listener follows the GitHub topics again, and no line says that the
-// session receives again.
-test("a 503 repositories_unknown is told and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async () => {
-  const error =
-    "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly"
-  const why = `${error} (reason: repositories_unknown)`
-  const directory = scratchState()
-  const nats = new FakeNats()
-  const notifier = heldNotifier()
-  let refusing = true
-  const { client } = listener(() => {
-    if (!refusing) return { ...noInterest(), delivery: CONSUMER }
-    throw new EnvoyApiError({
-      method: "POST",
-      url: "http://127.0.0.1:4000/v1/interests/subscribe",
-      status: 503,
-      responseBody: JSON.stringify({ error, reason: "repositories_unknown" }),
+// A registration the listener puts off changes nothing of the session: the edge's rate limit of
+// the session's agent token (429 `agent_token_rate_limited`), its bound of token buckets (503
+// `agent_tokens_at_bound`), a first registration with the same token still in flight (503
+// `first_registration_in_flight`), or Dispatch's silence about the session's agent token (503
+// `agent_token_unanswered`, a code), each with the wait its Retry-After header names. A registered
+// session keeps its relay and its consumer, so a heartbeat put off is told once, on stderr and as a
+// notice, as a registration put off with that wait, and never as a session that receives nothing;
+// a frame relayed meanwhile still reaches the session, and the accepted registration after it is
+// told as one accepted after a registration put off.
+for (const deferral of DEFERRED_REGISTRATIONS) {
+  const name = deferralName(deferral)
+  test(`a registered session whose heartbeat is refused ${deferral.status} ${name} is told once that its registration was put off, never that it receives nothing, and still receives`, async () => {
+    const why = `${deferralMessage(deferral)} (the listener names a wait of ${deferral.retryAfter} s)`
+    const directory = scratchState()
+    const nats = new FakeNats()
+    const notifier = heldNotifier()
+    let refusing = false
+    const { client, registrations } = listener(() => {
+      if (!refusing) return { ...noInterest(), delivery: CONSUMER }
+      throw new EnvoyApiError({
+        method: "POST",
+        url: "http://127.0.0.1:4000/v1/interests/subscribe",
+        status: deferral.status,
+        responseBody: JSON.stringify(deferralBody(deferral)),
+        retryAfter: String(deferral.retryAfter),
+      })
     })
-  })
-  const written: string[] = []
-  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
-    written.push(String(chunk))
-    return true
-  })
-  const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-      connection: nats,
-      notifier: notifier.notifier,
-      client,
-      heartbeatMs: 10,
-    }),
-  )
-  // A notice this server writes for itself is the one write that names no Envoy event.
-  const notices = () => notifier.written.filter((write) => write.eventId === undefined)
-  try {
-    await waitFor(async () => notices().length === 1, "the notice")
-    expect(notices()[0]?.content).toContain("Envoy GitHub topics withheld")
-    expect(notices()[0]?.content).toContain(why)
-    expect(notices()[0]?.content).toContain(
-      "If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it",
+    const written: string[] = []
+    const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      written.push(String(chunk))
+      return true
+    })
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: nats,
+        notifier: notifier.notifier,
+        client,
+        heartbeatMs: 10,
+      }),
     )
-    expect(notices()[0]?.content).toContain(
-      "If the listener held no registration of this session, the session receives nothing until a registration is accepted.",
-    )
-    expect(notices()[0]?.content).not.toContain("Envoy inbound unavailable")
-    expect(written).toContain(
-      `envoy-channel: the listener follows none of this session's GitHub topics now (${why}); the session's other messages still reach it if the listener already held its registration, and none reach it until a registration is accepted if it held none; registering again every heartbeat\n`,
-    )
+    // A notice this server writes for itself is the one write that names no Envoy event.
+    const notices = () => notifier.written.filter((write) => write.eventId === undefined)
+    try {
+      expect(delivery(registrations[0])).toMatchObject({ consumer: true })
+      refusing = true
+      await waitFor(async () => notices().length === 1, "the notice")
+      expect(notices()[0]?.content).toContain("Envoy registration deferred")
+      expect(notices()[0]?.content).toContain(why)
+      expect(notices()[0]?.content).not.toContain("no durable consumer")
+      expect(written).toContain(
+        `envoy-channel: the listener put this session's registration off (${why}) and changed nothing: a consumer the session already has keeps delivering, and the session registers again at every heartbeat\n`,
+      )
 
-    refusing = false
-    await waitFor(async () => {
+      // The relay stays open, and a frame the consumer relays meanwhile reaches the session.
+      expect([...nats.subscriptions.keys()]).toEqual([CONSUMER.subject])
+      const message = peerMessage(`deferred-${name}`)
+      nats.emitRelay(SESSION, {
+        subject: DIRECT,
+        seq: 12,
+        raw: message.raw,
+        reply: `_INBOX.deferred-${name}`,
+      })
+      await waitFor(async () => {
+        for (const write of notifier.pending) write.resolve()
+        return notifier.written.some((write) => write.eventId === message.id)
+      }, "the frame relayed while the registration is put off")
+      const asked = registrations.length
+      await waitFor(async () => registrations.length >= asked + 2, "two more registrations")
+      expect(notices()).toHaveLength(1)
+
+      refusing = false
+      await waitFor(async () => {
+        for (const write of notifier.pending) write.resolve()
+        return notices().length === 2
+      }, "the notice that a registration was accepted")
+      expect(notices()[1]?.content).toContain("Envoy registration accepted")
+      expect(written).toContain(
+        "envoy-channel: the listener accepted a registration of this session after it put one off\n",
+      )
+      expect(notices().filter((write) => write.content.includes("Envoy inbound"))).toEqual([])
+      expect(written.filter((line) => /receives (nothing|again)/.test(line))).toEqual([])
+    } finally {
       for (const write of notifier.pending) write.resolve()
-      return notices().length === 2
-    }, "the notice that the listener follows the GitHub topics again")
-    expect(notices()[1]?.content).toContain("Envoy GitHub topics followed again")
-    expect(notices()[1]?.content).not.toContain("Envoy inbound restored")
-    expect(written).toContain(
-      "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
-    )
-    expect(written.filter((line) => /receives (nothing|again)/.test(line))).toEqual([])
-  } finally {
-    for (const write of notifier.pending) write.resolve()
-    await session.shutdown()
-    stderr.mockRestore()
-  }
-})
+      await session.shutdown()
+      stderr.mockRestore()
+    }
+  })
+}
 
 // R24 of dispatch://INFRA-3589, for this server: a session whose first relay open fails at its
 // start holds no relay subject, and it receives once a later try opens the relay. That start race

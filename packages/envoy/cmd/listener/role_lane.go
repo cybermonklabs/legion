@@ -309,8 +309,7 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) func(subject strin
 }
 
 // roleLane is the listener's role lane at shutdown: its own client (bus.ConnectRoleLane), the
-// forwards its handler hands over, and stopWatch, which ends watchRoleLaneSlowConsumers. An edge
-// listener subscribes no role lane, so its roleLane holds the forwards alone.
+// forwards its handler hands over, and stopWatch, which ends watchRoleLaneSlowConsumers.
 type roleLane struct {
 	client    *bus.Client
 	forwards  *roleForwarder
@@ -331,16 +330,7 @@ type roleLane struct {
 // the start's bound (natsStart.options), which /healthz reports while it lasts and forgets once the
 // lane's connect gets in (natsStart.admitted), before its subscribe and flush. A failure still ends
 // the start, as main ends it, and names the credential only when the connect did not get in.
-//
-// An edge listener (edge) opens none: its grant subscribes no role lane (natsgrant.Edge), so it
-// takes no share of any project's role messages. A shared listener resolves a role's holder, an
-// edge session's among them, and forwards the message to the holder's agent subject, which the
-// holder's session consumer delivers. Its lane holds the forwards alone.
-func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart) (roleLane, error) {
-	if edge != nil {
-		logger.Info("role lane not subscribed: an edge listener takes no role message; a shared listener forwards each to its holder's agent subject")
-		return roleLane{forwards: forwards}, nil
-	}
+func startRoleLane(cfg config.Service, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart) (roleLane, error) {
 	client, queue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
 	if err != nil {
 		return roleLane{}, err
@@ -358,7 +348,7 @@ func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler,
 // takes every role message the server already delivered and no more, then waits for the forwards it
 // handed over, the forward window (listenerLaneForwardTimeout) after that at most, since a forward
 // published by then has its outcome within it. A forward still waiting then is logged and left to
-// the main client's drain. A lane with no client, an edge listener's, waits for the forwards alone.
+// the main client's drain. A lane with no client, a test's, waits for the forwards alone.
 func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 	if l.stopWatch != nil {
 		l.stopWatch()

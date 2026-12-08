@@ -99,7 +99,7 @@ func storeEntryWithNoList(t *testing.T, conn *natsgo.Conn, sessionID string) {
 // a projects key; answer [] for an entry that records no list, and S3 fails.
 func TestTheSessionListAnswersEachSessionsRecordedProjects(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, nil)
+	rig := newEdgeRigHolding(t, false)
 	reader := rig.personToken("ses_projects_reader")
 	read := func(path string) *httptest.ResponseRecorder { return rig.call(t, http.MethodGet, reader, path, "") }
 
@@ -126,25 +126,25 @@ func TestTheSessionListAnswersEachSessionsRecordedProjects(t *testing.T) {
 	})
 }
 
-// An edge listener names a caller only the projects its own token lists of a session it shows, as
-// it shows only those projects' roles and topics: a caller whose token lists PRIV reads a session
-// whose entry records [INFRA PRIV SECRET] as projects ["PRIV"] on both routes. The control is the
-// same read of a listener in no edge mode, which answers the whole list.
+// A held session's caller is named only the projects of its hold of a session it shows, as it is
+// shown only those projects' roles and topics: a limited member held to PRIV reads a session whose
+// entry records [INFRA PRIV SECRET] as projects ["PRIV"] on both routes. The control is the same
+// read of a listener that holds no session, which answers the whole list.
 //
-// Control: answer the list untrimmed at the edge (edgeScope.shownProjects returning projects), and
-// the edge row fails, naming the whole list.
+// Control: answer the list untrimmed for a held caller (edgeScope.shownProjects returning
+// projects), and the held row fails, naming the whole list.
 func TestAnEdgeListenerShowsASessionsProjectsHeldToTheCallersProjects(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		serves []string
-		want   string
+		name string
+		held bool
+		want string
 	}{
-		{name: "an edge caller whose token lists PRIV", serves: []string{"PRIV"}, want: `["PRIV"]`},
-		{name: "a caller of a listener in no edge mode (control)", want: `["INFRA","PRIV","SECRET"]`},
+		{name: "a caller held to PRIV", held: true, want: `["PRIV"]`},
+		{name: "a caller of a listener that holds no session (control)", want: `["INFRA","PRIV","SECRET"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newEdgeRigServing(t, tc.serves)
+			rig := newEdgeRigHolding(t, tc.held)
 			const reader, target = "ses_projects_edge_reader", "ses_projects_edge_target"
 			token := rig.personToken(reader, "PRIV")
 			requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")

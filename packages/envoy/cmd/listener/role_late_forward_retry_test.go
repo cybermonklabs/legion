@@ -719,52 +719,6 @@ func TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn(t *testi
 	heardOnce(t, toB, b, message, first.EventID)
 }
 
-// An edge listener stores nothing on a kept lane, so it cannot ask the stream whether a late frame
-// it meets as a duplicate was withdrawn: the frame of a withdrawn late forward, met by an edge
-// listener's send, is answered 503 with code maybe_stored and Retry-After 1 under
-// lateFrameUnsettledPrefix, recorded forward_unsettled, and the kept lane holds nothing more.
-func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
-	t.Parallel()
-	rig, _ := newLateForwardRig(t)
-	const a, b, role = "ses_lateretry_edge_a", "ses_lateretry_edge_b", "lateretry-edge"
-	const message = "a late frame an edge listener meets"
-	rig.relayed(b, answerDone)
-	withdrawLateForwardTo(t, rig, a, b, role, message)
-	frame := firstFrameOf(t, rig, a, message)
-	before := rig.kept(role)
-
-	edge := rig.cfg()
-	edge.edge = &edgeGrant{}
-	withdrawn, err := withdrawLateForward(t.Context(), edge, role, "", a, frame.item, frame.seq)
-	if withdrawn || err == nil {
-		t.Fatalf("edge withdrawal returned (%t, %v), want a refusal", withdrawn, err)
-	}
-	deps := &listenerDeps{client: rig.deps.client, registry: rig.deps.registry, sessions: rig.deps.sessions,
-		consumers: rig.deps.consumers, delivery: &edge, confirmed: newConfirmedRecord(t)}
-	item := frame.item
-	item.DedupeKey = strings.TrimPrefix(item.DedupeKey, roleForwardDedupePrefix)
-	recorder := httptest.NewRecorder()
-	send := &roleSend{w: recorder, record: &requestRecord{logger: edge.logger, line: "listener publish", laneKey: "topic", item: &item},
-		d: deps, ctx: t.Context(), item: item, role: role, arrived: time.Now(), form: projectAnswer{state: projectPublic}}
-	send.hold(roles.Resolution{State: roles.Live, Holder: a})
-	if _, _, answered := send.standing(t.Context(), frame.seq); !answered {
-		t.Fatalf("the edge listener's send settled the late frame %d itself and answered nothing, want the 503 of a frame it cannot settle", frame.seq)
-	}
-	var refusal listenerwire.APIError
-	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusServiceUnavailable ||
-		refusal.Code != listenerwire.CodeMaybeStored || recorder.Header().Get("Retry-After") != "1" ||
-		!strings.HasPrefix(refusal.Error, lateFrameUnsettledPrefix+": ") {
-		t.Fatalf("the edge listener answered %d %s (Retry-After %q), want 503 code %s under %q with Retry-After 1",
-			recorder.Code, recorder.Body.String(), recorder.Header().Get("Retry-After"), listenerwire.CodeMaybeStored, lateFrameUnsettledPrefix)
-	}
-	if lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": string(outcomeLateFrameUnsettled)}); len(lines) != 1 {
-		t.Fatalf("the listener wrote %d request lines recorded %s, want 1", len(lines), outcomeLateFrameUnsettled)
-	}
-	if after := rig.kept(role); len(after) != len(before) {
-		t.Fatalf("role %s's kept lane holds %v after the edge listener's send, %v before it: the edge stored on the lane", role, after, before)
-	}
-}
-
 // A copy that a session received stands for good, whatever its age: nothing on the kept lane tells
 // a copy the walk handed to a holder from one whose hour ended with no holder, so a frame whose
 // copy reached another session is never handed out again. H holds the role, and the publish's

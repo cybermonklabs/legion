@@ -6,7 +6,9 @@
  * relay subject the listener refuses is told why and takes it again at the heartbeat; and each
  * reopen of the socket begins a new epoch, which reaches the session's task values. The socket is
  * a stand-in that serves the socket's wire and the broker's token exchange on one origin
- * (`@legion/envoy-client/test/relay-socket-stand-in`).
+ * (`@legion/envoy-client/test/relay-socket-stand-in`), and each session opens it with the
+ * listener's bearer (`ENVOY_TOKEN`, a Dispatch agent token as an edge listener admits it), beside
+ * the pod's broker route.
  */
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { writeFileSync } from "node:fs"
@@ -48,6 +50,8 @@ isolatePaneEnvironment()
 const scratchState = useScratchState()
 
 const SESSION = "0c3b6f6e-0000-4000-8000-0000000000aa"
+/** The listener's bearer each session opens its socket with, the one the stand-in admits. */
+const RELAY_BEARER = fixtureSecret("agent")
 const tempDir = temporaryDirectories("channel-relay")
 const started: (() => unknown)[] = []
 afterEach(async () => {
@@ -79,6 +83,7 @@ async function relaySettings(server: RelaySocketStandIn) {
     HOME: dir,
     ENVOY_URL: server.url,
     ENVOY_INBOUND: "listener",
+    ENVOY_TOKEN: RELAY_BEARER,
     AGENT_SECRETS_URL: server.url,
     AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
     AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
@@ -93,7 +98,7 @@ async function relaySettings(server: RelaySocketStandIn) {
 }
 
 test("a relay socket session dials the socket, and neither live view takes a subject on it", async () => {
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
@@ -144,42 +149,33 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   expect(server.subs).toEqual([{ session: SESSION, subject: standInDeliverSubject(SESSION) }])
 })
 
-test("trades refused before the session starts are said on stderr once, and the socket opens once one succeeds", async () => {
-  const server = startRelaySocketStandIn()
+test("an open before the process names its session is said on stderr once, and the socket opens once the session is named", async () => {
+  const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
   if ("off" in inbound) throw new Error(`inbound is off: ${inbound.off}`)
-  if (!("relaySetting" in inbound)) throw new Error("inbound is not the relay socket")
-  let refusals = 2
-  const credential = inbound.relayCredential
-  const refusing = {
-    ...inbound,
-    relayCredential: {
-      ...credential,
-      headers: (...args: Parameters<typeof credential.headers>) => {
-        if (refusals > 0) {
-          refusals -= 1
-          return Promise.reject(new Error("the secrets broker refused the trade (fixture)"))
-        }
-        return credential.headers(...args)
-      },
-    },
-  }
   const warnings: string[] = []
-  const dialled = await dialChannelInbound(
-    refusing,
+  const told = () => warnings.filter((line) => line.startsWith("this session's relay socket"))
+  let session = ""
+  const dialling = dialChannelInbound(
+    inbound,
     settings.url,
-    () => SESSION,
+    () => session,
     "claude-envoy-channel-test",
     (text) => void warnings.push(text),
     undefined,
     AbortSignal.timeout(15_000),
   )
+  await waitFor(async () => told().length > 0, "the stderr line of the open for no session")
+  session = SESSION
+  const dialled = await dialling
   started.push(() => dialled.connection.close())
-  expect(refusals).toBe(0)
-  expect(warnings.filter((line) => line.includes("has no token"))).toEqual([
-    "this session's relay socket has no token: the secrets broker refused the trade (fixture); the session starts once a trade succeeds",
+  expect(server.upgrades.map((upgrade) => [upgrade.session, upgrade.status])).toEqual([
+    [SESSION, 101],
+  ])
+  expect(told()).toEqual([
+    "this session's relay socket could not be opened: this process names no session for its relay socket; the session starts once a socket opens",
   ])
 }, 30_000)
 
@@ -187,7 +183,7 @@ test("trades refused before the session starts are said on stderr once, and the 
 // socket again: a close the listener sends after the stop began closes the connection for good,
 // rather than opening an upgrade under the stopping session's token.
 test("a relay socket dialled with the session's stop reading opens no socket again once the stop has begun", async () => {
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
@@ -220,7 +216,7 @@ test("a relay socket dialled with the session's stop reading opens no socket aga
 // with no stop begun, so its line is written and the socket opens again: the control of the
 // absence after the stop.
 test("a reopened relay socket opens no socket again and writes nothing on stderr once the server's stop has begun", async () => {
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
@@ -281,7 +277,7 @@ function notices(notifier: FakeNotifier, heading: string): string[] {
 // ends with that error, as a nats.js one the server refused does. So the session is told why it
 // receives nothing and takes the subject again at the heartbeat.
 test("a relay subject the listener refuses is told as an outage naming why, and the heartbeat takes it again", async () => {
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
@@ -343,7 +339,7 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
 // new socket and begins a new epoch, whose first registration answer the session's task values
 // are told of, as they are of a NATS reconnect's.
 test("a reopen of the relay socket takes the relay subject again and tells the session's task values a new epoch", async () => {
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings

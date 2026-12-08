@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  A listener bearer token (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`), such as a Dispatch
+  agent token, now opens the listener's relay socket for a Claude Code or Codex session when the
+  inbound is `listener` (`ENVOY_INBOUND` or `envoy.inbound`), and every open presents that bearer
+  as it is. The session's broker token no longer opens it, which no listener admits it on: on that
+  credential alone the session's inbound messages are off and the session is told why. The socket
+  trades no broker token and signs no proof, and a close 4401 is no longer opened again at once.
+  Before the session starts, a socket that could not open says so once on stderr, `this session's
+  relay socket could not be opened: <why>; the session starts once a socket opens`, where it said
+  that the socket had no token. A GitHub topic the listener refuses a session at the edge (403
+  `github_not_served`) is now dropped and the session's other topics registered, where before the
+  whole registration failed and the session received nothing; the notice says that the listener
+  serves the session no GitHub topic. A 503 `repositories_unknown`, which no listener sends, is
+  told as Envoy inbound unavailable: the notice "Envoy GitHub topics withheld", its stderr line and
+  "Envoy GitHub topics followed again" are gone. A 403 `repository_not_in_project` no longer drops
+  a topic. A registration the listener puts off with nothing changed (an edge listener's 429
+  `agent_token_rate_limited` or 503 `agent_tokens_at_bound`, a shared listener's 503
+  `first_registration_in_flight`, or the 503 `agent_token_unanswered` either answers while
+  Dispatch gives no answer about the session's agent token) is now told once in the notice
+  "Envoy registration deferred" and on stderr, `envoy-channel: the listener put this session's
+  registration off (<why>) and changed nothing: ...`, which say that a consumer the session
+  already has keeps delivering and name the
+  wait the listener's `Retry-After` gives, where they said that the session received nothing, and
+  the accepted registration after it in the notice "Envoy registration accepted".
+time: 2026-12-07T01:32:41Z
+custom:
+  Issue: pr7720

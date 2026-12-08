@@ -10,6 +10,8 @@ The plugin's two serial task queues, each task's deadline and fence, and the reg
 
 `src/dispatch-session.ts` and the extension's listener client present the `credential` that `ActiveDispatchConfig` and `EnabledEnvoySettings` carry (`.dispatch/architecture/envoy-client.md`), traded under the session this process is acting as at that moment, so a pod with no Dispatch bearer gets its token from the secrets broker with nothing else of the session changed.
 
+Under `ENVOY_INBOUND=listener` the extension takes the session's messages through the listener's relay socket rather than NATS (`connectListenerRelay`, `extensions/envoy.ts`), presenting the relay credential that `envoySettings` resolves (`relayCredential`): the listener's bearer, the Dispatch agent token that an edge listener admits; on the session's broker token alone the setting turns inbound messages off, since no listener admits that token on the socket. So an Oh My Pi session outside the deployment receives its messages with only that token and the listener's address, and a move to another session opens the socket again under the new one (`SessionInbound.follow`, `src/session-inbound.ts`).
+
 The relay validates each frame and checks for repeats in receive order.
 For an eligible direct Send or Aside, `acceptUserTurn` records the attempt in the addressed session's transcript before it asks Dispatch to accept it.
 Once Dispatch answers, or if the frame needed no accept, the relay adds it to that relay's ordered host handoff and releases the consumer pump.

@@ -1,53 +1,48 @@
 package main
 
 import (
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// R14 of dispatch://INFRA-3589 at the relay socket (#4819): the socket's replica publishes a
-// session's receipt on its own NATS connection, which keeps no reconnect buffer, so nats.go
-// refuses that publish at once while it reconnects. The socket closes 1013 nats_unavailable, and
-// its WARN names the reconnect ("bus: NATS is reconnecting"), not nats.go's "nats: outbound buffer
-// limit exceeded". Control: endNATS logging the error as nats.go gave it; the row fails naming
-// that text.
-func TestAReceiptARelaySocketPublishesWhileNATSReconnectsFailsByName(t *testing.T) {
+// A receipt survives the relay socket's reconnect: the socket publishes a session's
+// receipt on the session's own NATS connection, whose user the auth service gives a life of a few
+// seconds, so it reconnects at each end of that life. A receipt published while it reconnects is
+// held in the connection's reconnect buffer and goes out once the connection is back, and the
+// socket stays open. The row cuts the proxy in front of the connection, publishes the receipt
+// while it reconnects, and restores the proxy: the owner's consumer acks the message, the socket
+// stays open, and no line says the socket could not reach NATS. Control: the connection with no
+// reconnect buffer (nats.ReconnectBufSize(-1) in edgeSessionConns.dial); the publish is refused,
+// the socket closes 1013 nats_unavailable, and the row fails naming it.
+func TestAReceiptARelaySocketPublishesWhileNATSReconnectsGoesOutOnceItIsBack(t *testing.T) {
 	t.Parallel()
-	const closed = "listener: the relay socket could not reach NATS; it is closed"
+	const closed = "edge: the relay socket could not reach NATS; it is closed"
 	rig := newRelaySocketRig(t, withSocketNATSProxy())
 	const session = "ses_edge_receipt_reconnect"
-	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
-	client, _ := rig.open(t, session)
+	credential := rig.credential(t, relaySocketPerson)
+	rig.register(t, credential, session, "epoch-1")
+	client := rig.openWith(t, session, credential)
 	client.subscribeOwn(session)
-	rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
+	_, seq := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
 	frame := client.next(5 * time.Second)
 	if frame.Op != "msg" {
 		t.Fatalf("the socket sent %s, want a msg", frame.raw)
 	}
 
+	conn := rig.sessionConn(t, credential, session)
 	rig.proxy.Cut()
-	waitFor(t, "the socket replica's connection to start reconnecting", rig.client.Connection().IsReconnecting)
+	waitFor(t, "the session's connection to start reconnecting", conn.IsReconnecting)
 	client.pub(frame.Reply, relayReplyDone)
-	if code, reason := client.closeCode(5 * time.Second); code != websocket.CloseTryAgainLater || reason != relaySocketReasonNATSUnavailable {
-		t.Fatalf("the socket closed %d %q, want %d %q", code, reason, websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
-	}
+	client.stillOpen(time.Second, "a receipt published while the session's connection reconnects")
+	rig.proxy.Restore()
+	awaitAcked(t, rig.owner.consumers, session, seq)
+	client.stillOpen(time.Second, "the receipt's connection back")
 
-	written := 0
 	for _, record := range warnLinesNaming(rig.logs.String(), session) {
-		if message, _ := record["msg"].(string); message != closed {
-			continue
+		if message, _ := record["msg"].(string); message == closed {
+			t.Errorf("the socket logged %q at step %v with error %v, want no such line: the receipt waits for the connection", closed, record["step"], record["error"])
 		}
-		written++
-		failure, _ := record["error"].(string)
-		if record["step"] != "publish a receipt" || !strings.Contains(failure, reconnectingReason) || strings.Contains(failure, reconnectBufferRefusal) {
-			t.Errorf("the socket logged %q at step %v with error %q, want step %q naming %q and not %q", closed, record["step"], failure, "publish a receipt", reconnectingReason, reconnectBufferRefusal)
-		}
-	}
-	if written != 1 {
-		t.Errorf("the socket logged %q %d times, want once\n%s", closed, written, rig.logs.String())
 	}
 }

@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034 # dev-stack.sh reads what this file sets
-# shellcheck disable=SC2153 # CALLOUT, WORK_DIR and the other capitals read here are dev-stack.sh's
+# shellcheck disable=SC2153 # CALLOUT, EDGE, WORK_DIR and the other capitals read here are dev-stack.sh's
 # packages/envoy/scripts/lib/callout-stack.sh
 #
 # The NATS auth service's half of scripts/dev-stack.sh, in one place: the listener's machine id
@@ -18,11 +18,37 @@
 # how scripts/callout-check.sh proves a stopped replica delays no connection. Without --callout
 # each addition below is empty and each step does nothing, so the run is the stack it always was.
 #
+# --edge, beside --callout, adds the edge listener an outside person's agent reaches Envoy
+# through with a Dispatch agent token: a second listener, this build's
+# own, in edge mode on a port of its own (callout_start_edge), started from the settings an edge
+# takes and nothing else: ENVOY_EDGE_UPSTREAM_URL, the listener above, which it forwards each
+# session route to; ENVOY_EDGE_UPSTREAM_TOKEN_FILE, the token the issuer writes for the edge's
+# account at the hop's audience (envoy-edge-hop), which proves each forward; and
+# ENVOY_AGENT_TOKEN_DISPATCH_URL, this run's Dispatch, which it asks about each agent token; and
+# NATS_URLS and NATS_SERVICE_TOKEN_FILE, the hub and the token the issuer writes for the edge's
+# account at the NATS audience, which each of its session connections presents to the auth
+# service. No setting of it names a project. The brokers list the edge as an edge-session entry,
+# edge-session/<the edge's machine id>/*=<its account>, and ask this run's Dispatch about each
+# agent token an edge connection presents (BROKER_PROJECT_ACCESS_URL, with the token file of the
+# broker's own account for Dispatch's audience, which every run's issuer writes), so Dispatch
+# admits that account to its access routes (DISPATCH_OIDC_ISSUER, DISPATCH_OIDC_AUDIENCE,
+# DISPATCH_ACCESS_ACCOUNTS), each set by lib/project-access-stack.sh as for --project-access, with
+# no airlock. The listener above admits an agent token only on a forward the edge's account
+# proves (ENVOY_EDGE_ACCOUNTS), verified at this run's issuer for the hop's audience
+# (ENVOY_EDGE_HOP_OIDC_ISSUER, ENVOY_EDGE_HOP_OIDC_AUDIENCE), apart from its own ENVOY_OIDC_*
+# callers, and asks the same Dispatch (ENVOY_AGENT_TOKEN_DISPATCH_URL). Dispatch names the person
+# the issuer signs its administrator (DISPATCH_ADMINS), who may make a person a limited member.
+# The banner then also exports DEV_STACK_EDGE=1, DEV_STACK_EDGE_URL, DEV_STACK_EDGE_PID,
+# DEV_STACK_EDGE_MACHINE_ID, DEV_STACK_LISTENER_MACHINE_ID, DEV_STACK_EXCHANGE_PROJECT (the project
+# the pod's trade names, which Dispatch must hold for a broker that asks it) and
+# DEV_STACK_DISPATCH_ADMIN. Without --edge none of this is set and nothing more is started.
+#
 # It is sourced, never run, and dev-stack.sh is its one caller: it sources this file on every run,
 # once its work directory, its accounts and its databases' URLs are named, and calls each step
 # below at the point of the run the step names. dev-stack.sh keeps the order its processes start
-# in and the cleanup that stops them, the second broker among them (BROKER2_PID). The steps read
-# dev-stack.sh's own names: its processes, await and its readers, and start_broker.
+# in and the cleanup that stops them, the second broker and the edge listener among them
+# (BROKER2_PID, EDGE_PID). The steps read dev-stack.sh's own names: its processes, await and its
+# readers, start_broker and start_with_only.
 
 # The listener's ENVOY_MACHINE_ID, which names its durable and its queue group; with --callout,
 # BROKER_NATS_SERVICES lists the listener under it too.
@@ -51,6 +77,18 @@ callout_listener_token="$WORK_DIR/listener-nats-token"
 callout_dispatch_token="$WORK_DIR/dispatch-nats-token"
 callout_dir="$WORK_DIR/nats-callout"
 
+# The edge listener of --edge: its machine id, which its edge-session entry and every user the
+# auth service names its connections by carry, its platform account, the audience of the token it
+# proves each forward with, its two token files, its log, and, once it serves, its pid and URL.
+EDGE_MACHINE_ID="dev-stack-edge-$RUN_SUFFIX"
+EDGE_ACCOUNT="system:serviceaccount:example-ns:example-edge"
+callout_edge_hop_audience="envoy-edge-hop"
+callout_edge_nats_token="$WORK_DIR/edge-nats-token"
+callout_edge_hop_token="$WORK_DIR/edge-hop-token"
+EDGE_LOG="$LOG_DIR/edge.log"
+EDGE_PID=""
+EDGE_URL=""
+
 if [ "$CALLOUT" = true ]; then
   # The issuer also writes the listener's and Dispatch's tokens for the NATS audience, and each
   # presents its own to the hub as a service (NATS_SERVICE_TOKEN_FILE).
@@ -62,12 +100,24 @@ if [ "$CALLOUT" = true ]; then
   # port too, the kernel's choice, whose connection list (/connz?auth=true) names the user the
   # auth service admitted each connection as.
   callout_natsd_args=(-callout-keys "$callout_dir" -m -1)
+  # With --edge the issuer also writes the edge's two tokens: one for the NATS audience, which its
+  # session connections present to the auth service, and one for the hop's audience, which proves
+  # each request it forwards to the listener.
+  if [ "$EDGE" = true ]; then
+    callout_issuer_args+=(--token "$callout_audience=$EDGE_ACCOUNT=$callout_edge_nats_token"
+      --token "$callout_edge_hop_audience=$EDGE_ACCOUNT=$callout_edge_hop_token")
+  fi
 fi
 
 # callout_after_natsd, with --callout, waits for natsd to report that monitor port, and sets
 # callout_broker_env, which has every broker also run the NATS auth service on that natsd: the
 # seeds natsd made, the listener and Dispatch listed by account under their machine ids, and the
-# NATS audience their tokens carry.
+# NATS audience their tokens carry. With --edge it also lists the edge's edge-session entry, which
+# names no project, and sets the listener's edge settings and Dispatch's administrator, which name
+# the issuer and the person it signs, up by now; the brokers' client of this run's Dispatch and
+# the settings that admit their account there are lib/project-access-stack.sh's, as for
+# --project-access. Each is set whole, never added to, so the call a restart of natsd makes
+# (restart_natsd) leaves them as the first one did.
 callout_monitor_url=""
 nats_monitor_in() { sed -n 's/.*Starting http monitor on 127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' "$1" | head -n1; }
 callout_after_natsd() {
@@ -76,12 +126,23 @@ callout_after_natsd() {
   # shellcheck disable=SC2154 # await sets awaited
   callout_monitor_url="http://127.0.0.1:$awaited"
   echo "dev-stack: natsd monitor $callout_monitor_url" >&2
+  local services="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/dev-stack-dispatch/*=$API_ACCOUNT"
+  if [ "$EDGE" = true ]; then
+    services+=" edge-session/$EDGE_MACHINE_ID/*=$EDGE_ACCOUNT"
+    callout_listener_env=(NATS_SERVICE_TOKEN_FILE="$callout_listener_token"
+      ENVOY_EDGE_ACCOUNTS="$EDGE_ACCOUNT"
+      ENVOY_AGENT_TOKEN_DISPATCH_URL="$DISPATCH_URL"
+      ENVOY_EDGE_HOP_OIDC_ISSUER="$ISSUER_URL"
+      ENVOY_EDGE_HOP_OIDC_AUDIENCE="$callout_edge_hop_audience")
+    callout_dispatch_env=(NATS_SERVICE_TOKEN_FILE="$callout_dispatch_token"
+      DISPATCH_ADMINS="$APPROVER_LOGIN")
+  fi
   callout_broker_env=(
     BROKER_NATS_URLS="$NATS_URL"
     BROKER_NATS_SEED_FILE="$callout_dir/service.seed"
     BROKER_NATS_ISSUER_SEED_FILE="$callout_dir/issuer.seed"
     BROKER_NATS_XKEY_SEED_FILE="$callout_dir/xkey.seed"
-    BROKER_NATS_SERVICES="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/dev-stack-dispatch/*=$API_ACCOUNT"
+    BROKER_NATS_SERVICES="$services"
     BROKER_NATS_K8S_AUDIENCE="$callout_audience"
   )
 }
@@ -110,4 +171,40 @@ callout_after_first_broker() {
   export DEV_STACK_EXCHANGE_SESSION=$EXCHANGE_SESSION
   export DEV_STACK_BROKER_PIDS=\"$BROKER_PID $BROKER2_PID\"
   export DEV_STACK_NATS_MONITOR_URL=$callout_monitor_url"
+}
+
+# callout_start_edge, with --edge, starts the edge listener once the listener it forwards to and
+# Dispatch serve, and sets EDGE_PID and EDGE_URL. It binds a port the kernel chooses (PORT=0) and
+# reports it in its listening line, which is read as every process's is; nothing restarts it, so
+# it needs no keeper. It is ready once its /readyz answers 200. Its settings reach it through its
+# environment alone (start_with_only), as the listener's do. It then adds the edge's lines to
+# callout_exports.
+callout_start_edge() {
+  [ "$EDGE" = true ] || return 0
+  echo "dev-stack: starting the edge listener..." >&2
+  : >"$EDGE_LOG"
+  start_with_only "$EDGE_LOG" PATH="$PATH" \
+    PORT=0 \
+    ENVOY_LISTEN_HOST=127.0.0.1 \
+    ENVOY_MACHINE_ID="$EDGE_MACHINE_ID" \
+    ENVOY_EDGE_UPSTREAM_URL="$LISTENER_URL" \
+    ENVOY_EDGE_UPSTREAM_TOKEN_FILE="$callout_edge_hop_token" \
+    ENVOY_AGENT_TOKEN_DISPATCH_URL="$DISPATCH_URL" \
+    NATS_URLS="$NATS_URL" \
+    NATS_SERVICE_TOKEN_FILE="$callout_edge_nats_token" \
+    -- "$BIN_DIR/listener"
+  # shellcheck disable=SC2154 # start_with_only sets started_pid
+  EDGE_PID=$started_pid
+  await 'the edge listener' "$EDGE_PID" "$EDGE_LOG" "$EDGE_LOG" 'its address' listener_addr_in
+  EDGE_URL="http://$awaited"
+  await 'the edge listener' "$EDGE_PID" "$EDGE_LOG" "$EDGE_URL/readyz" 'its /readyz answering 200' answered_at
+  echo "dev-stack: edge listener $EDGE_URL (forwarding to $LISTENER_URL)" >&2
+  callout_exports+="
+  export DEV_STACK_EDGE=1
+  export DEV_STACK_EDGE_URL=$EDGE_URL
+  export DEV_STACK_EDGE_PID=$EDGE_PID
+  export DEV_STACK_EDGE_MACHINE_ID=$EDGE_MACHINE_ID
+  export DEV_STACK_LISTENER_MACHINE_ID=$LISTENER_MACHINE_ID
+  export DEV_STACK_EXCHANGE_PROJECT=$EXCHANGE_PROJECT
+  export DEV_STACK_DISPATCH_ADMIN=$APPROVER_LOGIN"
 }

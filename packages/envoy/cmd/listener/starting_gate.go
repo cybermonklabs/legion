@@ -106,11 +106,10 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 // ahead is next behind the gate's own answer: while the gate is closed, a request gets the closed
 // gate's 503 before next reads anything of it, and once the gate is open, next serves every
 // request. It is what keeps a starting listener from spending a request's DPoP proof: in front of
-// apiAuth (v1API), the 503 a closed /v1 answers comes before any credential is judged, so the one
-// retry Google's load balancer sends of a body-less request after a 503, with the same proof, is
-// not refused as a replay (TestEdgeRetryOfAProofAfterAPreAuth503IsServed). A request it refuses
-// is admitted by no credential, so envoy_listener_requests_total counts none of them; the gate's
-// own log line records each.
+// apiAuth (v1API), the 503 a closed /v1 answers comes before any credential is judged, so a
+// client that sends the same request again after that 503, with the same proof, is not refused
+// as a replay. A request it refuses is admitted by no credential, so
+// envoy_listener_requests_total counts none of them; the gate's own log line records each.
 func (g *startingGate) ahead(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if g.serving() == nil {

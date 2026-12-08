@@ -245,31 +245,31 @@ func TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound(t *testing.T)
 }
 
 // TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections: main's project access is the
-// one projectAccessClients builds, and its questions go over projectAccessHTTPClient: two rounds
+// one projectAccessClient builds, and its questions go over projectAccessHTTPClient: two rounds
 // of requests.MaySeeAtOnce questions at once, each about projects the client has not asked about,
 // and the second round opens no connection. Built on Go's default client, as a nil client would
 // build it, the second round opens all but two again, and this test fails. With no
-// BROKER_PROJECT_ACCESS_URL there is neither client: a nil *projectaccess.Client and a nil reader.
+// BROKER_PROJECT_ACCESS_URL there is no client: a nil *projectaccess.Client.
 func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing.T) {
 	t.Parallel()
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("the-broker-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write the token file: %v", err)
 	}
-	if access, repositories := projectAccessClients("", tokenFile, 0); access != nil || repositories != nil {
-		t.Fatalf("projectAccessClients with no URL = %v, %v; want nil, nil", access, repositories)
+	if access := projectAccessClient("", tokenFile, 0); access != nil {
+		t.Fatalf("projectAccessClient with no URL = %v; want nil", access)
 	}
 
 	dispatch := newHeldRounds(t)
-	if custom, _ := projectAccessClients(dispatch.server.URL, tokenFile, 50*time.Millisecond); custom == nil || custom.FailureTTL != 50*time.Millisecond {
-		t.Fatalf("projectAccessClients(..., 50ms) FailureTTL = %v, want 50ms", custom)
+	if custom := projectAccessClient(dispatch.server.URL, tokenFile, 50*time.Millisecond); custom == nil || custom.FailureTTL != 50*time.Millisecond {
+		t.Fatalf("projectAccessClient(..., 50ms) FailureTTL = %v, want 50ms", custom)
 	}
-	access, repositories := projectAccessClients(dispatch.server.URL, tokenFile, 0)
-	if access == nil || repositories == nil {
-		t.Fatalf("projectAccessClients(%s) = %v, %v; want both clients", dispatch.server.URL, access, repositories)
+	access := projectAccessClient(dispatch.server.URL, tokenFile, 0)
+	if access == nil {
+		t.Fatalf("projectAccessClient(%s) = nil; want a client", dispatch.server.URL)
 	}
 	if access.FailureTTL != 0 {
-		t.Fatalf("projectAccessClients(..., 0) FailureTTL = %s, want 0", access.FailureTTL)
+		t.Fatalf("projectAccessClient(..., 0) FailureTTL = %s, want 0", access.FailureTTL)
 	}
 	ask := func(round int) func(i int) error {
 		return func(i int) error {

@@ -179,8 +179,7 @@ func startListenerSubscription(client *bus.Client, consumer string, handler nats
 		// shared NATS account a predictable subject would let any client
 		// hold interest on it — shadow-reading deliveries and making the
 		// consumer look push-bound so the listener could never attach. It is
-		// the connection's own inbox, under the connection's inbox prefix, which
-		// an edge listener's grant subscribes in place of every reply inbox.
+		// the connection's own inbox, under the connection's inbox prefix.
 		//
 		// The durable starts at deliver policy new. A create happens only for a machine id with
 		// no durable, or for one whose durable was deleted, so every message stored before it is
@@ -436,7 +435,7 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 // index) whose session's consumer does not hold it (session.SessionEntry.ConsumerHoldsStored; a
 // message stored below a consumer's start is in no consumer, and fanoutDelivery in
 // cmd/listener/delivery.go decides it); with none, the fan-out would deliver it to nobody and report
-// nothing. On a listener that is not an edge, a subject also needs it when a stopped row
+// nothing. A subject also needs it when a stopped row
 // (store.Registry.AnyStopped), or an interest of this machine whose session is gone, follows it
 // and is owed a wake (followedWakeOwed): for a subject in P's form both are matched on S, the
 // public subject a session follows, and whether such a follower is owed the wake is the view's one
@@ -471,14 +470,12 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 		key := followedWakeKey{session: sessionID, subject: subject}
 		return followedWakeOwed(cfg, interval, key, overlapsPrivate) && (!private || followedWakeSees(cfg, sessionID, project))
 	}
-	if cfg.edge == nil && cfg.registry.AnyStopped(subject, wakeOwed) {
+	if cfg.registry.AnyStopped(subject, wakeOwed) {
 		return true, 0
 	}
 	for _, interest := range cfg.registry.Match(cfg.machineID, subject) {
-		if cfg.edge == nil {
-			if _, state := cfg.sessions.Lookup(interest.SessionID); state == session.Gone && wakeOwed(interest.SessionID) {
-				return true, 0
-			}
+		if _, state := cfg.sessions.Lookup(interest.SessionID); state == session.Gone && wakeOwed(interest.SessionID) {
+			return true, 0
 		}
 		if skipLeftOutInterest(cfg.logger, interest, subject) {
 			continue

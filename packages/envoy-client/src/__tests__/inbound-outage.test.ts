@@ -1,10 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
+import {
+  DEFERRED_REGISTRATIONS,
+  type DeferredRegistration,
+  deferralBody,
+  deferralMessage,
+  deferralName,
+  EDGE_SESSIONS_AT_BOUND_ERROR,
+} from "../../test/subscribe-answer";
 import { envoyNoticeText } from "../delivery-ledger";
 import {
   type InboundOutage,
   type InboundOutageKind,
-  type InboundUnavailable,
   inboundRestoredNoticeText,
   inboundUnavailable,
   inboundUnavailableNoticeText,
@@ -433,6 +440,13 @@ describe("one registration", () => {
     ]);
   });
 
+  /** What a session is told of a registration the listener put off (`deferred`), and of the
+   *  accepted registration after it. */
+  const DEFERRED =
+    "The listener put this session's registration off and changed nothing of the session. A durable consumer the session already has keeps delivering what its last accepted registration follows, and a topic the session followed since then is followed once a registration is accepted. A session that has no consumer yet gets one with its first accepted registration. Everything else works, and the session registers again at every heartbeat.";
+  const DEFERRED_ACCEPTED =
+    "The listener accepted a registration of this session after it put one off. The session has a durable consumer now, and it follows every topic the session follows.";
+
   // Every kind words its notice and its restored notice in words of its own, and a refusal and a
   // lost relay subject in the same words: the session receives nothing, then receives again.
   test("each kind of outage is told, and its end told, in exactly its own words", () => {
@@ -454,12 +468,11 @@ describe("one registration", () => {
           "This session's registration is not recorded for certain: the listener's message bus did not answer in time, so the listener may or may not have recorded it. Envoy messages may still reach the session, but nothing confirms it until a registration is accepted. Everything else works, and the session registers again at every heartbeat.",
       })
     );
-    expect(unavailable("github_withheld")).toBe(
+    expect(unavailable("deferred")).toBe(
       envoyNoticeText({
-        notice: "Envoy GitHub topics withheld",
-        error: "the why of github_withheld",
-        detail:
-          "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
+        notice: "Envoy registration deferred",
+        error: "the why of deferred",
+        detail: DEFERRED,
       })
     );
     expect(unavailable("refused")).toBe(
@@ -484,12 +497,8 @@ describe("one registration", () => {
           "The listener recorded a registration of this session. A message the stream stored that has not reached the session arrives now.",
       })
     );
-    expect(inboundRestoredNoticeText("github_withheld")).toBe(
-      envoyNoticeText({
-        notice: "Envoy GitHub topics followed again",
-        detail:
-          "The listener accepted a registration of this session, so it follows this session's GitHub topics again, and their messages reach the session again. A GitHub message the listener withheld meanwhile may be missing.",
-      })
+    expect(inboundRestoredNoticeText("deferred")).toBe(
+      envoyNoticeText({ notice: "Envoy registration accepted", detail: DEFERRED_ACCEPTED })
     );
     expect(inboundRestoredNoticeText("refused")).toBe(receivesAgain);
     expect(inboundRestoredNoticeText("no_relay")).toBe(receivesAgain);
@@ -545,25 +554,6 @@ describe("one registration", () => {
     expect(report.notices[0]).toContain("so the session receives Envoy messages again");
   });
 
-  // R24 of dispatch://INFRA-3589, after main's #4810: an edge listener that could not read the
-  // repositories of the session's projects refuses the registration 503 `repositories_unknown`
-  // (the listener's `answerRepositoryOutage`), and it withholds the messages of the session's
-  // GitHub topics. Where it already held the session's registration, it renews that entry and
-  // keeps the session's consumer; where it held none, it creates none (`renewThroughOutage`). The
-  // client cannot tell which. So the session is told that its GitHub topics are withheld, and
-  // what it receives in each case, and never that it has no durable consumer. The accepted
-  // registration after it says that the listener follows the GitHub topics again, and not that
-  // the session receives again.
-  const WITHHELD_ERROR =
-    "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly";
-  const WITHHELD = `${WITHHELD_ERROR} (reason: repositories_unknown)`;
-  const repositoriesUnknown = () =>
-    new EnvoyApiError({
-      method: "POST",
-      url: "http://listener/v1/interests/subscribe",
-      status: 503,
-      responseBody: JSON.stringify({ error: WITHHELD_ERROR, reason: "repositories_unknown" }),
-    });
   /** The listener's 503 `no_grant`: it can give the session no consumer at all. */
   const NO_GRANT_ERROR =
     "this listener may not manage session consumers, so it can give ses_a none";
@@ -575,9 +565,6 @@ describe("one registration", () => {
       status: 503,
       responseBody: JSON.stringify({ error: NO_GRANT_ERROR, reason: "no_grant" }),
     });
-
-  /** The `notice:` value of a notice's text. */
-  const noticeName = (text: string) => /notice: (.*)/.exec(text)?.[1];
 
   /**
    * One session's outage report on a clock the row moves (`at`), whose `tell` and `restored`
@@ -623,52 +610,6 @@ describe("one registration", () => {
     };
   }
 
-  test("an edge listener's 503 repositories_unknown is told at once and once, as GitHub topics withheld with what the session receives where the listener held its registration and where it held none, and never as a session with no durable consumer", async () => {
-    const report = reportWording();
-
-    await report.register(() => Promise.resolve("registered"));
-    report.at(1_000);
-    await report.register(() => Promise.reject(repositoriesUnknown()));
-    // The next heartbeat's refusal tells nothing more.
-    report.at(16_000);
-    await report.register(() => Promise.reject(repositoriesUnknown()));
-
-    expect(report.notices).toHaveLength(1);
-    const notice = report.notices[0] ?? "";
-    expect(noticeName(notice)).toBe("Envoy GitHub topics withheld");
-    expect(notice).toContain(WITHHELD);
-    expect(notice).toContain(
-      "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat."
-    );
-    // Nothing says that the session has no durable consumer, or that it receives none.
-    expect(notice).not.toContain("Envoy inbound unavailable");
-    expect(notice).not.toContain("no durable consumer");
-    expect(notice).not.toContain("receives none");
-    expect(report.kinds).toEqual(["github_withheld"]);
-  });
-
-  test("the accepted registration after a told 503 repositories_unknown says that the listener follows the session's GitHub topics again, and never that the session receives again", async () => {
-    const report = reportWording();
-
-    await report.register(() => Promise.reject(repositoriesUnknown()));
-    report.at(15_000);
-    await report.register(() => Promise.resolve("registered"));
-    // A later accepted registration tells nothing more.
-    report.at(30_000);
-    await report.register(() => Promise.resolve("registered"));
-
-    expect(report.notices).toHaveLength(2);
-    const restored = report.notices[1] ?? "";
-    expect(noticeName(restored)).toBe("Envoy GitHub topics followed again");
-    expect(restored).toContain(
-      "The listener accepted a registration of this session, so it follows this session's GitHub topics again, and their messages reach the session again. A GitHub message the listener withheld meanwhile may be missing."
-    );
-    expect(restored).not.toContain("Envoy inbound restored");
-    expect(restored).not.toContain("receives Envoy messages again");
-    expect(restored).not.toMatch(/received? nothing/);
-    expect(report.kinds).toEqual(["github_withheld", "github_withheld"]);
-  });
-
   test("a bus-outage 503 and a 503 no_grant are handed to the host with the kind each is, and keep their texts", async () => {
     const report = reportWording();
 
@@ -711,99 +652,63 @@ describe("one registration", () => {
     ]);
   });
 
-  // A told 503 repositories_unknown says that the session's other messages still reach it where
-  // the listener already held its registration. A refusal that leaves the session no consumer, or
-  // a lost relay subject, says that it receives nothing, so it is told once more, and the accepted
-  // registration after it is worded for it.
-  test("a 503 no_grant or a lost relay subject after a told 503 repositories_unknown is told once more, as a session that receives nothing, and the restore after it says the session receives again", () => {
-    for (const [failure, kind] of [
-      [(outage: InboundUnavailable) => outage.refused(noGrant()), "refused"],
-      [(outage: InboundUnavailable) => outage.noRelay(new Error(NO_RELAY)), "no_relay"],
-    ] as const) {
-      const report = reportWording();
+  /** The listener's refusal of a registration, with this status and body, and the Retry-After
+   *  header it answered with, where it gave one. */
+  const listenerRefusal = (
+    status: number,
+    body: Readonly<Record<string, string>>,
+    retryAfter?: string
+  ) =>
+    new EnvoyApiError({
+      method: "POST",
+      url: "http://listener/v1/interests/subscribe",
+      status,
+      responseBody: JSON.stringify(body),
+      retryAfter,
+    });
 
-      report.outage.accepted();
-      report.at(1_000);
-      report.outage.refused(repositoriesUnknown());
-      report.at(16_000);
-      failure(report.outage);
-      // Once more, and no more: the same failure again, or a 503 repositories_unknown, tells
-      // nothing.
-      report.at(31_000);
-      failure(report.outage);
-      report.outage.refused(repositoriesUnknown());
-      report.at(46_000);
-      report.outage.accepted();
-
-      expect(report.notices.map(noticeName)).toEqual([
-        "Envoy GitHub topics withheld",
-        "Envoy inbound unavailable",
-        "Envoy inbound restored",
-      ]);
-      expect(report.notices[1]).toContain(kind === "no_relay" ? NO_RELAY : NO_GRANT);
-      expect(report.notices[1]).toContain("so it receives none");
-      expect(report.notices[2]).toContain("so the session receives Envoy messages again");
-      expect(report.kinds).toEqual(["github_withheld", kind, kind]);
-    }
-  });
-
-  // A told bus-outage 503 says that the consumer may still deliver everything, so a 503
-  // repositories_unknown after it, which says that the GitHub messages are withheld, is told. A
-  // bus-outage 503 after a told 503 repositories_unknown says that no less reaches the session,
-  // so it tells nothing.
-  test("a 503 repositories_unknown after a told bus-outage 503 is told once more, and a bus-outage 503 after a told 503 repositories_unknown is not", () => {
-    const afterUnrecorded = reportWording();
-    afterUnrecorded.outage.refused(unrecorded());
-    afterUnrecorded.at(BOUND);
-    afterUnrecorded.outage.refused(unrecorded());
-    afterUnrecorded.at(BOUND + 15_000);
-    afterUnrecorded.outage.refused(repositoriesUnknown());
-    afterUnrecorded.at(BOUND + 30_000);
-    afterUnrecorded.outage.accepted();
-
-    expect(afterUnrecorded.notices.map(noticeName)).toEqual([
-      "Envoy inbound unavailable",
-      "Envoy GitHub topics withheld",
-      "Envoy GitHub topics followed again",
-    ]);
-    expect(afterUnrecorded.kinds).toEqual(["unrecorded", "github_withheld", "github_withheld"]);
-
-    const afterWithheld = reportWording();
-    afterWithheld.outage.refused(repositoriesUnknown());
-    afterWithheld.at(15_000);
-    afterWithheld.outage.refused(unrecorded());
-    afterWithheld.at(15_000 + BOUND);
-    afterWithheld.outage.refused(unrecorded());
-    afterWithheld.at(30_000 + BOUND);
-    afterWithheld.outage.accepted();
-
-    expect(afterWithheld.notices.map(noticeName)).toEqual([
-      "Envoy GitHub topics withheld",
-      "Envoy GitHub topics followed again",
-    ]);
-    expect(afterWithheld.kinds).toEqual(["github_withheld", "github_withheld"]);
+  /**
+   * The refusal of `deferral`, as the listener answers it, and the why a session is told of it:
+   * the listener's message, and the wait its Retry-After names.
+   */
+  const deferredBy = (deferral: DeferredRegistration) => ({
+    refusal: () =>
+      listenerRefusal(deferral.status, deferralBody(deferral), String(deferral.retryAfter)),
+    why: `${deferralMessage(deferral)} (the listener names a wait of ${deferral.retryAfter} s)`,
   });
 
   // The kind of a refusal is read from its typed error once: the bus-outage 503 is a 503 whose
-  // error begins with the prefix (`isBusUnanswered`), a 503 `repositories_unknown` withholds the
-  // GitHub topics, and every other failure is a refusal. A registration with no relay subject is
-  // a kind of its own.
+  // error begins with the prefix (`isBusUnanswered`), a refusal that puts the registration off is
+  // one whose status and reason, or code, are those of one of the deferrals, and every other
+  // failure is a refusal. A registration with no relay subject is a kind of its own.
   test("each refusal is sorted into its kind by its error, and a registration with no relay subject into its own", () => {
-    const answer = (status: number, body: Record<string, string>) =>
-      new EnvoyApiError({
-        method: "POST",
-        url: "http://listener/v1/interests/subscribe",
-        status,
-        responseBody: JSON.stringify(body),
-      });
     const rows: [unknown, InboundOutageKind][] = [
       [unrecorded(), "unrecorded"],
-      [repositoriesUnknown(), "github_withheld"],
-      [answer(403, { error: WITHHELD_ERROR, reason: "repositories_unknown" }), "github_withheld"],
+      ...DEFERRED_REGISTRATIONS.map((deferral): [unknown, InboundOutageKind] => [
+        deferredBy(deferral).refusal(),
+        "deferred",
+      ]),
       [noGrant(), "refused"],
-      [answer(503, { error: "the consumer failed", reason: "consumer_error" }), "refused"],
-      [answer(403, { error: "not admitted", reason: "token_not_admitted" }), "refused"],
-      [answer(503, { error: `listener: ${BUS_UNANSWERED_PREFIX}` }), "refused"],
+      [listenerRefusal(503, { error: "the consumer failed", reason: "consumer_error" }), "refused"],
+      [
+        listenerRefusal(403, { error: "bound to another session", reason: "session_not_bound" }),
+        "refused",
+      ],
+      [
+        listenerRefusal(429, { error: "the person holds 16", reason: "edge_sessions_at_bound" }),
+        "refused",
+      ],
+      // A deferral's reason or code under a status it never comes with is no deferral: the status
+      // is read with the reason or the code.
+      [
+        listenerRefusal(503, { error: "too many requests", reason: "agent_token_rate_limited" }),
+        "refused",
+      ],
+      [listenerRefusal(429, { error: "no answer", code: "agent_token_unanswered" }), "refused"],
+      // A deferral's code is read as a code: a body that names the word as its reason is no
+      // deferral.
+      [listenerRefusal(503, { error: "no answer", reason: "agent_token_unanswered" }), "refused"],
+      [listenerRefusal(503, { error: `listener: ${BUS_UNANSWERED_PREFIX}` }), "refused"],
       [new Error("no_grant"), "refused"],
     ];
     for (const [error, kind] of rows) {
@@ -848,5 +753,160 @@ describe("one registration", () => {
       });
       expect(report.notices[0]).toContain("so it receives none");
     }
+  });
+
+  // The listener puts a registration off, and changes nothing of the session, when the edge's
+  // gate refuses its request for the rate of the session's agent token or for the edge's bound of
+  // token buckets, when the session's first registration with the same token is still in flight,
+  // or when Dispatch gives no answer about the session's agent token. A session that already has a
+  // consumer keeps it and goes on receiving, so a heartbeat put off is told once, at once, as a
+  // registration put off, and never as a session that has no consumer; the accepted registration
+  // after it says that the session has a consumer of every topic it follows, and never that it
+  // receives again.
+  for (const deferral of DEFERRED_REGISTRATIONS) {
+    test(`a registered session whose heartbeat is refused ${deferral.status} ${deferralName(deferral)} is told once that its registration was put off, and never that it has no consumer`, async () => {
+      const report = reportWording();
+      const { refusal, why } = deferredBy(deferral);
+
+      await report.register(() => Promise.resolve("registered"));
+      report.at(90_000);
+      await report.register(() => Promise.reject(refusal()));
+      // The next heartbeat put off too tells nothing more.
+      report.at(120_000);
+      await report.register(() => Promise.reject(refusal()));
+      report.at(210_000);
+      await report.register(() => Promise.resolve("registered"));
+
+      expect(report.kinds).toEqual(["deferred", "deferred"]);
+      expect(report.notices).toEqual([
+        envoyNoticeText({ notice: "Envoy registration deferred", error: why, detail: DEFERRED }),
+        envoyNoticeText({ notice: "Envoy registration accepted", detail: DEFERRED_ACCEPTED }),
+      ]);
+      // The refusal rows below find these words in the notices of a session left no consumer.
+      for (const notice of report.notices) {
+        expect(notice).not.toContain("no durable consumer");
+        expect(notice).not.toMatch(/receives (none|nothing|Envoy messages again)/);
+      }
+    });
+
+    test(`a first registration refused ${deferral.status} ${deferralName(deferral)} is told at once that it was put off, and the accepted one after it that the session has a consumer`, async () => {
+      const report = reportWording();
+      const { refusal, why } = deferredBy(deferral);
+
+      await report.register(() => Promise.reject(refusal()));
+      report.at(15_000);
+      await report.register(() => Promise.resolve("registered"));
+
+      expect(report.kinds).toEqual(["deferred", "deferred"]);
+      expect(report.notices).toEqual([
+        envoyNoticeText({ notice: "Envoy registration deferred", error: why, detail: DEFERRED }),
+        envoyNoticeText({ notice: "Envoy registration accepted", detail: DEFERRED_ACCEPTED }),
+      ]);
+    });
+  }
+
+  // A registration put off whose answer carried no Retry-After, as a hop in the listener's place
+  // can answer, is told in the listener's message alone: no wait is named that the listener did
+  // not give.
+  test("a registration put off with no Retry-After is told without a wait", async () => {
+    for (const deferral of DEFERRED_REGISTRATIONS) {
+      const report = reportWording();
+      const refusal = listenerRefusal(deferral.status, deferralBody(deferral));
+
+      await report.register(() => Promise.reject(refusal));
+
+      expect({ deferral: deferralName(deferral), kinds: report.kinds }).toEqual({
+        deferral: deferralName(deferral),
+        kinds: ["deferred"],
+      });
+      expect(report.notices).toEqual([
+        envoyNoticeText({
+          notice: "Envoy registration deferred",
+          error: deferralMessage(deferral),
+          detail: DEFERRED,
+        }),
+      ]);
+    }
+  });
+
+  // The control of the rows above: the refusals that leave a session at the edge no consumer, 403
+  // `session_not_bound` (another token or credential registered the session) and 429
+  // `edge_sessions_at_bound` (its person holds the most sessions one person holds at the edge),
+  // are still refusals, told as a session that receives nothing.
+  for (const refused of [
+    {
+      status: 403,
+      reason: "session_not_bound",
+      error:
+        "session ses_a is not one this agent token registered, so a request with this token may not act as it",
+    },
+    {
+      status: 429,
+      reason: "edge_sessions_at_bound",
+      error: EDGE_SESSIONS_AT_BOUND_ERROR,
+    },
+  ] as const) {
+    test(`a registered session whose heartbeat is refused ${refused.status} ${refused.reason} is told that it has no consumer`, async () => {
+      const report = reportWording();
+      const refusal = listenerRefusal(refused.status, {
+        error: refused.error,
+        reason: refused.reason,
+      });
+
+      await report.register(() => Promise.resolve("registered"));
+      report.at(90_000);
+      await report.register(() => Promise.reject(refusal));
+
+      expect(report.kinds).toEqual(["refused"]);
+      expect(report.notices).toEqual([
+        envoyNoticeText({
+          notice: "Envoy inbound unavailable",
+          error: `${refused.error} (reason: ${refused.reason})`,
+          detail:
+            "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again at every heartbeat; what the stream stored meanwhile arrives once a registration is accepted.",
+        }),
+      ]);
+    });
+  }
+
+  // How much a deferral keeps from the session sits between the other kinds (`OUTAGE_DEPTH`): a
+  // bus-outage 503 leaves everything possibly reaching the session, a deferral keeps from it a
+  // topic followed since the last accepted registration (and everything, where it has no consumer
+  // yet), and a refusal or a lost relay subject keeps everything. So a deferral after a told
+  // bus-outage 503 is told, a refusal after a told deferral is told, and neither a deferral after a
+  // told refusal nor a bus-outage 503 after a told deferral tells anything; each restored notice is
+  // worded for the last outage told.
+  test("a deferral is told after a told bus-outage 503 and not after a told refusal, and a refusal is told after a told deferral and a bus-outage 503 is not", () => {
+    const report = reportWording();
+    const { refusal } = deferredBy(DEFERRED_REGISTRATIONS[0]);
+
+    report.outage.accepted();
+    report.at(1_000);
+    report.outage.refused(unrecorded());
+    report.at(1_000 + BOUND);
+    report.outage.refused(unrecorded());
+    report.outage.refused(refusal());
+    report.outage.refused(
+      listenerRefusal(403, { error: "bound to another session", reason: "session_not_bound" })
+    );
+    report.outage.refused(refusal());
+    report.at(2_000 + BOUND);
+    report.outage.accepted();
+
+    report.at(3_000 + BOUND);
+    report.outage.refused(refusal());
+    report.outage.refused(unrecorded());
+    report.at(3_000 + 2 * BOUND);
+    report.outage.refused(unrecorded());
+    report.outage.accepted();
+
+    expect(report.kinds).toEqual([
+      "unrecorded",
+      "deferred",
+      "refused",
+      "refused",
+      "deferred",
+      "deferred",
+    ]);
   });
 });

@@ -31,15 +31,21 @@
 #
 # Every process it starts runs with `env -i`, the device login's HOME and these settings alone,
 # the outside person's (section (c) of the public leg):
-#   ENVOY_URL=<OUTSIDE_LISTENER_URL> ENVOY_INBOUND=listener DISPATCH_URL=<OUTSIDE_DISPATCH_URL>
-#   DISPATCH_TOKEN_BROKER=1 AGENT_SECRETS_URL=<OUTSIDE_BROKER_URL>
+#   DISPATCH_URL=<OUTSIDE_DISPATCH_URL> DISPATCH_TOKEN_BROKER=1 AGENT_SECRETS_URL=<OUTSIDE_BROKER_URL>
 #   AGENT_SECRETS_MACHINE_IDENTITY=device-login AGENT_SECRETS_PROJECTS=<OUTSIDE_PROJECT>
-# beside PATH, HOME, TERM, TMPDIR and CODEX_HOME. No model credential reaches any of them. Calls
-# that carry the agent's broker credential go through outside-agent-probe.ts beside this file.
+# beside PATH, HOME, TERM, TMPDIR and CODEX_HOME. The plugin reads the edge listener's address,
+# the agent token and `"inbound": "listener"` from that HOME's ~/.config/legion/envoy.json, which
+# the public leg writes from the docs page's block. No model credential reaches any of them. Calls
+# that carry the agent's broker credential, and the agent token's calls at the edge, go through
+# outside-agent-probe.ts beside this file.
 #
 # Inputs:
 #   OUTSIDE_DISPATCH_URL, OUTSIDE_BROKER_URL, OUTSIDE_LISTENER_URL
 #                             the three edge origins, as the public leg takes them.
+#   OUTSIDE_AGENT_TOKEN_FILE  the file holding the test person's agent token, as the public leg
+#                             takes it: the probe presents it at the edge. Without it, or with no
+#                             envoy.json in the device login's HOME, C1 reads UNKNOWN naming why,
+#                             and C4 and C5 after it.
 #   OUTSIDE_INSIDE_DISPATCH_URL
 #                             Dispatch's private origin, which C2's control points DISPATCH_URL at:
 #                             the tool must not answer there as at the edge. No default; without it
@@ -354,14 +360,16 @@ codex_env=(
   "TERM=${TERM:-xterm-256color}"
   "TMPDIR=${TMPDIR:-/tmp}"
   "CODEX_HOME=$codex_home"
-  "ENVOY_URL=$listener"
-  "ENVOY_INBOUND=listener"
   "DISPATCH_URL=$dispatch"
   "DISPATCH_TOKEN_BROKER=1"
   "AGENT_SECRETS_URL=$broker"
   "AGENT_SECRETS_MACHINE_IDENTITY=device-login"
   "AGENT_SECRETS_PROJECTS=$project"
 )
+# Why the session cannot reach the edge as the docs page sets it up, or nothing.
+envoy_problem=$(lacking OUTSIDE_AGENT_TOKEN_FILE)
+[ -n "$envoy_problem" ] || [ -f "$login_home/.config/legion/envoy.json" ] ||
+  envoy_problem="no envoy.json at $login_home/.config/legion/envoy.json, which the public leg writes from the docs page's block"
 
 # probe COMMAND [ARGS...]: outside-agent-probe.ts as the session `probe_as` names (the leg's own
 # by default), under the device login, its one JSON line.
@@ -370,8 +378,6 @@ probe_env=(
   "PATH=$tools_path"
   "HOME=$login_home"
   "TMPDIR=${TMPDIR:-/tmp}"
-  "ENVOY_URL=$listener"
-  "ENVOY_INBOUND=listener"
   "DISPATCH_URL=$dispatch"
   "DISPATCH_TOKEN_BROKER=1"
   "AGENT_SECRETS_URL=$broker"
@@ -379,6 +385,7 @@ probe_env=(
   "AGENT_SECRETS_PROJECTS=$project"
   "OUTSIDE_LISTENER_URL=$listener"
   "OUTSIDE_DISPATCH_URL=$dispatch"
+  "OUTSIDE_AGENT_TOKEN_FILE=${OUTSIDE_AGENT_TOKEN_FILE:-}"
 )
 probe() {
   env -i "${probe_env[@]}" OUTSIDE_PROBE_SESSION="${probe_as:-$probe_session}" \
@@ -901,9 +908,10 @@ inbound_answer=''
 inbound_sent_at=''
 listing_ran_out=''
 if [ -n "$listed" ]; then
-  control_answer=$(probe send "$peer-foreign" "$control_text")
+  # Both sends go as the receiver, a session this token registered at the edge.
+  control_answer=$(probe_as=$receiver probe send "$peer-foreign" "$control_text")
   inbound_sent_at=$(now)
-  inbound_answer=$(probe send "$session" "$inbound_text")
+  inbound_answer=$(probe_as=$receiver probe send "$session" "$inbound_text")
   finish_run main $((main_seconds - ($(now) - started))) sent wait-ended
   main_end=$run_end
 elif [ -z "$main_problem" ] && codex_alive main; then
@@ -945,7 +953,8 @@ refused_end="not run: $refused_origin did not refuse a connection before the run
 if refuses "$refused_origin"; then
   refused_before=yes
   say "codex --no-daemon edge-refused (ENVOY_URL $refused_origin)"
-  codex_start edge-refused "ENVOY_URL=$refused_origin"
+  # The token goes with the refused address, as the plugin takes it for an address of its own.
+  codex_start edge-refused "ENVOY_URL=$refused_origin" "ENVOY_TOKEN_FILE=${OUTSIDE_AGENT_TOKEN_FILE:-}"
   if drive edge-refused "$start_seconds"; then
     session_of edge-refused "$list_seconds"
     refused_session=$session_found
@@ -996,7 +1005,9 @@ else
 fi
 
 # C1: the session on the edge's session list.
-if [ -z "$session" ]; then
+if [ -n "$envoy_problem" ]; then
+  row C1 "$want1" "$envoy_problem" UNKNOWN
+elif [ -z "$session" ]; then
   row C1 "$want1" "Codex filed no session record $main_record_ended ($main_end)$tools_note" UNKNOWN
 elif [ -n "$listed" ]; then
   row C1 "$want1" "session $session listed at $listener" PASS
@@ -1122,6 +1133,10 @@ elif [ -n "$control" ]; then
   row C4 "$want4" "the message sent to $peer-foreign, a session of another project (answered ${control_status:-unread}), reached the Codex session's model" FAIL
 elif [ -n "$(unknown_of "$inbound_answer")" ] || [ -z "$inbound_status" ] || [ "${inbound_status#5}" != "$inbound_status" ]; then
   row C4 "$want4" "the probe's send to $session got no answer it could read: ${inbound_answer:0:200}" UNKNOWN
+elif [ "${inbound_status#2}" = "$inbound_status" ] && [ -n "$receiver_problem" ]; then
+  # The send goes as the receiver, so a receiver that never registered its session at the edge
+  # is refused as no session of this token: the prerequisite failed, not the edge.
+  row C4 "$want4" "not run: the probe sends as its receiver, and $receiver_problem (the send to $session answered $inbound_status)" UNKNOWN
 elif [ "${inbound_status#2}" = "$inbound_status" ]; then
   row C4 "$want4" "the edge refused the probe's send to $session, a session of its own project ($inbound_status)" FAIL
 elif [ -z "$inbound" ]; then

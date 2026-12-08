@@ -164,7 +164,7 @@ func createAsAnEarlierBuild(t *testing.T, consumers *SessionConsumers, sessionID
 		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq:   lastSeq + past,
 	}
-	consumers.applySettings(&config, filters)
+	consumers.applySettings(&config, sessionID, filters)
 	if _, err := consumers.upsert(ctx, name, config, "create"); err != nil {
 		t.Fatalf("create the consumer of %s at %d: %v", sessionID, lastSeq+past, err)
 	}

@@ -65,7 +65,8 @@ const Prefix = "=chunk."
 var manifestPrefix = []byte(`{"chunked":`)
 
 // HeaderBytes is the room a value leaves under the server's max payload for the headers nats.go
-// adds to a KV write: a compare-and-swap's expected-last-sequence header is under 100 bytes.
+// adds to a KV write: a compare-and-swap's expected-last-sequence header is under 100 bytes, and
+// with a checked write's Nats-Msg-Id beside it (bus.KeyValue.UpdateWithMsgID) under 150.
 const HeaderBytes = 1 << 10
 
 // WriteBound is the longest a write may take from the start of its first chunk to its head: a

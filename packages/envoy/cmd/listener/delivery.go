@@ -78,14 +78,6 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client *bus.Client
-	// edge is the edge listener's own grant (edgeGrant, edge_nats.go), nil on every other
-	// listener. The grant publishes no kept role lane (natsgrant.Edge), so an edge listener keeps
-	// no role message for a role's next holder and hands no kept lane over (keepForNextHolder,
-	// drainKeptRole, startKeptRoleSweep): the shared listeners' sweeps hand every lane over, a
-	// role held at the edge among them. It publishes a delivery exception only on a lane the
-	// grant holds (edgeGrant.publishesException). It publishes no agent or followed-topic wake
-	// report, since the grant may not publish the wake topic (reportNoRecordWake, reportFollowedWakes).
-	edge *edgeGrant
 	// forwardRole publishes a role-lane envelope to the holder's agent subject under msgID, its
 	// Nats-Msg-Id when not empty, and returns the wait for its outcome; main.go wires
 	// startRoleForward(client, clock.Real()). The forward counts as delivered once the stream acknowledges
@@ -767,9 +759,7 @@ type deliveryOutcome struct {
 
 	// exceptionReason, when non-empty, publishes a delivery exception via
 	// publishDeliveryException for control topics. fanoutRefusal publishes one for this terminal
-	// fanout outcome on any topic, each on the transport its own lane takes. An edge listener
-	// withholds one whose lane its grant does not publish (edgeGrant.publishesException), and the
-	// outcome is otherwise applied as it would be had the exception gone out.
+	// fanout outcome on any topic, each on the transport its own lane takes.
 	exceptionReason string
 	fanoutRefusal   bool
 	// redelivers says the stream delivers the outcome's message again when it is given back
@@ -804,7 +794,7 @@ type deliveryOutcome struct {
 // and its next delivery judges it afresh.
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
 	reports := outcome.exceptionReason != "" && !isExceptionsTopic(item.Topic) && (isControlTopic(item.Topic) || outcome.fanoutRefusal)
-	if reports && outcome.redelivers && cfg.edge.publishesException(item) && answerOf(cfg.privateProjects, exceptionProject(item, outcome.project)).unknown() {
+	if reports && outcome.redelivers && answerOf(cfg.privateProjects, exceptionProject(item, outcome.project)).unknown() {
 		cfg.logger.DeliveryLog(slog.LevelDebug, "listener gave a message back: its delivery exception waits for the view to tell its project", outcome.sessionID, item.Topic, item.EventID, "project_unconfirmed")
 		return true
 	}
@@ -833,16 +823,11 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 }
 
 // reportDeliveryException publishes the delivery exception outcome owes for item
-// (publishDeliveryException), or, at an edge listener whose grant does not publish its lane,
-// withholds it. One whose project the view cannot tell is held until the view answers that
-// project and reported then, in the form of that answer (privateProjects.whenAnswered): the
-// message it reports was core NATS or at its last delivery, so nothing brings it back to be
+// (publishDeliveryException). One whose project the view cannot tell is held until the view
+// answers that project and reported then, in the form of that answer (privateProjects.whenAnswered):
+// the message it reports was core NATS or at its last delivery, so nothing brings it back to be
 // judged again. A publish that failed is logged, and clears the attempt where the outcome says so.
 func reportDeliveryException(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) {
-	if !cfg.edge.publishesException(item) {
-		cfg.edge.withhold(cfg.logger, item, outcome.exceptionReason)
-		return
-	}
 	err := publishDeliveryException(cfg.client, cfg.privateProjects, item, outcome.project, outcome.exceptionReason, outcome.sessionID)
 	if errors.Is(err, errProjectUnconfirmed) {
 		if cfg.privateProjects.whenAnswered(exceptionProject(item, outcome.project), exceptionWaitKey(item.EventID, outcome.sessionID, outcome.exceptionReason), func() { reportDeliveryException(cfg, item, outcome) }) {

@@ -2,9 +2,10 @@
 //
 // One registration of a session that holds a relay, as every host makes it: the topics the
 // listener will store for the session, the relay's delivery request, the outage told once
-// (`inboundUnavailable`, `./inbound-outage`), and, where an edge listener refuses topics of no
-// project of the session's token, exactly those topics dropped, the session told which, and the
-// rest registered again.
+// (`inboundUnavailable`, `./inbound-outage`), and, where the listener refuses topics it serves the
+// session no message of (one of no project of the session's token, or, for a session at the edge,
+// any GitHub topic), exactly those topics dropped, the session told which, and the rest
+// registered again.
 
 import type { ConsumerDelivery } from "./consumer-delivery";
 import { envoyNoticeText } from "./delivery-ledger";
@@ -47,12 +48,12 @@ export interface RelayRegistration<Result> {
    */
   readonly answered: (result: Result) => void;
   /**
-   * Stops following these topics, which an edge listener refused for the projects of this
-   * session's token (`projectRefusedTopics`) for `reason`, and tells the session which, once, where
-   * it tells it an outage (`refusedTopicsNoticeText`): the host takes them out of what it follows,
-   * so no later registration of its carries them, and the session does not go on believing it
-   * follows them. `registerWithRelay` sends the rest at once, whichever path registered, unless
-   * the host's stop began (`stopping`).
+   * Stops following these topics, which the listener refused this session (`refusedTopicsOf`) for
+   * `reason`, and tells the session which, once, where it tells it an outage
+   * (`refusedTopicsNoticeText`): the host takes them out of what it follows, so no later
+   * registration of its carries them, and the session does not go on believing it follows them.
+   * `registerWithRelay` sends the rest at once, whichever path registered, unless the host's stop
+   * began (`stopping`).
    */
   readonly drop: (topics: readonly string[], reason: string) => void;
   /** Where the one line naming the topics `drop` was given goes. */
@@ -66,39 +67,58 @@ export interface RelayRegistration<Result> {
   readonly stopping?: () => boolean;
 }
 
+/** The reason a listener refuses a registration of a session at the edge that follows a GitHub
+ *  topic: no session at the edge follows one (`EdgeReasonGitHubNotServed`, `listenerwire`). */
+const GITHUB_NOT_SERVED = "github_not_served";
+
 /**
- * What a session is told of the topics an edge listener refused for the projects of its token
- * (`reason`, `topic_not_in_project` or `repository_not_in_project`), worded once for every host:
- * it no longer follows them, and every other topic it follows stays.
+ * What a session is told of the topics the listener refused it (`reason`, one of
+ * `TOPIC_REFUSALS`), worded once for every host: why, that it no longer follows them, and that
+ * every other topic it follows stays.
  */
 export function refusedTopicsNoticeText(topics: readonly string[], reason: string): string {
+  const why =
+    reason === GITHUB_NOT_SERVED
+      ? "The listener serves no GitHub topic to this session"
+      : "The listener delivers to this session only the topics of its token's projects";
   return envoyNoticeText({
     notice: "Envoy topics refused",
     topics: topics.join(", "),
     reason,
-    detail:
-      "The listener delivers to this session only the topics of its token's projects, so it refused these, and this session no longer follows them. Every other topic it follows stays followed and goes on being delivered.",
+    detail: `${why}, so it refused these, and this session no longer follows them. Every other topic it follows stays followed and goes on being delivered.`,
   });
 }
 
-/** The reasons an edge listener refuses a registration for a topic of no project of the session's
- *  token, naming each such topic in `refused` (`ErrorWireSchema.reason`). */
-const PROJECT_TOPIC_REFUSALS = ["topic_not_in_project", "repository_not_in_project"] as const;
+/**
+ * Why the listener refused a registration's topics for `reason` (one of `TOPIC_REFUSALS`), as a
+ * host's one line says it after "the listener refused <topics>".
+ */
+export function refusedTopicsWhy(reason: string): string {
+  return reason === GITHUB_NOT_SERVED
+    ? "because it serves no GitHub topic to this session"
+    : "for this session's projects";
+}
 
 /**
- * The topics of `topics` a project refusal of the listener's names, with its reason: each topic
+ * The reasons a listener refuses a whole registration for topics it serves the session no message
+ * of, naming each such topic in `refused` (`ErrorWireSchema.reason`).
+ */
+const TOPIC_REFUSALS = ["topic_not_in_project", GITHUB_NOT_SERVED] as const;
+
+/**
+ * The topics of `topics` a topic refusal of the listener's names, with its reason: each topic
  * whose wire forms (`expandSubscriptionTopics`, which the client sends) include a topic the 403's
  * `refused` lists, the session's own agent subject never among them. Undefined for any other
  * failure, a 403 for any other reason included, and for a refusal that names none of `topics` but
  * that subject.
  */
-function projectRefusedTopics(
+function refusedTopicsOf(
   error: unknown,
   topics: readonly string[],
   ownAgentSubject: string
 ): { readonly reason: string; readonly topics: string[] } | undefined {
   if (!(error instanceof EnvoyApiError) || error.details.status !== 403) return undefined;
-  const reason = PROJECT_TOPIC_REFUSALS.find((refusal) => refusal === error.reason);
+  const reason = TOPIC_REFUSALS.find((refusal) => refusal === error.reason);
   if (reason === undefined) return undefined;
   const refused = new Set(error.refused ?? []);
   const named = topics.filter(
@@ -146,16 +166,16 @@ export class RegistrationStoppingError extends Error {
  * host's next try opens the relay and registers. The first such refusal of the hold goes to the
  * host's `held` at once, with why the relay is missing (`relayMissing`).
  *
- * An edge listener refuses a whole registration that names one topic of no project of the
- * session's token (`PROJECT_TOPIC_REFUSALS`), and the host sends its topics again at every
- * heartbeat: kept, that one topic would refuse every registration until the entry lapsed and the
- * session received nothing. So the topics the refusal names are dropped, the session told which
- * (`drop`, with the refusal's reason), the plugin's log told once (`log`), and the rest
- * registered again at once; each round drops at least one topic, so it
- * ends. Any other refusal, and a project refusal naming nothing but the session's own agent
- * subject, fails the registration as before.
+ * The listener refuses a whole registration that names one topic it serves the session no message
+ * of: one of no project of the session's token, or, for a session at the edge, any GitHub topic
+ * (`TOPIC_REFUSALS`). The host sends its topics again at every heartbeat: kept, that one topic
+ * would refuse every registration until the entry lapsed and the session received nothing. So
+ * the topics the refusal names are dropped, the session told which (`drop`, with the refusal's
+ * reason), the plugin's log told once (`log`), and the rest registered again at once; each round
+ * drops at least one topic, so it ends. Any other refusal, and a topic refusal naming nothing but
+ * the session's own agent subject, fails the registration as before.
  *
- * The resend stops at the host's stop (`stopping`). A project refusal answered once the stop
+ * The resend stops at the host's stop (`stopping`). A topic refusal answered once the stop
  * began fails the registration as any other refusal does: no topic is dropped, nothing is
  * logged, nothing is sent again, and the outage report gets the refusal, which it tells to no
  * stopping session (`InboundUnavailableOptions.stopping`).
@@ -188,14 +208,14 @@ export async function registerWithRelay<Result>({
     try {
       result = await send(topics, relay.registration());
     } catch (error) {
-      const refused = projectRefusedTopics(error, topics, ownAgentSubject);
+      const refused = refusedTopicsOf(error, topics, ownAgentSubject);
       if (refused === undefined || stopping()) {
         outage.refused(error);
         throw error;
       }
       drop(refused.topics, refused.reason);
       log(
-        `the listener refused ${refused.topics.join(", ")} for this session's projects (${refused.reason}); the session no longer follows them and registers the rest`
+        `the listener refused ${refused.topics.join(", ")} ${refusedTopicsWhy(refused.reason)} (${refused.reason}); the session no longer follows them and registers the rest`
       );
       // Only the refused topics leave the relay's follows: another registration may have added a
       // topic while this one waited, and the listener, which merges what each registration

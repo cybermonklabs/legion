@@ -5,9 +5,10 @@
 // listener over HTTPS alone (`ENVOY_INBOUND=listener`, `envoySettings`).
 //
 // The wire. `GET <listener>/v1/sessions/<session>/relay` upgrades to a WebSocket of subprotocol
-// `envoy-relay.v1`, presenting `Authorization: DPoP <token>` and a proof of the token's key whose
-// `htm` is GET and whose `htu` is that URL in its http(s) form; the token is the session's own
-// broker token, and a token naming another session is refused before the upgrade. Every frame is
+// `envoy-relay.v1`, presenting the listener's bearer as `Authorization: Bearer <token>`
+// (`ListenerRelayOptions.credential`): the Dispatch agent token an edge listener admits, under
+// whichever session the path names (`envoySettings` refuses the socket every other credential,
+// `listenerInbound`). Every frame is
 // a text frame of JSON, and the listener reads a socket's frames one at a time, handling each in
 // full before the next. The client sends `{"op":"sub","sid":<int>,"subject":<s>}`, which the
 // listener grants only for the session's own relay subject (`deliverSubject`) and otherwise answers
@@ -27,23 +28,27 @@
 // each name as NATS carries it, case kept, to the list of its values in order (Go's `nats.Header`
 // as JSON, `{}` for none), and pings every 20 s.
 //
-// The listener checks the token again every 20 s and closes an open socket by why it stopped:
-// 4401 the token lapsed, 4403 it was revoked, no longer names what the socket was opened with or
-// names a person Dispatch holds, 1013 the broker or NATS cannot be asked or whether the token's
-// person may still act cannot be read, 1012 the listener is stopping. The client opens again,
-// taking every live subscription again on the new socket (`relayReopenDelay`): at once after 4401
-// and 1012, however often they come; after 1 s doubling to a minute after 4403; after 5 s doubling
-// to a minute after 1013; at once after a proxy's 1001 or a socket that ended with no close frame
-// (1006), then after 1 s doubling to a minute while they repeat; and after 1 s doubling to a
-// minute after any other close, 1008 `bad_frame` included. An upgrade the listener refuses names
-// its HTTP status in Bun's `error` event (`Expected 101 status code: <n>`): one refused 401 or 403
-// waits as after 4403, one refused 503 after a 1013 goes on with the 1013's waits, and one refused
-// any other status, an upgrade not answered within 20 s, a listener that cannot be reached and a
-// failed trade are tried again after 1 s doubling to a minute. Each cause doubles its own waits
-// (`relayRun`), and a socket that stayed open a minute starts every one afresh. Only 4401, 4403
-// and an upgrade refused 401 or 403 make the next open trade for a fresh token, since only there
-// was the token the cause; every open presents its token with a fresh proof. A trade that failed is
-// told to the session once per outage (`InboundUnavailable`), and so is a refusal of the session's
+// While a socket is open the edge asks Dispatch about its token every 20 s, checks the session's
+// binding with the listener it forwards to, and closes the socket by why it stopped: 4403
+// `credential_refused` (Dispatch no longer accepts the token, or answers another token for it) or
+// `session_not_bound` (another token or an in-house credential registered the session); 1013
+// `dispatch_unavailable` or `upstream_unavailable` (Dispatch, or the listener the edge forwards
+// to, gave no answer for as long as the last one lives), `nats_unavailable` (the session's NATS
+// connection or subscription at the edge failed) or `slow_consumer` (this client read slower than
+// its frames came); 1012 `listener_stopping`. The client opens again, taking every live
+// subscription again on the new socket (`relayReopenDelay`): at once after 1012, however often it
+// comes; after 1 s doubling to a minute after 4403; after 5 s doubling to a minute after 1013; at
+// once after a proxy's 1001 or a socket that ended with no close frame (1006), then after 1 s
+// doubling to a minute while they repeat; and after 1 s doubling to a minute after any other
+// close, 1008 `bad_frame` and 1003 `text_frames_only` included. An upgrade the edge refuses names
+// its HTTP status in Bun's `error` event (`Expected 101 status code: <n>`): one refused 401
+// (Dispatch does not accept the token) or 403 (`session_not_bound`) waits as after 4403, one
+// refused 503 after a 1013 goes on with the 1013's waits, and one refused any other status, an
+// upgrade not answered within 20 s, a listener that cannot be reached and an open for a process
+// that names no session yet are tried again after 1 s doubling to a minute. Each cause doubles its
+// own waits (`relayRun`), and a socket that stayed open a minute starts every one afresh. Every
+// open presents the same bearer, as it is. An open this process names no session for is told to
+// the session once per outage (`InboundUnavailable`), and so is a refusal of the session's
 // own relay subject, at once: it is the listener's answer, not an open still being tried, so the
 // host's hold of a registration that found no relay subject must not keep it back. The socket
 // never ends an outage: the report is the host's, shared with its registrations, and one flag
@@ -57,7 +62,7 @@
 // `disconnect` and `reconnect`, a drain and a close.
 
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import type { RequestCredential } from "./bearer";
+import type { BearerCredential } from "./bearer";
 import { type BrokerSessionName, sessionName } from "./broker-credential";
 import { deliverSubject } from "./consumer-delivery";
 import { LoggableError, messageFor } from "./errors";
@@ -69,7 +74,7 @@ import type {
 } from "./inbound-connection";
 import type { InboundUnavailable } from "./inbound-outage";
 import { NATS_MAX_PINGS_OUT, NATS_PING_INTERVAL_MS } from "./nats-connection";
-import { FOLLOW_DEADLINE_MS, TRADE_DEADLINE_MS } from "./nats-credential";
+import { FOLLOW_DEADLINE_MS } from "./nats-credential";
 import type { RelayHeaders } from "./relay-frame";
 
 /** The subprotocol a relay socket speaks. */
@@ -79,17 +84,17 @@ export const RELAY_SUBPROTOCOL = "envoy-relay.v1";
 const RELAY_STABLE_MS = 60_000;
 /** The longest wait before a socket opens again. */
 const RELAY_LAST_WAIT_MS = 60_000;
-/** The first wait after a credential refusal (4403, an upgrade refused 401 or 403), a socket that
- *  never opened, a failed trade and a close this file has no rule of its own for. */
+/** The first wait after a refused credential (4403, an upgrade refused 401 or 403), a socket that
+ *  never opened and a close this file has no rule of its own for. */
 const RELAY_FIRST_WAIT_MS = 1_000;
-/** The first wait after 1013: the listener could not ask the broker or NATS. */
-const RELAY_BROKER_FIRST_WAIT_MS = 5_000;
+/** The first wait after 1013: the edge could not have Dispatch, the listener it forwards to or
+ *  NATS answer, or this client read slower than its frames came. */
+const RELAY_UNAVAILABLE_FIRST_WAIT_MS = 5_000;
 /** How long an upgrade may go unanswered before its socket is dropped and opened again: Bun keeps
  *  one a path took and never answered connecting, with no close, for as long as the path holds it. */
 const RELAY_HANDSHAKE_MS = 20_000;
 
-/** The close codes the listener closes an open relay socket with. */
-const CLOSE_EXPIRED = 4401;
+/** The close codes the edge closes an open relay socket with (`relay_socket.go`). */
 const CLOSE_REFUSED = 4403;
 const CLOSE_TRY_AGAIN_LATER = 1013;
 const CLOSE_STOPPING = 1012;
@@ -99,16 +104,18 @@ const CLOSE_BAD_FRAME = 1008;
  *  as base64 inside the frame's JSON, about 1.4 MiB, with room for its headers. A larger frame is
  *  no listener's, and is dropped unread. The listener's own bound, 1 MiB, is on what it reads. */
 const RELAY_MAX_FRAME_BYTES = 2 * 1024 * 1024;
-/** Opened again at once however often they come: the token lapsed (4401) or the listener is
- *  stopping (1012), which the listener sends at most once a check and once a stop. */
-const AT_ONCE: ReadonlySet<number> = new Set([CLOSE_EXPIRED, CLOSE_STOPPING]);
+/** Opened again at once however often it comes: the listener is stopping (1012), which it sends
+ *  once a stop. */
+const AT_ONCE: ReadonlySet<number> = new Set([CLOSE_STOPPING]);
 /** Opened again at once, then after a wait while they repeat: a proxy in front of the listener is
  *  stopping (1001), or the socket ended with no close frame at all (1006), as a path that froze
  *  does once this file stops waiting for its pings. Either can come as fast as a socket opens. */
 const AT_ONCE_FIRST: ReadonlySet<number> = new Set([1001, 1006]);
-/** The upgrade statuses that say the token was the cause, so the next open trades for another. */
-const TOKEN_REFUSED: ReadonlySet<number> = new Set([401, 403]);
-/** The upgrade status of a listener that cannot ask the broker, as after its 1013. */
+/** The upgrade statuses that refuse the credential, counted with 4403: 401, Dispatch does not
+ *  accept the token; 403, another token or an in-house credential registered the session. */
+const CREDENTIAL_REFUSED: ReadonlySet<number> = new Set([401, 403]);
+/** The upgrade status of an edge that could not have Dispatch, the listener it forwards to or
+ *  NATS answer, as after its 1013. */
 const UPGRADE_UNAVAILABLE = 503;
 /** Where Bun's `error` event names the status an upgrade was answered with. */
 const UPGRADE_STATUS = /Expected 101 status code: (\d{3})\b/;
@@ -137,8 +144,7 @@ const BunWebSocket = WebSocket as unknown as new (
   options: Bun.WebSocketOptions
 ) => Bun.WebSocket;
 
-/** The relay socket of `session` at the listener `url`, in its http(s) form: what the proof of
- *  the upgrade names as its `htu`. */
+/** The relay socket of `session` at the listener `url`, in its http(s) form. */
 export function relaySocketUrl(url: string, session: string): string {
   return `${withoutTrailingSlashes(url)}/v1/sessions/${encodeURIComponent(session)}/relay`;
 }
@@ -146,38 +152,35 @@ export function relaySocketUrl(url: string, session: string): string {
 /**
  * How one open of a relay socket ended: a socket that opened closed with the code `closed`; or
  * none opened, its upgrade refused with the HTTP status `refused`, undefined where none was read
- * (the listener could not be reached, the upgrade went unanswered, the trade failed), in a run of
- * such opens that a close of code `after` began, undefined where no close did.
+ * (the listener could not be reached, the upgrade went unanswered, this process named no
+ * session), in a run of such opens that a close of code `after` began, undefined where no close
+ * did.
  */
 export type RelayEnd =
   | { readonly closed: number }
   | { readonly refused: number | undefined; readonly after: number | undefined };
 
-/** The run of waits an end counts in (`relayRun`): the token's (4403, an upgrade refused 401 or
- *  403), the broker's (1013, and the upgrades refused 503 after it), every open that never opened,
- *  or each other close code's own. */
-export type RelayRun = "token" | "broker" | "unopened" | `closed ${number}`;
+/** The run of waits an end counts in (`relayRun`): the refused credential's (4403, an upgrade
+ *  refused 401 or 403), the unavailable edge's (1013, and the upgrades refused 503 after it), every
+ *  open that never opened, or each other close code's own. */
+export type RelayRun = "refused" | "unavailable" | "unopened" | `closed ${number}`;
 
 /**
  * The run of waits `end` counts in, each doubling apart from every other: one per close code, an
- * upgrade refused 401 or 403 counted with 4403 (the token was the cause of each), one refused 503
- * after a 1013 with that 1013, and every other open that never opened together.
+ * upgrade refused 401 or 403 counted with 4403, one refused 503 after a 1013 with that 1013, and
+ * every other open that never opened together.
  */
 export function relayRun(end: RelayEnd): RelayRun {
   if ("closed" in end) {
-    if (end.closed === CLOSE_REFUSED) return "token";
-    if (end.closed === CLOSE_TRY_AGAIN_LATER) return "broker";
+    if (end.closed === CLOSE_REFUSED) return "refused";
+    if (end.closed === CLOSE_TRY_AGAIN_LATER) return "unavailable";
     return `closed ${end.closed}`;
   }
-  if (end.refused !== undefined && TOKEN_REFUSED.has(end.refused)) return "token";
-  if (end.refused === UPGRADE_UNAVAILABLE && end.after === CLOSE_TRY_AGAIN_LATER) return "broker";
+  if (end.refused !== undefined && CREDENTIAL_REFUSED.has(end.refused)) return "refused";
+  if (end.refused === UPGRADE_UNAVAILABLE && end.after === CLOSE_TRY_AGAIN_LATER) {
+    return "unavailable";
+  }
   return "unopened";
-}
-
-/** Whether `end` says the token was the cause, so the next open trades for a fresh one: 4401 (it
- *  lapsed), and every end of the token's run. */
-function tokenCaused(end: RelayEnd): boolean {
-  return ("closed" in end && end.closed === CLOSE_EXPIRED) || relayRun(end) === "token";
 }
 
 /** How long to wait before opening again after `end`, the `streak`th end of its run (`relayRun`)
@@ -187,11 +190,11 @@ export function relayReopenDelay(end: RelayEnd, streak: number): number {
     Math.min(first * 2 ** times, RELAY_LAST_WAIT_MS);
   if ("closed" in end && AT_ONCE.has(end.closed)) return 0;
   // At once for the first; a socket that keeps closing so right after it opened waits as a refusal
-  // does, so it costs the broker and the listener one trade and one upgrade a minute at most.
+  // does, so it costs the edge one upgrade, and Dispatch one ask, a minute at most.
   if ("closed" in end && AT_ONCE_FIRST.has(end.closed)) {
     return streak === 0 ? 0 : doubling(RELAY_FIRST_WAIT_MS, streak - 1);
   }
-  if (relayRun(end) === "broker") return doubling(RELAY_BROKER_FIRST_WAIT_MS, streak);
+  if (relayRun(end) === "unavailable") return doubling(RELAY_UNAVAILABLE_FIRST_WAIT_MS, streak);
   return doubling(RELAY_FIRST_WAIT_MS, streak);
 }
 
@@ -349,13 +352,12 @@ export interface ListenerRelayOptions {
   /** The session the socket is for, read at every open: a host that moves to another session
    *  opens its socket under the new one (`ListenerRelay.follow`). */
   readonly session: BrokerSessionName;
-  /** The session's broker credential (`brokerCredential`), which each upgrade presents with a
-   *  fresh proof, and whose token is dropped (`stale`) where it was the cause of a close or a
-   *  refused upgrade, so the next open trades. */
-  readonly credential: RequestCredential;
-  /** Told a failed trade, and a refusal of the session's own relay subject, once per outage: the
-   *  host's own report (`inboundUnavailable`), which its registrations share and whose accepted
-   *  registration alone ends the outage. */
+  /** The listener's bearer (`EnvoyInbound.relayCredential`), which each upgrade presents as it
+   *  is, under whichever session the socket is for. */
+  readonly credential: BearerCredential;
+  /** Told an open this process named no session for, and a refusal of the session's own relay
+   *  subject, once per outage: the host's own report (`inboundUnavailable`), which its
+   *  registrations share and whose accepted registration alone ends the outage. */
   readonly outage: RelayOutage;
   /** Where a line about the socket goes: a close, a refusal, a socket that stopped answering. */
   readonly log: (line: string) => void;
@@ -393,10 +395,9 @@ interface SocketEnd {
 export class ListenerRelay implements InboundConnection {
   readonly #options: ListenerRelayOptions;
   #outage: RelayOutage;
-  /** The socket opening or open, and the session and the presentation it was opened with. */
+  /** The socket opening or open, and the session it was opened for. */
   #socket: Bun.WebSocket | undefined;
   #socketSession = "";
-  #presented: Readonly<Record<string, string>> | undefined;
   /** Bumped at every open and at the close: an event of an earlier socket changes nothing. */
   #generation = 0;
   #everOpened = false;
@@ -435,8 +436,8 @@ export class ListenerRelay implements InboundConnection {
     this.#open();
   }
 
-  /** Has a later failed trade told `outage`, rather than the one this was opened with: a host
-   *  whose own report is made only after the socket opened. */
+  /** Has a later failure told `outage`, rather than the report this was opened with: a host whose
+   *  own report is made only after the socket opened. */
   reportOutagesTo(outage: RelayOutage): void {
     this.#outage = outage;
   }
@@ -534,7 +535,7 @@ export class ListenerRelay implements InboundConnection {
    * Opens the socket again under the session the name reads now, when that is not the session the
    * socket is for, and waits until a socket of it is open, for at most `boundMs`: what a host runs
    * when it moves to another session, before it takes that session's relay subject. The listener
-   * grants a socket only its own session's subject, under that session's own token.
+   * grants a socket only its own session's subject.
    */
   async follow(boundMs: number = FOLLOW_DEADLINE_MS): Promise<void> {
     if (this.#closedForGood) throw new LoggableError("the listener's relay socket is closed");
@@ -653,7 +654,7 @@ export class ListenerRelay implements InboundConnection {
     if (this.#closedForGood) return;
     // A session whose stop has begun opens no socket again: the stop drains the connection before
     // it ends, and a socket opened before that drain would be an upgrade under the stopping
-    // session's token.
+    // session's id.
     if (this.#options.stopping?.() === true) {
       void this.close();
       return;
@@ -673,23 +674,19 @@ export class ListenerRelay implements InboundConnection {
     this.#sentSincePong.clear();
     const session = sessionName(this.#options.session);
     this.#socketSession = session;
-    void this.#upgradeHeaders(session).then((upgrade) => {
-      // An open a later one replaced says nothing, its failure included: `follow` may have moved
-      // to another session, whose report this is now.
-      if (generation !== this.#generation) return;
-      if ("failed" in upgrade) {
-        this.#outage.refused(upgrade.error);
-        const delay = this.#reopenAfter({ refused: undefined, after: this.#closedWith });
-        this.#failed(session, upgrade.failed, delay);
-        return;
-      }
-      this.#connect(generation, session, upgrade.headers);
-    });
+    if (session === "") {
+      const failure = "this process names no session for its relay socket";
+      this.#outage.refused(new LoggableError(failure));
+      const delay = this.#reopenAfter({ refused: undefined, after: this.#closedWith });
+      this.#failed(session, failure, delay);
+      return;
+    }
+    this.#connect(generation, session);
   }
 
   /** Records why an open failed, which a caller waiting for one is told, and logs it, with the wait
-   *  before the next, when it is not what the last failure logged said: a listener or a broker
-   *  away for an hour costs one line, not one per attempt. A socket that opens ends the run. */
+   *  before the next, when it is not what the last failure logged said: a listener away for an
+   *  hour costs one line, not one per attempt. A socket that opens ends the run. */
   #failed(session: string, failure: string, delay: number): void {
     this.#lastFailure = failure;
     if (failure === this.#loggedFailure) return;
@@ -699,36 +696,14 @@ export class ListenerRelay implements InboundConnection {
     );
   }
 
-  /** The upgrade's `Authorization` and proof for `session`, or why they could not be had: a trade
-   *  that failed, which the open that asked tells once per outage, if it still stands. */
-  async #upgradeHeaders(
-    session: string
-  ): Promise<
-    | { readonly headers: Readonly<Record<string, string>> }
-    | { readonly failed: string; readonly error: unknown }
-  > {
-    try {
-      if (session === "") {
-        throw new LoggableError("this process names no session for its relay socket");
-      }
-      const headers = await this.#options.credential.headers(
-        "GET",
-        relaySocketUrl(this.#options.url, session),
-        session,
-        AbortSignal.timeout(TRADE_DEADLINE_MS)
-      );
-      return { headers };
-    } catch (error) {
-      return { failed: `its token could not be had (${messageFor(error)})`, error };
-    }
-  }
-
-  #connect(generation: number, session: string, headers: Readonly<Record<string, string>>): void {
-    this.#presented = headers;
+  #connect(generation: number, session: string): void {
     const target = relaySocketUrl(this.#options.url, session).replace(/^http/, "ws");
     let socket: Bun.WebSocket;
     try {
-      socket = new BunWebSocket(target, { headers, protocols: RELAY_SUBPROTOCOL });
+      socket = new BunWebSocket(target, {
+        headers: this.#options.credential.headers(),
+        protocols: RELAY_SUBPROTOCOL,
+      });
     } catch (error) {
       const delay = this.#reopenAfter({ refused: undefined, after: this.#closedWith });
       this.#failed(session, `the socket could not be made (${messageFor(error)})`, delay);
@@ -925,10 +900,6 @@ export class ListenerRelay implements InboundConnection {
     const dropped = new LoggableError(`the listener's relay socket closed (${why})`);
     for (const pong of this.#pongs.splice(0)) pong.reject(dropped);
     if ("closed" in end) this.#emit("disconnect");
-    // Only where the token was the cause does the next open trade for a fresh one; every other
-    // presents the token in hand again, with a fresh proof. A fresher token the credential already
-    // holds is kept (`RequestCredential.stale`).
-    if (tokenCaused(end)) this.#options.credential.stale?.(session, this.#presented);
     const delay = this.#reopenAfter(end);
     if ("closed" in end) {
       this.#closedWith = end.closed;

@@ -25,11 +25,11 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
     pane: (why) =>
       `envoy: this session's registration is not recorded for certain (${why}), and the session registers again at every heartbeat`,
   },
-  github_withheld: {
+  deferred: {
     log: (why) =>
-      `envoy: the listener follows none of this session's GitHub topics now; the session's other messages still reach it if the listener already held its registration, and none reach it until a registration is accepted if it held none: ${why}`,
+      `envoy: the listener put this session's registration off and changed nothing: ${why}`,
     pane: (why) =>
-      `envoy: GitHub messages are withheld (${why}); other messages still arrive if the listener already held this session's registration, and none arrive until a registration is accepted if it held none; registering again every heartbeat`,
+      `envoy: the listener put this session's registration off (${why}) and changed nothing: a consumer the session already has keeps delivering, and the session registers again at every heartbeat`,
   },
   refused: RECEIVES_NOTHING,
   no_relay: RECEIVES_NOTHING,
@@ -57,9 +57,9 @@ export const INBOUND_RESTORED_LINES: Record<InboundOutageKind, RestoredLines> = 
     log: "envoy: the listener recorded a registration of this session",
     pane: "envoy: the listener recorded a registration of this session",
   },
-  github_withheld: {
-    log: "envoy: the listener follows this session's GitHub topics again: a registration was accepted",
-    pane: "envoy: the listener follows this session's GitHub topics again",
+  deferred: {
+    log: "envoy: the listener accepted a registration of this session after it put one off",
+    pane: "envoy: the listener accepted a registration of this session after it put one off",
   },
   refused: RECEIVES_AGAIN,
   no_relay: RECEIVES_AGAIN,

@@ -32,6 +32,8 @@ The channel-server process mints one client instance id when it starts and sends
 
 Its bundles inline `@legion/cipher-client` with the rest of the workspace, so the bundled `dispatch` command, `envoy-send` and the channel server all take a Dispatch or listener credential from the secrets broker when no bearer is configured; `scripts/build-inputs.txt` lists that package, since a change there changes this build.
 
+With `ENVOY_INBOUND=listener` the channel server takes the session's messages through the listener's relay socket rather than NATS (`dialChannelInbound`, `src/channel-connection.ts`), presenting the relay credential the envoy-client resolves (`relayCredential`): the listener's bearer, the Dispatch agent token that an edge listener admits; on the session's broker token alone the setting turns inbound messages off, since no listener admits that token on the socket. So a Claude Code or Codex session outside the deployment receives its messages with only that token and the listener's address; a `/clear` or `/new` opens the socket again for the new session id (`followSession`), and the live view's control subject, which the socket does not carry, stays off (`liveView`).
+
 Its Dispatch requests name it in their `User-Agent`. They still call `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`.
 
 The `interrupt` compatibility case in `tests/agent-stream-control.test.ts` drives the existing control handler.

@@ -73,6 +73,16 @@ export function removal(issue: string, topic: string): string {
   });
 }
 
+/** A refusal the stand-in listener answers a registration with: its status, its reason or its
+ *  code, its message and its `Retry-After` header, each where given. */
+interface ListenerRefusal {
+  readonly status: number;
+  readonly reason?: string;
+  readonly code?: string;
+  readonly error?: string;
+  readonly retryAfter?: string;
+}
+
 /** One registration the listener took, as the rows read it. */
 export interface Registration {
   readonly topics: readonly string[];
@@ -124,14 +134,11 @@ export async function bootConsumer(
     /** The first consumer answer reports a gap: messages aged out before the consumer's start. */
     readonly gap?: boolean;
     /**
-     * The listener refuses every registration with this status and reason until `accept()`,
-     * with `error` as its message (`this session was given no durable consumer` without it).
+     * The listener refuses every registration with this status and reason or code until
+     * `accept()`, with `error` as its message (`this session was given no durable consumer`
+     * without it), and `retryAfter` as its `Retry-After` header where given.
      */
-    readonly refuse?: {
-      readonly status: number;
-      readonly reason?: string;
-      readonly error?: string;
-    };
+    readonly refuse?: ListenerRefusal;
     readonly entries?: readonly unknown[];
     readonly turn?: "idle" | "streaming";
     readonly runEphemeralTurn?: HostContextMembers["runEphemeralTurn"];
@@ -210,8 +217,13 @@ export async function bootConsumer(
           JSON.stringify({
             error: refusing.error ?? "this session was given no durable consumer",
             reason: refusing.reason,
+            code: refusing.code,
           }),
-          { status: refusing.status }
+          {
+            status: refusing.status,
+            headers:
+              refusing.retryAfter === undefined ? {} : { "Retry-After": refusing.retryAfter },
+          }
         );
       }
       for (const topic of body.topics) options.registry?.topics.add(topic);
@@ -351,11 +363,7 @@ export async function bootConsumer(
       refusing = undefined;
     },
     /** The listener refuses every registration from here on, as `options.refuse` does. */
-    refuse: (refusal: {
-      readonly status: number;
-      readonly reason?: string;
-      readonly error?: string;
-    }) => {
+    refuse: (refusal: ListenerRefusal) => {
       refusing = refusal;
     },
     /** The listener holds each registration from here on on the wire, until `release`. */

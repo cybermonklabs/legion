@@ -406,14 +406,8 @@ func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Lo
 // (bus.TakeoverSubject with a fresh attempt id) in the form of role's project as the view reads it
 // (roleForm), with the claim's time on the listener's clock. A previous holder whose id no session
 // consumer can be named for (bus.SessionConsumerName) has no subject of its own to copy from, so it
-// gets none. An edge listener writes none (cfg.edge): its grant publishes no takeover lane and no
-// kept role lane (natsgrant.Edge), so its claim of a role another session holds lands with no
-// record, and no pass copies what the previous holder had not read: that stays on the previous
-// holder's own subject, which its relay sends it.
+// gets none.
 func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous string) error {
-	if cfg.edge != nil {
-		return nil
-	}
 	if _, ok := bus.SessionConsumerName(previous); !ok {
 		return nil
 	}
@@ -433,13 +427,8 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 
 // runTakenRoleDrain is runKeptRoleDrain for a role the claim route has just granted: under the
 // role's guard and the handover's window, it runs the passes of the role's takeover records
-// (passRecords, runTakeoverPasses) and always hands its kept lane over (handOverKeptRole). An edge
-// listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane, which
-// its grant publishes neither of (natsgrant.Edge).
+// (passRecords, runTakeoverPasses) and always hands its kept lane over (handOverKeptRole).
 func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
-	if cfg.edge != nil {
-		return
-	}
 	if skip := cfg.takeoverFaults.faults().skipClaimHandover; skip != nil && skip(role) {
 		return
 	}
@@ -1141,9 +1130,6 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if current == holder {
 		return false, nil
 	}
-	if cfg.edge != nil {
-		return false, errors.New("an edge listener cannot write a withdrawal mark")
-	}
 	var failed error
 	for range 2 {
 		publishCtx, cancel := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
@@ -1237,14 +1223,7 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, subject 
 // is a duplicate the stream stores once, but a relay that by then reads a claim naming this session
 // sends the frame itself, beside the copy the walk forwards. The holder can then receive the event
 // twice, under the same event id.
-//
-// An edge listener takes no frame (cfg.edge): its grant publishes no kept role lane
-// (natsgrant.Edge), so a copy would never store and the frame would be given back at every
-// delivery. The frame goes to the session as every frame does.
 func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) bool {
-	if m.cfg.edge != nil {
-		return false
-	}
 	frame, err := readRoleFrame(msg.Data)
 	if err != nil || frame.role == "" {
 		return false

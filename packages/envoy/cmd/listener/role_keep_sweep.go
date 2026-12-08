@@ -64,16 +64,7 @@ const roleKeepWakeAge = roleKeepWindow - 20*time.Minute
 // loop. The loop's state (keptRoleSweep) is its own, made here, so a process's first pass walks
 // every kept copy the stream holds. The loop reads the time and waits for each pass on the clock
 // cfg's bounds and pauses run on (cfg.clk), not on the clock a copy's age is measured by (cfg.now).
-//
-// An edge listener runs none (cfg.edge) and returns a channel closed already: it hands no lane
-// over (drainKeptRole). The shared listeners' sweeps hand over every lane, the lane of a role held
-// at the edge among them, whose holder's session consumer at the edge delivers the forward.
 func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, interval, phase time.Duration) <-chan struct{} {
-	if cfg.edge != nil {
-		done := make(chan struct{})
-		close(done)
-		return done
-	}
 	sweep := newKeptRoleSweep()
 	return startSweep(ctx, cfg.clk(), interval, phase, func(ctx context.Context) { sweepKeptRoleLanes(ctx, cfg, sweep) })
 }

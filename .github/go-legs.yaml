@@ -239,7 +239,6 @@ packages/envoy:
       - internal/cipher/secretstore/backends    # 3 s (locally)
       - internal/cipher/secrets                 # 3 s
       - internal/cipher/e2e                     # 2 s
-      - internal/cipher/projectrepos            # 2 s
       - internal/cipher/ciphertest              # 2 s
       - internal/cipher/policy                  # 2 s
       - internal/cipher/proxyrules/proxyrulestest  # 1 s
@@ -419,6 +418,7 @@ packages/envoy:
       - internal/testwait                       # 1 s
       - agentloop                               # 1 s
       - natsversion                             # 1 s
+      - internal/agenttoken
       - internal/oidc/oidctest
       - internal/contracts
       - internal/testtmp

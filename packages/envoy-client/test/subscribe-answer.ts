@@ -29,22 +29,98 @@ export function consumerDelivery(
   };
 }
 
-/** The reasons an edge listener refuses a registration for topics of no project of the session's
- *  token, and the words it gives each. */
+/** The reasons a listener refuses a registration for topics it serves the session no message of
+ *  (`TOPIC_REFUSALS` in `../src/relay-registration.ts`), and the words it gives each. */
 const PROJECT_REFUSAL_ERRORS = {
   topic_not_in_project: "no project",
-  repository_not_in_project:
-    "the edge serves the GitHub events of its projects' repositories alone",
+  github_not_served: "no session at the edge follows a GitHub topic",
 } as const;
 
 /**
- * The body of an edge listener's 403 for a registration that names topics of no project of the
- * session's token: `reason`, and each topic it refused as the registration carried it
+ * The body of a listener's 403 for a registration that names topics it serves the session no
+ * message of: `reason`, and each topic it refused as the registration carried it
  * (`EnvoyApiError.refused`), which the client drops (`registerWithRelay`).
  */
 export function projectRefusal(
   refused: readonly string[],
-  reason: keyof typeof PROJECT_REFUSAL_ERRORS = "repository_not_in_project"
+  reason: keyof typeof PROJECT_REFUSAL_ERRORS = "topic_not_in_project"
 ): { readonly error: string; readonly reason: string; readonly refused: readonly string[] } {
   return { error: PROJECT_REFUSAL_ERRORS[reason], reason, refused };
 }
+
+/**
+ * A refusal by which a listener puts a registration off (`DEFERRED_REGISTRATIONS`): its status,
+ * the word its body names it by, its message, and the seconds its Retry-After names. The word is
+ * the body's `reason` where the listener writes the refusal as `listenerwire.EdgeRefusal`, and its
+ * `code` where it writes it as `listenerwire.APIError`.
+ */
+export type DeferredRegistration = {
+  readonly status: number;
+  readonly error: string;
+  readonly retryAfter: number;
+} & (
+  | { readonly reason: string; readonly code?: undefined }
+  | { readonly code: string; readonly reason?: undefined }
+);
+
+/** The refusals by which a listener puts a registration off, each with the seconds its Retry-After
+ *  names (`edgeGate` in `packages/envoy/cmd/listener/edge.go`, `writeEdgeRegistrationInFlight` in
+ *  `edge_bound.go`, and `writeAgentTokenUnanswered` in `edge_hop.go`, which the edge's gate and a
+ *  shared listener both answer). */
+export const DEFERRED_REGISTRATIONS: readonly DeferredRegistration[] = [
+  {
+    status: 429,
+    reason: "agent_token_rate_limited",
+    error: "too many requests with this agent token; try again after the wait Retry-After names",
+    retryAfter: 2,
+  },
+  {
+    status: 503,
+    reason: "agent_tokens_at_bound",
+    error:
+      "the edge is counting the requests of as many agent tokens as it holds; try again after the wait Retry-After names",
+    retryAfter: 7,
+  },
+  {
+    status: 503,
+    reason: "first_registration_in_flight",
+    error:
+      "this session's first registration with this agent token has not been answered yet; register again once it has",
+    retryAfter: 1,
+  },
+  {
+    status: 503,
+    code: "agent_token_unanswered",
+    error: "Dispatch gave no answer about the agent token; try again shortly",
+    retryAfter: 5,
+  },
+];
+
+/** The word `deferral`'s body names it by: its reason, or its code. */
+export function deferralName(deferral: DeferredRegistration): string {
+  return deferral.reason === undefined ? deferral.code : deferral.reason;
+}
+
+/** The body of the listener's answer to `deferral`. */
+export function deferralBody(
+  deferral: DeferredRegistration
+):
+  | { readonly error: string; readonly reason: string }
+  | { readonly error: string; readonly code: string } {
+  return deferral.reason === undefined
+    ? { error: deferral.error, code: deferral.code }
+    : { error: deferral.error, reason: deferral.reason };
+}
+
+/** The message of the `EnvoyApiError` the client throws for `deferral`: the listener's own, with
+ *  its reason where the body names one. A code is not part of it. */
+export function deferralMessage(deferral: DeferredRegistration): string {
+  return deferral.reason === undefined
+    ? deferral.error
+    : `${deferral.error} (reason: ${deferral.reason})`;
+}
+
+/** The listener's message in its 429 `edge_sessions_at_bound`, which leaves a session no consumer
+ *  (`writeEdgeSessionsAtBound` in `packages/envoy/cmd/listener/edge_bound.go`). */
+export const EDGE_SESSIONS_AT_BOUND_ERROR =
+  "this agent token's person holds 16 live sessions at the edge, the most one person holds; end one, or wait for one to stop registering, and register again";

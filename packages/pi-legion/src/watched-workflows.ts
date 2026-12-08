@@ -130,9 +130,9 @@ function tellWatched(pi: PiApi, content: string): void {
 
 /**
  * Subscribes `topic` for as long as the claim's session holds the claim's role, and answers
- * whether the next watched topic is to be subscribed. Envoy's 503 (an edge listener that cannot
- * read the project's repositories answers `repositories_unknown`) is waited out as a role claim's
- * is (`claimRoleAgainOnBusy`: 1 s, doubling to 30 s, a log line per wait). The claim's session is
+ * whether the next watched topic is to be subscribed. Envoy's 503 (a listener whose call on the
+ * session's consumer failed answers `consumer_error`) is waited out as a role claim's is
+ * (`claimRoleAgainOnBusy`: 1 s, doubling to 30 s, a log line per wait). The claim's session is
  * told once that the topic waits, naming Envoy's answer, and the session is told once that it
  * landed. What was told is the process's, not the claim's (`toldWaiting`): a later claim says
  * nothing of a wait its own session was told of already, a claim of another session (after a

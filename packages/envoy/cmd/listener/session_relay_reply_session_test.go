@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -549,350 +547,47 @@ func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T
 	}
 }
 
-// onReply is the one callback that carries every session's receipts on an edge replica's relay
-// connection, run one at a time (nats.go). The re-mark a nak'd gap-marked frame owes is a KV read
-// and write (reMarkWithheldGap), so onReply runs it in a goroutine: a slow re-mark of one
-// session's frame holds up no other session's receipt.
-func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
+// The relay loop holds a frame the held session's rule cannot place yet rather than acknowledging
+// it: edgeWithholds answers frameHold for a limited member's Slack frame while the view cannot
+// tell each channel's project (a project's key holds a value that is no record, so that project
+// answers unknown, limitedFrameVerdict), and the loop's `case frameHold: continue` leaves the frame
+// pending for the consumer to deliver it again once the view can tell. This row fails if the loop
+// acknowledges a held frame (acknowledgeWithheld in place of the continue): the consumer's ack
+// floor would then pass the frame.
+func TestTheRelayLoopHoldsAFrameItsRuleCannotPlaceYet(t *testing.T) {
 	t.Parallel()
-	frameFor := func(relays *sessionRelays, sessionID, token, gapMark string) *countingAcker {
-		run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
-		acker := &countingAcker{}
-		frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, gapMark: gapMark}
-		relays.framesMu.Lock()
-		relays.frames[token] = frame
-		run.outstanding[token] = frame
-		relays.framesMu.Unlock()
-		return acker
-	}
-	nak := func(relays *sessionRelays, sessionID, token string) {
-		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(relayReplyNak)})
-	}
-
-	t.Run("a slow re-mark does not block another session's receipt", func(t *testing.T) {
-		relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
-		started, release := make(chan struct{}), make(chan struct{})
-		relays.reMark = func(string) {
-			close(started)
-			<-release
-		}
-		defer close(release)
-		frameFor(relays, "ses_slow", "TOKENOFTHESLOWSESSIONSFRAME1", "a-gap-mark")
-		otherAcker := frameFor(relays, "ses_other", "TOKENOFTHEOTHERSESSIONFRAME2", "")
-
-		// The slow session's gap-marked frame is nak'd on a goroutine of the test's own, so onReply
-		// must hand the re-mark off and return for this call to return at once while the re-mark
-		// blocks. Run synchronously (the revert), onReply blocks here, and the row fails with the
-		// message below rather than hanging the package until the go test timeout.
-		naked := make(chan struct{})
-		go func() {
-			nak(relays, "ses_slow", "TOKENOFTHESLOWSESSIONSFRAME1")
-			close(naked)
-		}()
-		testwait.Receive(t, "onReply to return without waiting for the gap re-mark", naked)
-		testwait.Receive(t, "the gap re-mark to start", started)
-		// The re-mark is still blocked. The other session's done is acked at once.
-		done := make(chan struct{})
-		go func() {
-			relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_other.TOKENOFTHEOTHERSESSIONFRAME2", Data: []byte(relayReplyDone)})
-			close(done)
-		}()
-		testwait.Receive(t, "the other session's receipt to finish while the re-mark is held", done)
-		if otherAcker.acks.Load() != 1 {
-			t.Fatalf("the other session's done acked %d times while the re-mark blocked, want 1", otherAcker.acks.Load())
-		}
-	})
-
-	t.Run("a re-mark runs only for a nak carrying a gap mark", func(t *testing.T) {
-		relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
-		var reMarked []string
-		relays.reMark = func(sessionID string) {
-			relays.reMarkMu.Lock()
-			reMarked = append(reMarked, sessionID)
-			relays.reMarkMu.Unlock()
-		}
-		// onReply schedules a re-mark before returning. After the plain nak, an unexpected
-		// re-mark is either still scheduled or has already recorded its call.
-		frameFor(relays, "ses_plain", "TOKENOFAPLAINSESSIONFRAME001", "")
-		nak(relays, "ses_plain", "TOKENOFAPLAINSESSIONFRAME001")
-		relays.reMarkMu.Lock()
-		plainScheduled, plainCalls := relays.reMarking["ses_plain"], len(reMarked)
-		relays.reMarkMu.Unlock()
-		if plainScheduled || plainCalls != 0 {
-			t.Fatalf("a nak with no gap mark scheduled a re-mark (%t) or called it (%d), want neither", plainScheduled, plainCalls)
-		}
-		// A nak of a gap-marked frame runs the re-mark once.
-		frameFor(relays, "ses_marked", "TOKENOFAMARKEDSESSIONFRAME01", "a-gap-mark")
-		nak(relays, "ses_marked", "TOKENOFAMARKEDSESSIONFRAME01")
-		got := testwait.Until(t, "the marked session's re-mark to finish", func() ([]string, bool) {
-			relays.reMarkMu.Lock()
-			defer relays.reMarkMu.Unlock()
-			if relays.reMarking["ses_marked"] {
-				return nil, false
-			}
-			return slices.Clone(reMarked), true
-		})
-		if !slices.Equal(got, []string{"ses_marked"}) {
-			t.Fatalf("re-mark was called for %v, want [ses_marked]", got)
-		}
-	})
-}
-
-// A frame of a session this replica admitted no registration of is held unacknowledged, for the
-// consumer to deliver again once the session registers here, never acknowledged away: edgeWithholds
-// answers frameHold for it (the relay loop's `case frameHold: continue`), not frameDrop (which
-// acknowledges and counts). This row fails if a not-admitted frame is acknowledged instead of held.
-func TestTheRelayHoldsANotAdmittedFrameRatherThanAcknowledgingIt(t *testing.T) {
-	t.Parallel()
-	m := &sessionRelays{repositories: &edgeRepositories{}, delivery: allPublicSessionDelivery()}
-	msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject("ses_unadmitted"), Data: []byte(`{"topic":"notifications.agent.ses_unadmitted"}`)}
-	if verdict := m.edgeWithholds("ses_unadmitted", sessionAdmission{}, false, limitation{}, msg); verdict.action != frameHold {
-		t.Fatalf("edgeWithholds for a session this replica admitted no registration of = action %d, reason %q; want it held (frameHold, unacknowledged), not acknowledged away",
-			verdict.action, verdict.reason)
-	}
-}
-
-// The relay loop holds a frame of a session this replica no longer admits rather than
-// acknowledging it: edgeWithholds answers frameHold, and the loop's `case frameHold: continue`
-// leaves the frame pending for the consumer to deliver it again once the session registers here.
-// The session is admitted when relayNATS passes its own not-admitted guard, and the admission is
-// forgotten during the restart's stored-row read, before the first frame is pulled, so the loop
-// reaches the hold with no admission - the window a prune opens before the relay applies the same
-// pass's lapse. This row fails if the loop acknowledges a held frame (acknowledgeWithheld in place
-// of the continue): the consumer's ack floor would then pass the frame.
-func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
-	t.Parallel()
-	met := metrics.New()
-	grant, err := newEdgeGrant("edge-a", []string{"PRIV"}, met)
-	if err != nil {
-		t.Fatalf("the edge's grant: %v", err)
-	}
-	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
-	rig.relays.clock = clocktest.New(time.Unix(0, 0))
-	rig.relays.repositories = &edgeRepositories{withheld: newEdgeWithheldCounter(met)}
-
+	rig := newEdgeRig(t)
 	const sessionID = "ses_relay_loop_hold"
-	agent := contracts.LegacyAgentSubject(sessionID)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	const slackTopic = "notifications.slack.T0HOLD.C0HOLD"
+	person := personOf(sessionID)
+	rig.limit(person, []string{"PRIV"})
+	// The session follows the Slack channel through a registration no hold holds, so its consumer
+	// takes the channel's frames, and is then admitted as the limited member held to PRIV, whose
+	// frames the relay holds to PRIV (sessionAdmissions, read again for each frame).
+	rig.sessionConsumerRig.subscribe(t, consumerRegistration(sessionID, "epoch-1", slackTopic+".>"))
 	rig.requireConsumer(t, sessionID)
-	_, seq := rig.storeEvent(t, agent)
-
-	// Admit the session so relayNATS enters its loop, then forget the admission during the
-	// restart's stored-row read, before the first frame is pulled: the loop then judges the frame
-	// with no admission, as it does in the window between a prune and the relay applying the lapse.
-	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"}, "")
-	var once sync.Once
-	rig.deps.consumers.afterStoredRowRead = func() {
-		once.Do(func() {
-			rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
-		})
+	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"}, person)
+	revision, err := rig.bucket.Put("BROKE", []byte(`{"not":"a record"}`))
+	if err != nil {
+		t.Fatalf("write a value that is no record at the bucket's key BROKE: %v", err)
 	}
+	testwait.Eventually(t, "the view to apply the value that is no record and answer BROKE unknown", func() bool {
+		rig.view.mu.Lock()
+		applied := rig.view.applied >= revision
+		rig.view.mu.Unlock()
+		return applied && rig.view.project("BROKE").unknown()
+	})
+	if _, _, err := rig.view.slackChannel("C0HOLD"); err == nil {
+		t.Fatal("UNKNOWN: the view tells the Slack channel's project while BROKE answers unknown, so the rule would not hold the frame")
+	}
+	_, seq := rig.storeEvent(t, slackTopic+".message")
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		rig.relays.relayNATS(ctx, &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}})
-	}()
 	// Wait for the loop to pull the frame; it then holds it (or, under the mutation, acknowledges it).
 	testwait.Eventually(t, "the relay to pull the held frame", func() bool {
 		info, infoErr := rig.consumers.Info(context.Background(), sessionID)
 		return infoErr == nil && info.Delivered.Consumer >= 1
 	})
-	cancel()
-	testwait.Receive(t, "the relay loop to stop after cancellation", done)
 	// The held frame is still pending, acknowledged by nobody; a loop that acknowledged it would
 	// have advanced the consumer's ack floor past it.
 	requireStillPending(t, rig.consumers, sessionID, seq)
-}
-
-// N2/N6: two re-marks of one session, the second asked while the first is in flight, never run at
-// once, so noteRepositoryGap's read and write cannot interleave and leave the in-memory mark and
-// the entry's mark diverged, which would send the session a second, redundant gap notice. The two
-// naks are driven through onReply, which hands each nak'd gap-marked frame's re-mark to scheduleReMark;
-// scheduleReMark holds one in flight per session and folds a re-mark asked meanwhile into a single
-// further run after it. The second re-mark's folding is read from reMarkAgain under reMarkMu, not
-// waited out on a clock. Control: with onReply's call site reverted to a plain `go m.reMark`,
-// scheduleReMark is never reached, reMarking is never set, and the first check fails.
-func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
-	t.Parallel()
-	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
-	entered := make(chan struct{}, 2)
-	release := make(chan struct{})
-	relays.reMark = func(string) {
-		entered <- struct{}{}
-		<-release
-	}
-	const sessionID = "ses_remark_serial"
-	frameFor := func(token string) {
-		run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
-		frame := &relayFrame{run: run, acker: &countingAcker{}, sentAt: time.Now(), delivered: 1, gapMark: "a-gap-mark"}
-		relays.framesMu.Lock()
-		relays.frames[token] = frame
-		run.outstanding[token] = frame
-		relays.framesMu.Unlock()
-	}
-	nak := func(token string) {
-		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(relayReplyNak)})
-	}
-	frameFor("TOKENOFTHEFIRSTREMARKFRAME01")
-	frameFor("TOKENOFTHESECONDREMARKFRAME1")
-	// The first nak: onReply hands the re-mark to scheduleReMark, whose run blocks on release here.
-	// onReply itself returns at once, so this call does not block.
-	unblock := sync.OnceFunc(func() { close(release) })
-	defer unblock()
-	nak("TOKENOFTHEFIRSTREMARKFRAME01")
-	testwait.Receive(t, "the first re-mark to start", entered)
-	// The second nak of the same session while the first re-mark is in flight: scheduleReMark folds
-	// it into reMarkAgain rather than running it at once.
-	nak("TOKENOFTHESECONDREMARKFRAME1")
-	relays.reMarkMu.Lock()
-	running, folded := relays.reMarking[sessionID], relays.reMarkAgain[sessionID]
-	relays.reMarkMu.Unlock()
-	if !running {
-		t.Fatal("the first re-mark is not tracked in flight: onReply did not run it through scheduleReMark")
-	}
-	if !folded {
-		t.Fatal("the second re-mark was not folded into reMarkAgain: two re-marks of one session could run at once")
-	}
-	// The folded re-mark runs once the first finishes, so the session's owed mark is not dropped.
-	unblock()
-	testwait.Receive(t, "the folded re-mark to start after the first finished", entered)
-}
-
-// N7: a withheld-gap re-mark that completes before the relay loop clears the frame's own mark as sent
-// must not lose the gap notice. The re-mark writes a fresh id (reMarkWithheldGap), so the loop's
-// repositoryGapSent of the frame's mark X cannot take the re-mark's: the entry keeps a mark, owed to
-// the session's next relay run. Control (head): the re-mark reused X, the loop cleared X as sent, and
-// the entry ended with no mark - the notice owed nowhere.
-func TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRig(t)
-	m := &sessionRelays{sessions: rig.deps.sessions, logger: logging.New("test")}
-	m.reMark = m.reMarkWithheldGap
-	ctx := context.Background()
-	const sessionID = "ses_remark_before_clear"
-	if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
-	}
-	// The relay loop noted mark X for a withheld event and published frame F carrying X; F was nak'd,
-	// so a re-mark is owed. The nak's re-mark completes before the loop's repositoryGapSent.
-	mark, err := m.noteRepositoryGap(ctx, sessionID)
-	if err != nil {
-		t.Fatalf("the loop's mark: %v", err)
-	}
-	m.reMarkWithheldGap(sessionID)
-	m.repositoryGapSent(ctx, sessionID, mark)
-	if owed, stored := m.owedRepositoryGap(sessionID), storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap; owed == "" && stored == "" {
-		t.Errorf("a re-mark before the loop's clear lost the gap notice: owed=%q stored=%q", owed, stored)
-	}
-}
-
-// openOwningStreamRegistry connects an owning-stream client and opens a session registry on it,
-// both closed when the test ends. name labels the pair in any failure.
-func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
-	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect %s: %v", name, err)
-	}
-	t.Cleanup(client.Close)
-	reg, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open %s's registry: %v", name, err)
-	}
-	return client, reg
-}
-
-// N10: a nak's re-mark whose write fails notes a fresh id in memory, so this listener's next relay
-// run still sends it (owedRepositoryGap). The loop has cleared the frame's own mark as sent, and
-// noteRepositoryGap notes nothing when its write fails, so without the in-memory note the notice is
-// owed nowhere. The write is made to fail by closing the relay's registry connection. Control: with
-// the in-memory note removed, the failed re-mark owes nothing.
-func TestANakReMarkWhoseWriteFailsStillOwesAFreshMark(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	run := func(sessionID string, failWrite bool) string {
-		client, reg := openOwningStreamRegistry(t, sessionID)
-		m := &sessionRelays{sessions: reg, logger: logging.New("test")}
-		if err := reg.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
-			t.Fatalf("register %s: %v", sessionID, err)
-		}
-		mark, err := m.noteRepositoryGap(ctx, sessionID)
-		if err != nil {
-			t.Fatalf("the loop's mark for %s: %v", sessionID, err)
-		}
-		// The loop publishes frame F carrying the mark, then clears it as sent.
-		m.repositoryGapSent(ctx, sessionID, mark)
-		if failWrite {
-			client.Close() // the re-mark's KV write now fails
-		}
-		m.reMarkWithheldGap(sessionID) // F is nak'd: the re-mark
-		return m.owedRepositoryGap(sessionID)
-	}
-	if owed := run("ses_remark_ok", false); owed == "" {
-		t.Fatal("CONTROL: a working re-mark owed no mark; the row cannot tell")
-	}
-	if owed := run("ses_remark_fail", true); owed == "" {
-		t.Error("a re-mark whose write failed owes no mark, though its next run should send a fresh one it noted")
-	}
-}
-
-// The repository-gap-sent residue (the failing-write cell of the re-mark matrix, beside
-// TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice and TestANakReMarkWhoseWriteFailsStillOwesAFreshMark):
-// frame F carried mark X; F is nak'd and its re-mark runs before the relay loop's clear of X (the
-// N7 ordering), and the re-mark's write fails, so it notes a fresh mark Y in this process alone
-// (reMarkWithheldGap). The loop's clear then runs with the bus answering again: repositoryGapSent
-// forgets only the mark the frame carried, so Y stays owed in memory and the next frame this run
-// sends carries it, while X is cleared from the entry. The failing write is the re-mark's registry
-// on a closed connection; the clear runs on the relay's working registry. Control: the same steps
-// with the re-mark's write working keep a mark owed on the entry too.
-func TestARepositoryGapSentForgetsOnlyTheMarkTheFrameCarried(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	_, reader := openOwningStreamRegistry(t, "reader")
-	run := func(sessionID string, failWrite bool) (owed, stored, mark string) {
-		_, reg := openOwningStreamRegistry(t, sessionID)
-		failingClient, failing := openOwningStreamRegistry(t, sessionID+"-failing")
-		m := &sessionRelays{sessions: reg, logger: logging.New("test")}
-		if err := reg.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
-			t.Fatalf("register %s: %v", sessionID, err)
-		}
-		mark, err := m.noteRepositoryGap(ctx, sessionID)
-		if err != nil {
-			t.Fatalf("the loop's mark: %v", err)
-		}
-		testwait.Eventually(t, "the relay's cache to show the loop's mark", func() bool {
-			entry, _ := reg.Lookup(sessionID)
-			return entry.RepositoryGap == mark
-		})
-		if failWrite {
-			failingClient.Close()
-			m.sessions = failing
-		}
-		m.reMarkWithheldGap(sessionID)
-		m.sessions = reg
-		m.repositoryGapSent(ctx, sessionID, mark)
-		got, _, err := reader.StoredByWriter(ctx, sessionID)
-		if err != nil {
-			t.Fatalf("read %s: %v", sessionID, err)
-		}
-		testwait.Eventually(t, "the relay's cache to show the stored mark", func() bool {
-			entry, _ := reg.Lookup(sessionID)
-			return entry.RepositoryGap == got.RepositoryGap
-		})
-		return m.owedRepositoryGap(sessionID), got.RepositoryGap, mark
-	}
-	// Control, the write working: the re-mark's fresh mark reaches the entry, so a mark is owed both
-	// in memory and on the entry.
-	if owed, stored, _ := run("ses_gap_sent_ok", false); owed == "" || stored == "" {
-		t.Fatalf("CONTROL: a working re-mark before the loop's clear kept no mark (owed=%q stored=%q)", owed, stored)
-	}
-	// The failing write: X is cleared from the entry (stored empty), and the fresh mark Y, distinct
-	// from X, is owed in memory alone for the next frame this run sends.
-	owed, stored, mark := run("ses_gap_sent_fail", true)
-	t.Logf("failed re-mark before the loop's clear: owed=%q stored=%q mark=%q", owed, stored, mark)
-	if owed == "" || owed == mark || stored != "" {
-		t.Errorf("a failed re-mark did not leave a fresh mark owed in memory alone: owed=%q mark=%q stored=%q (want owed non-empty and != mark, stored empty)", owed, mark, stored)
-	}
 }

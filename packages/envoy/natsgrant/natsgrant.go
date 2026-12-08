@@ -9,7 +9,6 @@
 package natsgrant
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legiontasks"
 )
@@ -169,12 +167,12 @@ func sessionConsumerCalls() []string {
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the session consumers' calls (sessionConsumerCalls) and the reads of the
 // Legion daemons' task bucket (KVRead of legiontasks.Bucket), which only this set and the sets
-// built on it hold: ListenerHost, WebhookListener and WebhookListenerHost hold both, and Edge the
-// calls alone. A hub that renders this set for its own listener gives that listener consumer
-// delivery and the task relay; a listener connecting as a host or Dispatch user has neither, and
-// has no session of its own registered at all: every registration it cannot give a consumer is
-// refused by name and writes nothing. It keeps the listener grant's deny of Dispatch's lane and
-// GitHub's lane: the listener that receives GitHub's webhook takes WebhookListener instead.
+// built on it hold: ListenerHost, WebhookListener and WebhookListenerHost hold both. A hub that
+// renders this set for its own listener gives that listener consumer delivery and the task relay;
+// a listener connecting as a host or Dispatch user has neither, and has no session of its own
+// registered at all: every registration it cannot give a consumer is refused by name and writes
+// nothing. It keeps the listener grant's deny of Dispatch's lane and GitHub's lane: the listener
+// that receives GitHub's webhook takes WebhookListener instead.
 //
 // The task relay (cmd/listener's taskRelay) opens and watches the task bucket but never creates or
 // writes it: the reads are the bucket's stream info (the open, and the epoch it reads, the stream's
@@ -185,9 +183,8 @@ func sessionConsumerCalls() []string {
 // grant's subscribe already admits. The daemon is the bucket's one writer, so the reads add no
 // create or update of the bucket's stream and no publish to its keys: a listener that tried any of
 // them is refused. The bucket is not one of bus.ListenerBuckets, so listenerGrant, and Host,
-// Dispatch and the session's sets with it, hold none of the reads, and Edge, which is built on
-// this set, takes them out. Daemon holds no subject of the bucket either: the daemon code that
-// writes the bucket brings the daemon's grant.
+// Dispatch and the session's sets with it, hold none of the reads. Daemon holds no subject of the
+// bucket either: the daemon code that writes the bucket brings the daemon's grant.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
@@ -213,242 +210,6 @@ func ListenerHost(machineID string) Permissions {
 	grant := Listener(machineID)
 	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
 	return grant
-}
-
-// edgeInboxPrefix begins the inbox prefix of every edge listener (EdgeInboxPrefix).
-const edgeInboxPrefix = "_INBOX_envoy_edge_"
-
-// EdgeInboxPrefix is the inbox prefix of every connection the edge listener of machine machineID
-// makes (cmd/listener in edge mode, nats.CustomInboxPrefix): _INBOX_envoy_edge_<machine id>, the
-// machine id in the listener's spelling (bus.ListenerSpelling), as its durable spells it. So its
-// request replies and its push consumers' deliveries arrive under a prefix of its own, which Edge
-// subscribes in place of every reply inbox, and one edge machine is delivered no other machine's
-// replies. The spelling writes each dot as %2E, so a dotted id, such as a fully qualified host
-// name, is one subject token, and an id with no dot, '/' or '\' stays as it is. Edge refuses an id
-// that holds '%' or a space, whose spelling another id can share, so no machine's prefix covers or
-// equals another's.
-func EdgeInboxPrefix(machineID string) string {
-	return edgeInboxPrefix + bus.ListenerSpelling(machineID)
-}
-
-// EdgeRelayReplyPrefix is the receipt family of the edge listener of machine machineID:
-// bus.RelayReplyPrefix followed by the machine id in the listener's spelling (bus.ListenerSpelling),
-// under which its session relay names a relay frame's receipt subject (that family, then a nuid,
-// the session id and a token). Edge subscribes only its own machine's family, so no edge machine
-// subscribes another machine's receipts, and since it can change no stream's subjects, no stream
-// it reads captures them. It publishes every edge machine's (bus.RelayReplyPrefix): the listener
-// serving a session's relay socket may be another edge machine than the one holding the session's
-// consumer, and it publishes the receipt on the owner's family. So one edge machine can forge a
-// receipt for another machine's frame, which adds nothing past the reach Edge already leaves it:
-// it can update or delete any consumer of the stream. The spelling makes a dotted id one subject
-// token, and Edge refuses the ids EdgeInboxPrefix names, so no machine's family covers or equals
-// another's.
-func EdgeRelayReplyPrefix(machineID string) string {
-	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
-}
-
-// Edge is the grant of an edge listener's own NATS user as machine machineID, serving projects:
-// the listener that serves an outside person's sessions, which no session and no other listener
-// shares. It is Listener's set with these changes and no other. machineID must be an id
-// MachineIDToken and bus.CheckListenerMachineID take, as a BROKER_NATS_SERVICES entry's machine id
-// is read: a dotted id among them, which the grant's names spell as one token
-// (bus.ListenerSpelling). projects must be a non-empty list oauthwire.ValidProjects takes, as
-// ENVOY_EDGE_PROJECTS and an edge-listener entry of BROKER_NATS_SERVICES are read: project keys,
-// sorted, each once. Anything else is refused naming why before any subject is built. A key that
-// is no one subject token would widen the subjects it names to other projects'. A machine id
-// holding '%' could spell another machine's inbox prefix or receipt family (a%2Eb spells as a.b
-// does), and so could a space, which the spelling writes as a hyphen, although a shared listener's
-// ENVOY_MACHINE_ID may hold one. A wildcard or a control character is refused as a
-// BROKER_NATS_SERVICES entry refuses it. An empty list would render a grant of the whole consumer
-// and key-value reach serving no project.
-//
-// Publish, in place of every notification topic, this list and no other notification topic:
-//   - the agent subjects (contracts.AgentTopicPrefix): a send;
-//   - the role subjects of each project, in the form that names the project
-//     (contracts.RoleTopicPrefix + project): a role message;
-//   - the relay subjects (bus.DeliverSubjectPrefix): a frame to a session whose consumer it holds;
-//   - every edge machine's relay receipts (bus.RelayReplyPrefix), which the listener serving a
-//     session's relay socket publishes a frame's receipt on, on the family of the machine that
-//     holds the session's consumer (EdgeRelayReplyPrefix): cmd/listener's relay socket
-//     (relay_socket.go) publishes the receipt its client sends there;
-//   - the resume lane (bus.SessionResumeSubjectPrefix): where a deleted session consumer stopped;
-//   - the exception lanes (bus.ExceptionTopicPrefix) of the agent subjects and of each project's
-//     role subjects. At this head only a role subject's exception goes there: a failed delivery's
-//     report, or an unheld role's refusal. No listener publishes an exception for an agent
-//     subject (cmd/listener's isControlTopic covers the role subjects alone).
-//
-// So a direct publish of the edge's reaches no Dispatch, GitHub, Slack, team or Legion event, no
-// other project's role lane and no role lane in the form that names no project, nothing on the
-// kept role lane (bus.KeptTopicPrefix, its copies and drain cursors, which only a listener that
-// takes the role lane writes), no exception of any other topic and no reply to another client's
-// request. A message on a role lane of its own project that names a role of another project is
-// the shared listeners' role lane to refuse. It holds no create or update of the stream or of any
-// bucket's stream, no direct get of any bucket, and none of the calls of the listener state bucket
-// (ListenerState) or of the last-seen bucket (LastSeen), which Listener holds and which include
-// those buckets' stream create, update and direct gets, so it cannot change any stream's
-// configuration - its subjects, its limits, or a republish. On nats-server 2.15.1 a holder of this
-// set could, though, delete any stream of its account, through two answers the server sends with
-// no body on whatever reply subject a client names, each needing no other client: a no_wait pull
-// on a consumer with nothing to deliver is answered a "404 No Messages" status, and a synchronous
-// ack an empty reply, so either aimed at $JS.API.STREAM.DELETE.<s> deletes stream <s> (the
-// consumer calls below, TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete). That reach is
-// availability only - no message of any project crosses it - and was accepted for day one until
-// the hub that renders this set ran nats-server 2.15.3. That is met: nats-server 2.15.3, which the
-// clustered hub runs, refuses every publish whose reply is under $JS., and the clustered hub is the
-// only hub the deployment renders this set on, so no deployed edge has the reach. The two routes
-// that would change a stream's configuration are both held off:
-//   - A republish carries the stored value to its destination with that value as its body, and a
-//     destination under $JS.API. is a request of the account's: on nats-server 2.15.1 an empty
-//     value republished to a stream delete deletes the stream, and a non-empty one is refused as
-//     that request's body; 2.15.3 suppresses a republish there
-//     (TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI).
-//   - The stream itself answers a direct get, through the account's own JetStream client, on
-//     whatever reply subject the request names, with the stored value as the body. Aimed at
-//     $JS.API., nats-server 2.15.1's API takes that value as a request of the account's: a value
-//     written as a stream update changes that stream, and an empty one aimed at a delete deletes
-//     it; 2.15.3 refuses the request at its publish
-//     (TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI). So the edge reads each
-//     bucket with a stream message get (bus.WithStreamMessageReads), whose answer the JetStream API
-//     publishes; that answer, a stream info answer and a stored publish's acknowledgement, aimed the
-//     same way, take no action there in the same row.
-//
-// Its start reads the stream and refuses when it is missing, and finds each bucket it opens
-// (bus.EnsureKeyValue): the interest, role, session and spent-proof buckets end the start, naming
-// the create or raise the server refused, when the server lacks one or holds it at fewer copies
-// than the deployment's count; the Legion agent bucket's open logs one error and is retried in the
-// background, and so is the known-session bucket's, which raises no bucket it finds. Every other
-// listener of this build creates the spent-proof bucket at its start (cmd/listener's
-// ensureSpentProofBucket), so a full listener starts before an edge listener. It holds no call of
-// the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen), so a listener
-// under this grant cannot open either bucket. The rest of Listener's publish list stays as it is:
-// the stream's info and stored-message get, its durable's calls, JetStream's account info, the KV
-// calls of every bucket of bus.ListenerBuckets but its stream's create, its update and its direct
-// get, the purges of the interest bucket and of the known-session bucket (the edge's known-session
-// store runs the chunk-marker pass too), and the session consumers' calls.
-//
-// It holds none of the reads of the Legion daemons' task bucket (KVRead of legiontasks.Bucket) that
-// Listener adds after the session consumers' calls, and the edge listener runs no task relay
-// (cmd/listener's startTaskRelay). One bucket holds every project's claims, under keys no subject
-// can hold to the edge's projects, so a watch of it reads every project's claim tokens; and the
-// reads carry the bucket's direct get, which the edge holds of no bucket. So a session at the edge
-// that holds a claim's role is relayed no task value.
-//
-// Its publish deny is Listener's: Dispatch's lane and GitHub's lane (dispatchLane, githubLane).
-// An edge listener publishes neither lane, and only Dispatch's user and the webhook listener's
-// take a lane off. Its publish list names neither lane, so the deny refuses nothing that list
-// admits today. It keeps both lanes refused if the list grows.
-//
-// Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
-// the server delivers it no other client's replies; every session's relay subject
-// (bus.DeliverSubject), which the listener serving a session's relay socket subscribes for that
-// session; and its own machine's relay receipts (EdgeRelayReplyPrefix), which its session relay
-// names its frames' receipts under (cmd/listener's startSessionRelays), so a receipt a relay socket
-// publishes for a frame reaches the machine that relayed it, whichever replica serves the socket.
-// Neither is a reply inbox, which no session's grant reaches at the edge: an edge session answers
-// its frames over its relay socket. It subscribes no role lane, so it
-// takes no share of any project's role messages: a shared listener resolves a role's holder and
-// forwards the message to the holder's agent subject, which the holder's session consumer
-// delivers. Its lists name no agent stream subject. nats-server (2.15.1 and 2.15.3) admits a
-// subscription to notifications.envoy.deliver.> under the allow entry
-// notifications.envoy.deliver.*, and delivers it a subject of two tokens past the prefix: no Envoy
-// program publishes one, since bus.DeliverSubject names a session by one token.
-//
-// What the lists do not hold back. TestTheEdgeGrantsConsumerCallsReachPastItsPublishList,
-// TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI,
-// TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt and
-// TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete pin these on the clustered hub's image
-// (testnats.HubImage), the last three on nats-server 2.15.1 (testnats.VMHubImage) as well until the
-// VM hub is removed; the bucket-stream consumer is read from the server's rule, not run:
-//   - The session consumers' calls name the consumer by *, since each session's consumer is named
-//     for its session (bus.SessionConsumerName). A NATS wildcard matches a whole token and a
-//     consumer name is one token, so no permission can hold these calls to the edge's own
-//     consumers: the edge can create, update (a create with the update action), delete, read and
-//     pull any consumer of the stream, every other listener's durable, Dispatch's and every
-//     session's consumer among them, and so take another listener's push deliveries.
-//   - nats-server checks a push consumer's deliver subject against no permission, only that the
-//     stream does not carry it, and delivers only where a client subscribes. A delivery is sent
-//     under the message's own stream subject, not the deliver subject: each subscription that
-//     matches the deliver subject receives it, and it reads as a message of the stream's subject.
-//     So through a consumer it creates, the edge can hand any message it stored, or any message of
-//     the stream, to any subscriber of any subject the stream does not carry: every project's role
-//     lanes and their exception lanes, any reply inbox, and the agent stream subjects. A deliver
-//     subject the stream carries is refused as a cycle. The JetStream API's import sees the stream
-//     subject, not $JS.API., so a delivery to a stream delete, purge or update, or to a bucket's
-//     stream delete, takes no action. A stream whose subjects take the deliver subject - another
-//     stream of the account, a key-value bucket's stream among them - stores the delivery under
-//     its stream subject, as a message of that stream and never as a key, and counts it toward
-//     that stream's limits. A consumer created with an idle heartbeat also sends its heartbeats,
-//     empty status messages with no stored subject, to the deliver subject: on nats-server 2.15.1
-//     a heartbeat aimed at a stream delete deletes that stream. Each of these push routes needs
-//     some other client to subscribe the deliver subject, since the edge subscribes none a stream
-//     takes and no $JS.API. subject, and no Envoy client subscribes one. nats-server 2.15.3
-//     refuses the create of a push consumer delivering under $JS.API., so on the clustered hub,
-//     the only hub that renders this set, none of these routes reaches the API.
-//   - The consumer calls the edge keeps also answer two requests directly, needing no subscriber:
-//     a no_wait pull on a consumer with nothing to deliver
-//     (CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*) is answered a "404 No Messages" status, and a
-//     synchronous ack ($JS.ACK.ENVOY_NOTIFICATIONS.*.>) an empty reply. The server sends each with
-//     no body on whatever reply subject the requester names, so on nats-server 2.15.1 one aimed at
-//     $JS.API.STREAM.DELETE.<s> deletes stream <s>, with no other client
-//     (TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete). nats-server 2.15.3, which the
-//     clustered hub runs, refuses that publish, naming its reply.
-//   - Its KV calls include a consumer on each bucket's stream (CONSUMER.CREATE.KV_<bucket>.>),
-//     and that stream does not carry the notification subjects, so such a consumer can deliver a
-//     bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept, resume and takeover
-//     subjects wherever a client subscribes them: the cycle refusal holds only for the
-//     notification stream's own consumers.
-//   - Today's agent, relay and resume subjects name no project, so it can publish on any
-//     session's, and a consumer on any filter reads any stored message.
-//   - Its KV calls write every record of the seven buckets of bus.ListenerBuckets: interests,
-//     roles, sessions, known sessions, Legion agents, CI state and DPoP proofs.
-func Edge(machineID string, projects []string) (Permissions, error) {
-	if !MachineIDToken(machineID) {
-		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)
-	}
-	if err := bus.CheckListenerMachineID(machineID); err != nil {
-		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q %w", machineID, err)
-	}
-	if len(projects) == 0 {
-		return Permissions{}, errors.New("natsgrant: the edge serves no project")
-	}
-	if err := oauthwire.ValidProjects(projects); err != nil {
-		return Permissions{}, fmt.Errorf("natsgrant: the edge's projects %q are no list of project keys: %w", projects, err)
-	}
-	removed := []string{
-		bus.NotificationTopicPrefix + ">",
-		jsAPI + "STREAM.CREATE." + bus.Stream,
-		jsAPI + "STREAM.UPDATE." + bus.Stream,
-	}
-	for _, bucket := range bus.ListenerBuckets() {
-		removed = append(removed, jsAPI+"STREAM.CREATE."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket, jsAPI+"DIRECT.GET."+kvStream+bucket+".>")
-	}
-	removed = append(removed, ListenerState(machineID)...)
-	removed = append(removed, LastSeen()...)
-	removed = append(removed, KVRead(legiontasks.Bucket)...)
-	publish := []string{contracts.AgentTopicPrefix + ">"}
-	for _, project := range projects {
-		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
-	}
-	publish = append(publish,
-		bus.DeliverSubjectPrefix+"*",
-		bus.RelayReplyPrefix+">",
-		bus.SessionResumeSubjectPrefix+">",
-		bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">",
-	)
-	for _, project := range projects {
-		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
-	}
-	listener := Listener(machineID)
-	for _, entry := range listener.Publish {
-		if !slices.Contains(removed, entry) {
-			publish = append(publish, entry)
-		}
-	}
-	return Permissions{
-		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
-		PublishDeny: listener.PublishDeny,
-	}, nil
 }
 
 // KVWrite are the calls nats.go's KV makes on one bucket, in the order the grants list them:
@@ -736,33 +497,51 @@ func SessionPattern() Permissions {
 // Dispatch's agent stream replay - asks on a reply subject naming the session it asks
 // (bus.SessionReplySubject), so the session answers all of them and can answer no other session's
 // request, nor publish into a requester's own inbox. An id that is not one
-// subject token (SessionToken) is refused naming it, because a dot, a wildcard or a space in it
+// subject token (bus.SubjectToken) is refused naming it, because a dot, a wildcard or a space in it
 // would reach other sessions' subjects.
 func Session(sessionID string) (Permissions, error) {
-	if !SessionToken(sessionID) {
+	if !bus.SubjectToken(sessionID) {
 		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
 	}
 	return session(sessionID, bus.SessionReplies(sessionID)), nil
 }
 
-// SessionToken reports whether id is one NATS subject token that names nothing but itself:
-// non-empty, and holding no '.', '*', '>', whitespace or control character.
-func SessionToken(id string) bool {
-	if id == "" {
-		return false
+// EdgeSession is the grant of one edge connection: the connection an edge listener opens for
+// session sessionID while it holds a relay socket of that session, which the NATS auth service
+// admits with the agent token of the caller the socket serves, whose Dispatch id is tokenID
+// (agenttoken.Caller.TokenID, natscallout's edge-session decision). Subscribe: the session's relay
+// subject spelled with that token (bus.EdgeDeliverSubject), on which the shared listener that owns
+// the session sends its frames once that token registered it. Publish: the receipts of those
+// frames, spelled with the same token and session (bus.EdgeSessionReplies), so the connection
+// answers no other session's frames and no frame sent under another token. Nothing else: no reply
+// inbox, no stream, consumer or KV call, no notification subject, no private. subject and no agent
+// stream subject. Its entries name no project: what reaches the connection is what the shared
+// listener sends the session, which that listener holds to the projects the token sees now.
+//
+// A connection whose token did not register the session is granted the subjects spelled with its
+// own token, which nothing publishes on, and none of the session's: the binding of a session to
+// the token that registered it is held by the subject itself, with no read of the session's record.
+// Either id that is not one subject token is refused naming it, by the check of the builders it
+// spells its entries with (bus.EdgeDeliverSubject, bus.EdgeSessionReplies), since a dot, a
+// wildcard or a space in it would reach another session's or another token's subjects.
+func EdgeSession(tokenID, sessionID string) (Permissions, error) {
+	deliver, err := bus.EdgeDeliverSubject(tokenID, sessionID)
+	if err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: %w", err)
 	}
-	return !strings.ContainsFunc(id, func(r rune) bool {
-		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
-	})
+	replies, err := bus.EdgeSessionReplies(tokenID, sessionID)
+	if err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: %w", err)
+	}
+	return Permissions{Publish: []string{replies}, Subscribe: []string{deliver}}, nil
 }
 
-// MachineIDToken is SessionToken's rule with the dot allowed: whether id can name the machine a
-// grant is built for. A machine id may hold dots, since every name a grant builds from it spells
-// each dot out (bus.ListenerSpelling: bus.ListenerDurable, bus.ListenerQueue, EdgeInboxPrefix and
-// EdgeRelayReplyPrefix), so each name stays one token. A wildcard, a space or a control character
-// is still refused, as SessionToken refuses them. The auth service reads a BROKER_NATS_SERVICES
-// entry's machine id by it, within ServiceMachineID (internal/cipher/config), and Edge holds its
-// own machine id to it.
+// MachineIDToken is bus.SubjectToken's rule with the dot allowed: whether id can name the machine
+// a grant is built for. A machine id may hold dots, since every name a grant builds from it spells
+// each dot out (bus.ListenerDurable, bus.ListenerQueue), so each name stays one token. A wildcard,
+// a space or a control character is still refused, as bus.SubjectToken refuses them. The auth
+// service reads a BROKER_NATS_SERVICES entry's machine id by it, within ServiceMachineID
+// (internal/cipher/config).
 func MachineIDToken(id string) bool {
 	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {
 		return r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
@@ -1063,15 +842,10 @@ func OSSVFindConsumers() Permissions {
 // exports. A request's reply needs no export, since it comes back through the service import's
 // response mapping. The operator's prefix (OperatorInbox) and the measurement job's moved one
 // (MeasureInbox) are under it. The listener, Dispatch and the Legion daemon still use nats.go's
-// _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
-// listener its own machine's prefix, _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the
-// machine id in the listener's spelling (bus.ListenerSpelling): a dotted id is one token, each dot
-// as %2E. Until each moves under the root, such a render exports those prefixes as well: _INBOX.>
-// once, and EdgeInboxPrefix's prefix and .> once per edge machine, so
-// _INBOX_envoy_edge_host%2Eexample.> for the machine host.example. That prefix shares the root's
-// characters but not its token, so the root's export does not reach it, and a wildcard matches
-// whole tokens, so no one export reaches every edge machine's prefix. The measurement job's prefix
-// before its move (legacyMeasureInbox) is outside the root too, and goes once no job sets it.
+// _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>). Until each moves
+// under the root, such a render exports that prefix as well: _INBOX.> once. The measurement job's
+// prefix before its move (legacyMeasureInbox) is outside the root too, and goes once no job sets
+// it.
 const ReplyRoot = "_INBOX_envoy"
 
 // MeasureInbox is the measurement job's inbox prefix (nats.js's inboxPrefix) under ReplyRoot.

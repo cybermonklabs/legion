@@ -574,7 +574,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	refuse(s.w, s.role, s.shownHolder(result))
 	// The 404 is written; the refusal's own bus signal goes out behind it (publishRefusalException).
-	publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.d.delivery.privateProjects, s.item, result)
+	publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.privateProjects, s.item, result)
 	outcome := sendHolderLapsed
 	if result.State == roles.Unclaimed {
 		outcome = sendUnclaimed

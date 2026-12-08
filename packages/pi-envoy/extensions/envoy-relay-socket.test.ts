@@ -1,11 +1,12 @@
 // An Oh My Pi session whose inbound is the listener's relay socket (`ENVOY_INBOUND=listener`): the
 // real extension, in a process of its own (`test/relay-session-process.ts`), opens the socket for
-// its session with that session's broker token, takes its relay subject on it, and opens no live
-// view, since the socket carries no agent stream and refuses that subject
-// (`subject_not_granted`); a session whose own relay subject the listener refuses is told why; and
-// each reopen of the socket begins a new epoch, which reaches the Legion entry's taker as a NATS
-// reconnect's does. The socket and the broker are one stand-in
-// (`@legion/envoy-client/test/relay-socket-stand-in`), which this process runs and reads.
+// its session with the listener's bearer (`ENVOY_TOKEN`, a Dispatch agent token as an edge listener
+// admits it), takes its relay subject on it, and opens no live view, since the socket carries no
+// agent stream and refuses that subject (`subject_not_granted`); a session whose own relay subject
+// the listener refuses is told why; and each reopen of the socket begins a new epoch, which reaches
+// the Legion entry's taker as a NATS reconnect's does. The socket is a stand-in
+// (`@legion/envoy-client/test/relay-socket-stand-in`), which this process runs and reads. Each
+// session's pod also has a broker route, beside which the bearer is still the socket's credential.
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,9 +23,11 @@ import { runRelaySession } from "../test/relay-session-report";
 
 const tempDir = temporaryDirectories("pi-envoy-relay-socket");
 const SESSION = "ses_relay_socket";
+/** The listener's bearer each session opens its socket with, the one the stand-in admits. */
+const RELAY_BEARER = fixtureSecret("agent");
 
 test("a relay socket session takes its relay subject on the socket and no agent stream", async () => {
-  const server = startRelaySocketStandIn();
+  const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] });
   try {
     const home = tempDir();
     const tokenFile = join(home, "token");
@@ -40,6 +43,7 @@ test("a relay socket session takes its relay subject on the socket and no agent 
         ENVOY_CONFIG_FILE: join(home, "envoy.json"),
         ENVOY_URL: server.url,
         ENVOY_INBOUND: "listener",
+        ENVOY_TOKEN: RELAY_BEARER,
         AGENT_SECRETS_URL: server.url,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
         AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
@@ -52,7 +56,7 @@ test("a relay socket session takes its relay subject on the socket and no agent 
       );
     }
     expect(opened.map((upgrade) => upgrade.session)).toEqual([SESSION]);
-    expect(server.minted.map((token) => token.session)).toEqual([SESSION]);
+    expect(opened.map((upgrade) => upgrade.authorization)).toEqual([`Bearer ${RELAY_BEARER}`]);
     if (server.refusedSubs.length > 0) {
       throw new Error(
         `the stand-in refused these subscribes: ${server.refusedSubs.map((sub) => sub.subject).join(", ")}`
@@ -78,7 +82,7 @@ test("a relay socket session takes its relay subject on the socket and no agent 
 // ends with that error, as a nats.js one the server refused does. So the session is told why it
 // receives nothing, rather than told it holds no relay subject with no reason.
 test("a relay subject the listener refuses is told naming why", async () => {
-  const server = startRelaySocketStandIn();
+  const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] });
   server.refuseOwnSubject = true;
   try {
     const home = tempDir();
@@ -95,6 +99,7 @@ test("a relay subject the listener refuses is told naming why", async () => {
         ENVOY_CONFIG_FILE: join(home, "envoy.json"),
         ENVOY_URL: server.url,
         ENVOY_INBOUND: "listener",
+        ENVOY_TOKEN: RELAY_BEARER,
         AGENT_SECRETS_URL: server.url,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
         AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
@@ -121,7 +126,7 @@ test("a relay subject the listener refuses is told naming why", async () => {
 // new socket and begins a new epoch, whose first registration answer the Legion entry's taker is
 // told of, as it is of a NATS reconnect's.
 test("a reopen of the relay socket takes the relay subject again and tells the Legion entry's taker a new epoch", async () => {
-  const server = startRelaySocketStandIn();
+  const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] });
   try {
     const home = tempDir();
     const tokenFile = join(home, "token");
@@ -137,6 +142,7 @@ test("a reopen of the relay socket takes the relay subject again and tells the L
         ENVOY_CONFIG_FILE: join(home, "envoy.json"),
         ENVOY_URL: server.url,
         ENVOY_INBOUND: "listener",
+        ENVOY_TOKEN: RELAY_BEARER,
         AGENT_SECRETS_URL: server.url,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
         AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,

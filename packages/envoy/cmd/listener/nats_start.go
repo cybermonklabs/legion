@@ -5,6 +5,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,18 +34,16 @@ import (
 const listenerCredentialWait = 180 * time.Second
 
 // natsStart is the listener's start on NATS as its probe routes report it: its connects, the main
-// client's (Phase 5, connectListenerBus), an owning client's or, on an edge listener, the client
-// bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer connection's
-// (startSessionDelivery), each on a connection of its own and each ending the start when it fails.
-// wait is the credential wait of the whole start, counted from began, the first connect's first
-// try (options), and refusal the last refusal of the credential a connect is waiting out: nil
-// before the first refusal and from the moment that connect gets in (admitted), whatever the step
-// it belongs to does after. clock is the clock the start counts its bound by, and on which an edge
-// listener's read of the stream arms its deadline (edgeStreamPresent), and extra the options each
-// of its connects takes after its wait: clock.Real and none in main's start (newNATSStart). A test
-// of the start gives it a clocktest.Fake and the environment its nkey seed is in (heldStart), and
-// hands the same fake to each connect (bus.WithStartClock), so it reads and moves past each wait
-// the start asks for, and the read's deadline.
+// client's (Phase 5, connectListenerBus) or an owning client's, then the role lane's
+// (startRoleLane) and the session-consumer connection's (startSessionDelivery), each on a
+// connection of its own and each ending the start when it fails. wait is the credential wait of
+// the whole start, counted from began, the first connect's first try (options), and refusal the
+// last refusal of the credential a connect is waiting out: nil before the first refusal and from
+// the moment that connect gets in (admitted), whatever the step it belongs to does after. clock is
+// the clock the start counts its bound by, and extra the options each of its connects takes after
+// its wait: clock.Real and none in main's start (newNATSStart). A test of the start gives it a
+// clocktest.Fake and the environment its nkey seed is in (heldStart), and hands the same fake to
+// each connect (bus.WithStartClock), so it reads and moves past each wait the start asks for.
 type natsStart struct {
 	wait    time.Duration
 	once    sync.Once
@@ -137,8 +136,8 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 // leaves no connection to close: each of its tries closed its own client before it returned. The
 // error returns only when exit does, as a test's exit does, so a test runs the step's whole failure
 // on the start's held clock (heldStart) without ending its process.
-func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
-	client, err := connectListenerBus(cfg, edge, instance, start)
+func openListenerBus(cfg config.Service, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
+	client, err := connectListenerBus(cfg, instance, start)
 	if err != nil {
 		lines.Print(startFailureLine(err, start, environment))
 		exit(1)
@@ -146,14 +145,31 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start
 	return client, err
 }
 
+// connectListenerBus opens the listener's main client as instance. It owns the stream
+// (bus.ConnectOwningStream, listenerStreamOptions): it creates it when the server has none and
+// keeps its configuration. Its start waits out a refusal of its credential, of the connect or of a
+// request of the stream's reconcile, for up to start's wait (natsStart.options,
+// bus.WithCredentialWait), handing each refusal to start, which /healthz answers 503 naming while
+// it lasts and which forgets it once the connect has got in (natsStart.admitted). The client is
+// named envoy-listener and this listener's instance. In a test build that set publishAckWaitBuild,
+// the client waits that build's wait for each stored publish's acknowledgement
+// (publishAckWaitOptions); in every other build it waits the bus's own bound. Through
+// natsStart.options it takes storeRequestWaitBuild's wait as its request wait, its start's hang
+// guard and its bucket reads' bound, except that in a build whose route budget is above
+// production, listenerRequestWaitOptions' scaled request wait comes later in start.extra and wins
+// for the request wait; every deployed build keeps the bus's 10 s, 36 s and 10 s.
+func connectListenerBus(cfg config.Service, instance string, start *natsStart) (*bus.Client, error) {
+	name := bus.WithName("envoy-listener " + instance)
+	return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
+}
+
 // startSessionDelivery opens the listener's session-consumer connection (connectSessionDelivery)
 // as a connect of the start: on cfg's servers, with inactiveThreshold, the listener's main client,
-// stream, its view and its session registry, and, on an edge listener, its inbox prefix
-// (edgeGrant.connectOptions), waiting out a refusal of the credential under the start's bound
-// (natsStart.options), which /healthz reports while it lasts, and forgotten once its connect gets
-// in, before the check of the server's version that follows it.
-func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
-	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, view, sessions, logger, append(edge.connectOptions(), start.options()...)...)
+// stream, its view and its session registry, waiting out a refusal of the credential under the
+// start's bound (natsStart.options), which /healthz reports while it lasts, and forgotten once its
+// connect gets in, before the check of the server's version that follows it.
+func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, start *natsStart) (*sessionDelivery, error) {
+	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, view, sessions, logger, start.options()...)
 }
 
 // healthz is next, answering /healthz, behind the start's own answer while it waits out a refusal

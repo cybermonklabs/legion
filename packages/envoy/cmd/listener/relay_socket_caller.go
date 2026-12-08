@@ -1,18 +1,18 @@
 package main
 
-// relay_socket_caller.go is what a replica's relay sockets count per session and per caller: the
-// places a socket takes (admit) and gives back (release), and the caller each socket's places and
-// held bytes are counted against (relayCaller, relaySocketMaxPerCaller,
-// relaySocketCallerPendingBytes).
+// relay_socket_caller.go is what an edge replica's relay sockets count per pair of a token and a
+// session and per person: the places a socket takes (admit) and gives back (release), and the
+// person each socket's places and held bytes are counted against (relayCaller,
+// relaySocketMaxPerCaller, relaySocketCallerPendingBytes).
 
 import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 )
 
-// relayCaller is one caller's sockets on the replica: how many are open, under relaySockets.mu,
+// relayCaller is one person's sockets on the replica: how many are open, under relaySockets.mu,
 // and the bytes they hold for their clients, which relaySockets.callerBudget bounds. It is
 // forgotten once its last socket is released, which comes after that socket's pump has given back
 // the last frame it held (read), so both counts end together.
@@ -21,40 +21,39 @@ type relayCaller struct {
 	buffered atomic.Int64
 }
 
-// relayCallerKey is the caller a socket's sockets and bytes are counted against: its person, or
-// the service its token names when it names no person (a Caller names one of the two).
-func relayCallerKey(caller ciphertoken.Caller) string {
-	if caller.Person != "" {
-		return "person " + caller.Person
-	}
-	return "service " + caller.Service
+// relayCallerKey is the person a socket's places and bytes are counted against: the person
+// Dispatch answers the socket's token acts for (agenttoken.Caller.Owner), whichever of their
+// tokens opened it.
+func relayCallerKey(caller agenttoken.Caller) string {
+	return caller.Owner
 }
 
-// admit records socket as open, counted against its session and its caller, or answers the status
-// it is refused with: 503 once the listener is stopping or holds its cap of sockets (maxSockets),
-// on which the client opens it on another replica, and 429 when its session already holds
-// relaySocketMaxPerSession or its caller relaySocketMaxPerCaller.
+// admit records socket as open, counted against its pair of a token and a session and against
+// its person, or answers the status it is refused with: 503 once the listener is stopping or holds
+// its cap of sockets (maxSockets), on which the client opens it on another replica, and 429 when
+// its pair already holds relaySocketMaxPerPair or its person relaySocketMaxPerCaller.
 func (s *relaySockets) admit(socket *relaySocket) (int, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
 		return http.StatusServiceUnavailable, "the listener is stopping; open the socket again on another replica"
 	}
-	held := s.open[socket.session]
-	if len(held) >= relaySocketMaxPerSession {
-		return http.StatusTooManyRequests, "this session already holds the most relay sockets a replica serves it"
+	pair := socket.pair()
+	held := s.open[pair]
+	if len(held) >= relaySocketMaxPerPair {
+		return http.StatusTooManyRequests, "this token already holds the most relay sockets of this session a replica serves it"
 	}
 	key := relayCallerKey(socket.admitted)
 	caller := s.callers[key]
 	if caller != nil && caller.sockets >= relaySocketMaxPerCaller {
-		return http.StatusTooManyRequests, "this token's person or service already holds the most relay sockets a replica serves one"
+		return http.StatusTooManyRequests, "this token's person already holds the most relay sockets a replica serves one"
 	}
 	if s.count >= s.maxSockets {
 		return http.StatusServiceUnavailable, "this replica holds the most relay sockets it serves; open the socket again on another replica"
 	}
 	if held == nil {
 		held = map[*relaySocket]struct{}{}
-		s.open[socket.session] = held
+		s.open[pair] = held
 	}
 	if caller == nil {
 		caller = &relayCaller{}
@@ -71,13 +70,14 @@ func (s *relaySockets) admit(socket *relaySocket) (int, string) {
 func (s *relaySockets) release(socket *relaySocket) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, held := s.open[socket.session][socket]; !held {
+	pair := socket.pair()
+	if _, held := s.open[pair][socket]; !held {
 		return
 	}
 	s.count--
-	delete(s.open[socket.session], socket)
-	if len(s.open[socket.session]) == 0 {
-		delete(s.open, socket.session)
+	delete(s.open[pair], socket)
+	if len(s.open[pair]) == 0 {
+		delete(s.open, pair)
 	}
 	socket.caller.sockets--
 	if socket.caller.sockets == 0 {

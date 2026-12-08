@@ -1,0 +1,52 @@
+kind: Removed
+body: |-
+  The edge listener of broker tokens is gone, with everything only it used. An edge listener
+  admits no broker token, of any project scope (`EdgeAdmits`, `ErrEdgeNotAdmitted`), and
+  `ENVOY_EDGE_PROJECTS` is retired (`config.Service.EdgeProjects`, `config.EdgeProjectsEnvVar`): a
+  listener that sets it refuses to start. The edge listener's own NATS user is gone, with its grant
+  (`natsgrant.Edge`, `core.EdgePermissions`, `natsgrant/testdata/edge.golden.json`); its inbox
+  prefix `_INBOX_envoy_edge_<machine id>` (`natsgrant.EdgeInboxPrefix`, `bus.WithInboxPrefix`); its
+  relay receipts under `notifications.envoy.relayreply.<machine id>.`
+  (`natsgrant.EdgeRelayReplyPrefix`, `bus.RelayReplyPrefix`); its reads of a bucket by stream
+  message gets (`bus.WithStreamMessageReads`); its read of the stream in place of the start's
+  reconcile; its hold of every consumer it made to 16 frames in flight
+  (`bus.SessionConsumers.SetMaxAckPending(n)`, which now takes a window for each session);
+  `bus.ListenerSpelling` and `natsgrant.SessionToken`;
+  and every rule a listener kept under that grant: it opened no role lane, published no wake report
+  and no Legion hand-off, kept no role message for a role's next holder, ran no task relay, and
+  counted each delivery exception it did not publish in `envoy_edge_exceptions_withheld_total`,
+  which is gone too. The NATS auth service refuses the connection of an `edge-listener` entry of
+  `BROKER_NATS_SERVICES`, counted in `broker_nats_callout_decisions_total` under
+  `reason="edge_listener"`, where it answered `natsgrant.Edge` for the entry's projects; the entry
+  still parses, so a broker starts under a setting that lists one.
+  `answer.CallerEdgeListener`, `config.NATSCallout.EdgeListeners`, `config.NATSService.Projects`
+  and the `edge_listeners` count of the boot line `NATS auth service` are gone, and so is
+  `config.NATSService.User` (`NATSService.Asks` and `config.NATSServiceFor` answer which entry a
+  CONNECT user asks for).
+
+  The edge's hold of GitHub events to its projects' repositories is gone, since no session at the
+  edge follows a GitHub topic: the broker's `GET /v1/project-repositories`, with its credential
+  (`edgeListenerAuth`), its refusals `403 NOT_AN_EDGE_LISTENER`, `403 PROJECT_NOT_LISTED`,
+  `503 REPOSITORIES_UNKNOWN` and `503 REPOSITORIES_BUSY`, its `User-Agent`
+  `envoy-broker-project-repositories/<commit>`, `api.Deps.EdgeListeners`,
+  `api.Deps.ProjectRepositories`, `api.EdgeListener`, `api.ProjectRepositoriesReader`,
+  `internal/cipher/projectrepos`, `dispatchread.Clip`, `dispatchread.MaxQuoted` and
+  `projectaccesstest.Server.SetRepositories`; the edge's read of it at each registration and every
+  30 seconds, and the renewal of a session's entry by a heartbeat refused for want of its answer
+  (`session.SessionRegistry.RenewWithin`); the refusal reasons `token_not_admitted`,
+  `repository_not_in_project` and `repositories_unknown`; the metric
+  `envoy_edge_github_withheld_total`; the withholding of a GitHub event for want of a fresh
+  repository answer; and the repository gap mark it wrote, which no listener writes now: the frame
+  header `Envoy-Gap-Reason`, a session record's `repository_gap`
+  (`session.SessionEntry.RepositoryGap`, `SetRepositoryGap`, `ClearRepositoryGap`), whose key a
+  record an earlier build wrote keeps as one no listener reads, and the clear of it by a claim
+  refresh (`session.SessionRegistry.PutClearingGap`, which is `PutClaimRefresh`).
+
+  The relay socket admits no DPoP broker token: the session that token named, which had to be the
+  path's, the socket's check at the token's expiry, and its closes `4401 credential_expired`,
+  `4403 membership_held`, `1013 deadline_passed` and `1013 broker_unavailable` are gone. So is the
+  edge listener's give-back of a body-less request's DPoP proof on a `503` that a route answered
+  after the proof was recorded.
+time: 2026-12-07T04:39:08Z
+custom:
+  Issue: pr7720

@@ -1,15 +1,16 @@
 package main
 
-// edge_roles_test.go holds the edge listener's rows for the roles a session brings to the edge
-// and a role read naming a holder of no project of the reader's: the release at the registration
-// of every claim of another project's role, also while the role claim copy refills, the 503 of a
-// registration whose release fails, and the place of an outside holder left out of a read. The
-// other request rules are in edge_mode_test.go, the GitHub rows in edge_repositories_test.go, and
-// the rig every edge row runs on is in edge_rig_test.go.
+// edge_roles_test.go holds the rows for the roles a held session brings to its listener (a limited
+// member's, held to the projects of its token, as an edge-forwarded agent token's session is held
+// to Dispatch's answer) and a role read naming a holder of no project of the reader's: the release
+// at the registration of every claim of another project's role, also while the role claim copy
+// refills, the 503 of a registration whose release fails, and the place of an outside holder left
+// out of a read. The other request rules are in edge_mode_test.go, and the rig every row runs on
+// is in edge_rig_test.go.
 //
-// As there, every row reads the projects its listener serves from ENVOY_EDGE_PROJECTS when the
-// test's own environment sets it, and serves PRIV otherwise (edgeTestProjects), so the control
-// every row is run under once is the same command with ENVOY_EDGE_PROJECTS set empty.
+// As there, every row runs once on a rig that holds each token's session to the token's projects
+// (newEdgeRig), and its control is the same row on a rig that holds no session
+// (newEdgeRigHolding with held false).
 
 import (
 	"context"
@@ -79,7 +80,7 @@ func mustClaimProject(t *testing.T, role, requested string) string {
 // reached by a publish and by the role lane, under its own project.
 func TestAFreeFormRoleUnderAProjectIsClaimedReadAndReachedUnderThatProject(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, nil)
+	rig := newEdgeRigHolding(t, false)
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	requireFreeFormRoleUnderItsProject(t, rig, "ses_ff_bare", "ses_ff_priv", "ses_ff_sender")
 }
@@ -123,7 +124,7 @@ func TestAnEdgeClaimsPublishesAndReadsAFreeFormRoleOfItsProject(t *testing.T) {
 // Control: a message on the role's own lane, before and after, reaches its holder.
 func TestARoleLaneOfAnotherProjectReachesNoHolderOfItsLegionRole(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, nil)
+	rig := newEdgeRigHolding(t, false)
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const holder, sender, role = "ses_lane_infra_holder", "ses_lane_sender", "legion-infra-reviewer"
 	holderToken, senderToken := rig.personToken(holder, "INFRA"), rig.personToken(sender, "INFRA")
@@ -174,7 +175,7 @@ func TestARoleLaneOfAnotherProjectReachesNoHolderOfItsLegionRole(t *testing.T) {
 // the first exception, and the row fails.
 func TestARoleLaneDropOfALegionRoleOfAnotherProjectReportsNoHolder(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, nil)
+	rig := newEdgeRigHolding(t, false)
 	conn := rig.harness.client.Conn
 	exceptions, err := conn.SubscribeSync(bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">")
 	if err != nil {
@@ -510,7 +511,7 @@ func TestAnEdgeRefusedRoleForwardNamesNoHiddenHolder(t *testing.T) {
 	rig := newEdgeRig(t)
 	var scope *edgeScope
 	if rig.edgeOn() {
-		scope = &edgeScope{projects: rig.projects, logger: rig.harness.config.logger}
+		scope = &edgeScope{projects: []string{"PRIV"}, privateProjects: rig.view, logger: rig.harness.config.logger}
 	}
 	const hidden, shown = "ses_edge_forward_pub", "ses_edge_forward_priv"
 	for _, holder := range []struct {
@@ -598,7 +599,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	t.Helper()
 	var scope *edgeScope
 	if rig.edgeOn() {
-		scope = &edgeScope{projects: rig.projects, logger: rig.harness.config.logger}
+		scope = &edgeScope{projects: []string{"PRIV"}, privateProjects: rig.view, logger: rig.harness.config.logger}
 	}
 	window := clocktest.New(time.Now())
 	ctx, cancel := clock.WithShownTimeout(window, context.Background(), publishDeliveryWindow)
@@ -733,7 +734,7 @@ func TestAnEdgeEchoJudgesAnUnreadStoredForwardByTheEarlierHolderItWentTo(t *test
 	rig := newEdgeRig(t)
 	var scope *edgeScope
 	if rig.edgeOn() {
-		scope = &edgeScope{projects: rig.projects, logger: rig.harness.config.logger}
+		scope = &edgeScope{projects: []string{"PRIV"}, privateProjects: rig.view, logger: rig.harness.config.logger}
 	}
 	rig.placeElsewhere(t, hidden, "PUB")
 	rig.placeElsewhere(t, sender, "PRIV")
@@ -766,8 +767,8 @@ func TestAnEdgeEchoJudgesAnUnreadStoredForwardByTheEarlierHolderItWentTo(t *test
 // role of the token's project stays and is renewed. A role message the lane forwarded to the
 // session's agent subject before the registration is withheld from it
 // (TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration), and so is one forwarded under a
-// later claim another writer makes: the relay's check of each frame's topic (edgeFrameVerdict)
-// holds those frames. Controls: with edge mode off, and with the edge's release
+// later claim another writer makes: the relay's check of each frame's topic (limitedFrameVerdict)
+// holds those frames. Controls: with no hold, and with the hold's release
 // (edgeTopicHold.releaseRefusedRoles) releasing nothing, the INFRA claim still names the session
 // after the registration, and the row fails.
 func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
@@ -825,15 +826,13 @@ func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 
 // A role message the role lane forwarded to a session's own agent subject before its edge
 // registration is withheld after that registration: its topic is of INFRA, a project the session's
-// PRIV token does not list, so the edge's relay check of each frame's topic withholds it
-// (edgeFrameVerdict), a frame already forwarded to the session's own subject held by it like any
-// other. An edge listener runs with its grant, which turns the frame takeover off (takeOverFrame),
-// so nothing copies the forward to the role's kept lane; the relay holds it in place. Here the
-// session holds INFRA's role through another listener, the shared listener's role lane forwards a
-// message of that role to it, and the session then registers at the edge under a PRIV token, which
-// releases the INFRA claim. Its first frame is the PRIV sentinel, not the INFRA forward. Live
-// control: the frame rule off at the relay (edgeWithholds back to the base's GitHub-only verdict)
-// lets the INFRA forward through, and the row fails naming it.
+// PRIV token does not list, so the relay's check of each frame's topic withholds it
+// (limitedFrameVerdict), a frame already forwarded to the session's own subject held by it like any
+// other; the relay holds it in place. Here the session holds INFRA's role through another
+// listener, the shared listener's role lane forwards a message of that role to it, and the session
+// then registers on the held rig under a PRIV token, which releases the INFRA claim. Its first
+// frame is the PRIV sentinel, not the INFRA forward. Live control: the frame rule off at the relay
+// (edgeWithholds passing every frame) lets the INFRA forward through, and the row fails naming it.
 func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -865,7 +864,7 @@ func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T)
 	sentinel, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
 	// The relay sends in stream order, so the forward, stored first, would be the first frame were
 	// it not withheld. Its role topic is of INFRA, a project the session's PRIV token does not list,
-	// so the edge withholds it (edgeFrameVerdict): the session's first frame is the PRIV sentinel.
+	// so the relay withholds it (limitedFrameVerdict): the session's first frame is the PRIV sentinel.
 	requireFrames(t, receiveFrames(t, standIn, 1), sentinel)
 }
 

@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  `GET /api/v1/whoami` answers an agent credential, and `GET /api/v2/me` every caller, two new
+  fields: `token_id`, the id of the personal agent token the request presents (a writing or a
+  read-only one), never the token, and null for every other credential; and `projects`, the key of
+  each project the credential sees at the moment of the request, sorted, `[]` for none and never
+  null. The new package `internal/agenttoken` admits a Dispatch agent token by that answer
+  (`agenttoken.New`, `Admission.Admit`): every call is one `GET /api/v1/whoami` with the token as
+  its bearer, a holder keeps an answer for `agenttoken.AnswerLife` (40 seconds, `Caller.Live`) at
+  most, and a refusal is `ErrNotAgentToken`, `ErrNotAccepted` or `*UnavailableError`, the last also
+  for an answer with no `projects` field. The edge listener, a shared listener's edge hop and the
+  NATS auth service each admit an agent token through it.
+
+  `BROKER_NATS_SERVICES` takes the new kind `edge-session/<machine id>/*=<account>`, whose `*` means
+  that the entry names no project (any other scope refuses the start), whose account no other entry
+  may name but an `edge-listener` one (the start is refused, naming both), and which needs
+  `BROKER_PROJECT_ACCESS_URL`. Under it the NATS auth service admits each connection an edge
+  listener opens for one session (CONNECT user `edge-session/<session id>`, the edge's platform
+  token as the password and the caller's agent token as the token; `natscred.EdgeSession`): it asks
+  that Dispatch about the agent token, names the user `edge-session/<machine id>/<session id>`,
+  grants it only the session's delivery subject spelled with the token's id and the publish of that
+  session's own receipts (`natsgrant.EdgeSession`, `bus.EdgeDeliverSubject`,
+  `bus.EdgeSessionReplies`), and ends it at most 30 seconds after the decision.
+  `broker_nats_callout_decisions_total` counts such a connection under the kind `edge-session`, and
+  a refusal under `edge_account_not_listed`, `edge_bad_session`, `edge_token_not_accepted` or
+  `edge_dispatch_unavailable`.
+
+  `dev-stack.sh --callout --edge` also starts an edge listener in front of the stack's listener,
+  and has the brokers ask the stack's Dispatch about each agent token an edge connection presents.
+time: 2026-12-07T04:39:08Z
+custom:
+  Issue: pr7720

@@ -3,13 +3,15 @@
 // A session's inbound through the listener's relay socket (`../listener-relay.ts`), against a
 // stand-in that serves the socket's wire and the broker's token exchange on one origin
 // (`../../test/relay-socket-stand-in.ts`, with the fixtures of `../../test/relay-socket-fixtures.ts`):
-// a frame the host answers `done` goes back on the frame's reply; each close code and each refused
-// upgrade is opened again as the wire says, each cause counting its own run of waits, with a fresh
-// trade only where the token was the cause; an upgrade never answered is dropped and tried again;
+// a frame the host answers `done` goes back on the frame's reply; a listener bearer, as
+// `ENVOY_INBOUND=listener` resolves it, opens the socket as `Authorization: Bearer <token>` and
+// trades nothing; each close code and each refused upgrade is opened again as the wire says, each
+// cause counting its own run of waits, every open presenting the same bearer; an upgrade never
+// answered is dropped and tried again;
 // a subject the socket does not carry, and a second subscription, close that subscription alone
-// and are logged once; a flush is answered only by its own socket; and a refused trade, and a
-// refusal of the session's own relay subject, are told as an inbound outage is. The socket with a
-// host's registrations is `./relay-registration.test.ts`,
+// and are logged once; a flush is answered only by its own socket; and an open for a process that
+// names no session, and a refusal of the session's own relay subject, are told as an inbound
+// outage is. The socket with a host's registrations is `./relay-registration.test.ts`,
 // and which settings choose the socket is `./envoy-settings.test.ts`.
 //
 // The reopen rows read the real clock against a real socket, but what they hold is the wait each
@@ -18,22 +20,33 @@
 
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   frame,
   opens,
+  RELAY_BEARER,
   registerOnce,
   relaySocketFixtures,
   until,
 } from "../../test/relay-socket-fixtures";
-import { standInDeliverSubject } from "../../test/relay-socket-stand-in";
+import { standInDeliverSubject, startRelaySocketStandIn } from "../../test/relay-socket-stand-in";
+import { bearerCredential } from "../bearer";
 import { createConsumerDelivery } from "../consumer-delivery";
+import { readEnvoyConfig } from "../envoy-config";
+import { envoySettings } from "../envoy-settings";
 import { messageFor } from "../errors";
 import { inboundUnavailable } from "../inbound-outage";
-import { ListenerRelay, type RelayEnd, relayReopenDelay, relayRun } from "../listener-relay";
+import {
+  connectListenerRelay,
+  ListenerRelay,
+  type RelayEnd,
+  relayReopenDelay,
+  relayRun,
+} from "../listener-relay";
 import { registerWithRelay } from "../relay-registration";
 
-const { started, standIn, opened } = relaySocketFixtures("listener-relay");
+const { tempDir, started, standIn, podEnvironment, opened } = relaySocketFixtures("listener-relay");
 
 const encoder = new TextEncoder();
 
@@ -74,32 +87,84 @@ describe("a relay socket", () => {
     expect(server.malformed).toEqual([]);
   });
 
-  test("closed 4401 reopens at once with a fresh token, and takes its subject again", async () => {
-    const server = standIn();
-    const logs: string[] = [];
-    const relay = await opened(server, "ses_a", { logs });
-    relay.subscribe(standInDeliverSubject("ses_a"));
-    await relay.flush();
-    server.close(4401, "credential_expired");
-    await until(
-      () => opens(server).length === 2,
-      10_000,
-      () => `no reopen after a 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
+  test("a listener bearer opens it as ENVOY_INBOUND=listener resolves it, presenting Authorization: Bearer, and the host's done goes back", async () => {
+    // The listener's bearer, such as a Dispatch agent token that an edge listener admits, beside
+    // a pod's broker route that trades at the same stand-in: the bearer is the socket's credential,
+    // and the broker is asked for nothing, which a session that traded its broker token for the
+    // socket would have asked it.
+    const token = fixtureSecret("agent");
+    const server = startRelaySocketStandIn({ bearers: [token] });
+    started.push(() => server.stop());
+    const env = {
+      ...podEnvironment(server),
+      ENVOY_TOKEN: token,
+      ENVOY_INBOUND: "listener",
+    };
+    const settings = await envoySettings(
+      env,
+      await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, { cwd: tempDir() }),
+      { session: "ses_a" }
     );
-    expect(logs.filter((line) => line.includes(" closed ("))).toEqual([
-      "the listener's relay socket for ses_a closed (4401 credential_expired); it opens again in 0 ms",
-    ]);
-    const [before, after] = opens(server);
-    expect(after?.token).not.toBe(before?.token);
-    expect(server.minted.map((one) => one.session)).toEqual(["ses_a", "ses_a"]);
+    if (!settings.enabled) throw new Error(`Envoy is off: ${settings.error ?? settings.notice}`);
+    const { inbound } = settings;
+    if (!("relaySetting" in inbound)) {
+      throw new Error(`inbound is not the relay socket: ${JSON.stringify(inbound)}`);
+    }
+    const logs: string[] = [];
+    const relay = await connectListenerRelay(
+      {
+        url: settings.url,
+        session: "ses_a",
+        credential: inbound.relayCredential,
+        outage: { refused: () => undefined },
+        log: (line) => logs.push(line),
+      },
+      AbortSignal.timeout(20_000)
+    );
+    started.push(() => relay.close());
+    expect(
+      server.upgrades.map(({ session, status, authorization }) => ({
+        session,
+        status,
+        authorization,
+      }))
+    ).toEqual([{ session: "ses_a", status: 101, authorization: `Bearer ${token}` }]);
+    // A bearer is presented as it is: nothing is traded for it, though a broker route stands.
+    expect({ tradesAsked: server.tradesAsked, minted: server.minted.length }).toEqual({
+      tradesAsked: 0,
+      minted: 0,
+    });
+    const delivery = createConsumerDelivery({
+      sessionID: "ses_a",
+      host: {
+        deliver: (handed) => handed.done(),
+        gap: () => undefined,
+        log: () => undefined,
+        onTaskValue: () => undefined,
+      },
+      publish: (reply, body) => relay.publish(reply, encoder.encode(body)),
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: () => true,
+    });
+    const subscription = relay.subscribe(delivery.subject);
+    void (async () => {
+      for await (const message of subscription) delivery.receive(message);
+    })();
+    await relay.flush();
+    const reply = server.deliver("ses_a", frame("ses_a", 7));
+    if (reply === undefined) throw new Error("the stand-in holds no relay subscription of ses_a");
     await until(
-      () => server.subs.length === 2,
-      10_000,
-      () => `the reopened socket took no subject again; it took ${JSON.stringify(server.subs)}`
+      () => server.receipts.some((receipt) => receipt.reply === reply && receipt.body === "done"),
+      5_000,
+      () =>
+        `frame 7 on the bearer's socket was never answered done on its reply; the stand-in read ${JSON.stringify(server.receipts)}, refused ${JSON.stringify(server.refusedPublishes)}, and the relay logged ${JSON.stringify(logs)}`
+    );
+    expect(server.receipts.filter((receipt) => receipt.reply === reply).map((r) => r.body)).toEqual(
+      ["received", "done"]
     );
   });
 
-  test("closed 4403 reopens with a fresh token after 1 s, then 2 s", async () => {
+  test("closed 4403 reopens after 1 s, then 2 s, presenting the same bearer", async () => {
     const server = standIn();
     const logs: string[] = [];
     await opened(server, "ses_a", { logs });
@@ -110,7 +175,7 @@ describe("a relay socket", () => {
       10_000,
       () => `no reopen after the 4403 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
-    server.close(4403, "credential_refused");
+    server.close(4403, "session_not_bound");
     await until(
       () => logs.filter((line) => line.includes("4403")).length === 2,
       5_000,
@@ -119,72 +184,73 @@ describe("a relay socket", () => {
     // The waits are the logged ones (`relayReopenDelay`), and the first was waited out.
     expect(logs.filter((line) => line.includes("4403"))).toEqual([
       "the listener's relay socket for ses_a closed (4403 credential_refused); it opens again in 1000 ms",
-      "the listener's relay socket for ses_a closed (4403 credential_refused); it opens again in 2000 ms",
+      "the listener's relay socket for ses_a closed (4403 session_not_bound); it opens again in 2000 ms",
     ]);
     expect((opens(server)[1]?.at ?? 0) - closedAt).toBeGreaterThanOrEqual(1_000);
-    const [first, second] = opens(server);
-    expect(second?.token).not.toBe(first?.token);
+    expect(opens(server).map((upgrade) => upgrade.authorization)).toEqual([
+      `Bearer ${RELAY_BEARER}`,
+      `Bearer ${RELAY_BEARER}`,
+    ]);
   });
 
-  test("closed 1013 reopens after 5 s, then 10 s, on the token it holds", async () => {
+  test("closed 1013 reopens after 5 s, then 10 s", async () => {
     const server = standIn();
     const logs: string[] = [];
     await opened(server, "ses_a", { logs });
     const closedAt = Date.now();
-    server.close(1013, "broker_unavailable");
+    server.close(1013, "dispatch_unavailable");
     await until(
       () => opens(server).length === 2,
       15_000,
       () => `no reopen after the 1013 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
-    server.close(1013, "broker_unavailable");
+    server.close(1013, "nats_unavailable");
     await until(
       () => logs.filter((line) => line.includes("1013")).length === 2,
       5_000,
       () => `the second 1013 close was not logged; the log holds ${JSON.stringify(logs)}`
     );
     expect(logs.filter((line) => line.includes("1013"))).toEqual([
-      "the listener's relay socket for ses_a closed (1013 broker_unavailable); it opens again in 5000 ms",
-      "the listener's relay socket for ses_a closed (1013 broker_unavailable); it opens again in 10000 ms",
+      "the listener's relay socket for ses_a closed (1013 dispatch_unavailable); it opens again in 5000 ms",
+      "the listener's relay socket for ses_a closed (1013 nats_unavailable); it opens again in 10000 ms",
     ]);
     expect((opens(server)[1]?.at ?? 0) - closedAt).toBeGreaterThanOrEqual(5_000);
-    expect(new Set(opens(server).map((upgrade) => upgrade.token)).size).toBe(1);
   }, 30_000);
 
-  test("4401 and 1012 reopen at once however often they come", async () => {
-    // The listener sends 4401 at most once a check and 1012 once a stop, so neither runs up a
-    // wait, however close together they come, and neither waits out a wait the other ran up.
+  test("1012 reopens at once however often it comes, and takes its subject again", async () => {
+    // The listener sends 1012 once a stop, so it runs up no wait, however close together the
+    // stops come.
     const server = standIn();
     const logs: string[] = [];
-    await opened(server, "ses_a", { logs });
-    const closes = [
-      [4401, "credential_expired"],
-      [1012, "listener_stopping"],
-      [4401, "credential_expired"],
-      [1012, "listener_stopping"],
-    ] as const;
-    for (const [index, [code, reason]] of closes.entries()) {
-      server.close(code, reason);
+    const relay = await opened(server, "ses_a", { logs });
+    relay.subscribe(standInDeliverSubject("ses_a"));
+    await relay.flush();
+    for (const index of [0, 1, 2]) {
+      server.close(1012, "listener_stopping");
       await until(
         () => opens(server).length === index + 2,
         10_000,
-        () =>
-          `no reopen after close ${index + 1} (${code}); upgrades ${JSON.stringify(server.upgrades)}`
+        () => `no reopen after close ${index + 1}; upgrades ${JSON.stringify(server.upgrades)}`
       );
     }
     expect(logs.filter((line) => line.includes(" closed ("))).toEqual(
-      closes.map(
-        ([code, reason]) =>
-          `the listener's relay socket for ses_a closed (${code} ${reason}); it opens again in 0 ms`
+      [0, 1, 2].map(
+        () =>
+          "the listener's relay socket for ses_a closed (1012 listener_stopping); it opens again in 0 ms"
       )
+    );
+    await until(
+      () => server.subs.length === 4,
+      10_000,
+      () => `a reopened socket took no subject again; it took ${JSON.stringify(server.subs)}`
     );
   });
 
-  // R24 of dispatch://INFRA-3589 on this path: a session is told that it receives nothing only
-  // when its socket is closed and does not open again soon. A 4401 or a 1012 close opens again at
-  // once. So the host's outage report, which the socket and the registrations share, is told
-  // nothing, and the registration after the reopens tells no restore, since no outage was told.
-  test("a socket closed 4401 or 1012 and reopened at once tells the session no outage", async () => {
+  // A session is told that it receives nothing only when its socket is closed and does not open
+  // again soon. A 1012 close opens again at once. So the host's outage report, which the socket
+  // and the registrations share, is told nothing, and the registration after the reopens tells no
+  // restore, since no outage was told.
+  test("a socket closed 1012 and reopened at once tells the session no outage", async () => {
     const server = standIn();
     const told: string[] = [];
     const restored: string[] = [];
@@ -196,18 +262,14 @@ describe("a relay socket", () => {
     // (`InboundUnavailable.noRelay`) is over, and an outage would be told at once.
     await registerOnce(outage, () => false);
 
-    server.close(4401, "credential_expired");
-    await until(
-      () => opens(server).length === 2,
-      10_000,
-      () => `no reopen after the 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    server.close(1012, "listener_stopping");
-    await until(
-      () => opens(server).length === 3,
-      10_000,
-      () => `no reopen after the 1012 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
+    for (const index of [0, 1]) {
+      server.close(1012, "listener_stopping");
+      await until(
+        () => opens(server).length === index + 2,
+        10_000,
+        () => `no reopen after 1012 close ${index + 1}; upgrades ${JSON.stringify(server.upgrades)}`
+      );
+    }
     await relay.flush();
     await registerOnce(outage, () => false);
 
@@ -241,7 +303,8 @@ describe("a relay socket", () => {
         log: () => undefined,
       }).catch(() => undefined);
 
-    // Every upgrade is refused 429, which says nothing of the token: no socket opens in the bound.
+    // Every upgrade is refused 429, which says nothing of the credential: no socket opens in the
+    // bound.
     const unopened = standIn();
     unopened.refuseUpgrades = 429;
     const failure = await opened(unopened, "ses_a", { outage, boundMs: 1_500 }).then(
@@ -279,14 +342,14 @@ describe("a relay socket", () => {
       10_000,
       () => `no reopen after the 4403 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
-    server.close(1013, "broker_unavailable");
+    server.close(1013, "upstream_unavailable");
     await until(
       () => logs.some((line) => line.includes("1013")),
       5_000,
       () => `the 1013 close was not logged; the log holds ${JSON.stringify(logs)}`
     );
     expect(logs.filter((line) => line.includes("1013"))).toEqual([
-      "the listener's relay socket for ses_a closed (1013 broker_unavailable); it opens again in 5000 ms",
+      "the listener's relay socket for ses_a closed (1013 upstream_unavailable); it opens again in 5000 ms",
     ]);
   });
 
@@ -314,7 +377,7 @@ describe("a relay socket", () => {
     ]);
   });
 
-  test("closed 1008 bad_frame reopens after 1 s, then 2 s, on the token it holds, the close logged", async () => {
+  test("closed 1008 bad_frame reopens after 1 s, then 2 s, the close logged", async () => {
     // The listener answers a frame it cannot read `bad_frame` and closes 1008: this client's
     // fault, so it is told in the log and waited on as any other close is.
     const server = standIn();
@@ -338,7 +401,6 @@ describe("a relay socket", () => {
       "the listener's relay socket for ses_a closed (1008 bad_frame: one of the frames sent since its last pong, none); it opens again in 2000 ms",
     ]);
     expect((opens(server)[1]?.at ?? 0) - closedAt).toBeGreaterThanOrEqual(1_000);
-    expect(new Set(opens(server).map((upgrade) => upgrade.token)).size).toBe(1);
     expect(logs.filter((line) => line.includes("answered bad_frame"))).toEqual([
       "the listener's relay socket for ses_a answered bad_frame",
     ]);
@@ -392,17 +454,16 @@ describe("a relay socket", () => {
     ]);
   });
 
-  test("after a 1013, upgrades refused 503 wait 5 s doubling on the token it holds, the status logged", async () => {
-    // While the listener cannot ask the broker it refuses every upgrade 503. Bun names the status
-    // in its error event (`Expected 101 status code: 503`), so the wait goes on doubling from the
-    // 1013's 5 s and the token in hand is presented again: the broker's absence is no fault of it.
+  test("after a 1013, upgrades refused 503 wait 5 s doubling, the status logged", async () => {
+    // While the edge cannot have Dispatch, the listener it forwards to or NATS answer, it refuses
+    // every upgrade 503. Bun names the status in its error event (`Expected 101 status code:
+    // 503`), so the wait goes on doubling from the 1013's 5 s.
     const server = standIn();
     const logs: string[] = [];
     await opened(server, "ses_a", { logs });
-    const trades = server.tradesAsked;
     server.refuseUpgrades = 503;
     const closedAt = Date.now();
-    server.close(1013, "broker_unavailable");
+    server.close(1013, "dispatch_unavailable");
     const refused = () => server.upgrades.filter((upgrade) => upgrade.status === 503);
     await until(
       () => refused().length >= 1 && logs.some((line) => line.includes("HTTP 503")),
@@ -411,20 +472,18 @@ describe("a relay socket", () => {
         `the stand-in refused ${refused().length} upgrades 503; upgrades ${JSON.stringify(server.upgrades)}`
     );
     expect((refused()[0]?.at ?? 0) - closedAt).toBeGreaterThanOrEqual(5_000);
-    expect(server.tradesAsked - trades).toBe(0);
-    expect(new Set(server.upgrades.map((upgrade) => upgrade.token)).size).toBe(1);
     expect(logs.filter((line) => line.includes("1013") || line.includes("503"))).toEqual([
-      "the listener's relay socket for ses_a closed (1013 broker_unavailable); it opens again in 5000 ms",
+      "the listener's relay socket for ses_a closed (1013 dispatch_unavailable); it opens again in 5000 ms",
       "the listener's relay socket for ses_a could not be opened: the listener refused the upgrade with HTTP 503; it is tried again in 10000 ms, the wait doubling to a minute while it fails",
     ]);
   }, 30_000);
 
-  test("an upgrade refused 401 trades a fresh token; one refused 429 opens again on the token it holds", async () => {
-    // 401 and 403 say the token was the cause, so the next open trades for a fresh one and the
-    // waits run as after 4403; any other status says nothing against the token.
+  test("upgrades refused 429, then 401, each count their own run of waits, every open presenting the same bearer", async () => {
+    // 401 and 403 refuse the credential, so their waits run as after 4403; any other status waits
+    // as an open that never opened. Each run doubles apart from the other.
     const server = standIn();
-    await opened(server, "ses_a");
-    const trades = server.tradesAsked;
+    const logs: string[] = [];
+    await opened(server, "ses_a", { logs });
     const refusedWith = (status: number) =>
       server.upgrades.filter((upgrade) => upgrade.status === status);
     server.refuseUpgrades = 429;
@@ -449,23 +508,20 @@ describe("a relay socket", () => {
       () =>
         `no socket opened once the stand-in took upgrades again; upgrades ${JSON.stringify(server.upgrades)}`
     );
-    const held = opens(server)[0]?.token;
-    // Refused 429: the token it held, both times; the first 401 is still presented that token.
-    expect(
-      refusedWith(429).map((upgrade) => (upgrade.token === held ? "the token it held" : "another"))
-    ).toEqual(["the token it held", "the token it held"]);
-    const [after429, again] = refusedWith(401);
-    expect(after429?.token).toBe(held);
-    // Each open after a 401 trades a fresh token: the second 401's, and the open's after it.
-    const fresh = [again?.token, opens(server)[1]?.token];
-    expect(new Set([held, ...fresh]).size).toBe(3);
-    expect(server.tradesAsked - trades).toBe(2);
+    // A run of one failure is logged once: the first 429's wait, and the first 401's, each the
+    // first of its own run.
+    expect(logs.filter((line) => line.includes("HTTP"))).toEqual([
+      "the listener's relay socket for ses_a could not be opened: the listener refused the upgrade with HTTP 429; it is tried again in 1000 ms, the wait doubling to a minute while it fails",
+      "the listener's relay socket for ses_a could not be opened: the listener refused the upgrade with HTTP 401; it is tried again in 1000 ms, the wait doubling to a minute while it fails",
+    ]);
+    expect([...new Set(server.upgrades.map((upgrade) => upgrade.authorization))]).toEqual([
+      `Bearer ${RELAY_BEARER}`,
+    ]);
   }, 40_000);
 
-  test("an upgrade refused 403 trades a fresh token, and waits 1 s, then 2 s, as after 4403", async () => {
+  test("an upgrade refused 403 waits 1 s, then 2 s, as after 4403", async () => {
     const server = standIn();
     await opened(server, "ses_a");
-    const trades = server.tradesAsked;
     const refused = () => server.upgrades.filter((upgrade) => upgrade.status === 403);
     server.refuseUpgrades = 403;
     server.close(1012, "listener_stopping");
@@ -482,43 +538,13 @@ describe("a relay socket", () => {
       () =>
         `no socket opened once the stand-in took upgrades again; upgrades ${JSON.stringify(server.upgrades)}`
     );
-    const held = opens(server)[0]?.token;
     const [first, second] = refused();
-    // The 1012 says nothing against the token, so the first upgrade after it presents it.
-    expect(first?.token).toBe(held);
-    // Each open after a 403 trades a fresh token: the second 403's, and the open's after it.
-    expect(new Set([held, second?.token, opens(server)[1]?.token]).size).toBe(3);
-    expect(server.tradesAsked - trades).toBe(2);
     // The stand-in took upgrades again once it had refused two, so the open is the next attempt.
     expect({
       afterFirst: (second?.at ?? 0) - (first?.at ?? 0) >= 1_000,
       afterSecond: (opens(server)[1]?.at ?? 0) - (second?.at ?? 0) >= 2_000,
     }).toEqual({ afterFirst: true, afterSecond: true });
   }, 30_000);
-
-  test("every open presents a proof of its own, the token it holds or a fresh one", async () => {
-    // A reopen after 1012 presents the token in hand, and one after 4401 a fresh one: either way
-    // its proof is new, since a proof names the one request it was signed for.
-    const server = standIn();
-    await opened(server, "ses_a");
-    server.close(1012, "listener_stopping");
-    await until(
-      () => opens(server).length === 2,
-      5_000,
-      () => `no reopen after the 1012 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    server.close(4401, "credential_expired");
-    await until(
-      () => opens(server).length === 3,
-      5_000,
-      () => `no reopen after the 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    const [first, second, third] = opens(server);
-    expect([second?.token === first?.token, third?.token === first?.token]).toEqual([true, false]);
-    const proofs = opens(server).map((upgrade) => upgrade.proof);
-    expect(proofs.every((proof) => proof !== "")).toBe(true);
-    expect(new Set(proofs).size).toBe(3);
-  });
 
   test("an upgrade the listener never answers is dropped after 20 s, logged, and tried again", async () => {
     // A path that takes the connection and never answers the upgrade holds the socket connecting
@@ -536,16 +562,11 @@ describe("a relay socket", () => {
     });
     started.push(() => silent.stop(true));
     const logs: string[] = [];
-    // Never traded or checked: the listener here answers nothing, so any token will do.
-    const token = fixtureSecret("relay");
+    // Never checked: the listener here answers nothing, so any bearer will do.
     const relay = new ListenerRelay({
       url: `http://127.0.0.1:${silent.port}`,
       session: "ses_a",
-      credential: {
-        scheme: "DPoP",
-        headers: async () => ({ Authorization: `DPoP ${token}`, DPoP: "a-proof" }),
-        secret: () => token,
-      },
+      credential: bearerCredential(fixtureSecret("relay")),
       outage: { refused: () => undefined },
       log: (line) => logs.push(line),
     });
@@ -675,9 +696,9 @@ describe("a relay socket", () => {
     expect(next.value.headers.values("Envoy-Gap")).toEqual([]);
   });
 
-  test("a refused trade is told once, and the socket opens once the broker trades", async () => {
+  test("an open for a process that names no session is told once, and the socket opens once a session is named", async () => {
     const server = standIn();
-    server.trades = "refuse";
+    let session = "";
     const told: string[] = [];
     const asks = { count: 0 };
     const restored = { count: 0 };
@@ -686,83 +707,31 @@ describe("a relay socket", () => {
         restored.count += 1;
       },
     });
-    // The token client answers a refusal again with no trade until its own retry, 15 s or so
-    // later (`RETRY_FIRST_WAIT_MS`, @legion/cipher-client/token-client), and the relay asks it at
-    // 1 s, 3 s, 7 s, 15 s and 31 s: the open comes on one of the last two.
-    const opening = opened(server, "ses_a", { asks, outage, boundMs: 50_000 });
+    const opening = opened(server, () => session, { asks, outage, boundMs: 20_000 });
     await until(
       () => told.length > 0,
       5_000,
-      () => "a refused trade was never told"
+      () => "an open for no session was never told"
     );
-    // Asked again after 1 s, then 2 s: still refused, and told no second time.
-    await until(
-      () => asks.count >= 3,
-      5_000,
-      () => `the relay asked its credential ${asks.count} times`
-    );
-    expect(told).toHaveLength(1);
-    expect(told[0]).toContain(
-      "the secrets broker refused the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names: HTTP 400 invalid_grant"
-    );
-    server.trades = "mint";
+    expect(told).toEqual(["this process names no session for its relay socket"]);
+    // No upgrade went out: the bearer was never asked for.
+    expect(asks.count).toBe(0);
+    session = "ses_a";
     await opening;
-    expect(opens(server)).toHaveLength(1);
+    expect(opens(server).map((upgrade) => upgrade.session)).toEqual(["ses_a"]);
     // The socket's open ends no outage; the registration the open lets the host make is accepted,
-    // and that ends the outage the failed trade told, once.
+    // and that ends the outage the open told, once.
     await registerOnce(outage, () => false);
-    expect(restored.count).toBe(1);
-  }, 60_000);
+    expect([told.length, restored.count]).toEqual([1, 1]);
+  }, 30_000);
 
-  test("a trade that fails for a session the relay has since followed away from tells no outage", async () => {
-    // `follow` opens for the session the host moved to while the old session's trade still waits;
-    // when that trade fails, its open no longer stands, and the outage report is the new
-    // session's, so it is told nothing.
-    const listener = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: (request, server) =>
-        server.upgrade(request, { headers: { "Sec-WebSocket-Protocol": "envoy-relay.v1" } })
-          ? undefined
-          : new Response("not an upgrade", { status: 400 }),
-      websocket: { message: () => undefined },
-    });
-    started.push(() => listener.stop(true));
-    let session = "ses_a";
-    const oldTrade = Promise.withResolvers<Readonly<Record<string, string>>>();
-    const token = fixtureSecret("relay");
-    const told: string[] = [];
-    const relay = new ListenerRelay({
-      url: `http://127.0.0.1:${listener.port}`,
-      session: () => session,
-      credential: {
-        scheme: "DPoP",
-        headers: async (_method, _url, forSession) =>
-          forSession === "ses_a"
-            ? oldTrade.promise
-            : { Authorization: `DPoP ${token}`, DPoP: "a-proof" },
-        secret: () => token,
-      },
-      outage: { refused: (why) => told.push(String(why)) },
-      log: () => undefined,
-    });
-    started.push(() => relay.close());
-    session = "ses_b";
-    await relay.follow(5_000);
-    oldTrade.reject(new Error("the trade for ses_a failed"));
-    // A round trip on ses_b's socket: anything the old trade's failure set off has run by now.
-    await relay.flush();
-    expect(told).toEqual([]);
-  });
-
-  test("follows the session its name reads now, with that session's own token", async () => {
+  test("follows the session its name reads now", async () => {
     const server = standIn();
     let session = "ses_a";
     const relay = await opened(server, () => session);
     session = "ses_b";
     await relay.follow();
     expect(opens(server).map((upgrade) => upgrade.session)).toEqual(["ses_a", "ses_b"]);
-    expect(server.minted.map((one) => one.session)).toEqual(["ses_a", "ses_b"]);
   });
 
   test("a flush pending when follow() opens another session's socket rejects, and no pong of the new socket answers it", async () => {
@@ -856,16 +825,11 @@ describe("a relay socket", () => {
     });
     started.push(() => deaf.stop(true));
     const logs: string[] = [];
-    // Never traded or checked: this listener reads nothing, so any token will do.
-    const token = fixtureSecret("relay");
+    // Never checked: this listener reads nothing, so any bearer will do.
     const relay = new ListenerRelay({
       url: `http://127.0.0.1:${deaf.port}`,
       session: "ses_a",
-      credential: {
-        scheme: "DPoP",
-        headers: async () => ({ Authorization: `DPoP ${token}`, DPoP: "a-proof" }),
-        secret: () => token,
-      },
+      credential: bearerCredential(fixtureSecret("relay")),
       outage: { refused: () => undefined },
       log: (line) => logs.push(line),
     });
@@ -955,7 +919,6 @@ describe("a relay socket", () => {
 // of its run (`relayRun`) came before it with no socket open a minute between: no clock read.
 describe("how long a relay socket waits before it opens again", () => {
   const cases: readonly (readonly [string, RelayEnd, readonly number[]])[] = [
-    ["closed 4401", { closed: 4401 }, [0, 0, 0]],
     ["closed 1012", { closed: 1012 }, [0, 0, 0]],
     ["closed 4403", { closed: 4403 }, [1_000, 2_000, 4_000]],
     ["closed 1013", { closed: 1013 }, [5_000, 10_000, 20_000]],
@@ -963,7 +926,7 @@ describe("how long a relay socket waits before it opens again", () => {
     ["closed 1006", { closed: 1006 }, [0, 1_000, 2_000]],
     ["closed 1008", { closed: 1008 }, [1_000, 2_000, 4_000]],
     ["refused 401", { refused: 401, after: undefined }, [1_000, 2_000, 4_000]],
-    ["refused 403", { refused: 403, after: 4401 }, [1_000, 2_000, 4_000]],
+    ["refused 403", { refused: 403, after: 4403 }, [1_000, 2_000, 4_000]],
     ["refused 503 after a 1013", { refused: 503, after: 1013 }, [5_000, 10_000, 20_000]],
     ["refused 503 after a 1012", { refused: 503, after: 1012 }, [1_000, 2_000, 4_000]],
     ["refused 429", { refused: 429, after: undefined }, [1_000, 2_000, 4_000]],
@@ -982,18 +945,17 @@ describe("how long a relay socket waits before it opens again", () => {
     );
   });
 
-  test("the token's causes share one run, the broker's another, and each other close its own", () => {
+  test("the refused credential's causes share one run, the unavailable edge's another, and each other close its own", () => {
     expect(cases.map(([name, end]) => [name, relayRun(end)])).toEqual([
-      ["closed 4401", "closed 4401"],
       ["closed 1012", "closed 1012"],
-      ["closed 4403", "token"],
-      ["closed 1013", "broker"],
+      ["closed 4403", "refused"],
+      ["closed 1013", "unavailable"],
       ["closed 1001", "closed 1001"],
       ["closed 1006", "closed 1006"],
       ["closed 1008", "closed 1008"],
-      ["refused 401", "token"],
-      ["refused 403", "token"],
-      ["refused 503 after a 1013", "broker"],
+      ["refused 401", "refused"],
+      ["refused 403", "refused"],
+      ["refused 503 after a 1013", "unavailable"],
       ["refused 503 after a 1012", "unopened"],
       ["refused 429", "unopened"],
       ["never answered", "unopened"],

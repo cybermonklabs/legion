@@ -88,6 +88,12 @@ That refusal names no project from the current list.
 The request check gives an unseen supplied key the same refusal as a nonexistent key and can name only a key from the request.
 A browser skips the current-list check but can supply only keys its person sees.
 
+`GET /api/v1/whoami` (`whoami` in `api/issue_assignee.go`) and `GET /api/v2/me` (`getMeV2`) answer every credential but a browser session `token_id`, the id of the personal token it presents (`model.Credential.TokenID`, null for every other credential), and `projects`, the key of each project it sees at the moment of the request, sorted and never null (`seenProjects`).
+`seenProjects` reads the request's viewer (`model.Viewer.Sees`), and for a viewer that sees every project (`model.Viewer.SeesEveryProject`) the projects table under that viewer, as `GET /api/v1/projects` reads it.
+`internal/agenttoken`, Envoy's one admission of a Dispatch agent token, reads the two fields in a new ask at each call: the edge listener calls it for each request, a shared listener for each request the edge forwards, and the NATS auth service for each edge session's connection, so none of them keeps a project list of its own.
+It reads an answer with no `projects` field as a Dispatch that did not answer, never as no project.
+`GET /api/v2/me` has one shape for every caller, so it answers a browser `token_id` null and the projects its person sees; whoami's browser body names neither field.
+
 ## Access model
 
 `model.MemberKind` is the kind stored in `people`, `full` or `restricted`, whether or not the person has signed in.

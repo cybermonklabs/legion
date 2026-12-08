@@ -47,23 +47,15 @@ const refusalExceptionBound = 64 << 10
 // the view cannot tell that project nothing is published, since the daemon's consumer reads the
 // public lane alone (publishDeliveryException): the report is held and raised once the view
 // answers (privateProjects.whenAnswered), in the form of that answer.
-//
-// edge is the edge listener's grant, nil on every other listener: an edge listener publishes the
-// exception only where its grant holds the lane, a role subject of one of its projects, and
-// withholds and counts one of any other role topic (edgeGrant.publishesException, withhold).
-func publishRefusalException(client *bus.Client, logger *logging.Logger, edge *edgeGrant, view *privateProjects, item contracts.Envelope, result roles.Resolution) {
+func publishRefusalException(client *bus.Client, logger *logging.Logger, view *privateProjects, item contracts.Envelope, result roles.Resolution) {
 	reason := string(result.State)
 	if !roleholder.IsNoHolderReason(reason) {
-		return
-	}
-	if !edge.publishesException(item) {
-		edge.withhold(logger, item, reason)
 		return
 	}
 	answer := answerOf(view, exceptionProject(item, ""))
 	if answer.unknown() {
 		view.whenAnswered(answer.project, exceptionWaitKey(item.EventID, result.Holder, reason), func() {
-			publishRefusalException(client, logger, edge, view, item, result)
+			publishRefusalException(client, logger, view, item, result)
 		})
 		return
 	}

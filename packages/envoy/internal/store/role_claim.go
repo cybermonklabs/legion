@@ -67,6 +67,14 @@ type RoleClaimRequest struct {
 	// route publishes the takeover record of the holder that read names here, so a claim that
 	// lands always has its record first.
 	BeforeTry func(ctx context.Context, read RoleClaim) error
+	// AfterWrite, when it is not nil, checks the claim once its write has landed and before
+	// anything else of it runs: the merge of the role's topic again, the old holder's cleanup. A
+	// write whose answer did not come is checked too where the role bucket stream's leader holds
+	// the claim this call wrote (its grant id, RoleClaim.GrantID; landedClaim). An error it
+	// answers undoes the claim (WriteCheck, checkClaimWrite): the record the claim replaced is
+	// written back at the revision the claim landed at, the claimant's interest topic is rolled
+	// back as a claim that did not land rolls it back, and the error is returned as it is.
+	AfterWrite WriteCheck
 }
 
 // SetRole makes sessionID the holder of role. A hard claim (soft=false) is
@@ -148,7 +156,9 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 // IfClaimRevision is one try too, hard or soft, since that revision is the precondition described
 // below. Either way the claim that lands makes req.SessionID the holder it asked to be; the
 // interest write is UpsertWithin's. req.BeforeTry runs before each try, on the record that try
-// read.
+// read, and req.AfterWrite once a write has landed, a write whose answer did not come among them
+// where the role bucket stream's leader holds the claim carrying this call's grant id
+// (landedClaim): a claim it refuses is undone and answers the refusal (checkClaimWrite).
 //
 // The claim alone says who holds the role (RolesHeldBy, and role delivery), so the two cleanups
 // that follow are best-effort tidying of interest topics, within ctx like the rest: the rollback of
@@ -176,7 +186,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	// a claim whose tries ran to their end is answered inside ctx's deadline, rollback included.
 	tries, cancelTries := r.claimTriesContext(ctx)
 	defer cancelTries()
-	oldClaim, oldRevision, err := r.roleClaimToWrite(tries, req.Role)
+	oldClaim, oldRevision, oldValue, err := r.roleClaimToWrite(tries, req.Role)
 	if err != nil {
 		return Interest{}, err
 	}
@@ -271,9 +281,10 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 				var (
 					next         RoleClaim
 					nextRevision uint64
+					nextValue    []byte
 				)
-				if next, nextRevision, readErr = r.roleClaimToWrite(tries, req.Role); readErr == nil {
-					oldClaim, oldRevision = next, nextRevision
+				if next, nextRevision, nextValue, readErr = r.roleClaimToWrite(tries, req.Role); readErr == nil {
+					oldClaim, oldRevision, oldValue = next, nextRevision, nextValue
 					continue
 				}
 			}
@@ -284,29 +295,48 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			err = errors.Join(err, readErr)
 		}
 		// The claim's tries can have ended in the write they abandoned, or before that write
-		// started: the read that decides the rollback and the rollback itself still run, in the
-		// reserve of ctx's budget (claimCleanupContext), as rollBackClaimTopic's do. Every branch
-		// below returns, so the cleanup context is the loop's last.
+		// started: the reads that decide whether it landed and its rollback, and the rollback
+		// itself, still run, in the reserve of ctx's budget (claimCleanupContext), as
+		// rollBackClaimTopic's do. Every branch below returns, so the cleanup context is the loop's
+		// last.
 		cleanup, cancelCleanup := claimCleanupContext(ctx)
 		defer cancelCleanup()
-		// The topic goes back only where the role did not end up with this session, which is
-		// the session's and not the process's: one interest record serves every process
-		// running under one session id, so a claim refused because the claim that won names
-		// this session - the claimant's own process's, another process's, or a claim that
-		// names none - leaves that record alone. It carries the lane topic of the role that
-		// session now holds, the interest half of the claim that stands (rollBackUnlessHeld).
-		current, holderErr, rollbackErr := r.rollBackUnlessHeld(cleanup, req, roleTopic)
-		if rollbackErr != nil {
-			return Interest{}, errors.Join(err, holderErr, rollbackErr)
+		// Only a leader-confirmed grant is checked as this call's landed write.
+		// A definite refusal stored nothing, so it needs no leader read.
+		var (
+			current   RoleClaim
+			holderErr error
+			landed    bool
+		)
+		if !storedNothing(err) {
+			current, landed = r.landedClaim(cleanup, req, grantID)
+		}
+		if landed {
+			if checkErr := r.checkClaimWrite(ctx, req, roleTopic, oldValue, current.Revision); checkErr != nil {
+				return Interest{}, checkErr
+			}
+		} else {
+			// The topic goes back only where the role did not end up with this session, which is
+			// the session's and not the process's: one interest record serves every process
+			// running under one session id, so a claim refused because the claim that won names
+			// this session - the claimant's own process's, another process's, or a claim that
+			// names none - leaves that record alone. It carries the lane topic of the role that
+			// session now holds, the interest half of the claim that stands (rollBackUnlessHeld).
+			var rollbackErr error
+			current, holderErr, rollbackErr = r.rollBackUnlessHeld(cleanup, req, roleTopic)
+			if rollbackErr != nil {
+				return Interest{}, errors.Join(err, holderErr, rollbackErr)
+			}
 		}
 		holder := current.HolderSessionID
 		// A conditional claim that lost the write's own compare-and-swap (bus.IsCASConflict)
 		// lost it to a claim that landed after the read this call weighed its precondition on:
 		// the precondition failing a moment later, not a storage failure, and the caller is
 		// told exactly that rather than reading an unexplained failure or another session's
-		// name. A winner naming the claimant itself is no exception here, where it is one for
-		// a write whose answer did not come just below: the revision the caller sequenced its
-		// decision on is gone either way, and the claim that stands is not the one it made.
+		// name. A winner naming the claimant itself is no exception here, though it is one for
+		// this call's own write whose answer did not come (landedClaim, above): the revision the
+		// caller sequenced its decision on is gone either way, and the claim that stands is not
+		// the one it made.
 		//
 		// The claim that stands is this claimant's own concurrent success only where it names
 		// the claimant's session and the very process the claimant stated
@@ -322,6 +352,11 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		heldBySession := holderErr == nil && holder == req.SessionID
 		heldByClaimant := heldBySession && current.HeldByProcess(req.ClientInstanceID)
 		conditionalLoss := req.IfClaimRevision != nil && holderErr == nil && bus.IsCASConflict(err)
+		// A direct get may find this call's own grant after its leader read failed.
+		// That is no checked concurrent success: answer the write failure.
+		if !landed && current.GrantID == grantID && !conditionalLoss {
+			return Interest{}, err
+		}
 		if heldByClaimant && !conditionalLoss {
 			return item, nil
 		}
@@ -342,6 +377,9 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			return Interest{}, &ErrRoleHeld{Role: req.Role, Holder: holder}
 		}
 		return Interest{}, err
+	}
+	if checkErr := r.checkClaimWrite(ctx, req, roleTopic, oldValue, revision); checkErr != nil {
+		return Interest{}, checkErr
 	}
 	oldSessionID = oldClaim.HolderSessionID
 	r.setOwnRoleHolder(req.Role, req.SessionID, revision, epoch)
@@ -410,7 +448,9 @@ const claimCleanupWindow = time.Second
 // and write (UpsertWithin) and the claim write. A claimant with no interest record costs a sixth,
 // the delete-marker read its interest record's read makes on a miss (getLatest). On a role another
 // session's claim holds, the claim read finds that claim and the claim's marker read is not made;
-// the claim route's BeforeTry writes that holder's takeover record in its place.
+// the claim route's BeforeTry writes that holder's takeover record in its place. A write of an
+// interest row its caller checks or takes back runs under it too (putInterestLanded), so the read
+// that tells whether such a write whose answer did not come landed has the same reserve.
 func (r *Registry) claimTriesContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
@@ -421,10 +461,11 @@ func (r *Registry) claimTriesContext(ctx context.Context) (context.Context, cont
 	return clk.WithDeadline(ctx, deadline.Add(-reserve))
 }
 
-// claimCleanupContext is the context the work after a claim's tries runs under: ctx's own deadline,
-// whether or not ctx was cancelled first, since a claim whose caller went away still owes its
-// rollback, and claimCleanupWindow when ctx has no deadline. So a claim is answered inside ctx's
-// deadline, rollback included, however its tries ended.
+// claimCleanupContext is the context the work after a claim's tries runs under, a WriteCheck with
+// the undo of the write it refuses, and putInterestLanded's read of a row write whose answer did not
+// come: ctx's own deadline, whether or not ctx was cancelled first, since a claim whose caller went
+// away still owes its rollback, and claimCleanupWindow when ctx has no deadline. So a claim is
+// answered inside ctx's deadline, rollback included, however its tries ended.
 func claimCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	detached := context.WithoutCancel(ctx)
 	if deadline, ok := ctx.Deadline(); ok {
@@ -434,10 +475,10 @@ func claimCleanupContext(ctx context.Context) (context.Context, context.CancelFu
 }
 
 // rollBackClaimTopic is rollBackUnlessHeld for a claim that wrote nothing because its BeforeTry
-// refused a try or every try met a conflict until its tries ended. It runs in the reserve of ctx's
-// budget (claimCleanupContext), since a claim whose tries ended still owes it, and a rollback that
-// fails is logged at WARN and changes nothing the claim answers: a topic it leaves gives nobody the
-// role.
+// refused a try or every try met a conflict until its tries ended, and for one whose AfterWrite
+// refused its write (checkClaimWrite). It runs in the reserve of ctx's budget
+// (claimCleanupContext), since a claim whose tries ended still owes it, and a rollback that fails
+// is logged at WARN and changes nothing the claim answers: a topic it leaves gives nobody the role.
 func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest, roleTopic string) {
 	cleanup, cancel := claimCleanupContext(ctx)
 	defer cancel()
@@ -445,6 +486,72 @@ func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest,
 		r.logger().Warn("registry role claim that wrote nothing left its claimant's role topic",
 			slog.String("role", req.Role),
 			slog.String("session_id", req.SessionID),
+			slog.String("error", err.Error()))
+	}
+}
+
+// checkClaimWrite runs req.AfterWrite on the claim req wrote over prior, the value of the claim
+// record the write replaced (nil where none stood), once the write has landed at written: the
+// revision its answer names, or, for a write whose answer did not come, the one the role bucket
+// stream's leader holds the claim at (landedClaim). A nil AfterWrite passes every claim. A claim
+// its check refuses is undone at written (undoClaimWrite), its claimant's topic rolled back as a
+// claim that wrote nothing rolls it back (rollBackClaimTopic), and the refusal is answered as it is.
+func (r *Registry) checkClaimWrite(ctx context.Context, req RoleClaimRequest, roleTopic string, prior []byte, written uint64) error {
+	if req.AfterWrite == nil {
+		return nil
+	}
+	undo := func(checked context.Context) { r.undoClaimWrite(checked, req, prior, written) }
+	if err := req.AfterWrite.run(ctx, undo); err != nil {
+		r.rollBackClaimTopic(ctx, req, roleTopic)
+		return err
+	}
+	return nil
+}
+
+// landedClaim is landedOwnWrite for req's claim of its role written under grantID: the claim the
+// role bucket stream's leader holds is this call's own where it names req's session and carries
+// grantID, which no other call writes. It answers that claim, stamped with the revision the leader
+// holds it at (RoleClaim.Revision), where it is.
+func (r *Registry) landedClaim(ctx context.Context, req RoleClaimRequest, grantID string) (RoleClaim, bool) {
+	return landedOwnWrite(ctx, r.roles(), req.Role, func(leader bus.LeaderEntry) (RoleClaim, bool) {
+		claim, err := DecodeRoleClaim(leader.Value)
+		if err != nil || claim.HolderSessionID != req.SessionID || claim.GrantID != grantID {
+			return RoleClaim{}, false
+		}
+		claim.Revision = leader.Revision
+		return claim, true
+	})
+}
+
+// undoClaimWrite takes back the claim req wrote at written, which its AfterWrite refused: it writes
+// prior, the value of the claim record the write replaced, back over it with an Update at written,
+// or, where prior is nil because no claim record stood (a release marker, or no entry at all),
+// deletes it at written. Either is conditional on written, so a write of the role's record that
+// landed since keeps its own and the undo writes nothing. The role is then as the claim found it,
+// as after a try whose write did not land: a takeover record the claim's BeforeTry wrote stays, as
+// it stays after such a try. An undo the bucket did not take for another reason, or did not
+// answer, is logged at WARN naming the role and the session, since the refused claim then stands
+// until the role's next claim or release.
+func (r *Registry) undoClaimWrite(ctx context.Context, req RoleClaimRequest, prior []byte, written uint64) {
+	roles := r.roles()
+	_, answered, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
+		if prior == nil {
+			return struct{}{}, roles.Delete(req.Role, nats.LastRevision(written))
+		}
+		_, err := roles.Update(req.Role, prior, written)
+		return struct{}{}, err
+	})
+	switch {
+	case answered && bus.IsCASConflict(err):
+		r.logger().Info("registry left a refused role claim to the write that landed over it since",
+			slog.String("role", req.Role),
+			slog.String("session_id", req.SessionID),
+			slog.Uint64("claim_revision", written))
+	case !answered || err != nil:
+		r.logger().Warn("registry could not take back a role claim its check refused; the claim stands",
+			slog.String("role", req.Role),
+			slog.String("session_id", req.SessionID),
+			slog.Uint64("claim_revision", written),
 			slog.String("error", err.Error()))
 	}
 }

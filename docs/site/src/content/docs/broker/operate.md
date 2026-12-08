@@ -168,36 +168,39 @@ name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming the caller and
 entry naming a caller the broker does not know refuses the start, naming that name and the names
 it knows, so a typo cannot quietly produce a caller that reaches nothing.
 
-An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
-outside the deployment's network, calls one route with the same kind of identity token, and the
-broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by
-`BROKER_API_ACCOUNTS`: `edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>`, which lists the
-projects it serves, at most 16, each once. The account is written as `BROKER_API_ACCOUNTS` writes
-one and needs the same issuer: a Kubernetes service account needs `BROKER_K8S_OIDC_ISSUER`, and a
-`google:` account needs `BROKER_GOOGLE_OIDC_AUDIENCE`, for which it counts as a Google caller. An
-entry without its issuer refuses the start, naming the entry. It reaches
-`GET /v1/project-repositories` alone, and only about the projects its entry lists: the
-repositories the issues of that project resolve to,
-which the broker reads from Dispatch on every call and never keeps. Any other account, the Envoy
-listener's included, is answered `403 NOT_AN_EDGE_LISTENER`, and a project the entry does not
-list `403 PROJECT_NOT_LISTED`, before Dispatch is asked. Whenever the broker cannot get
-Dispatch's whole answer within 2 seconds, or has no `BROKER_PROJECT_ACCESS_URL`, it answers
-`503 REPOSITORIES_UNKNOWN` and never a list. Past 16 calls of one edge listener waiting on
-Dispatch at once on one broker process it answers `503 REPOSITORIES_BUSY`. That bound is counted
-in each process, so a fleet of N replicas lets one edge listener hold 16 × N calls on Dispatch
-(32 on two replicas). It is a guard on Dispatch's load, not a security bound: the entry's
-projects are what hold an edge listener to its own answers. The broker reads the edge-listener
-entries of `BROKER_NATS_SERVICES` whether or not it runs the NATS auth service. Set alone, with
-every entry an edge listener's, `BROKER_NATS_SERVICES` starts no auth service and needs no NATS
-audience: the auth service starts only with `BROKER_NATS_URLS` and its three seed files, and any
-other kind of entry without them refuses the start. The boot's `NATS auth service state=on` or
-`state=off` line says which, with the number of edge listeners read. The auth service, where it
-runs, answers an edge listener's own connection with the edge listener's NATS grant for the
-projects its entry lists, so there an edge listener's entry needs its NATS audience as every
-other entry does: `BROKER_NATS_K8S_AUDIENCE` for a Kubernetes account and
-`BROKER_NATS_GOOGLE_AUDIENCE` for a Google one. Every entry is read once, at the start: an entry
-of no form refuses the start for its form,
-before any other check reads its kind or its account.
+An **edge listener**, an Envoy listener that serves sessions to agents outside the deployment's
+network, opens one NATS connection for each session that holds a relay socket on it, and the
+NATS auth service admits each by the edge's `BROKER_NATS_SERVICES` entry of kind `edge-session`:
+`edge-session/<machine id>/*=<account>`, whose `*` names no project; any other scope refuses the
+start, naming the entry. The entry's account is the edge's alone: another entry of that account,
+of any kind but `edge-listener`, refuses the start, naming both entries, since the edge's platform
+token would then connect as that entry's service with its grant. Such a connection presents the
+CONNECT user
+`edge-session/<session id>`, the edge's platform token as the password, verified as a service's
+against its NATS audience, and, as the token, the Dispatch agent token of the caller the socket
+serves. The auth service asks the Dispatch at `BROKER_PROJECT_ACCESS_URL` about that agent token
+at each connection (`GET /api/v1/whoami`, with the agent token as the bearer), and answers one it
+accepts with the session's delivery subject spelled with the token's id and the receipts of the
+session's frames, and nothing of any project, as the user
+`edge-session/<machine id>/<session id>`, which expires 30 seconds after the decision or at the
+platform token's expiry, whichever is first. It refuses a token Dispatch does not accept
+(`edge_token_not_accepted`), a token it could not ask about (`edge_dispatch_unavailable`), an
+account no `edge-session` entry lists (`edge_account_not_listed`) and a session id that is not
+one subject token (`edge_bad_session`). An `edge-session` entry needs
+`BROKER_PROJECT_ACCESS_URL`, or the start is refused, naming the entry.
+
+An entry of kind `edge-listener`, `edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>`, named
+the projects an edge listener of an earlier release served. It still parses, so a broker starts
+under a setting that lists one, held to the rules it was: at most 16 projects, each once, and the
+issuer its account's identity token comes from (`BROKER_K8S_OIDC_ISSUER` for a Kubernetes
+account, `BROKER_GOOGLE_OIDC_AUDIENCE` for a `google:` one, for which it counts as a Google
+caller), an entry without its issuer refusing the start, naming it. Set alone, with every entry an
+edge listener's, `BROKER_NATS_SERVICES` starts no auth service and needs no NATS audience: the
+auth service starts only with `BROKER_NATS_URLS` and its three seed files, and any other kind of
+entry without them refuses the start. The boot's `NATS auth service state=on` or `state=off` line
+says which. The auth service refuses an edge listener's own connection (`edge_listener`): no
+grant serves an edge listener. Every entry is read once, at the start: an entry of no form
+refuses the start for its form, before any other check reads its kind or its account.
 
 Five settings turn the model judge on, which decides one narrow class of the requests that would
 otherwise wait for a person ([Concepts](/legion/broker/concepts/#the-model-judge)): the endpoint
@@ -769,8 +772,7 @@ broker refuses to start, naming the entry or the account, on:
 - a mapped account that a `BROKER_API_ACCOUNTS` entry names, since that caller's routes relay
   approvals in the name the caller gives;
 - a mapped account that a `BROKER_NATS_SERVICES` entry names, since the person's pod would then be
-  answered as that service: by the NATS auth service with that service's NATS grant, and, for an
-  edge-listener entry, also by `GET /v1/project-repositories`;
+  answered as that service by the NATS auth service, with that service's NATS grant;
 - a mapped account that either side of a `BROKER_SESSION_ACCOUNT_PAIRS` pair names, since a pair
   lets each account take the session names the other holds.
 
@@ -1612,7 +1614,7 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 | Kubernetes (optional) | To enroll pods, and to let a service log in with its token (`BROKER_SERVICE_LOGINS`), `BROKER_K8S_OIDC_ISSUER` names the cluster's service-account token issuer, and `BROKER_K8S_OIDC_AUDIENCE` lists the audiences the pods' and the services' projected tokens carry ([Moving callers to another pod-token audience](#moving-callers-to-another-pod-token-audience)). The broker fetches the issuer's discovery document at startup and refuses to start if it cannot. Once it serves, a key set of the issuer that cannot be read refuses no token: each route that checks a token against it answers `503` with `Retry-After: 5`, the 5 seconds before the broker reads a key set that failed again, and the code `ISSUER_UNAVAILABLE` (beside OAuth's `temporarily_unavailable` on the token exchange, and as `issuer_unavailable` on the NATS writer hold's routes), and logs `broker: <operation> failed` ([Health and logs](#health-and-logs)). The broker's clients wait that out and ask again. Every route but the token exchange still refuses a token of another issuer or audience, or an expired one, since it reads those from the token itself; the token exchange checks a token's signature first, so it answers such a token `503` too. |
 | Google Cloud (optional) | To let machines trade their Google identity tokens, `BROKER_GOOGLE_OIDC_AUDIENCE` names the audience of those tokens, and `BROKER_VM_SERVICES`, `BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`, `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` describe each fleet. The broker fetches Google's discovery document at startup and refuses to start if it cannot. A key set of Google's that cannot be read once the broker serves is answered as the row above says. |
 | Envoy (optional) | With `BROKER_ENVOY_URL`, the broker tells a waiting agent session, best effort, when its pending request expires. It calls the listener with its own projected ServiceAccount token, which `BROKER_ENVOY_ACCOUNT_TOKEN_FILE` names and which it reads for each notice, so the listener must admit that account. The shared bearer `BROKER_ENVOY_TOKEN` is removed, and a broker started with it refuses to start. |
-| The Envoy hub's NATS auth service (optional) | With `BROKER_NATS_URLS`, the broker answers the authorization of each connection the Envoy hub sends it: a session presenting its broker access token and a proof of its key gets its own delivery channel, and a service presenting a platform token for `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, from an account `BROKER_NATS_SERVICES` lists, gets its kind's grant; an `edge-listener` entry's connection gets the edge listener's grant for the projects its entry lists. It connects to the hub as the user `BROKER_NATS_SEED_FILE` holds, signs with the account seed in `BROKER_NATS_ISSUER_SEED_FILE` and opens each request with the curve seed in `BROKER_NATS_XKEY_SEED_FILE`; each file is refused at startup unless it holds a seed of its kind. It places every client it admits, the operator and the hold's probe included, in the hub account `BROKER_NATS_ACCOUNT` names, `$G`, the global account, when unset; a hub that keeps JetStream in an account of its own names the account its clients sit in, never the account JetStream sits in (`JETSTREAM`, which refuses the start), and must declare that account before the broker names it, since the hub refuses every client placed in an account it does not have. A value that is neither `$G` nor one subject token of at most 64 letters, digits, `_` and `-`, or one that holds an nkey seed in any spelling (in either case, behind a prefix, or split by `-` or `_`), refuses the start, naming the setting and never the value. Every replica answers in one queue group, so a stopped replica delays no connection. With none of these set the broker runs no auth service. `BROKER_NATS_SERVICES` may list one `operator` entry, the deployment's one operator identity, whose grant follows the NATS writer hold's phase, and one `probe` entry, the hold's probe. The hold's row lives in this broker's Postgres, signed by the operator's Ed25519 key, whose public halves are `BROKER_NATS_HOLD_SIGNING_KEYS`, and only the operator writes it, through `/v1/nats-hold`. With `BROKER_NATS_HOLD_READ=true` (default `false`) the auth service reads the row at each decision on a pool of its own (`BROKER_NATS_HOLD_POOL_SIZE`, default 2) and, while no row that verifies can be read, refuses every client but the operator; the broker then needs the `operator` entry and the signing keys to start, and starts with no row, so the operator writes the first row (`POST /v1/nats-hold/restore`) before the setting is turned on. |
+| The Envoy hub's NATS auth service (optional) | With `BROKER_NATS_URLS`, the broker answers the authorization of each connection the Envoy hub sends it: a session presenting its broker access token and a proof of its key gets its own delivery channel, and a service presenting a platform token for `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, from an account `BROKER_NATS_SERVICES` lists, gets its kind's grant; an edge listener's connection for one session, from the account an `edge-session` entry lists, gets that session's delivery subject and receipts spelled with the agent token it presents, once the Dispatch at `BROKER_PROJECT_ACCESS_URL` accepts that token, and an `edge-listener` entry's connection is refused. It connects to the hub as the user `BROKER_NATS_SEED_FILE` holds, signs with the account seed in `BROKER_NATS_ISSUER_SEED_FILE` and opens each request with the curve seed in `BROKER_NATS_XKEY_SEED_FILE`; each file is refused at startup unless it holds a seed of its kind. It places every client it admits, the operator and the hold's probe included, in the hub account `BROKER_NATS_ACCOUNT` names, `$G`, the global account, when unset; a hub that keeps JetStream in an account of its own names the account its clients sit in, never the account JetStream sits in (`JETSTREAM`, which refuses the start), and must declare that account before the broker names it, since the hub refuses every client placed in an account it does not have. A value that is neither `$G` nor one subject token of at most 64 letters, digits, `_` and `-`, or one that holds an nkey seed in any spelling (in either case, behind a prefix, or split by `-` or `_`), refuses the start, naming the setting and never the value. Every replica answers in one queue group, so a stopped replica delays no connection. With none of these set the broker runs no auth service. `BROKER_NATS_SERVICES` may list one `operator` entry, the deployment's one operator identity, whose grant follows the NATS writer hold's phase, and one `probe` entry, the hold's probe. The hold's row lives in this broker's Postgres, signed by the operator's Ed25519 key, whose public halves are `BROKER_NATS_HOLD_SIGNING_KEYS`, and only the operator writes it, through `/v1/nats-hold`. With `BROKER_NATS_HOLD_READ=true` (default `false`) the auth service reads the row at each decision on a pool of its own (`BROKER_NATS_HOLD_POOL_SIZE`, default 2) and, while no row that verifies can be read, refuses every client but the operator; the broker then needs the `operator` entry and the signing keys to start, and starts with no row, so the operator writes the first row (`POST /v1/nats-hold/restore`) before the setting is turned on. |
 | The model judge (optional) | Outbound HTTPS access to the model endpoint `BROKER_JUDGE_MODEL_URL` names, which the broker reaches with its machine's own Google identity token for `BROKER_JUDGE_MODEL_AUDIENCE`, and to the Dispatch `BROKER_JUDGE_DISPATCH_URL` names, which it reads with the projected ServiceAccount token in the file `BROKER_JUDGE_DISPATCH_TOKEN_FILE` names, read at call time and never at boot, so a rotation needs no restart. It reads one issue, that issue's spec document and the ask the reason cites there for the judge, and one issue's assignee for a Legion worker pod's request for a shared secret, through Dispatch's `/api/v1` routes, and writes nothing; each read names the broker in its `User-Agent` as `envoy-broker-judge/<commit>`, the commit its image was built from, so Dispatch's access log tells the judge's reads apart. With those settings unset the broker makes neither call and runs no judge ([Concepts](/legion/broker/concepts/#the-model-judge)). With `BROKER_JUDGE_MODEL_ACCOUNT` set, the token it presents to the model is that service account's, which it mints at IAM Service Account Credentials' `generateIdToken`, so it also needs outbound HTTPS to `iamcredentials.googleapis.com` on 443, and a read of the metadata server's token path (`/computeMetadata/v1/instance/service-accounts/default/token`, plain HTTP on the node's own link) for the access token the mint spends; the broker's principal holds `roles/iam.serviceAccountOpenIdTokenCreator` on the account; and the account's project has the IAM Service Account Credentials API turned on. A mint that fails hands the request to its person, and the broker never falls back to the metadata server's identity token. |
 | Dispatch's project access (optional) | See [Dispatch access answers](#dispatch-access-answers) for the URL, the account token and their rollout requirements. |
 
@@ -1731,13 +1733,10 @@ It decides every other enrollment and request as before, including a restricted 
 Only a broker that asks Dispatch checks whether a new request or machine-login reason names more than 16 projects (`400 REQUEST_INVALID`).
 The boot log reports `project access check state=on` or `state=off`.
 
-The broker also uses the URL and token for `GET /v1/project-repositories`.
-That route asks Dispatch's `GET /api/v1/access/projects/{key}/repositories` on each edge listener call and keeps no answer.
-The two access-answer routes do not add this separate Dispatch route.
-With neither setting or without a complete answer within 2 seconds, the broker returns `503 REPOSITORIES_UNKNOWN`.
-Each check uses `internal/cipher/dispatchread` with the same token.
-A refused token or unreadable file fails each check as described above, and the repository route logs the failed credential and returns `503 REPOSITORIES_UNKNOWN`.
-These calls use `envoy-broker-project-access/<commit>` or `envoy-broker-project-repositories/<commit>` as their `User-Agent`.
+The NATS auth service also uses the URL, with no token of the broker's own, for `GET /api/v1/whoami`.
+It asks it about the agent token each edge session's connection presents, with that token as the bearer, at every decision, and keeps no answer.
+Without the URL, an `edge-session` entry of `BROKER_NATS_SERVICES` refuses the start.
+Each project-access check uses `internal/cipher/dispatchread` with the broker's token, and uses `envoy-broker-project-access/<commit>` as its `User-Agent`.
 The commit identifies the broker image.
 Like the judge's reads, these calls use `/api/v1`. A Dispatch server that has ended `/api/v1` answers `410 API_V1_ENDED`.
 
@@ -1806,7 +1805,6 @@ before:
   routes (`POST /v1/oauth/exchange/pod-sessions` and its `/release`) that the service calls with
   its token
 - for a caller of `BROKER_API_ACCOUNTS`
-- for an edge listener's `GET /v1/project-repositories`
 - as the pod token a registration's body carries, beside `BROKER_POD_REGISTRATION_AUDIENCE`
 
 The token exchange (`BROKER_EXCHANGE_K8S_AUDIENCE`), the NATS auth service and the NATS writer hold
@@ -2782,7 +2780,6 @@ Its fields:
   - `account`: a caller `BROKER_API_ACCOUNTS` lists, by the name it gives that caller.
   - `service`: a service logged in with its own token, as `<service>@<namespace>/<name>`, the
     ServiceAccount it presented.
-  - `edge-listener`: an edge listener, by the account its `BROKER_NATS_SERVICES` entry names.
   - `sign-in`: a person signed in to the approval page, by their login.
   - `airlock`: a call through the airlock's proxy port, as `<grant>@<enrollment>` once its proxy
     password proved a grant, and empty before.

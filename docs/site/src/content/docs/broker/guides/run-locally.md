@@ -77,7 +77,7 @@ dev-broker: starting broker...
 {"time":"2026-11-22T18:14:08.848234227Z","severity":"INFO","message":"pod-session registrars","entries":1,"registration_audience":false}
 {"time":"2026-11-22T18:14:08.848250011Z","severity":"INFO","message":"session account pairs","state":"off","detail":"BROKER_SESSION_ACCOUNT_PAIRS is unset, so an account is refused a session name another account holds"}
 {"time":"2026-11-22T18:14:08.848394516Z","severity":"INFO","message":"machine login device grant","state":"on","verification_uri":"http://127.0.0.1/credentials/machine"}
-{"time":"2026-11-22T18:14:08.84864145Z","severity":"INFO","message":"NATS auth service","state":"off","edge_listeners":0,"detail":"BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES"}
+{"time":"2026-11-22T18:14:08.84864145Z","severity":"INFO","message":"NATS auth service","state":"off","detail":"BROKER_NATS_URLS is unset, so the broker answers no hub"}
 {"time":"2026-11-22T18:14:08.864198922Z","severity":"INFO","message":"broker reread rate","replicas":2,"every":"1s","burst":10}
 {"time":"2026-11-22T18:14:09.459006351Z","severity":"INFO","message":"broker: registered a pod to write under a session name","service":"legion-daemon","account":"system:serviceaccount:example-ns:example-worker","pod":"eb9d903e-d8bb-404f-a9c7-d4e61fe28b75","session":"example-worker-session"}
 dev-broker: registered the exchange pod to write under example-worker-session

@@ -35,10 +35,10 @@ func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 	assertListRefilling(t, rig.get(route))
 	assertListRefilling(t, rig.get(pathFor(legacy+".marker")))
 
-	// The edge refuses before it checks whether the copy can be served.
+	// A held request is refused before the copy is asked whether it can be served.
 	for _, path := range []string{route, pathFor(legacy + ".marker")} {
 		response := httptest.NewRecorder()
-		request := httptest.NewRequestWithContext(withEdgeHold(t.Context(), logging.New("test")), http.MethodGet, path, nil)
+		request := httptest.NewRequestWithContext(withLimitedHold(t.Context(), []string{"TEST"}, allPublicView(), logging.New("test")), http.MethodGet, path, nil)
 		rig.handler.ServeHTTP(response, request)
 		requireEdgeRefusal(t, response, http.StatusForbidden, "session_not_in_project", "GET "+path)
 	}

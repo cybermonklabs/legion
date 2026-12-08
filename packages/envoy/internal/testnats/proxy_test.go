@@ -196,6 +196,156 @@ func TestAWithheldRequestReachesTheServerOnlyOnceReleasedWhileALaterPublishCross
 	}
 }
 
+// WithholdAfter lets the first publishes it judges cross, and holds back the next as Withhold
+// does: of two publishes of one subject and body, the first reaches a subscriber on the server at
+// once, and the second only once released, after a publish the client sent later.
+func TestAWithholdAfterLetsItsFirstPublishesCrossAndHoldsTheNext(t *testing.T) {
+	t.Parallel()
+	uri := URL(t)
+	proxy := StartProxy(t, uri)
+	client := Connect(t, proxy.URL())
+	t.Cleanup(client.Close)
+	direct := Connect(t, uri)
+	t.Cleanup(direct.Close)
+	seen := make(chan *natsgo.Msg, 4)
+	if _, err := direct.ChanSubscribe("proxy.passing.>", seen); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if err := direct.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+
+	withheld := proxy.WithholdAfter("proxy.passing.again", "the same", 1)
+	for _, body := range []string{"the same body", "the same body"} {
+		if err := client.Publish("proxy.passing.again", []byte(body)); err != nil {
+			t.Fatalf("publish %q: %v", body, err)
+		}
+	}
+	testwait.Receive(t, "the proxy to hold back the second publish", withheld.Held())
+	if err := client.Publish("proxy.passing.later", []byte("later")); err != nil {
+		t.Fatalf("publish after the held one: %v", err)
+	}
+	if err := client.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush after the held publish: %v", err)
+	}
+	for _, want := range []string{"proxy.passing.again", "proxy.passing.later"} {
+		if msg := testwait.Receive(t, "the publishes that cross", seen); msg.Subject != want {
+			t.Fatalf("the subscriber received %s %q, want %s: the first publish was held, or the second let through", msg.Subject, msg.Data, want)
+		}
+	}
+	withheld.Release()
+	if msg := testwait.Receive(t, "the held publish after the release", seen); msg.Subject != "proxy.passing.again" {
+		t.Fatalf("the subscriber received %s %q after the release, want the held publish", msg.Subject, msg.Data)
+	}
+}
+
+// WithholdReplyAfter lets its first matching request and answer cross, then holds back the server's
+// answer to the next request as WithholdReply does. A request's publish still crosses, so a
+// responder receives and answers it, but its client gets the answer only once released, after the
+// answer to a later request on a different subject.
+func TestAWithheldReplyReachesTheClientOnlyOnceReleasedWhileItsRequestCrosses(t *testing.T) {
+	t.Parallel()
+	uri := URL(t)
+	proxy := StartProxy(t, uri)
+	client := Connect(t, proxy.URL())
+	t.Cleanup(client.Close)
+	direct := Connect(t, uri)
+	t.Cleanup(direct.Close)
+	requests := make(chan *natsgo.Msg, 4)
+	if _, err := direct.ChanSubscribe("proxy.replied.>", requests); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if err := direct.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	type answer struct {
+		msg *natsgo.Msg
+		err error
+	}
+	ask := func(subject, body string) <-chan answer {
+		answered := make(chan answer, 1)
+		go func() {
+			msg, err := client.RequestWithContext(testwait.Context(t), subject, []byte(body))
+			answered <- answer{msg: msg, err: err}
+		}()
+		return answered
+	}
+	respond := func(what, subject, body string) {
+		t.Helper()
+		request := testwait.Receive(t, what, requests)
+		if request.Subject != subject {
+			t.Fatalf("the responder received %s %q, want %s", request.Subject, request.Data, subject)
+		}
+		if err := request.Respond([]byte(body)); err != nil {
+			t.Fatalf("answer %s: %v", subject, err)
+		}
+	}
+
+	withheld := proxy.WithholdReplyAfter("proxy.replied.held", "hold its answer", 1)
+	passing := ask("proxy.replied.held", "hold its answer")
+	respond("the first matching request, which crosses with its answer", "proxy.replied.held", "the first answer")
+	if got := testwait.Receive(t, "the first matching request's unheld answer", passing); got.err != nil || string(got.msg.Data) != "the first answer" {
+		t.Fatalf("the first matching request ended with %v, %v; want its unheld answer", got.msg, got.err)
+	}
+	held := ask("proxy.replied.held", "hold its answer")
+	respond("the request whose answer is held, at the responder", "proxy.replied.held", "the held answer")
+	testwait.Receive(t, "the proxy to hold back the answer", withheld.Held())
+	later := ask("proxy.replied.later", "answer at once")
+	respond("the later request, at the responder", "proxy.replied.later", "the later answer")
+	if got := testwait.Receive(t, "the later request's answer", later); got.err != nil || string(got.msg.Data) != "the later answer" {
+		t.Fatalf("the later request ended with %v, %v; want its answer", got.msg, got.err)
+	}
+	select {
+	case got := <-held:
+		t.Fatalf("the request whose answer is held ended with %v, %v before the release: the proxy let the answer through", got.msg, got.err)
+	default:
+	}
+
+	withheld.Release()
+	if got := testwait.Receive(t, "the held answer after the release", held); got.err != nil || string(got.msg.Data) != "the held answer" {
+		t.Fatalf("the held request ended with %v, %v after the release; want its answer", got.msg, got.err)
+	}
+}
+
+// WithholdDeliveries holds back the server's messages on one subject to a subscriber through the
+// proxy: of two messages published on the server, the first on the held subject, the subscriber
+// receives the second first and the first only once released.
+func TestAWithheldDeliveryReachesTheSubscriberOnlyOnceReleasedWhileALaterOneCrosses(t *testing.T) {
+	t.Parallel()
+	uri := URL(t)
+	proxy := StartProxy(t, uri)
+	client := Connect(t, proxy.URL())
+	t.Cleanup(client.Close)
+	direct := Connect(t, uri)
+	t.Cleanup(direct.Close)
+	received := make(chan *natsgo.Msg, 4)
+	if _, err := client.ChanSubscribe("proxy.delivered.>", received); err != nil {
+		t.Fatalf("subscribe through the proxy: %v", err)
+	}
+	if err := client.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+
+	withheld := proxy.WithholdDeliveries("proxy.delivered.held")
+	for _, subject := range []string{"proxy.delivered.held", "proxy.delivered.later"} {
+		if err := direct.Publish(subject, []byte(subject)); err != nil {
+			t.Fatalf("publish on %s: %v", subject, err)
+		}
+	}
+	if err := direct.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the publishes: %v", err)
+	}
+	testwait.Receive(t, "the proxy to hold back the delivery", withheld.Held())
+	if msg := testwait.Receive(t, "the delivery published after the held one", received); msg.Subject != "proxy.delivered.later" {
+		t.Fatalf("the subscriber received %s first, want proxy.delivered.later: the proxy let the held delivery through", msg.Subject)
+	}
+
+	withheld.Release()
+	if msg := testwait.Receive(t, "the held delivery after the release", received); msg.Subject != "proxy.delivered.held" {
+		t.Fatalf("the subscriber received %s after the release, want the held delivery", msg.Subject)
+	}
+}
+
 // echoListener copies back everything it is sent, the far end of the round trip a latency proxy's
 // holding is measured over: the proxy relays bytes whatever protocol they belong to, so this needs
 // no NATS, and the test then drives the clock with no handshake of its own to carry.

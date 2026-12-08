@@ -18,20 +18,24 @@
 // session's consumer filter (store's roleClaimFromLeader, under Registry.ReadLaneHolders);
 // KeyValue.NewestFromLeader and KeyValue.ReadFromLeader, whose callers decide a delete or the
 // revision a write is fenced on, and who holds a role, for the session relay's judgement of a role
-// message and the kept lane's handover (store.Registry.RoleClaimFromLeader); and
+// message and the kept lane's handover (store.Registry.RoleClaimFromLeader), and whether a write
+// whose answer did not come landed and is its writer's own (store's landedOwnWrite): a checked
+// write of an interest row, by the Nats-Msg-Id it was written under, and a role claim, by the
+// session and the grant id it names; and
 // KeyValue.GetLatestFromLeader, whose one caller, internal/session's readLatest, reads it for the
 // revision a conditional write that lost to another writes at next (session.SessionRegistry's
 // registration writes), for the record each pass of a rewrite of a session's entry decides from
 // and the revision it writes at, its first pass included, before any write was lost
-// (SessionRegistry.PutClearingGap, SetRepositoryGap, ClearRepositoryGap and RenewWithin), and for
-// SessionRegistry.StoredByWriter, whose callers decide whether the edge listener shows a session,
-// sends to it or names it as a role's holder (cmd/listener's project_scope.go). Each of them makes
-// one stream message get of the key's newest message (leaderMessage), and GetLatest's marker read
-// reads the key's newest message too (newestMessage). KeyValue.GetRevisionFromLeader, which reads
-// one revision of a key, makes its stream message get through leaderMessage as well, read from the
-// leader because a listener's grant holds no direct get by sequence; its one caller,
-// internal/cistore's Store.storedAt, reads a CI record whole at the revision a row of it was made
-// from.
+// (SessionRegistry.PutClaimRefresh, RecheckEdgeWithin and BindEdgeWithin), and for
+// SessionRegistry.StoredByWriter, whose callers decide whether a held session's scope shows a
+// session, sends to it or names it as a role's holder (cmd/listener's project_scope.go), and
+// whether an edge-forwarded request's session is bound to its token (cmd/listener's
+// edge_bound.go). Each of them makes one stream message get of the key's newest message
+// (leaderMessage), and GetLatest's marker read reads the key's newest message too
+// (newestMessage). KeyValue.GetRevisionFromLeader, which reads one revision of a key, makes its
+// stream message get through leaderMessage as well, read from the leader because a listener's
+// grant holds no direct get by sequence; its one caller, internal/cistore's Store.storedAt, reads
+// a CI record whole at the revision a row of it was made from.
 //
 // Three deletes are decided from a copy - a store's cache, fed by its watcher of the bucket, or
 // the list of chunk markers that watcher delivered - and not from the leader, and no
@@ -142,10 +146,10 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 // Get or GetRevision answers for that key: the bucket, the key, the value, the stream sequence that
 // is the key's revision, the time the stream stored it, and whether it is a put, a delete marker or
 // a purge marker. entryOf builds it for NewestFromLeader (the key's newest message) and for
-// GetRevisionFromLeader (its message at one revision); streamMessageReads.read builds it too, with
-// no operation or header set. Its Delta is 0, which is what nats.go's own entry answers for a read
-// of one key (kv.go:676-682, whose kve carries no delta either). header is the headers the stream
-// stores with the message where entryOf builds it, read by isServerWritten.
+// GetRevisionFromLeader (its message at one revision). Its Delta is 0, which is what nats.go's own
+// entry answers for a read of one key (kv.go:676-682, whose kve carries no delta either). header
+// is the headers the stream stores with the message where entryOf builds it, read by
+// isServerWritten and storedMsgID.
 type leaderEntry struct {
 	bucket   string
 	key      string
@@ -168,7 +172,8 @@ func (e leaderEntry) Operation() nats.KeyValueOp { return e.op }
 // out: its stream and subject, its sequence and its time, which a direct get and a RePublish add
 // to what they send, and its source, which a stream that sources another adds (nats.go@v1.53.1
 // js.go:524-530, and Nats-Stream-Source). No writer of a KV bucket sends one: nats.go's Put,
-// Create, Update, Delete and Purge send the message with none of them.
+// Create, Update, Delete and Purge send the message with none of them, and UpdateWithMsgID with
+// none but the writer's own Nats-Msg-Id.
 var serverWrittenHeaders = [...]string{nats.JSStream, nats.JSSubject, nats.JSSequence, nats.JSTimeStamp, "Nats-Stream-Source"}
 
 // isServerWritten reports whether entry, a read of NewestFromLeader or GetFromLeader, is a message
@@ -215,16 +220,23 @@ const (
 
 // LeaderEntry is a key's newest message read from the bucket's stream leader (ReadFromLeader),
 // classified: its kind, the sequence it is stored at (Revision, 0 for an absent key, the true
-// stored sequence otherwise and never a copied one), and the value of a writer's put (nil for every
-// other kind). It is the reading every caller of ReadFromLeader that decides a delete, or the
-// revision a write is fenced on, shares. GetLatestFromLeader, the leader read of internal/session's
-// registration writes, builds none: it answers a LatestEntry, with a put the server wrote as Entry
-// nil beside nats.ErrKeyNotFound at the revision that put is stored at. Both judge a put by
-// isServerWritten, so a new kind of server-written message is classified in one place.
+// stored sequence otherwise and never a copied one), the value of a writer's put (nil for every
+// other kind), and the Nats-Msg-Id that put is stored with (MsgID). It is the reading every caller
+// of ReadFromLeader that decides a delete, or the revision a write is fenced on, shares.
+// GetLatestFromLeader, the leader read of internal/session's registration writes, builds none: it
+// answers a LatestEntry, with a put the server wrote as Entry nil beside nats.ErrKeyNotFound at the
+// revision that put is stored at. Both judge a put by isServerWritten, so a new kind of
+// server-written message is classified in one place.
 type LeaderEntry struct {
 	Kind     LeaderKind
 	Revision uint64
 	Value    []byte
+	// MsgID is the Nats-Msg-Id header of a writer's put as the stream stores it with the message at
+	// Revision, which an UpdateWithMsgID wrote there, read off that same message, so it names the
+	// write whose value and revision these are. It is empty for a put stored with none, for every
+	// other kind, and for a put a handle's own leader read (LeaderReads) answered as an entry this
+	// package did not build, which carries no stored headers.
+	MsgID string
 }
 
 // WrittenByServer reports whether the leader's newest message for the key is a put the server wrote
@@ -234,9 +246,9 @@ func (e LeaderEntry) WrittenByServer() bool { return e.Kind == LeaderServerWritt
 // ReadFromLeader reads key's newest message from the bucket's stream leader (NewestFromLeader) and
 // classifies it (LeaderEntry): a key the stream holds no message for is LeaderAbsent at revision 0,
 // a delete or purge marker is LeaderMarker, a put the server wrote is LeaderServerWritten, and a
-// writer's put is LeaderPut with its value, each marker and put at the sequence it is stored at. A
-// read the leader refused or did not answer is the error, not a kind: no caller may decide a delete
-// or a write over a key it could not read.
+// writer's put is LeaderPut with its value and its Nats-Msg-Id, each marker and put at the sequence
+// it is stored at. A read the leader refused or did not answer is the error, not a kind: no caller
+// may decide a delete or a write over a key it could not read.
 func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry, error) {
 	newest, err := kv.NewestFromLeader(ctx, key)
 	switch {
@@ -249,8 +261,19 @@ func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry,
 	case isServerWritten(newest):
 		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision()}, nil
 	default:
-		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value()}, nil
+		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value(), MsgID: storedMsgID(newest)}, nil
 	}
+}
+
+// storedMsgID is the Nats-Msg-Id header entry, a read of NewestFromLeader, is stored with, and ""
+// for an entry this package did not build (entryOf), which a handle's own leader read
+// (LeaderReads) can answer and which carries no stored headers.
+func storedMsgID(entry nats.KeyValueEntry) string {
+	read, ok := entry.(leaderEntry)
+	if !ok {
+		return ""
+	}
+	return read.header.Get(nats.MsgIdHdr)
 }
 
 // GetFromLeader reads key as Get reads it, with one difference: the leader of the bucket's

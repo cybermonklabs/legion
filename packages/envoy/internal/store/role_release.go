@@ -50,8 +50,8 @@ type RoleReleaseAuthority struct {
 	// handsBack is this release's statement that it is its caller's own hand-back of the roles
 	// whose lane topics it names, so a claim it may not free is marked handed back rather than
 	// left as it stands (RoleClaim.HandedBack, Registry.markRoleClaimHandedBack). It is
-	// unexported because exactly one caller may decide it, Registry.Remove, which is the only
-	// code that can tell a caller's own hand-back of named roles from the expansion of a
+	// unexported because exactly one caller may decide it, Registry.RemoveChecked, which is the
+	// only code that can tell a caller's own hand-back of named roles from the expansion of a
 	// record a deregistration read: a release reaching this package from outside it hands
 	// nothing back, whatever it carries.
 	handsBack bool
@@ -95,8 +95,8 @@ func (a RoleReleaseAuthority) frees(claim RoleClaim, sessionID string) bool {
 //
 // A release that is its caller's hand-back (RoleReleaseAuthority.handsBack) marks a claim it may
 // not free rather than leaving it as it stands (releaseReadRoleClaim). Nothing here infers that:
-// whether a list of topics is the caller's own hand-back is something only Registry.Remove knows,
-// and only it may say so.
+// whether a list of topics is the caller's own hand-back is something only Registry.RemoveChecked
+// knows, and only it may say so.
 func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
 	var kept []string
 	for _, topic := range topics {

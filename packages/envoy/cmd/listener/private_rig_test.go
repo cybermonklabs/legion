@@ -74,26 +74,27 @@ const (
 	listenerPrivateGrant
 )
 
-// listenerPrivateEntries adds to grant the private form of the listener's notification publish
-// and of its role lane subscriptions: a publish of private.*.notifications.>, and a subscribe of
-// private.*.notifications.role.> in the machine's queue group and in the one every listener
-// shares, as bus.ConnectRoleLane subscribes the private role lane beside the public one.
-func listenerPrivateEntries(grant natsgrant.Permissions) natsgrant.Permissions {
+// listenerPrivateEntries adds to grant, the grant of machine's listener, the private form of the
+// listener's notification publish and of its role lane subscriptions: a publish of
+// private.*.notifications.>, and a subscribe of private.*.notifications.role.> in the machine's
+// queue group and in the one every listener shares, as bus.ConnectRoleLane subscribes the private
+// role lane beside the public one.
+func listenerPrivateEntries(grant natsgrant.Permissions, machine string) natsgrant.Permissions {
 	private := contracts.PrivateSubject("*", contracts.RoleTopicPrefix+">")
 	grant.Publish = append(grant.Publish, contracts.PrivateSubject("*", bus.NotificationTopicPrefix+">"))
-	grant.Subscribe = append(grant.Subscribe, private+" "+bus.ListenerQueue(privateRigMachine), private+" "+bus.RoleLaneQueue)
+	grant.Subscribe = append(grant.Subscribe, private+" "+bus.ListenerQueue(machine), private+" "+bus.RoleLaneQueue)
 	return grant
 }
 
-// privateRigPermissions is the permissions grant gives the listener user: this build's static
-// grant, the reads of the bucket beside it, and the private form beside those.
-func privateRigPermissions(grant privateRigGrant) natsgrant.Permissions {
-	permissions := natsgrant.Listener(privateRigMachine)
+// privateRigPermissions is the permissions grant gives machine's listener user: this build's
+// static grant, the reads of the bucket beside it, and the private form beside those.
+func privateRigPermissions(grant privateRigGrant, machine string) natsgrant.Permissions {
+	permissions := natsgrant.Listener(machine)
 	if grant == listenerBucketGrant || grant == listenerPrivateGrant {
 		permissions.Publish = append(permissions.Publish, natsgrant.KVRead(privatebucket.Bucket)...)
 	}
 	if grant == listenerPrivateGrant {
-		permissions = listenerPrivateEntries(permissions)
+		permissions = listenerPrivateEntries(permissions, machine)
 	}
 	return permissions
 }
@@ -185,7 +186,7 @@ type privateRig struct {
 // another grant (restartHub).
 func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	t.Helper()
-	grant := privateRigPermissions(options.grant)
+	grant := privateRigPermissions(options.grant, privateRigMachine)
 	server, uri := testnats.StartConfig(t, privateRigConfig(grant), []string{"-js"}, false)
 	rig := &privateRig{adminURL: privateRigUser(t, uri, "admin"), clock: &edgeClock{}, server: server}
 	rig.admin = testnats.Connect(t, rig.adminURL)
@@ -350,7 +351,7 @@ func (r *privateRig) awaitCurrent(t *testing.T) {
 // connects again.
 func (r *privateRig) restartHub(t *testing.T, grant privateRigGrant) {
 	t.Helper()
-	r.server.Restart(t, privateRigConfig(privateRigPermissions(grant)))
+	r.server.Restart(t, privateRigConfig(privateRigPermissions(grant, privateRigMachine)))
 	r.admin = testnats.Connect(t, r.adminURL)
 	t.Cleanup(r.admin.Close)
 	js, err := r.admin.JetStream(testnats.MaxWait(t))
@@ -847,7 +848,7 @@ func (s *privateSession) takeHeld() {
 // limited-member rule withholds (acknowledgeWithheld).
 const (
 	relayDroppedLine  = "session relay withheld a frame of a closing or private project the session does not see"
-	relayWithheldLine = "listener withheld a frame from a limited member's session"
+	relayWithheldLine = "listener withheld a frame from a held session"
 )
 
 // requireWithheld fails the test unless the relay itself withholds from s the message of event

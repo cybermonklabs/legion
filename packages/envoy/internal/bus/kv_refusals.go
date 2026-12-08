@@ -88,26 +88,19 @@ var natsPackage = reflect.TypeFor[nats.Conn]().PkgPath()
 
 // readsDirect reports whether legacy, a legacy KV handle, sends its reads of a key and of a
 // revision as direct gets, which any copy of the bucket answers, rather than as gets from the
-// stream's leader. A handle this package wraps around nats.go's states it (statedReads), and is
-// asked first: an edge listener's (streamMessageReads, WithStreamMessageReads) sends every read
-// as a get from the stream's leader whatever its stream allows, so the nats.go handle inside it,
-// built for a stream that allows direct gets, would answer for a request it never sends. nats.go
-// decides that for its own handle once, as it builds the handle, from its stream's
-// AllowDirect, keeps it in the handle's unexported useDirect, and reports it through no method
-// (nats.go@v1.55.0 kv.go:562-574, 642-668, 1353-1364), so it is read off the handle: a read of the
-// stream now would cost a request, and could answer otherwise than the read the handle was built
-// from. Only an unanswered read asks this (refusedAfter), so a read the server answers pays
+// stream's leader. nats.go decides that for its own handle once, as it builds the handle, from its
+// stream's AllowDirect, keeps it in the handle's unexported useDirect, and reports it through no
+// method (nats.go@v1.55.0 kv.go:562-574, 642-668, 1353-1364), so it is read off the handle: a read
+// of the stream now would cost a request, and could answer otherwise than the read the handle was
+// built from. Only an unanswered read asks this (refusedAfter), so a read the server answers pays
 // nothing for it.
 //
-// Any other handle nats.go did not build, a test's double (NewKeyValue), states nothing and is
-// taken to read directly, whatever handle it wraps, as nats.go's handle on every bucket this build
-// creates does (Get). So is a nats.go handle that holds no such field:
+// Any other handle nats.go did not build, a test's double (NewKeyValue), is taken to read
+// directly, whatever handle it wraps, as nats.go's handle on every bucket this build creates does
+// (Get). So is a nats.go handle that holds no such field:
 // TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends fails on it, since its handle on a stream
 // without AllowDirect would then be read as a direct one.
 func readsDirect(legacy nats.KeyValue) bool {
-	if stated, ok := legacy.(statedReads); ok {
-		return stated.readsDirectly()
-	}
 	handle := reflect.ValueOf(legacy)
 	if handle.Kind() != reflect.Pointer || handle.IsNil() {
 		return true
@@ -121,14 +114,6 @@ func readsDirect(legacy nats.KeyValue) bool {
 		return true
 	}
 	return useDirect.Bool()
-}
-
-// statedReads is a legacy KV handle that states how it sends its reads of a key and of a revision,
-// which readsDirect asks before it reads nats.go's handle: one this package wraps around nats.go's
-// whose reads are not the requests nats.go's handle would send (streamMessageReads).
-type statedReads interface {
-	// readsDirectly reports whether the handle sends its reads as direct gets.
-	readsDirectly() bool
 }
 
 // watchCreate is the shape of the request a watch sends to create its consumer, as nats.go builds

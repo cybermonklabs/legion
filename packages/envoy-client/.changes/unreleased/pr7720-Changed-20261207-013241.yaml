@@ -1,0 +1,46 @@
+kind: Changed
+body: |-
+  A listener bearer token (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`), such as a Dispatch
+  agent token, now opens the listener's relay socket when the inbound is `listener`
+  (`ENVOY_INBOUND` or `envoy.inbound`): `envoySettings` hands it as `relayCredential`, a
+  `BearerCredential` (the type `bearerCredential` now answers), and each upgrade presents it as
+  `Authorization: Bearer <token>` under the session the plugin registers. The session's broker
+  token no longer opens the socket, which no listener admits it on: on that credential alone
+  `envoySettings` turns inbound messages off and says why. The socket's broker-token path is gone:
+  `ListenerRelayOptions.credential` takes a bearer alone, no open trades for a token or signs a
+  proof, a close 4401 is no longer opened again at once but waits as any other close does, and the
+  runs of waits `relayRun` answers are `refused` (4403, an upgrade refused 401 or 403) and
+  `unavailable` (1013, and an upgrade refused 503 after it), where they were `token` and `broker`.
+  An open for a process that names no session yet is told to the outage report once, as a failed
+  trade was.
+
+  A registration the listener refuses 403 `github_not_served`, as a shared listener refuses a
+  session at the edge that follows a GitHub topic, now has `registerWithRelay` drop exactly the
+  topics it names and register the rest, as for `topic_not_in_project`, where before the whole
+  registration failed and the session received nothing; `refusedTopicsNoticeText` tells the
+  session that the listener serves it no GitHub topic, and `refusedTopicsWhy` words a host's line
+  for each reason.
+
+  The refusals no listener sends are no longer read apart: a 403 `repository_not_in_project`
+  drops no topic and fails the registration as any other refusal does, and a 503
+  `repositories_unknown` is a refusal that leaves the session no consumer. The outage kind
+  `github_withheld` (`InboundOutageKind`) is gone, with its notices "Envoy GitHub topics withheld"
+  and "Envoy GitHub topics followed again". `projectRefusal` (`test/subscribe-answer`) refuses
+  `topic_not_in_project` unless it is given another reason, and the relay socket's stand-in
+  (`test/relay-socket-stand-in`) admits a bearer alone, with `StandInUpgrade.proof` and `revoke`
+  gone.
+
+  A registration the listener puts off with nothing changed (an edge listener's 429
+  `agent_token_rate_limited` or 503 `agent_tokens_at_bound`, or a shared listener's 503
+  `first_registration_in_flight`, read from `EnvoyApiError`'s status and reason, or the 503
+  `agent_token_unanswered` either answers while Dispatch gives no answer about the session's agent
+  token, read from its status and `EnvoyApiError.code`) is the new outage kind `deferred`
+  (`InboundOutageKind`), which `inboundUnavailable` tells at once in the notice
+  "Envoy registration deferred", saying that a consumer the session already has keeps delivering
+  and naming the wait the listener's `Retry-After` gives, where it told the session that it had no
+  durable consumer, and whose end `inboundRestoredNoticeText` words as "Envoy registration
+  accepted". `EnvoyApiError.retryAfterSeconds` now also takes the answer's `Retry-After` header,
+  where it is a whole number of seconds above zero and the body names no `retry_after_seconds`.
+time: 2026-12-07T01:32:41Z
+custom:
+  Issue: pr7720

@@ -2038,14 +2038,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   /**
-   * Said once per outage: the listener refused this session's registration or may not have
-   * recorded it, or the session holds no relay subject. The session still runs, and the heartbeat
-   * registers again every tick until one is accepted. The outage's kind (`InboundOutageKind`,
-   * which says what each kind means for what reaches the session) picks the stderr line
-   * (`INBOUND_UNAVAILABLE_LINES`), and `inboundUnavailableNoticeText` words the notice card for
-   * every host. An accepted registration after a told outage tells the session once, by the same
-   * path, worded for the kind of the last outage it was told (`INBOUND_RESTORED_LINES`). A session
-   * whose shutdown has begun is told neither (`stopping`): the shutdown closed the relay on
+   * Said once per outage: the listener refused this session's registration, put it off or may not
+   * have recorded it, or the session holds no relay subject. The session still runs, and the
+   * heartbeat registers again every tick until one is accepted. The outage's kind
+   * (`InboundOutageKind`, which says what each kind means for what reaches the session) picks the
+   * stderr line (`INBOUND_UNAVAILABLE_LINES`), and `inboundUnavailableNoticeText` words the notice
+   * card for every host. An accepted registration after a told outage tells the session once, by
+   * the same path, worded for the kind of the last outage it was told (`INBOUND_RESTORED_LINES`). A
+   * session whose shutdown has begun is told neither (`stopping`): the shutdown closed the relay on
    * purpose, and the record is deleted next.
    */
   const inboundOutage = inboundUnavailable(
@@ -2071,8 +2071,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       stopping: () => shuttingDown,
     },
   )
-  // A relay socket's refused trade is this session's outage too, told once with its
-  // registrations', which only a registration the listener accepted ends.
+  // A relay socket's failed open and a refusal of the session's relay subject are this session's
+  // outage too, told once with its registrations', which only a registration the listener
+  // accepted ends.
   options.reportOutagesTo?.(inboundOutage)
 
   let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined
@@ -2187,19 +2188,26 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         return registering
       },
       // A registration the listener refused, for any of the reasons `ErrorWireSchema.reason`
-      // lists, leaves the session with no consumer at all: the session is told once, at once, and
-      // the heartbeat asks again. A registration the bus-outage 503 answered (`isBusUnanswered`)
-      // is not recorded for certain, but its consumer may still deliver. That failure is held
-      // for the bound first (`INBOUND_FIRST_OPEN_BOUND_MS`): the session is told once only when
-      // such a failure comes at or after the bound's end, and an accepted registration inside
-      // the bound ends the hold with nothing said.
+      // lists but the three that put it off, leaves the session with no consumer at all: the
+      // session is told once, at once, and the heartbeat asks again. A registration the listener
+      // put off (`deferred`: the edge's 429 `agent_token_rate_limited` or 503
+      // `agent_tokens_at_bound`, a shared listener's 503 `first_registration_in_flight`, or the
+      // 503 `agent_token_unanswered` of either, a code) changed nothing, so a consumer the
+      // session already has goes on delivering: it is told once, at once, as a registration put
+      // off, and the heartbeat asks again. A registration the
+      // bus-outage 503 answered (`isBusUnanswered`) is not recorded for certain, but its consumer
+      // may still deliver. That failure is held for the bound first
+      // (`INBOUND_FIRST_OPEN_BOUND_MS`): the session is told once only when such a failure comes
+      // at or after the bound's end, and an accepted registration inside the bound ends the hold
+      // with nothing said.
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(sessionID, asking, result)
       },
-      // An edge listener refused these topics for the projects of the session's token: they stop
-      // being followed, here and in the ledger, so no later registration carries them and a
-      // restart does not follow them again, and the session is told which, once, where it is told
-      // an outage, whichever path registered. A session this process has since left keeps its own.
+      // The listener refused these topics, which it serves this session no message of (one of no
+      // project of the session's token, or, at the edge, a GitHub topic): they stop being
+      // followed, here and in the ledger, so no later registration carries them and a restart does
+      // not follow them again, and the session is told which and why, once, where it is told an
+      // outage, whichever path registered. A session this process has since left keeps its own.
       drop: (topics, reason) => {
         if (identity.id !== sessionID) return
         for (const topic of topics) userTopics.delete(topic)

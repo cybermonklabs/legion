@@ -1,6 +1,12 @@
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { bearerCredential, bearerSource, fileBearer, type RequestCredential } from "./bearer";
+import {
+  type BearerCredential,
+  bearerCredential,
+  bearerSource,
+  fileBearer,
+  type RequestCredential,
+} from "./bearer";
 import {
   type BrokerSessionName,
   brokerCredential,
@@ -187,10 +193,10 @@ const NO_NATS_CONNECTION = "this session opens no NATS connection";
 /** How a session takes inbound messages: over `natsUrls` (never empty) with `natsCredential`, the
  * nkey user a seed names, the session's broker token, or none for a server that asks for no
  * credential; through the listener's relay socket (`relaySetting`, the setting that chose it:
- * `ENVOY_INBOUND`, or `envoy.inbound in <file>`), presenting `relayCredential`, the session's
- * broker credential, the only one the socket admits (`src/listener-relay.ts`); or not at all,
- * `off` saying why, and `noSessionNamed` set where the reason is a broker token for a process that
- * names no session (`NoSessionNamedError`).
+ * `ENVOY_INBOUND`, or `envoy.inbound in <file>`), presenting `relayCredential`, the listener's
+ * bearer (`listenerInbound`, `src/listener-relay.ts`); or not at all, `off` saying why, and
+ * `noSessionNamed` set where the reason is a process that names no session, for its broker token
+ * (`NoSessionNamedError`) or for its relay socket.
  * `natsServersSetting` names the setting the servers came from (`ENVOY_NATS_URL`, or
  * `envoy.natsUrls in <file>`), which a log names them by (`natsServersForLog`), never by their
  * text. */
@@ -200,7 +206,7 @@ export type EnvoyInbound =
       readonly natsServersSetting: string;
       readonly natsCredential: NatsCredential;
     }
-  | { readonly relaySetting: string; readonly relayCredential: RequestCredential }
+  | { readonly relaySetting: string; readonly relayCredential: BearerCredential }
   | { readonly off: string; readonly noSessionNamed?: true };
 
 /** An Envoy a session uses: every value resolved, credentials included. */
@@ -358,27 +364,29 @@ function natsConflictText(source: string, natsSetting: string): string {
 
 /**
  * The relay socket's inbound, which `source` chose (`ENVOY_INBOUND`, or `envoy.inbound in
- * <file>`), or why it is off. Refused beside a NATS server named for the session (`natsSetting`,
- * the setting that named it), naming both rather than one of the two silently winning; for a
- * listener credential that is not the session's broker token, which is the only one the socket
- * admits; for a caller that names no session, whose token would be the machine's or the
- * signed-in person's, not the session the socket is for. A listener at a plain http address of
+ * <file>`), or why it is off. The socket presents the listener's bearer (`ENVOY_TOKEN_FILE`,
+ * `ENVOY_TOKEN` or `envoy.token`) as `Authorization: Bearer <token>`, under the session this
+ * process names: a Dispatch agent token that an edge listener admits. Refused beside a NATS server
+ * named for the session (`natsSetting`, the setting that named it), naming both rather than one
+ * of the two silently winning; with no credential at all, naming why this machine has no broker
+ * route; for a caller that names no session, which has no session to open the socket under; and
+ * with the session's broker credential (`DPoP`), which no listener admits on the socket (a shared
+ * listener serves no relay socket, and an edge listener admits only an agent token), so the
+ * session is told why rather than refused at every upgrade. A listener at a plain http address of
  * another machine is refused before this, for Envoy as a whole (`plainHttpOffMachine`).
  */
 function listenerInbound(
   source: string,
   natsSetting: string | undefined,
-  credential: RequestCredential | { readonly noBrokerRoute: string },
+  credential:
+    | { readonly bearer: BearerCredential }
+    | { readonly broker: RequestCredential }
+    | { readonly noBrokerRoute: string },
   session: BrokerSessionName | undefined
 ): EnvoyInbound {
   if (natsSetting !== undefined) return { off: natsConflictText(source, natsSetting) };
   if ("noBrokerRoute" in credential) {
     return { off: `${source} is listener, but ${credential.noBrokerRoute}` };
-  }
-  if (credential.scheme !== "DPoP") {
-    return {
-      off: `${source} is listener, but the listener's credential is a bearer (ENVOY_TOKEN, ENVOY_TOKEN_FILE or envoy.token), and the relay socket admits only the session's broker token`,
-    };
   }
   if (session === undefined) {
     return {
@@ -386,7 +394,12 @@ function listenerInbound(
       noSessionNamed: true,
     };
   }
-  return { relaySetting: source, relayCredential: credential };
+  if ("broker" in credential) {
+    return {
+      off: `${source} is listener, but the listener's credential is the session's broker token, and the relay socket admits only the listener's bearer (ENVOY_TOKEN, ENVOY_TOKEN_FILE or envoy.token), a Dispatch agent token that an edge listener admits`,
+    };
+  }
+  return { relaySetting: source, relayCredential: credential.bearer };
 }
 
 /**
@@ -450,7 +463,8 @@ export async function envoySettings(
     readonly nats?: boolean | undefined;
     /** The session a broker trade writes under (`BrokerSessionName`), for a caller that acts as
      * one: the listener's credential's, and the NATS connection's where it presents the broker
-     * token. A bearer or seed route resolves the same whatever it says. */
+     * token. A bearer or seed route resolves the same whatever it says, but for the relay socket,
+     * which opens under it and is refused without it (`listenerInbound`). */
     readonly session?: BrokerSessionName | undefined;
   } = {}
 ): Promise<EnvoySettings> {
@@ -522,8 +536,9 @@ export async function envoySettings(
     }
   }
   let credential: RequestCredential | undefined;
-  // Why this machine has no broker credential, where it has none and no bearer either.
-  let noBrokerRoute = "";
+  // What the relay socket would open with: the listener's bearer where one is set, else this
+  // machine's broker credential, else why it has none.
+  let relayCredential: Parameters<typeof listenerInbound>[2] = { noBrokerRoute: "" };
   try {
     const source = await bearerSource(env, "ENVOY", () =>
       section.token === undefined
@@ -542,12 +557,18 @@ export async function envoySettings(
       // credential is unaffected — it reads the request's identity, or none, the same way, and a
       // trade that fails leaves its calls standing (`createEnvoyClient`, transport.ts).
       const route = brokerRouteConfigured(env);
-      credential = route.traded ? brokerCredential(env, options.session) : undefined;
-      if (!route.traded) noBrokerRoute = route.gap;
+      if (route.traded) {
+        credential = brokerCredential(env, options.session);
+        relayCredential = { broker: credential };
+      } else {
+        relayCredential = { noBrokerRoute: route.gap };
+      }
     } else {
-      credential = bearerCredential(
+      const bearer = bearerCredential(
         source.kind === "variable" ? source.token : await fileBearer(source, url, "ENVOY", env)
       );
+      credential = bearer;
+      relayCredential = { bearer };
     }
   } catch (error) {
     return offWithError(messageFor(error));
@@ -559,12 +580,7 @@ export async function envoySettings(
     // Never echoed: a credential pasted into the wrong setting would be.
     inbound = { off: `${choice.source} is neither nats nor listener` };
   } else if (choice?.value === "listener") {
-    inbound = listenerInbound(
-      choice.source,
-      natsSetting,
-      credential ?? { noBrokerRoute },
-      options.session
-    );
+    inbound = listenerInbound(choice.source, natsSetting, relayCredential, options.session);
   } else if (natsSetting === undefined) inbound = { off: NO_NATS_SERVER };
   else {
     try {

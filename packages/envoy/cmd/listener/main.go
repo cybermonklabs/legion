@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenfd"
 )
 
 // listenerDeps holds the NATS-dependent resources, all open. main builds the /v1 handlers over it
@@ -88,7 +87,7 @@ type listenerDeps struct {
 	caches []listenerCache
 	// wakes publishes the wake reports a role send with no holder and a send to a session with no
 	// record raise, off those paths and under the listener's own lifetime (wakeReporter); nil in a
-	// test that builds the deps without it, and in edge mode, either of which reports no wake.
+	// test that builds the deps without it, which reports no wake.
 	wakes *wakeReporter
 	// consumer names the durable whose lag /healthz reports.
 	consumer   string
@@ -125,13 +124,6 @@ type listenerDeps struct {
 	// stop removes the registration of a session of those projects (deleteSessionHandler). nil
 	// names none.
 	legionDaemons legionDaemonPrincipals
-	// relaySockets is an edge listener's relay sockets (relay_socket.go), nil on every other
-	// listener, which answers the socket's path 404 (relaySocketRoute).
-	relaySockets *relaySockets
-	// repositories is the edge listener's reader of the repositories its projects' issues
-	// resolve to (the broker's GET /v1/project-repositories, edge_repositories.go), nil on every
-	// listener but an edge one.
-	repositories *edgeRepositories
 	// registrationBudget is the budget of POST /v1/interests/subscribe (subscribeHandler): its
 	// store work and every consumer call it makes, the repair after its entry included, timed from
 	// the request's arrival. Zero uses the listener's route budget (sendRequestBudget in production).
@@ -647,8 +639,8 @@ var errRoleLaneInactive = errors.New("role lane subscription inactive")
 
 // roleLaneInactive reports whether lane, the role lane's own client (bus.ConnectRoleLane),
 // forwards no role message: its connection is not connected, or it holds no valid subscription
-// that the server accepted (bus.Client.CoreSubOK). A nil lane, an edge listener's, which opens
-// none (startRoleLane), or a test's that builds the handlers without it, is not inactive. /healthz
+// that the server accepted (bus.Client.CoreSubOK). A nil lane, a test's that builds the handlers
+// without it, is not inactive. /healthz
 // and the self-health probe both read it.
 func roleLaneInactive(lane *bus.Client) bool {
 	return lane != nil && (!lane.Connected() || !lane.CoreSubOK())
@@ -1167,8 +1159,8 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 
 // promptReconnectBuild and silentCutPingIntervalBuild are a test build's switches for the
 // listener's own NATS clients, set with -ldflags (-X main.promptReconnectBuild=1,
-// -X main.silentCutPingIntervalBuild=250ms; test_build_test.go builds those binaries), as
-// relaySocketCheckBuild is set. They are empty in every other build, whose clients keep the bus's
+// -X main.silentCutPingIntervalBuild=250ms; test_build_test.go builds those binaries). They are
+// empty in every other build, whose clients keep the bus's
 // own waits. promptReconnectBuild=1 gives every client the listener dials bus.WithPromptReconnect
 // (listenerDialOptions), so a test that restarts its NATS server finds the listener back within
 // milliseconds rather than on nats.go's next 1 s ReconnectWait.
@@ -1185,7 +1177,7 @@ var (
 // bus.WithRequestWait where the build's route budget is above production
 // (listenerRequestWaitOptions). main hands them to every bus client the listener connects: the
 // main client, the role lane and the session-consumer connection through its start
-// (natsStart.extra), and an edge listener's relay-socket client.
+// (natsStart.extra).
 func listenerDialOptions() []bus.ConnectOption {
 	var options []bus.ConnectOption
 	switch promptReconnectBuild {
@@ -1360,13 +1352,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// An edge listener admits a broker token alone, so it refuses to start beside any other
-	// credential, beside Dispatch's principal, beside webhooks, and without the broker-token
-	// settings (validateEdgeMode), before any of them is read below.
-	if err := validateEdgeMode(cfg.EdgeProjects, os.Environ()); err != nil {
+	// Edge mode (ENVOY_EDGE_UPSTREAM_URL) is a front of its own, which runs none of what follows
+	// (runEdge, edge.go). Its settings are read first, so a start beside a setting the edge does
+	// not read refuses before anything is bound, and every listener refuses the retired
+	// ENVOY_EDGE_PROJECTS (validateEdgeMode).
+	edge, err := resolveEdgeSettings(cfg, os.LookupEnv, os.Environ())
+	if err != nil {
 		log.Fatal(err)
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
+	if edge != nil {
+		runEdge(cfg, *edge, logger)
+		return
+	}
 	// The first lines of the log belong to the settings a deployment still carries and this
 	// listener does not read, before it does any other work, so an operator reading from the top
 	// meets them.
@@ -1431,13 +1429,20 @@ func main() {
 		log.Fatal(err)
 	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
+	// The edge hop's settings are read beside the bearers' own, so a half-configured hop refuses
+	// the start naming the setting it lacks. Its verifier is the hop's own, never the
+	// ENVOY_OIDC_* pair's, so a listener open to its other callers stays open to them.
+	edgeHopConfig, err := resolveEdgeHopSettings(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
 	apiAuthConfig := listenerAPIAuth{
 		token:        apiToken,
 		verifier:     apiVerifier,
 		accounts:     oidcAccounts,
 		google:       googleCallers,
 		brokers:      brokerTokenAuth,
-		edgeProjects: cfg.EdgeProjects,
+		edgeHop:      newEdgeHop(edgeHopConfig),
 		allowedHosts: cfg.AllowedHosts,
 		logger:       logger,
 	}
@@ -1478,12 +1483,7 @@ func main() {
 	// Phase 2: Serve on the socket the listener inherited (ENVOY_LISTEN_FD) or bind its address,
 	// in the main goroutine before any NATS work begins, so /healthz is reachable as soon as Serve
 	// starts, whatever the NATS connection's latency.
-	var ln net.Listener
-	if cfg.ListenSocket != nil {
-		ln, err = listenfd.Adopt(*cfg.ListenSocket)
-	} else {
-		ln, err = net.Listen("tcp", cfg.ListenAddress())
-	}
+	ln, err := listenerSocket(cfg)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1501,20 +1501,6 @@ func main() {
 
 	// Metrics registry — /metrics available during startup (like /healthz).
 	met := metrics.New()
-	// An edge listener (ENVOY_EDGE_PROJECTS) holds itself to its own NATS grant from its first
-	// connection on (edgeGrant): every connection names its inboxes under its machine's prefix, the
-	// main client reads the stream and owns none, no role lane opens, no wake report is published,
-	// no task relay runs, and its delivery handlers keep no role message and publish no exception
-	// on a lane the grant leaves out. Every other listener has none (edge nil).
-	var edge *edgeGrant
-	if len(cfg.EdgeProjects) > 0 {
-		grant, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, met)
-		if err != nil {
-			logger.Error("edge listener grant refused", slog.String("error", err.Error()))
-			os.Exit(1)
-		}
-		edge = grant
-	}
 	messagesReceived := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
 	messagesDelivered := met.NewCounter("envoy_messages_delivered_total", "Total message delivery attempts")
 	messagesNAKed := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
@@ -1594,8 +1580,8 @@ func main() {
 	v1Handler := v1API(apiAuthConfig, v1Gate)
 	mux.Handle("/v1", v1Handler)
 	mux.Handle("/v1/", v1Handler)
-	// /readyz says whether /v1 can serve: it is the path a load balancer's health check reads (the
-	// edge's), so a starting pod takes no request before its /v1 can serve one, and a pod whose bus
+	// /readyz says whether /v1 can serve: it is the path a load balancer's health check reads, so
+	// a starting pod takes no request before its /v1 can serve one, and a pod whose bus
 	// is down takes none until it is back (readyzHandler). /healthz stays as it is for the probes
 	// that read it.
 	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
@@ -1625,9 +1611,7 @@ func main() {
 	// higher generation (bus.ConnectOwningStream). The start waits out a refusal of its credential,
 	// at the connect or at the stream's reconcile, for up to listenerCredentialWait (start), as a
 	// hub that has yet to reload a new nkey refuses it: /livez answers 204 meanwhile and /healthz
-	// 503 naming the refusal. An edge listener owns no stream: its start reads it in place of the
-	// reconcile and waits out a refusal of the connect or of that read alike, and ends here at once
-	// when the server has no stream (connectListenerBus).
+	// 503 naming the refusal (connectListenerBus).
 	//
 	// A start that fails ends the process (openListenerBus) with a line that names the step,
 	// because this step and the two below it are the whole of the start-up between the listening
@@ -1638,11 +1622,11 @@ func main() {
 	// refused, an nkey user by its public key, which is what an operator looks for in the hub's
 	// authorization (startFailureLine). main hands the step the log package's logger and os.Exit,
 	// so the line is the process's last and the process exits 1 at it.
-	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
+	client, _ := openListenerBus(cfg, instance, start, log.Default(), os.LookupEnv, os.Exit)
 	// The view of envoy_private_projects starts on the connected client, beside the rest of the
-	// start, so its first answer, which both gates wait for, comes while the stores below open. An
-	// edge listener's grant refuses the bucket, which the view reads as no project closing or
-	// private. The client's drain ends its watcher.
+	// start, so its first answer, which both gates wait for, comes while the stores below open. A
+	// grant that refuses the bucket is read by the view as no project closing or private. The
+	// client's drain ends its watcher.
 	privateProjects.start(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
@@ -1659,10 +1643,9 @@ func main() {
 	// a start not yet serving.
 	starting := context.Background()
 	// The spent-proof bucket, before anything of /v1 can be served. Every listener opens it,
-	// whether or not it takes broker tokens, so an edge listener, whose grant creates no bucket,
-	// finds the one a full listener of this build made; a listener configured to take broker
-	// access tokens on a bus that cannot open it refuses to start, naming the setting, rather than
-	// recording spent proofs where its own replicas cannot see them (brokerTokens.open).
+	// whether or not it takes broker tokens; a listener configured to take broker access tokens on
+	// a bus that cannot open it refuses to start, naming the setting, rather than recording spent
+	// proofs where its own replicas cannot see them (brokerTokens.open).
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait())); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
 	}
@@ -1945,28 +1928,16 @@ func main() {
 
 	// Wake reports the send routes raise are published off those routes, under a lifetime of the
 	// listener's own — the shutdown ends every retry still running — and a cap on how many retry
-	// at once (wakeReporter). An edge listener reports none: its grant may not publish the wake
-	// topic (natsgrant.Edge), so its send routes report no wake, and its agent path leaves the
-	// wake to the shared listeners (reportNoRecordWake).
+	// at once (wakeReporter).
 	wakesCtx, stopWakeReports := context.WithCancel(context.Background())
-	var wakes *wakeReporter
-	if edge == nil {
-		wakes = newWakeReporter(wakesCtx, client)
-	}
+	wakes := newWakeReporter(wakesCtx, client)
 
 	// Phase 6: Open the role lane and /v1 onto the stores, then bind the durable consumer.
 	// One hand-off serves the three paths that find no session to deliver to: a send's, a role
-	// publish's (both on /v1) and an agent subject's on the bus. An edge listener hands nothing
-	// off, as it reports no wake: its grant may not publish the hand-off subject
-	// (listenerwire.LegionHandoffSubject, natsgrant.Edge), so each of those paths answers there as
-	// it did before the hand-off existed.
-	var handoff *legionHandoff
-	if edge == nil {
-		handoff = newLegionHandoff(client, registry, sessions, legionAgents, logger, privateProjects)
-	}
+	// publish's (both on /v1) and an agent subject's on the bus.
+	handoff := newLegionHandoff(client, registry, sessions, legionAgents, logger, privateProjects)
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
-		edge:                  edge,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,
@@ -2033,8 +2004,8 @@ func main() {
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
 
-	// The role lane (startRoleLane), the start's second connect; an edge listener opens none.
-	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
+	// The role lane (startRoleLane), the start's second connect.
+	lane, err := startRoleLane(cfg, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
 	if err != nil {
 		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
 		client.Conn.Close()
@@ -2058,7 +2029,7 @@ func main() {
 	// consumer the listener's own delete had not reached, and with it the only record of where
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
-	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, privateProjects, sessions, logger, edge, start, os.LookupEnv, os.Exit)
+	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, privateProjects, sessions, logger, start, os.LookupEnv, os.Exit)
 	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
 	// which keeps sessionConsumerCallTimeout.
 	delivery.registrationCallBudget = storeRequestWait()
@@ -2072,9 +2043,7 @@ func main() {
 	// (sessionRelays.privateVerdict); the relays refuse a delivery whose view is not the
 	// configuration's (startSessionRelays).
 	// The relay hears registrations from the moment /v1 opens, and relays once this task holds its
-	// machine's durable binding (below). An edge listener's relay takes its receipts under its
-	// machine's receipt family (natsgrant.EdgeRelayReplyPrefix), on which the replica serving the
-	// session's relay socket publishes them.
+	// machine's durable binding (below).
 	relays, err := startSessionRelays(delivery, deliveryConfig)
 	if err != nil {
 		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
@@ -2086,44 +2055,10 @@ func main() {
 	// (followPrivateProjects), so a bucket change that no longer gives a session a project takes
 	// that project's private filters away with no new registration.
 	relays.followPrivateProjects()
-	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
-	// own, as the main client's but for its name, whose slow consumers stay off the main
-	// connection's last error (confirmPublished reads it); every other listener serves none.
-	var sockets *relaySockets
-	if edge != nil {
-		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection())
-		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
-		if err != nil {
-			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))
-			relays.stop(context.Background())
-			delivery.close()
-			client.Conn.Close()
-			os.Exit(1)
-		}
-		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
-	}
-	// An edge listener reads the repositories its projects' issues resolve to from the broker's
-	// GET /v1/project-repositories, with its own broker account, and its relay holds every GitHub
-	// frame to them. It is set before the relay relays anything, which only the durable binding
-	// below starts.
-	var repositories *edgeRepositories
-	if len(cfg.EdgeProjects) > 0 {
-		repositories = newEdgeRepositories(brokerConfig.BrokerURL, brokerConfig.account(), cfg.EdgeProjects, newEdgeWithheldCounter(met), logger)
-		relays.repositories = repositories
-		sockets.repositories = repositories
-		// The first read of every project's answer is made before /v1 serves, so a relay socket
-		// this replica opens judges a GitHub frame by a fresh answer from its first frame, rather
-		// than waiting for the refresh loop, which starts only after the durable binding. A read
-		// that fails keeps no answer, each read is bounded (edgeRepositoryReadTimeout), and a
-		// socket answers a GitHub frame it cannot judge nak (relaySocket.withhold), so the relay
-		// sends it again.
-		repositories.refresh(context.Background())
-	}
 	// The task relay relays each claim's task value from the Legion daemons' task bucket to the
 	// session holding the claim's role, on that session's relay subject, from the listener that
 	// relays the session's consumer. It opens the bucket only once this listener gives consumer
 	// delivery, and nothing it meets ends the start or reaches the self-health monitor (taskRelay).
-	// An edge listener, whose grant holds none of the bucket's reads, runs none (tasks nil).
 	tasks := startTaskRelay(relays, taskRelayInterval, taskRelayReadInterval, bus.RequestTimeout)
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
@@ -2134,7 +2069,6 @@ func main() {
 		delivery:  delivery,
 		relays:    relays,
 		tasks:     tasks,
-		sockets:   sockets,
 		caches:    caches,
 		known:     known,
 		stopWakes: stopWakeReports,
@@ -2172,8 +2106,6 @@ func main() {
 		senderLimit:         senderMessageLimit,
 		dispatchPrincipal:   dispatchPrincipal,
 		legionDaemons:       legionDaemons,
-		relaySockets:        sockets,
-		repositories:        repositories,
 		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
 		// keeps the route budget.
 		registrationBudget: storeRequestWait(),
@@ -2303,25 +2235,9 @@ func main() {
 	// Each pass walks the kept copies from where its last completed pass left off, about the last
 	// hour, and reads the head of each lane it finds there; the first pass of the process walks
 	// every kept copy the stream holds (startKeptRoleSweep, role_keep_sweep.go). Its cadence is the
-	// interval the repeated wake report is named by (roleWakeInterval). An edge listener runs none,
-	// since its grant writes no kept lane: the shared listeners' sweeps hand over the lanes of roles
-	// held at the edge too.
+	// interval the repeated wake report is named by (roleWakeInterval).
 	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
-
-	// Phase 6b0: An edge listener reads its projects' repositories again every
-	// edgeRepositoryRefresh and removes the interests of a repository that left them
-	// (runEdgeRepositories). It lists the interest bucket, so it stops with the reapers.
-	if repositories != nil {
-		edgeDone := make(chan struct{})
-		go func() {
-			defer close(edgeDone)
-			ticker := time.NewTicker(edgeRepositoryRefresh)
-			defer ticker.Stop()
-			runEdgeRepositories(kvLoopsCtx, ready, cfg.MachineID, ticker.C)
-		}()
-		kvLoopsDone = append(kvLoopsDone, edgeDone)
-	}
 
 	// Phase 6b0a: Free the slot every session consumer whose session ended without deregistering
 	// holds. The deregistration route deletes the consumer of a registration it removed, and a
@@ -2367,11 +2283,8 @@ func main() {
 	// topic the Legion daemons read wakes of released issue pods from. Without it a daemon
 	// cannot tell "the listener sends no reports" from "the listener has nothing to report", so
 	// it releases nothing: this is the positive signal that lets release run at all. It shares
-	// summaryCtx, which the shutdown cancels. An edge listener reports no wake, so it says
-	// nothing here either.
-	if edge == nil {
-		startListenerReadyReports(summaryCtx, client, logger, listenerReadyInterval)
-	}
+	// summaryCtx, which the shutdown cancels.
+	startListenerReadyReports(summaryCtx, client, logger, listenerReadyInterval)
 
 	// Phase 6b4: Log the old-form counter and the start-time gauge, now and every
 	// legacySubjectsLogInterval, for legacy-subjects-gate.sh's reader of a listener in a cluster,
@@ -2445,8 +2358,8 @@ func main() {
 // openSessionDelivery opens the session-consumer connection. If it fails, it logs the error,
 // closes the main connection, and calls exit(1). An error returns only if exit returns,
 // so a test can drive the start clock and check the whole failure path without exiting.
-func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, client *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, edge *edgeGrant, start *natsStart, lookup func(string) (string, bool), exit func(int)) (*sessionDelivery, error) {
-	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, view, sessions, logger, edge, start)
+func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, client *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, start *natsStart, lookup func(string) (string, bool), exit func(int)) (*sessionDelivery, error) {
+	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, view, sessions, logger, start)
 	if err != nil {
 		start.stepFailed(logger, "session consumer connection failed: every session is delivered through a consumer of its own", err, lookup)
 		client.Conn.Close()
@@ -2536,8 +2449,8 @@ type listenerLoops struct {
 // listenerParts are the parts of a started listener that shut down: server is the /v1 HTTP server,
 // client the main bus connection, lane the role lane, delivery the session-consumer connection,
 // relays the relay of its consumers (nil when it does not run), tasks the task relay, which
-// publishes on that connection too (nil when it does not run), sockets an edge listener's relay
-// sockets (nil on every other listener), and caches the KV caches whose watchers are retired last.
+// publishes on that connection too (nil when it does not run), and caches the KV caches whose
+// watchers are retired last.
 type listenerParts struct {
 	server   *http.Server
 	client   *bus.Client
@@ -2545,7 +2458,6 @@ type listenerParts struct {
 	delivery *sessionDelivery
 	relays   *sessionRelays
 	tasks    *taskRelay
-	sockets  *relaySockets
 	caches   []listenerCache
 	// known is the known-session store, whose watcher is retired with the caches' but which is
 	// none of them (listenerDeps.known); nil on a listener with no store, which retires nothing.
@@ -2560,11 +2472,10 @@ type listenerParts struct {
 // has to cover stopBudget, and a pod of this listener grants listenerGraceMargin above it;
 // TestListenerPodGracesCoverTheStopBudget holds the rendered pods to both.
 const (
-	// stopHTTPGrace bounds the first part of the stop: seven waits run under the one context it
-	// opens, in this order - an edge listener's relay sockets' close frames (relaySockets.stop,
-	// every socket at once, each write bounded at relaySocketCloseGrace), the relays' stop, the
-	// HTTP server's shutdown, the consumer deletes still in flight, the session-consumer drain,
-	// the wait for a self-health rebuild still running (loops.monitorDone) and the wait for each
+	// stopHTTPGrace bounds the first part of the stop: six waits run under the one context it
+	// opens, in this order - the relays' stop, the HTTP server's shutdown, the consumer deletes
+	// still in flight, the session-consumer drain, the wait for a self-health rebuild still
+	// running (loops.monitorDone) and the wait for each
 	// KV bucket pass still running (loops.kvLoopsDone). The last two are the ones that most
 	// plausibly spend it on a loaded node, so whoever sizes this number reads them too.
 	stopHTTPGrace = 10 * time.Second
@@ -2607,10 +2518,7 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	}
 
 	// Ordered shutdown:
-	// 1. Relay sockets — an edge listener closes each with 1012, on which its client opens it
-	//    again at once on another replica, and refuses every upgrade after it. The HTTP server's
-	//    shutdown below does not wait for a hijacked connection, so nothing else would close them.
-	// 2. Session relays and the task relay — stop relaying: each session relay run is cancelled
+	// 1. Session relays and the task relay — stop relaying: each session relay run is cancelled
 	//    and, if it was pulling, returns the messages it holds to the server with a nak
 	//    (sessionRelays.release), so they are delivered again at once rather than after their ack
 	//    wait, and the stop waits for the relay loop and every run within shutdownCtx. When
@@ -2618,10 +2526,9 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	//    publish a frame, have one acked on the session's done reply (onReply) or nak what it holds
 	//    (sessionRelays.stop). The task relay retires its watcher, which the drain below ends
 	//    (taskRelay.end).
-	// 3. HTTP server — stop accepting new requests, drain in-flight.
+	// 2. HTTP server — stop accepting new requests, drain in-flight.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), stopHTTPGrace)
 	defer cancel()
-	parts.sockets.stop()
 	parts.relays.stop(shutdownCtx)
 	parts.tasks.stop()
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {

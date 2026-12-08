@@ -182,29 +182,42 @@ const RoleHeldWireSchema = z.object({
  */
 const ErrorWireSchema = z.object({
   error: z.string(),
+  // The listener's machine-readable code, where its body carries one. One code puts a request off
+  // and changes nothing of the session, as three reasons below do: the 503
+  // `agent_token_unanswered` (`listenerwire.CodeAgentTokenUnanswered`), with `Retry-After`, which
+  // the edge's gate and a shared listener each answer when Dispatch gives no answer about the
+  // request's agent token, before anything is forwarded or admitted.
   code: z.string().optional(),
   // Why the listener refused. This list is the one every other comment in these packages points
   // at, and it is the listener's own (`cmd/listener/session_delivery.go`'s delivery reason
-  // constants and the refusals that carry them, and `listenerwire.SenderRateLimited`, which
-  // `cmd/listener/sender_limit.go` builds). A registration it can give the session no consumer: 503
+  // constants and the refusals that carry them, `listenerwire.SenderRateLimited`, which
+  // `cmd/listener/sender_limit.go` builds, and `listenerwire`'s `EdgeReason` constants of a
+  // refusal at the edge). A registration it can give the session no consumer: 503
   // `consumer_error` (a consumer call that failed, or a listener holding no session-consumer
   // connection), 503 `no_grant` (the listener's NATS user may not manage session consumers), 503
   // `consumer_limit` (the stream holds as many consumers as its `max_consumers` allows, so the
   // server creates no more), 413 `too_large` (the consumer's filter makes a request past the
   // server's max payload, refused at every retry), 409 `not_requested` (the registration asked
-  // for no consumer) and 409 `invalid_session_id` (the id names no consumer). A registration an
-  // edge listener holds to the projects of the session's token: 403 `topic_not_in_project` (a
-  // topic of no project of the token's) and 403 `repository_not_in_project` (a GitHub topic of no
-  // repository of those projects), each naming the topics it refused in `refused`
-  // (`registerWithRelay` drops exactly those and registers the rest); 503 `repositories_unknown`
-  // (it could not read which repositories those projects hold, so every topic is kept and the
-  // heartbeat asks again) and 403 `token_not_admitted` (the token itself is not one the edge
-  // admits, on any of its routes), neither of which names a topic or drops one. A send or a
-  // publish: 429 `sender_rate_limited` (its agent session sent faster than the listener lets one
-  // session send, so this message was not stored; `retry_after_seconds` says when it can be sent
-  // again).
+  // for no consumer) and 409 `invalid_session_id` (the id names no consumer). A registration a
+  // listener holds to the projects of the session's token (a limited member's session, and one an
+  // edge listener forwards with its caller's agent token): 403 `topic_not_in_project` (a topic of
+  // no project the token sees) and 403 `github_not_served` (a GitHub topic of a session at the
+  // edge, which follows none; `topic_not_in_project` where another refused topic is not a GitHub
+  // one), each naming the topics it refused in `refused` (`registerWithRelay` drops exactly those
+  // and registers the rest). A request an edge listener forwards with its caller's agent token:
+  // 403 `session_not_bound` (a session another token or another credential registered) and 429
+  // `edge_sessions_at_bound` (a first registration past the most sessions one person holds at the
+  // edge). Three reasons put a request off and change nothing of the session, each with
+  // `Retry-After`, as the code `agent_token_unanswered` does (above; `inboundUnavailable` tells a
+  // registration refused by any of the four as `deferred`): the edge's 429
+  // `agent_token_rate_limited` (the request's agent token spent its bucket of requests) and 503
+  // `agent_tokens_at_bound` (the edge counts the requests of as many tokens as it holds), and a
+  // shared listener's 503 `first_registration_in_flight` (the session's first registration with
+  // the same token is not answered yet). A send or a publish: 429
+  // `sender_rate_limited` (its agent session sent faster than the listener lets one session send,
+  // so this message was not stored; `retry_after_seconds` says when it can be sent again).
   reason: z.string().optional(),
-  /** A project refusal's topics, each as the registration carried it on the wire. */
+  /** A topic refusal's topics, each as the registration carried it on the wire. */
   refused: z.array(z.string()).optional(),
   expected: z.array(z.string()).optional(),
   state: SessionStateSchema.optional(),
@@ -896,14 +909,18 @@ export class EnvoyApiError extends Error {
    *  whatever its state. */
   readonly claimReleased: boolean | undefined;
   /**
-   * The whole seconds until the sender may send again, when the body names them: a
-   * `sender_rate_limited` refusal's `retry_after_seconds`. The client never sends a refused
-   * message again by itself (`request` sends no 429 again), so a caller that wants the message
-   * sent waits this long and sends it again.
+   * The whole seconds until the call may be sent again, when the answer names them: the body's
+   * `retry_after_seconds` (a `sender_rate_limited` refusal's), else the answer's `Retry-After`
+   * header where it is a whole number of seconds above zero (`details.retryAfter`), as the edge's
+   * `agent_token_rate_limited` and `agent_tokens_at_bound`, a shared listener's
+   * `first_registration_in_flight` and `edge_sessions_at_bound`, and the `agent_token_unanswered`
+   * of either carry it. A `Retry-After` that is an HTTP date, zero or anything else names no wait
+   * here. The client never sends a refused message again by itself (`request` sends no 429
+   * again), so a caller that wants the message sent waits this long and sends it again.
    */
   readonly retryAfterSeconds: number | undefined;
-  /** The topics a registration's project refusal names (`topic_not_in_project`,
-   *  `repository_not_in_project`), each as the registration carried it, when the body names any. */
+  /** The topics a registration's topic refusal names (`topic_not_in_project`,
+   *  `github_not_served`), each as the registration carried it, when the body names any. */
   readonly refused: readonly string[] | undefined;
   /**
    * Whether the call sent nothing, by the listener's own word: its `503` for a send or a publish
@@ -934,6 +951,8 @@ export class EnvoyApiError extends Error {
       readonly url: string;
       readonly status: number;
       readonly responseBody: string;
+      /** The answer's `Retry-After` header as it came, where it had one. */
+      readonly retryAfter?: string;
     },
     shown: {
       readonly tokens?: Tokens;
@@ -972,10 +991,23 @@ export class EnvoyApiError extends Error {
     this.sessionState = parsed?.holder_state ?? parsed?.state;
     this.lastSeen = parsed?.last_seen;
     this.claimReleased = parsed?.claim_released;
-    this.retryAfterSeconds = parsed?.retry_after_seconds;
+    this.retryAfterSeconds =
+      parsed?.retry_after_seconds ?? retryAfterHeaderSeconds(details.retryAfter);
     this.refused = parsed?.refused;
     this.notSent = notSentAnswer && shown.afterUnanswered !== true;
   }
+}
+
+/**
+ * The whole seconds a `Retry-After` header names (`EnvoyApiError.retryAfterSeconds`): its value
+ * where it is delta seconds above zero, and undefined for no header, an HTTP date, zero, or
+ * anything that is not a whole number.
+ */
+function retryAfterHeaderSeconds(header: string | undefined): number | undefined {
+  const value = header?.trim() ?? "";
+  if (!/^\d+$/.test(value)) return undefined;
+  const seconds = Number(value);
+  return seconds > 0 && Number.isSafeInteger(seconds) ? seconds : undefined;
 }
 
 /**
@@ -1420,12 +1452,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         // tokens this client presents, and a redirect, which is never followed (`attemptOnce`),
         // by the origin it pointed at (`EnvoyApiError`).
         const redacted = tokens();
+        const retryAfter = response.headers.get("Retry-After");
         const error = new EnvoyApiError(
           {
             method: init.method ?? "GET",
             url: shown(url),
             status: response.status,
             responseBody: body,
+            ...(retryAfter === null ? {} : { retryAfter }),
           },
           {
             tokens: redacted,

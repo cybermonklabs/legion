@@ -355,7 +355,7 @@ func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 	// The listener client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))),
 	// so no bucket call or leader read of the registrations and the reads ends at the bus's
 	// RequestTimeout on the machine's clock.
-	rig := newEdgeRigServingWith(t, edgeTestProjects(t), []bus.ConnectOption{startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t))})
+	rig := newEdgeRigHoldingWith(t, true, []bus.ConnectOption{startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t))})
 	// The routes are held to the give-up (heldToTheGiveUp), as the other rows' are, so neither the
 	// successors route's budget nor the principal reads inside it can end a read the row needs
 	// answered, and the two registrations' budgets and their consumer calls take the time left to

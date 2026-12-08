@@ -48,7 +48,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +
-			"including a job's token, an exchange entry's token naming its account and every read-only credential.",
+			"including a job's token, an exchange entry's token naming its account and every read-only credential. " +
+			"projects is the key of each project the credential sees at the moment of the request, sorted, [] for " +
+			"none and never null: each public project its person sees and each private project its person sees that " +
+			"its list names, every project the person sees for a person at a browser, and for a credential that names " +
+			"no person each public project and each private project its list names, as GET /api/v2/projects lists " +
+			"them to it. token_id is the id of the personal agent token the request presents, a writing or a " +
+			"read-only one, and null for every other credential: a person at a browser, the shared token, a " +
+			"broker-issued token and a service-account token.",
 		Handler:  s.getMeV2,
 		Resource: "me", Kind: kindSingleton,
 		Shape:    routeShape{Status: http.StatusOK, Response: meV2{}},

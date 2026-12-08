@@ -17,16 +17,14 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/privatebucket"
+	"golang.org/x/sync/singleflight"
 )
 
 // The headers of a relay frame, the core message the listener publishes on a session's relay
@@ -47,17 +45,8 @@ const (
 	// relayHeaderStoredAt is when the stream stored the message, RFC 3339 with nanoseconds, UTC.
 	relayHeaderStoredAt = "Envoy-Stored-At"
 	// relayHeaderGap is "true" on the first frame after a restart of the consumer that started below
-	// the stream's first sequence: messages the session had not taken are gone. An edge listener
-	// sets it too on the first frame after GitHub events it withheld while it could read no fresh
-	// repository answer for the session's projects, and names that gap in relayHeaderGapReason.
+	// the stream's first sequence: messages the session had not taken are gone.
 	relayHeaderGap = "Envoy-Gap"
-	// relayHeaderGapReason names a gap that is not the stream's own loss, beside relayHeaderGap:
-	// relayGapRepositoryWithheld for the edge's withheld GitHub events (sessionRelays.edgeWithholds).
-	// A gap mark with no reason is the stream's retention gap.
-	relayHeaderGapReason = "Envoy-Gap-Reason"
-	// relayGapRepositoryWithheld is relayHeaderGapReason's value for a gap of GitHub events the
-	// edge withheld because no fresh repository answer could say they were the session's.
-	relayGapRepositoryWithheld = "repository_withheld"
 )
 
 // The replies a session sends on a frame's reply subject, each exactly one ASCII word.
@@ -246,10 +235,10 @@ type sessionRelays struct {
 	sessions  *session.SessionRegistry
 	machineID string
 	logger    *logging.Logger
-	// inbox is the listener's reply inbox, or an edge listener's receipt subject under its
-	// machine's family (natsgrant.EdgeRelayReplyPrefix; startSessionRelays), and replyPrefix it and
-	// a dot: a frame's reply subject is replyPrefix<session id>.<token> (bus.SessionReplySubject),
-	// and one subscription to the inbox's wildcard hears every reply.
+	// inbox is the listener's reply inbox, and replyPrefix it and a dot: a frame's reply subject is
+	// replyPrefix<session id>.<token> (bus.SessionReplySubject), or, for a session bound to an
+	// agent token, replyPrefix<token id>.<session id>.<token> (bus.EdgeSessionReplySubject), and one
+	// subscription to the inbox's wildcard hears every reply.
 	inbox       string
 	replyPrefix string
 	// pauseFirst and pauseMax bound a paused relay's backoff; receiptWait bounds how long its
@@ -258,48 +247,15 @@ type sessionRelays struct {
 	pauseFirst  time.Duration
 	pauseMax    time.Duration
 	receiptWait time.Duration
-	// clock times the consumer list and restart budgets, retry and pause waits, frame receipts,
-	// gap-mark writes and refused-reply log throttle; nil is the wall clock.
+	// clock times the consumer list and restart budgets, retry and pause waits, frame receipts
+	// and refused-reply log throttle; nil is the wall clock.
 	// nakDelay is the first rung of the nak ladder.
 	// Set before use and read-only after.
 	clock    clock.Clock
 	nakDelay time.Duration
-	// repositories is the edge listener's repository reader (edge_repositories.go), which holds
-	// each GitHub frame to its session's projects (relayNATS); nil on every listener but an edge
-	// one, which relays every frame as it always has. Set before the first relay starts and
-	// read-only after.
-	repositories *edgeRepositories
-	// repositoryGapsMu guards repositoryGaps: each session owed the gap mark of GitHub events
-	// the edge withheld while no fresh repository answer stood (relayNATS), as this process noted
-	// it, with the mark this process wrote on the session's entry (noteRepositoryGap). It is kept
-	// across the session's relay runs, so a run that restarts before the session's next frame - a
-	// new delivery epoch, a pull or a frame-publish error, a receipt pause - still marks that
-	// frame, and the session's entry carries the same mark for the next listener to relay it
-	// (session.SessionEntry.RepositoryGap). It is cleared once a frame carrying the mark is
-	// published (repositoryGapSent), or once the session is no longer this listener's to relay
-	// (forgetRepositoryGap), which leaves the entry's mark to the next owner.
-	repositoryGapsMu sync.Mutex
-	repositoryGaps   map[string]string
-	// givenBack counts, for each session whose entry could not record the gap mark of a withheld
-	// GitHub event, the events given back since (giveBackWithheld), until a mark write of the
-	// session lands (noteRepositoryGap), a GitHub event of the session is decided by a fresh
-	// repository answer (endGiveBacks), or the session is no longer this listener's to relay
-	// (apply): a run of give-backs is logged when it starts and when it ends, however often the
-	// server delivers an event again meanwhile. repositoryGapsMu guards it too.
-	givenBack map[string]int
-	// reMark re-marks a session whose nak'd frame carried a gap mark, off the receipt callback
-	// (onReply, reMarkWithheldGap). startSessionRelays sets it; onReply runs it in a goroutine so
-	// the KV read and write it makes never stalls the receipts the one callback carries. A test
-	// sets it to hold the write, so it can show onReply does not wait on it.
-	reMark func(sessionID string)
-	// reMarkMu guards reMarking and reMarkAgain, which hold one re-mark in flight per session:
-	// onReply runs each nak'd gap-marked frame's re-mark off its callback (scheduleReMark), and a
-	// re-mark asked while one runs for the session is folded into a single further run after it, so
-	// two naks cannot run noteRepositoryGap's read and write at once and leave the in-memory mark
-	// and the entry's mark diverged, which would send the session one redundant gap notice.
-	reMarkMu    sync.Mutex
-	reMarking   map[string]bool
-	reMarkAgain map[string]bool
+	// edgeDrops runs one drop of an edge-bound session's unserved topics at a time for each
+	// session, keyed by its id (scheduleEdgeTopicDrop).
+	edgeDrops singleflight.Group
 
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -724,42 +680,21 @@ type relayFrame struct {
 	// answered is set once the session sent any reply for the frame, or once NATS refused the
 	// frame as too large to relay (publishFrame), under framesMu.
 	answered bool
-	// gapMark is the repository gap mark the frame carried (the owed mark publishFrame was given),
-	// "" for a frame that carried none and for a stream retention gap. The relay clears the mark
-	// when it publishes the frame; a nak means the session did not take it (a slow consumer, or the
-	// socket withholding it on a replica with no fresh answer), so onReply re-marks the session by
-	// this, and the mark is not lost to a frame that never reached the client.
-	gapMark string
+	// edgeToken is the agent token the frame's subjects were spelled with (deliverySubjectOf,
+	// replySubjectOf), the session's record's at the publish, "" for a session no agent token
+	// registered: a reply moves the frame only where its subject names that token (onReply).
+	edgeToken string
 }
 
-// relayEdgeInFlight is how many of a session's frames an edge listener's relay holds in flight,
-// awaiting done or nak: its session consumers' MaxAckPending (bus.SessionConsumers.SetMaxAckPending),
-// in place of bus.SessionConsumerMaxAckPending. A relay socket buffers what a client has not read
-// yet (relaySocketPendingMsgs, relaySocketPendingBytes), so a restart at the ack floor sends a
-// prompt client no more than its socket holds, however large the session's backlog.
-const relayEdgeInFlight = 16
-
 // startSessionRelays starts the relay of delivery's session consumers and makes it delivery's
-// relay (sessionDelivery.relay). It relays nothing until setOwned(true).
-//
-// An edge listener's relay (cfg.edge set) takes its receipts under its own machine's receipt
-// family (natsgrant.EdgeRelayReplyPrefix) and a nuid of its own rather than under a reply inbox:
-// the session of an edge listener answers its frames over its relay socket, whose replica may be
-// another machine's, and the edge's grant publishes every machine's receipts and subscribes only
-// its own machine's, and no reply inbox (natsgrant.Edge). So the replica serving the socket
-// publishes the client's receipt on the owner's subject, which the owner alone reads. Its
-// consumers hold at most relayEdgeInFlight frames in flight; it is started before /v1 opens, so
-// before any consumer is created. A delivery whose view of envoy_private_projects is not cfg's is
-// refused, since the relay weighs each frame by the one and copies it by the other.
+// relay (sessionDelivery.relay). It relays nothing until setOwned(true). A delivery whose view of
+// envoy_private_projects is not cfg's is refused, since the relay weighs each frame by the one and
+// copies it by the other.
 func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerConfig) (*sessionRelays, error) {
 	if delivery.privateProjects == nil || delivery.privateProjects != cfg.privateProjects {
 		return nil, errors.New("the session relays need one view of envoy_private_projects, on the session delivery and the delivery configuration alike")
 	}
 	inbox := delivery.consumers.NewInbox()
-	if cfg.edge != nil {
-		inbox = natsgrant.EdgeRelayReplyPrefix(cfg.machineID) + "." + nuid.Next()
-		delivery.consumers.SetMaxAckPending(relayEdgeInFlight)
-	}
 	m := &sessionRelays{
 		delivery:    delivery,
 		cfg:         cfg,
@@ -780,7 +715,6 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		restarts:    make(chan struct{}, relayRestartLimit),
 		frames:      map[string]*relayFrame{},
 	}
-	m.reMark = m.reMarkWithheldGap
 	if err := delivery.consumers.SubscribeReplies(inbox+".>", m.onReply); err != nil {
 		return nil, err
 	}
@@ -944,7 +878,9 @@ func (m *sessionRelays) loop() {
 // here and the run ended or is returning on its own (relayRun.wake), restarted at the ack floor on
 // a new epoch registered after the run's last restart (relayRun.restartedBefore), and otherwise
 // woken with the mark of that registration or claim (relayNotice.woke), which restarts at once a
-// run waiting out a retry, or a pause on a frame sent before that mark (relayRun.waitPause).
+// run waiting out a retry, or a pause on a frame sent before that mark (relayRun.waitPause). An
+// edge-bound session this listener relays has the topics of a project its record no longer names
+// dropped from its interests and its consumer's filter (scheduleEdgeTopicDrop).
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
@@ -953,13 +889,9 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 			run.cancel(why)
 			delete(m.relays, sessionID)
 		}
-		m.forgetRepositoryGap(sessionID)
-		// A run of give-backs of a session that leaves ends unlogged: no mark write of it lands here.
-		m.repositoryGapsMu.Lock()
-		delete(m.givenBack, sessionID)
-		m.repositoryGapsMu.Unlock()
 		return
 	}
+	m.scheduleEdgeTopicDrop(sessionID)
 	switch {
 	case run == nil:
 		m.start(sessionID, nil)
@@ -1380,26 +1312,11 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 // A frame NATS refuses as past the server's max payload (bus.ErrTooLarge) is refused again at
 // every send: the frame adds its headers to a stored message that fits the limit alone. The
 // relay acknowledges that message, logs one WARN and goes on to the next message, which carries
-// the Envoy-Gap header, and the Envoy-Gap-Reason header, the refused frame carried, if any
-// (passTooLarge). A restart at the ack floor would only meet the same refusal and hold back every
+// the Envoy-Gap header the refused frame carried, if any (passTooLarge). A restart at the ack floor
+// would only meet the same refusal and hold back every
 // later message of the session. Any other failed publish restarts at the ack floor.
 func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutcome {
 	sessionID := run.sessionID
-	// An edge listener relays a session only on the projects of the token it admitted the
-	// session's registration or role claim on, which it holds in memory (sessionAdmissions) and never
-	// reads back from the session's record. A session no registration or claim of reached this
-	// listener since it started - one this replica's restart forgot, one whose record names this
-	// machine and was written by neither here, or one whose admission was forgotten after its entry
-	// left the cache (pruneAdmissions) - is relayed nothing, and its messages wait in its consumer
-	// until it registers or claims a role through this listener, which records the admission and
-	// starts the relay again (apply).
-	if m.repositories != nil {
-		if _, admitted := m.delivery.admissions.of(sessionID); !admitted {
-			m.logger.Info("edge relay holds the session's messages in its consumer until the session registers or claims a role through this listener",
-				slog.String("session_id", sessionID))
-			return relayEnded
-		}
-	}
 	start, pull, outcome := m.restart(ctx, run)
 	if pull == nil {
 		return outcome
@@ -1468,18 +1385,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))
 		return relayRetry
 	}
-	// gapReason names the gap the next frame marks, "" for the stream's retention gap
-	// (relayHeaderGapReason). owed is the mark the next frame carries for GitHub events withheld
-	// with no frame sent after them, which the frame clears once it is published
-	// (repositoryGapSent), "" for none: the events are acknowledged, so the stream's start says
-	// nothing of them. It is the mark this run noted for an event it withheld, and before each
-	// frame that owes none, the mark this listener's copy of the session's entry carries
-	// (owedRepositoryGap): one an earlier run of the session wrote and sent no frame after, or one
-	// another relay of the session wrote while this run is live, as two relays of one session run
-	// while it moves, which rides the first frame after the copy shows it. carried is the last
-	// mark a frame of this run carried, which the run does not take from the copy again: the copy
-	// can trail the clear, and the session would be sent the same gap notice twice.
-	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, "", "", ""
+	streamID, gap := start.StreamID, start.Gap
 	// The start read the consumer's ack floor, so the passed messages the consumer cannot hand
 	// back any more leave the set here (relayPassedSet.prune).
 	m.passed.prune(sessionID, start)
@@ -1516,45 +1422,36 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// its say, copied to its role's kept lane when it is a role message (keepWithheldRoleFrame),
 		// for the role's next holder that sees the project, and otherwise acknowledged undelivered.
 		// The admission, and the view's limitation of its person, are read once for the frame, for
-		// this rule and the next (edgeWithholds).
-		admission, admitted := m.admission(sessionID)
-		limit := m.limitation(admission)
-		private := m.privateVerdict(admission, admitted, limit, m.privateForm(msg.Subject))
+		// this rule and the next (edgeWithholds). A session bound to an agent token by its record is
+		// held to that record instead (edgeBoundVerdict), read once for the frame from this
+		// listener's copy of the session bucket, which the bucket's watcher keeps current, and the
+		// frame goes out on the subjects spelled from the same record (publishFrame).
+		entry, _ := m.sessions.Get(sessionID)
+		var private privateFrameVerdict
+		var verdict frameVerdict
+		if entry.Edge != nil {
+			private, verdict = m.edgeBoundVerdict(sessionID, entry, msg)
+		} else {
+			admission, admitted := m.admission(sessionID)
+			limit := m.limitation(admission)
+			private = m.privateVerdict(admission, admitted, limit, m.privateForm(msg.Subject))
+			if private != privateFrameHold {
+				verdict = m.edgeWithholds(sessionID, admitted, limit, msg)
+			}
+		}
 		if private == privateFrameHold {
 			m.holdPrivateFrame(sessionID, msg)
 			continue
 		}
-		// At the edge a GitHub event reaches the session only while a fresh answer of its
-		// token's projects names the repository the event itself names (relayVerdict). One that
-		// does not is acknowledged undelivered and counted, and while no such answer can be read
-		// the session's next frame carries the gap mark, since the events withheld then are ones
-		// the session may have been owed, with the reason repository_withheld; a retention gap
-		// the same frame already marks keeps no reason, since it lost more. Such an event is
-		// acknowledged only once the session's entry carries the mark (noteRepositoryGap): an
-		// entry that could not be marked has the event given back to the server, as takeOverFrame
-		// gives back a frame whose copy did not store, so a redelivery marks the entry and a move
-		// or a restart before the session's next frame still sends the mark.
-		verdict := m.edgeWithholds(sessionID, admission, admitted, limit, msg)
+		// A frame a held session's rule withholds is acknowledged undelivered, and one the rule
+		// cannot place yet is left in the consumer.
 		switch verdict.action {
 		case frameHold:
-			// A frame of a session this replica admitted no registration of is left
-			// unacknowledged, for the consumer to deliver it again once the session registers
-			// here; never acknowledged away.
-			continue
-		case frameAnswerUnknown:
-			mark, err := m.noteRepositoryGap(ctx, sessionID)
-			if err != nil {
-				m.giveBackWithheld(sessionID, msg, err)
-				continue
-			}
-			if !gap {
-				gapReason = relayGapRepositoryWithheld
-			}
-			gap, owed = true, mark
-			m.acknowledgeWithheld(sessionID, msg, verdict.reason)
+			// A Slack frame whose channel the view cannot place in a project yet is left
+			// unacknowledged, for the consumer to deliver it again once the view can; never
+			// acknowledged away.
 			continue
 		case frameDrop:
-			m.endGiveBacks(sessionID, verdict)
 			m.acknowledgeWithheld(sessionID, msg, verdict.reason)
 			continue
 		}
@@ -1570,24 +1467,14 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			continue
 		}
-		if owed == "" {
-			if mark := m.owedRepositoryGap(sessionID); mark != "" && mark != carried {
-				owed = mark
-				if !gap {
-					gap, gapReason = true, relayGapRepositoryWithheld
-				}
-			}
-		}
-		m.endGiveBacks(sessionID, verdict)
-		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
+		if err := m.publishFrame(ctx, run, msg, streamID, gap, entry); err != nil {
 			// A frame too large to relay is passed even when the run is ending, so its message is
 			// acknowledged and not left unsettled.
 			if errors.Is(err, bus.ErrTooLarge) {
 				if !m.passTooLarge(run, msg, streamID, err) {
 					return relayRetry
 				}
-				// No frame went out, so the gap, if any, goes on the next one, with its reason
-				// and the repository gap mark it owes.
+				// No frame went out, so the gap, if any, goes on the next one.
 				continue
 			}
 			if ctx.Err() != nil {
@@ -1596,14 +1483,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			return relayRetry
 		}
-		if owed != "" {
-			// owed is set only together with gap (the frameAnswerUnknown case and the
-			// owedRepositoryGap adoption above), so a frame carrying a gap mark clears that mark as
-			// sent and becomes the one carried onto the next frame that owes none.
-			m.repositoryGapSent(ctx, sessionID, owed)
-			carried = owed
-		}
-		gap, gapReason, owed = false, "", ""
+		gap = false
 	}
 }
 
@@ -1660,124 +1540,20 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 		slog.Int("returned", returned))
 }
 
-// noteRepositoryGap records that sessionID is owed the gap mark of a GitHub event the edge
-// withholds while no fresh repository answer stands, until a frame carrying a gap mark is
-// published (repositoryGapSent), and answers the mark: on the session's entry first, which the
-// next listener to relay the session reads after a move or a restart
-// (session.SessionEntry.RepositoryGap), then in this process. The mark is a new id for
-// every withheld event, so the clear after a frame removes the mark that frame carried alone: a
-// mark written since, by this relay or by another relay of the session, as two relays of one
-// session run while it moves, stays on the entry for a later frame. A relay that adopted the
-// entry's mark (owedRepositoryGap) and clears it after its frame therefore never clears the mark
-// of an event another relay withheld later. The entry is read from the bucket for the write, within
-// repositoryGapWriteTimeout of ctx (session.SessionRegistry.SetRepositoryGap), not judged from
-// this listener's copy, which can trail a clear another listener made. A write that
-// failed or did not answer in time, and an entry the bucket does not hold, are the error, and
-// nothing is noted: the caller gives the event back (giveBackWithheld), since a mark this process
-// alone kept would be lost with a move.
-func (m *sessionRelays) noteRepositoryGap(ctx context.Context, sessionID string) (string, error) {
-	mark := id.New()
-	writeCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, repositoryGapWriteTimeout)
-	defer cancel()
-	if err := m.sessions.SetRepositoryGap(writeCtx, sessionID, mark); err != nil {
-		return "", err
-	}
-	m.repositoryGapsMu.Lock()
-	given := m.givenBack[sessionID]
-	delete(m.givenBack, sessionID)
-	if m.repositoryGaps == nil {
-		m.repositoryGaps = map[string]string{}
-	}
-	m.repositoryGaps[sessionID] = mark
-	m.repositoryGapsMu.Unlock()
-	if given > 0 {
-		m.logger.Info("edge listener recorded a gap mark on the session's entry again, after giving back the GitHub events it withheld while the entry could not record one",
-			slog.String("session_id", sessionID), slog.Int("given_back", given))
-	}
-	return mark, nil
-}
-
-// repositoryGapWriteTimeout bounds each write on the relay's clock: the mark
-// (noteRepositoryGap) and the clear after a frame (repositoryGapSent): a read and a write of the
-// session's entry, each of which answers in milliseconds on a bus that answers at all. The relay
-// run's own context has no deadline, and the session's frames wait behind the write, so a bucket
-// that stops answering holds them this long at most: the event is then given back, or the clear
-// logged and the mark sent again by the session's next run.
-const repositoryGapWriteTimeout = 2 * time.Second
-
-// owedRepositoryGap is the mark sessionID is owed, "" for none: the one this process noted, else
-// the one the session's entry carries (noteRepositoryGap).
-func (m *sessionRelays) owedRepositoryGap(sessionID string) string {
-	m.repositoryGapsMu.Lock()
-	mark, noted := m.repositoryGaps[sessionID]
-	m.repositoryGapsMu.Unlock()
-	if noted {
-		return mark
-	}
-	entry, _ := m.sessions.Lookup(sessionID)
-	return entry.RepositoryGap
-}
-
-// repositoryGapSent clears mark, the one sessionID was owed, a frame carrying a gap mark having
-// been published: in this process, and on the session's entry while the entry carries that mark
-// (session.SessionRegistry.ClearRepositoryGap), within repositoryGapWriteTimeout of ctx. A mark
-// written since, for an event withheld later, is a later frame's to clear. A write of the entry
-// that fails or does not answer in time is logged; the entry then keeps the mark, and the
-// session's next relay run sends it once more.
-// mark is never empty: relayNATS calls this only for a frame that owed a mark (owed != "").
-func (m *sessionRelays) repositoryGapSent(ctx context.Context, sessionID, mark string) {
-	m.repositoryGapsMu.Lock()
-	if m.repositoryGaps[sessionID] == mark {
-		delete(m.repositoryGaps, sessionID)
-	}
-	m.repositoryGapsMu.Unlock()
-	if entry, _ := m.sessions.Lookup(sessionID); entry.RepositoryGap == "" {
-		return
-	}
-	writeCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, repositoryGapWriteTimeout)
-	defer cancel()
-	if err := m.sessions.ClearRepositoryGap(writeCtx, sessionID, mark); err != nil {
-		m.logger.Warn("edge listener could not clear the session's repository gap on its entry; its next relay run sends the mark again",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-	}
-}
-
-// forgetRepositoryGap clears what this process noted for sessionID and leaves the session's entry
-// as it is: the session is no longer this listener's to relay, and the next listener that relays
-// it reads the mark there.
-func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
-	m.repositoryGapsMu.Lock()
-	defer m.repositoryGapsMu.Unlock()
-	delete(m.repositoryGaps, sessionID)
-}
-
 // edgeWithholds reports whether the listener withholds msg from sessionID, and why, by the
 // session's admission on this replica (sessionAdmissions), read once for the frame (admission,
 // admitted false for a session this replica admitted no registration of), never the session's
 // stored record, so no record the bus can forge widens it, and by the view's limitation of the
-// admission's person, read once for the frame too (limit). At an edge listener a frame reaches the
-// session only for a project of the token it was admitted on, as its own message, or as a GitHub
-// event whose own repository a fresh answer of its token's projects names (edgeFrameVerdict); a
-// session this replica admitted no registration of withholds every frame unacknowledged
-// (withheldNotAdmitted). Every other listener withholds a frame only from a limited member's
-// session (limit), by the limited-member rule over the projects that member is held to
-// (limitedFrameVerdict); there a session this replica has not admitted withholds nothing, since
+// admission's person, read once for the frame too (limit). It withholds a frame only from a
+// limited member's session (limit), by the limited-member rule over the projects that member is
+// held to (limitedFrameVerdict); a session this replica has not admitted withholds nothing, since
 // privateVerdict, before this, holds each of its frames while limited-members may limit anyone,
 // each frame of a limited member's session while the view is not current, and each frame of a
-// session whose token names a person while the view cannot tell who is limited. A withheld message
-// is acknowledged (acknowledgeWithheld) or given back (giveBackWithheld) by the relay loop, which
-// decides which.
-func (m *sessionRelays) edgeWithholds(sessionID string, admission sessionAdmission, admitted bool, limit limitation, msg bus.SessionMessage) frameVerdict {
-	if m.repositories != nil {
-		if !admitted {
-			return frameHolds()
-		}
-		return edgeFrameVerdict(m.repositories, sessionID, admission.projects, msg.Subject, msg.Data)
-	}
-	if !admitted {
-		return framePasses()
-	}
-	if limit.state == limitLimited {
+// session whose token names a person while the view cannot tell who is limited. A session bound
+// to an agent token is weighed by its record instead (edgeBoundVerdict). A withheld message is
+// acknowledged (acknowledgeWithheld) by the relay loop.
+func (m *sessionRelays) edgeWithholds(sessionID string, admitted bool, limit limitation, msg bus.SessionMessage) frameVerdict {
+	if admitted && limit.state == limitLimited {
 		return limitedFrameVerdict(m.delivery.privateProjects, sessionID, limit.projects, msg.Subject, msg.Data)
 	}
 	return framePasses()
@@ -1809,84 +1585,17 @@ func (m *sessionRelays) privateForm(subject string) projectAnswer {
 	return m.delivery.privateProjects.project(project)
 }
 
-// acknowledgeWithheld acknowledges msg, a frame the edge or limited-member rule withholds from
-// sessionID for reason, undelivered, counts it at the edge and logs it: the consumer holds it no
-// longer, and nothing else is ever sent for it.
+// acknowledgeWithheld acknowledges msg, a frame a held session's rule withholds from sessionID for
+// reason, undelivered, and logs it: the consumer holds it no longer, and nothing else is ever sent
+// for it.
 func (m *sessionRelays) acknowledgeWithheld(sessionID string, msg bus.SessionMessage, reason string) {
-	if m.repositories != nil {
-		m.repositories.withheld.Inc([2]string{"reason", reason})
-	}
 	if err := msg.Ack(); err != nil {
-		line := "listener could not acknowledge a frame it withholds from a limited member's session; the consumer delivers it again"
-		if m.repositories != nil {
-			line = "edge listener could not acknowledge a frame it withholds; the consumer delivers it again"
-		}
-		m.logger.Warn(line,
+		m.logger.Warn("listener could not acknowledge a frame it withholds from a held session; the consumer delivers it again",
 			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 		return
 	}
-	if m.repositories != nil {
-		m.logger.Info("edge listener withheld a frame from a session",
-			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
-		return
-	}
-	m.logger.Info("listener withheld a frame from a limited member's session",
+	m.logger.Info("listener withheld a frame from a held session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
-}
-
-// giveBackWithheld hands msg, a GitHub event the edge withholds from sessionID while no fresh
-// repository answer stands, back to the server with the delay its deliveries earn
-// (relayNakDelayFor), neither acknowledged nor counted: the session's entry could not be given
-// the gap mark the event owes (err, noteRepositoryGap), so the event stays the consumer's until a
-// redelivery marks the entry. Only the first give-back of a run logs err (givenBack): the server
-// delivers the event again within seconds, and each delivery is given back while the entry takes
-// no mark, so a line at each would fill the log for as long as the bucket refuses the write. A nak
-// that fails is logged at every give-back: the server then holds the event for the consumer's ack
-// wait rather than the nak's delay, which is no repeat of the mark's failure.
-func (m *sessionRelays) giveBackWithheld(sessionID string, msg bus.SessionMessage, err error) {
-	nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
-	m.repositoryGapsMu.Lock()
-	if m.givenBack == nil {
-		m.givenBack = map[string]int{}
-	}
-	m.givenBack[sessionID]++
-	first := m.givenBack[sessionID] == 1
-	m.repositoryGapsMu.Unlock()
-	if first {
-		m.logger.Warn("edge listener gave a withheld GitHub event back to the server: the session's entry could not record its gap mark; the server delivers it again, and each withheld event of the session is given back unlogged until a mark write of the session lands or a fresh repository answer decides its GitHub events, which is logged",
-			slog.String("session_id", sessionID),
-			slog.String("subject", msg.Subject),
-			slog.Uint64("stream_seq", msg.StreamSeq),
-			slog.String("error", err.Error()))
-	}
-	if nakErr != nil {
-		m.logger.Warn("edge listener could not give a withheld GitHub event back to the server: its nak failed, so the consumer delivers it again once its ack wait has passed",
-			slog.String("session_id", sessionID),
-			slog.String("subject", msg.Subject),
-			slog.Uint64("stream_seq", msg.StreamSeq),
-			slog.String("error", nakErr.Error()))
-	}
-}
-
-// endGiveBacks ends sessionID's run of give-backs (givenBack) once a fresh repository answer decides
-// a GitHub event of the session, verdict being the edge's decision on the event: an answer that
-// relays it or drops it (frameVerdict.answered) means the session's GitHub events are no longer
-// withheld for want of an answer, and a give-back in a later outage starts a run of its own and logs
-// it. Any other verdict says nothing of the answer and ends no run: a frame that is no GitHub event,
-// and a drop of an event that names no repository or whose envelope is no GitHub event's. A
-// listener that is no edge gives nothing back and decides nothing so.
-func (m *sessionRelays) endGiveBacks(sessionID string, verdict frameVerdict) {
-	if !verdict.answered {
-		return
-	}
-	m.repositoryGapsMu.Lock()
-	given := m.givenBack[sessionID]
-	delete(m.givenBack, sessionID)
-	m.repositoryGapsMu.Unlock()
-	if given > 0 {
-		m.logger.Info("edge listener decides the session's GitHub events by a fresh repository answer again, after giving back the events it withheld while the session's entry could not record a gap mark",
-			slog.String("session_id", sessionID), slog.Int("given_back", given))
-	}
 }
 
 // privateFrameVerdict is what the relay does with a frame by the rule of a closing or private
@@ -1975,10 +1684,20 @@ func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool
 // (limitedFrameVerdict). Nothing is given back to a server here: the caller relays a held value
 // again at the claim's next change or once the view can tell the project, and a withheld one at the
 // claim's next change.
-func (m *sessionRelays) taskVerdict(sessionID, project string) (privateFrameVerdict, projectAnswer) {
+//
+// entry is the session's record as this listener's copy of the session bucket holds it, which the
+// frame's subject is spelled from (publishTaskFrame). A session bound to an agent token by it is
+// relayed no task value of any project: the edge's relay socket hands its client only a frame that
+// carries its session's receipt subject (relaySocket.forward, edgeReceiptOf), and a task frame
+// carries no reply, so the value would reach the token's connection at the edge and no client.
+// The value is withheld, and relayed at the claim's next change once the record names no token.
+func (m *sessionRelays) taskVerdict(sessionID string, entry session.SessionEntry, project string) (privateFrameVerdict, projectAnswer) {
+	answer := answerOf(m.delivery.privateProjects, project)
+	if entry.Edge != nil {
+		return privateFrameDrop, answer
+	}
 	admission, admitted := m.admission(sessionID)
 	limit := m.limitation(admission)
-	answer := answerOf(m.delivery.privateProjects, project)
 	var form projectAnswer
 	if !answer.public() {
 		form = answer
@@ -2015,14 +1734,10 @@ func (m *sessionRelays) holdPrivateFrame(sessionID string, msg bus.SessionMessag
 // stopped listing the project, or whose person the
 // project's value stopped naming, after the message was forwarded to it, loses the message for the
 // role no more. It reports whether it took the frame: false for a frame that is no role message,
-// which the caller drops (dropPrivateFrame), and on an edge listener, whose grant publishes no kept
-// role lane. A copy that did not store has the frame given back to the server with the delay its
-// deliveries earn (relayNakDelayFor), so the copy is tried again at its next delivery and nothing
-// is dropped.
+// which the caller drops (dropPrivateFrame). A copy that did not store has the frame given back to
+// the server with the delay its deliveries earn (relayNakDelayFor), so the copy is tried again at
+// its next delivery and nothing is dropped.
 func (m *sessionRelays) keepWithheldRoleFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) bool {
-	if m.cfg.edge != nil {
-		return false
-	}
 	frame, err := readRoleFrame(msg.Data)
 	if err != nil || frame.role == "" {
 		return false
@@ -2058,14 +1773,17 @@ func (m *sessionRelays) dropPrivateFrame(sessionID string, msg bus.SessionMessag
 // envoy_private_projects asks for (followPrivateProjects).
 const filterAfterPrivateProjects = "private projects change"
 
-// followPrivateProjects has the consumer filter of each session this replica admitted on a token
-// listing a project built again from the session's stored row (sessionDelivery.storedFilterWrite)
-// at each change of the view of envoy_private_projects to that project's key, so a put that takes
-// the session's person out of the project's value, or a delete of its key, takes the project's
-// private filters away, and one that names the person gives them, with no new registration. A
-// whole-view change - the view settled on a refusal or a missing bucket
-// and dropped every value it held - builds the filter of every session admitted on a token listing
-// any project again, and a change of the limited-members key builds none. The writes run
+// followPrivateProjects has the consumer filter of each session held to a caller listing a project
+// built again from the session's stored row (sessionDelivery.storedFilterWrite) at each change of
+// the view of envoy_private_projects to that project's key, so a put that takes the session's
+// person out of the project's value, or a delete of its key, takes the project's private filters
+// away, and one that names the person gives them, with no new registration. The sessions are those
+// this replica admitted on a token listing the project (sessionAdmissions.listing) and those whose
+// record this listener's copy holds bound to an agent token whose answer lists it
+// (session.SessionRegistry.EdgeSessionsListing), whose filters their records decide
+// (sessionDelivery.privateFilterProjects). A whole-view change - the view settled on a refusal or
+// a missing bucket and dropped every value it held - builds the filter of every such session
+// listing any project again, and a change of the limited-members key builds none. The writes run
 // on a loop of their own, off the view's goroutine, one session at a time; a session asked for
 // again before the loop took it is built once. The relay's own check of each frame reads the view
 // at once (privateVerdict), so a frame a filter still lets through meanwhile reaches no session
@@ -2078,7 +1796,7 @@ func (m *sessionRelays) followPrivateProjects() {
 		if change.Key == privatebucket.LimitedMembersKey {
 			return
 		}
-		sessions := m.delivery.admissions.listing(change.Key)
+		sessions := append(m.delivery.admissions.listing(change.Key), m.sessions.EdgeSessionsListing(change.Key)...)
 		if len(sessions) == 0 {
 			return
 		}
@@ -2148,19 +1866,31 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // crypto/rand (bus.SessionReplySubject: crypto/rand.Text, 26 base32 characters, one NATS subject
 // token). A token tells nothing of any other frame's token, so a session that reads only its own
 // frames cannot name the reply subject of another session's frame (onReply). gap marks the frame
-// as the first after a gap, and gapReason names that gap when it is not the stream's retention
-// gap. owed is the repository gap mark the frame carries (relayFrame.gapMark), "" for none. The
-// frame takes its mark (relayFrame.sentMark) before it is published, so a registration heard after
-// the publish always holds a higher one.
+// as the first after a gap. The frame takes its mark (relayFrame.sentMark) before it is published,
+// so a registration heard after the publish always holds a higher one.
 //
 // A frame NATS refuses as past the server's max payload (bus.ErrTooLarge) never went out, so no
 // reply can name it: it is dropped from the frames the relay awaits and marked answered, so the
 // receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
 // acknowledge the message (passTooLarge).
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
-	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
+//
+// entry is the session's record as the relay read it for this frame (relayNATS): the frame's relay
+// and reply subjects are spelled from it alone (deliverySubjectOf, replySubjectOf), so an
+// edge-bound session's frame goes out on the subject of the token its record names, and a session
+// another credential took since goes back to its plain subjects. A record whose subjects cannot be
+// spelled sends nothing, and its error is returned before the frame is awaited, as a publish that
+// failed.
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, entry session.SessionEntry) error {
+	subject, err := deliverySubjectOf(run.sessionID, entry)
+	if err != nil {
+		return err
+	}
+	reply, err := replySubjectOf(m.inbox, run.sessionID, entry)
+	if err != nil {
+		return err
+	}
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
-	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed}
+	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, edgeToken: entry.Edge.Token()}
 	m.framesMu.Lock()
 	run.sentSeq++
 	frame.sentSeq = run.sentSeq
@@ -2179,12 +1909,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	header.Set(relayHeaderStoredAt, msg.StoredAt.UTC().Format(time.RFC3339Nano))
 	if gap {
 		header.Set(relayHeaderGap, "true")
-		if gapReason != "" {
-			header.Set(relayHeaderGapReason, gapReason)
-		}
 	}
-	err := m.delivery.consumers.Publish(ctx, &nats.Msg{
-		Subject: bus.DeliverSubject(run.sessionID),
+	err = m.delivery.consumers.Publish(ctx, &nats.Msg{
+		Subject: subject,
 		Reply:   reply,
 		Header:  header,
 		Data:    msg.Data,
@@ -2242,10 +1969,17 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 // release older than them) answers done to a frame without the session relay's headers when the
 // frame has a reply: under the listener's reply inbox that answer would go where a session's grant
 // admits no publish (natsgrant.Session admits replies only under bus.SessionReplies), and the
-// server would refuse it as a permissions violation.
-func (m *sessionRelays) publishTaskFrame(ctx context.Context, sessionID string, header nats.Header, data []byte) error {
+// server would refuse it as a permissions violation. The subject is spelled from entry, the
+// session's record the task relay weighed the value on (taskVerdict, deliverySubjectOf), which
+// relays no task value to a session bound to an agent token; a record whose subject cannot be
+// spelled sends nothing, and the error is returned.
+func (m *sessionRelays) publishTaskFrame(ctx context.Context, sessionID string, entry session.SessionEntry, header nats.Header, data []byte) error {
+	subject, err := deliverySubjectOf(sessionID, entry)
+	if err != nil {
+		return err
+	}
 	return m.delivery.consumers.Publish(ctx, &nats.Msg{
-		Subject: bus.DeliverSubject(sessionID),
+		Subject: subject,
 		Header:  header,
 		Data:    data,
 	})
@@ -2362,15 +2096,26 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 // grant lets it publish to (natsgrant.Session publishes bus.SessionReplies in place of every
 // _INBOX. subject). The first such reply is logged at WARN, then at most one every
 // relayRefusedReplyLogEvery, each line counting the replies held back before it.
+//
+// An edge-bound session's frame is answered on a subject that names the agent token the frame was
+// sent under before the session (replySubjectOf, bus.EdgeSessionReplySubject), the one form its
+// edge connection may publish (bus.EdgeSessionReplies), read back by bus.ParseEdgeSessionReply
+// alone: such a reply moves the frame only where it names that frame's token and session, and a
+// reply of either form on a token of a frame of the other form is a token no frame of its form
+// holds, ignored as one.
 func (m *sessionRelays) onReply(msg *nats.Msg) {
 	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
 	if !ok {
 		return
 	}
-	// A session id holds no dot (bus.SessionConsumerName), so the session is the first token and
-	// the token the rest; a rest with a dot of its own is a token no frame holds.
-	sessionID, token, ok := strings.Cut(rest, ".")
-	if !ok {
+	// An edge-bound session's reply under this listener's inbox is the token id, the session and
+	// the frame's token (bus.ParseEdgeSessionReply). A session id holds no dot
+	// (bus.SessionConsumerName), so every other reply's rest is the session and the frame's token;
+	// a rest of any other count of tokens names no frame.
+	var edgeToken, sessionID, token string
+	if edge, ok := bus.ParseEdgeSessionReply(msg.Subject); ok && edge.Inbox == m.inbox {
+		edgeToken, sessionID, token = edge.TokenID, edge.SessionID, edge.Token
+	} else if sessionID, token, ok = strings.Cut(rest, "."); !ok || strings.Contains(token, ".") {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
@@ -2381,11 +2126,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 	m.framesMu.Lock()
 	frame := m.frames[token]
-	if frame == nil {
+	if frame == nil || (frame.edgeToken == "") != (edgeToken == "") {
 		m.framesMu.Unlock()
 		return
 	}
-	if frame.run.sessionID != sessionID {
+	if frame.run.sessionID != sessionID || frame.edgeToken != edgeToken {
 		now := m.clk().Now()
 		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
 		held := m.refusedHeld
@@ -2398,6 +2143,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		if logLine {
 			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
 				slog.String("session_id", frame.run.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.String("token_id", frame.edgeToken), slog.String("reply_token_id", edgeToken),
 				slog.Int("held", held))
 		}
 		return
@@ -2417,89 +2163,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		err = frame.acker.Ack()
 	case relayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
-		if frame.gapMark != "" {
-			// onReply is the one callback for every session's receipts on this connection's core
-			// subscription, run one at a time (nats.go), so the re-mark's KV read and write
-			// (noteRepositoryGap, up to sendRequestBudget) runs off the callback: a slow write
-			// stalls no other session's receipt. It runs with one re-mark in flight per session
-			// (scheduleReMark), so two naks of one session cannot interleave that read and write.
-			// The owed mark is on the frame already (gapMark), so the relay loop needs nothing back
-			// from the write; a write that fails is logged, and the session's next relay run sends
-			// the mark (owedRepositoryGap).
-			m.scheduleReMark(frame.run.sessionID)
-		}
 	}
 	if err != nil {
 		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
 	}
-}
-
-// reMarkWithheldGap re-marks sessionID's entry with a fresh repository gap mark, a frame that carried
-// a mark having been answered nak (onReply): the frame did not reach the client, so the mark is not
-// lost to it. It writes a fresh id, never the frame's own mark, since noteRepositoryGap mints a new
-// id for every mark, so the relay loop's clear of that mark as sent (repositoryGapSent) can never
-// take the re-mark's. The worst case is then one redundant notice at a later run, never a lost one.
-// While its write is in flight the mark this process noted, if any, stands, and the relay loop's
-// owedRepositoryGap reads it rather than this listener's copy of the entry, which can trail the
-// write: a mark noteRepositoryGap noted is on the entry too, since it writes the entry before it
-// notes the mark, while one a failed re-mark noted (below) is in this process alone. It runs off
-// onReply's callback, in its own goroutine, within sendRequestBudget, since the write is a KV read
-// and write that must not stall the other sessions' receipts that one callback carries. A write
-// that fails notes a fresh id in this process alone (the loop may have cleared the frame's own mark
-// as sent, and noteRepositoryGap notes nothing when its write fails), so this listener's next relay
-// run still sends it (owedRepositoryGap); a move to another listener before that run loses it,
-// since the entry carries no mark.
-func (m *sessionRelays) reMarkWithheldGap(sessionID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), listenerSendRequestBudget)
-	defer cancel()
-	if _, err := m.noteRepositoryGap(ctx, sessionID); err != nil {
-		// noteRepositoryGap notes nothing when its write fails, so this notes the fresh id itself,
-		// as noteRepositoryGap's own tail does: the lazy-map create and the store.
-		m.repositoryGapsMu.Lock()
-		if m.repositoryGaps == nil {
-			m.repositoryGaps = map[string]string{}
-		}
-		m.repositoryGaps[sessionID] = id.New()
-		m.repositoryGapsMu.Unlock()
-		m.logger.Warn("session relay could not re-mark a withheld gap frame's session; its next run sends a fresh mark it noted",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-	}
-}
-
-// scheduleReMark runs sessionID's withheld-gap re-mark off onReply's callback (reMarkWithheldGap)
-// with one in flight per session: a re-mark asked while one runs for the session is folded into a
-// single further run after it. onReply's own goroutine let two naks of one session re-mark at once,
-// so noteRepositoryGap's read and write could interleave and leave the in-memory mark and the
-// entry's mark different, sending the session one redundant gap notice; holding one in flight keeps
-// the re-marks of one session serialized against each other. Against the relay loop's own
-// noteRepositoryGap they are not serialized, but a re-mark writes a fresh id (reMarkWithheldGap), so
-// the worst their overlap can do is leave one redundant gap notice for a later run, never lose one.
-func (m *sessionRelays) scheduleReMark(sessionID string) {
-	m.reMarkMu.Lock()
-	if m.reMarking == nil {
-		m.reMarking, m.reMarkAgain = map[string]bool{}, map[string]bool{}
-	}
-	if m.reMarking[sessionID] {
-		m.reMarkAgain[sessionID] = true
-		m.reMarkMu.Unlock()
-		return
-	}
-	m.reMarking[sessionID] = true
-	m.reMarkMu.Unlock()
-	go func() {
-		for {
-			m.reMark(sessionID)
-			m.reMarkMu.Lock()
-			if m.reMarkAgain[sessionID] {
-				delete(m.reMarkAgain, sessionID)
-				m.reMarkMu.Unlock()
-				continue
-			}
-			delete(m.reMarking, sessionID)
-			m.reMarkMu.Unlock()
-			return
-		}
-	}()
 }
 
 // decodeStoredEnvelope decodes a stored message into item under the durable path's rules

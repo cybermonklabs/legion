@@ -80,6 +80,17 @@ func (g *googleCallers) live(t *testing.T, account string) string {
 	return g.token(t, account, machineAudience, true, now.Add(-5*time.Second), now.Add(time.Hour))
 }
 
+// googleIdentityToken is google's live identity token for account at machineAudience, with a
+// verified email, signed by key.
+func googleIdentityToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, account string) string {
+	t.Helper()
+	now := time.Now()
+	claims := google.Claims(account, machineAudience)
+	claims["email"], claims["email_verified"] = account, true
+	claims["iat"], claims["nbf"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(-5*time.Second).Unix(), now.Add(time.Hour).Unix()
+	return google.Mint(t, key, claims)
+}
+
 // introspect reads a token back as a listed caller does: the caller's own identity token on the
 // Authorization header, the token to read in the form.
 func (g *googleCallers) introspect(t *testing.T, bearer string) (int, []byte) {

@@ -130,14 +130,22 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 }
 
 // admittedServiceGrants are the grants this service answers a connection of an entry of kind with,
-// as decideService builds them for the widest entry of that kind (every project, or, for an edge
-// listener, one project it lists), less those scopeGrant and guard refuse: the kind's one grant
-// (serviceGrant), or, for the operator, natsgrant.Operator of each of phases (decideOperator),
-// since one operator entry is answered under whichever phase the hold row holds when it connects.
+// as decideService builds them for the widest entry of that kind (every project), less those
+// scopeGrant and guard refuse: the kind's one grant (serviceGrant), or, for the operator,
+// natsgrant.Operator of each of phases (decideOperator), since one operator entry is answered under
+// whichever phase the hold row holds when it connects. An edge listener's entry is refused
+// (scopeGrant), so none. An edge-session entry is answered natsgrant.EdgeSession of the agent
+// token Dispatch accepts and the session the connection names (decideEdgeSession), which
+// scopeGrant never reads, so its grant here is that one, of a token id and a session of the test's
+// own, less what guard refuses.
 func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
-	if kind == config.NATSEdgeListener {
-		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
+	if kind == config.NATSEdgeSession {
+		grant, err := natsgrant.EdgeSession("00000000-0000-4000-8000-000000000001", "ses_a")
+		if err != nil || guard(grant) != nil {
+			return nil
+		}
+		return []natsgrant.Permissions{grant}
 	}
 	grants := []natsgrant.Permissions{serviceGrant(entry)}
 	if kind == config.NATSOperator {
@@ -195,7 +203,7 @@ type calloutPublishers struct {
 func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t *testing.T) {
 	t.Parallel()
 	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSStepDown, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
+	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSStepDown, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSEdgeListener, config.NATSEdgeSession, config.NATSOperator, config.NATSProbe} {
 		require.Contains(t, kinds, known, "the read of config's source found the kinds %q, and not %s", kinds, known)
 	}
 	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)

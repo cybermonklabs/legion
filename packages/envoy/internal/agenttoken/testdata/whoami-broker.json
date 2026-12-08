@@ -1,0 +1,18 @@
+{
+  "cut": null,
+  "kind": "agent",
+  "owner": "alice",
+  "project": null,
+  "projects": [
+    "PRIV",
+    "PUB"
+  ],
+  "scopes": [
+    "person"
+  ],
+  "service": null,
+  "session": "ses_b1c2d3e4f5a6",
+  "project_scope": "person",
+  "sign_in_required": false,
+  "token_id": null
+}

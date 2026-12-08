@@ -413,13 +413,7 @@ that Dispatch answers for, a copy Dispatch's outbox kept or a copy of a publish 
 Dispatch post, can end with no session taking it: its hour ends, or the role's live holder does
 not take its delivery mode. The listener then stores an expiry notice for
 Dispatch. When the listener had begun to forward the copy and never confirmed that forward, the
-notice says so (`forward_unconfirmed`), because the holder may already have the message. An edge
-listener hands nothing off: its grant
-(`natsgrant.Edge`) publishes the agent topics and its own projects' role topics
-(`notifications.agent.>`, `notifications.role.<project>.>`) but neither the hand-off subject
-`notifications.legion.<project>.agents.<session>` nor the kept lane `notifications.envoy.kept.>`, so
-a role publish through an edge listener to a role nobody holds is answered as it was before the
-hand-off: `404`, with nothing kept.
+notice says so (`forward_unconfirmed`), because the holder may already have the message.
 A role send the API refuses `404` also raises one exception on
 `notifications.envoy.exceptions.notifications.role.<role>`, naming the reason it refused:
 `unclaimed` when nothing claims the role and nothing was kept, or `holder_lapsed` when the claim's
@@ -603,7 +597,7 @@ modification time.
 | `unresponsive` | It last registered longer ago than the live window but inside the gone horizon, `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). **It is not dead.** It keeps its role claims and its issue claims, a message sent to it is stored and reaches it when it answers again, and nothing starts a replacement for it. |
 | `gone` | It last registered before the gone horizon, or Envoy holds no record of it. |
 
-The role claim reaper, a deregistration, an unsubscribe and an edge listener's registration of
+The role claim reaper, a deregistration, an unsubscribe and a held session's registration of
 another project's role release a role claim. The reaper keeps a claim renewed inside the live
 window whatever its holder's session record says: a holder renews its claim by registering, and
 the process that holds it keeps the role. Past that window the reaper weighs the claim on its
@@ -1095,18 +1089,16 @@ the start only after ten tries a second apart, as before, so a connect begun nea
 still makes them. A reconcile that fails for any other reason, such as `ENVOY_NATS_REPLICAS` above
 `1` on a single server, ends the start at once, and so does a step after a connect that got in, such
 as the role lane's subscribe; such a line names the step that failed, and the credential only when a
-server refused it. An edge
-listener (`ENVOY_EDGE_PROJECTS`) only reads the stream and opens no role lane, and its start waits
-out a refused credential at the connect, and a grant that refuses that read, the same way. A stream
-the server does not hold, a read that times out, or any other failure of the read ends its start at
-once.
+server refused it. An edge listener (`ENVOY_EDGE_UPSTREAM_URL`) opens no NATS connection at its
+start: its only connections are its relay sockets' session connections, which the NATS auth
+service admits with each caller's agent token, and it refuses to start with an nkey seed.
 
 `GET /readyz` needs no credential either. It answers whether /v1 can serve, and a load balancer's
 health check reads it: `503 {"status":"starting"}` until the /v1 gate opens; after that
 `503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer, the check
 that turns `/healthz` `503`, and `200 {"status":"serving"}` otherwise, again as soon as the bus
 answers. It reads no store. It is the path for a balancer that sends requests to `/v1`, such as
-the edge listener's, since `/healthz` answers `200` `starting` from the listener's first answer,
+an edge listener's shared listener, since `/healthz` answers `200` `starting` from the listener's first answer,
 while `/v1` still answers `503`. It also takes a listener whose bus is cut out of the balancer's
 backends, which the pod's readiness does not: GKE's standalone network endpoint groups keep an
 endpoint whose readiness fails.
@@ -1135,8 +1127,8 @@ the bucket again keeps every row until it completes.
 
 `GET /v1/interests/?subject=<subject>` lists only the interests whose topics match the subject in
 either name form, stopped sessions included, each matching session once with all its topics. It
-answers the same `refilling` `503` as the whole list, and an edge listener refuses it as it refuses
-the whole list.
+answers the same `refilling` `503` as the whole list, and a held request (a limited member's, or
+one an edge listener forwards with an agent token) is refused it as it is refused the whole list.
 
 Give the listener about 30 seconds to stop after `SIGTERM`. It stops taking requests, lets
 deliveries in progress finish, then exits with a non-zero code so a restart policy brings it back.

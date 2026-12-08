@@ -113,12 +113,6 @@ images:
     tag: nats-2.15.1-023a08c4
     digest: sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
 
-  # The NATS the VM hub runs, nats-server 2.15.1: testnats.VMHubImage, which the natsgrant rows
-  # that pin that server's $JS.API. reaches run on. It goes when the VM hub is removed.
-  - upstream: docker.io/library/nats:2.15.1-alpine@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6
-    tag: nats-2.15.1-alpine-2ae57dfb
-    digest: sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6
-
   # The NATS the clustered hub runs, nats-server 2.15.3: testnats.HubImage, which the natslive
   # tests run Envoy on, and the daemon's testnats.Image.
   - upstream: docker.io/library/nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a

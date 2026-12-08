@@ -1,0 +1,14 @@
+{
+  "cut": null,
+  "kind": "agent",
+  "owner": null,
+  "project": null,
+  "projects": [
+    "PUB"
+  ],
+  "scopes": [],
+  "service": null,
+  "session": null,
+  "sign_in_required": false,
+  "token_id": null
+}

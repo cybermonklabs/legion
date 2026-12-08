@@ -323,20 +323,22 @@ type volatileMember struct {
 }
 
 // credentialAnswer marks a row whose answer describes the credential that asked: its members
-// that do are held to what the read-only credential's own answer must say (holds) rather than to
-// the writer's, and every other member is compared.
+// that do are held, in each answer, to what that answer's own credential must say (holds) rather
+// than to the other answer, and every other member is compared.
 type credentialAnswer struct {
 	reason  string
 	members []string
-	// holds says how the read-only answer's own members differ from what they must say, and is
-	// empty when they say it.
-	holds func(answer map[string]any) string
+	// holds says how one answer's own members differ from what they must say for the send that
+	// asked it, readOnly telling the read-only credential's answer from its writer's, and is empty
+	// when they say it.
+	holds func(answer map[string]any, asked driveSend, readOnly bool) string
 }
 
 // answerDifference says how readOnly's answer differs from writer's, and is empty when the two
-// have one status and one body but for the members volatile lists and those credential holds to
-// the read-only answer of its own. A body that is no JSON is compared byte for byte.
-func answerDifference(readOnly, writer *httptest.ResponseRecorder, volatile []volatileMember, credential *credentialAnswer) string {
+// have one status and one body but for the members volatile lists and those credential holds each
+// answer to of its own sender (readOnlySend, writerSend). A body that is no JSON is compared byte
+// for byte.
+func answerDifference(readOnly, writer *httptest.ResponseRecorder, volatile []volatileMember, credential *credentialAnswer, readOnlySend, writerSend driveSend) string {
 	if readOnly.Code != writer.Code {
 		return fmt.Sprintf("the read-only answer is %d %s and the writer's %d %s",
 			readOnly.Code, cutBody(readOnly.Body.String()), writer.Code, cutBody(writer.Body.String()))
@@ -352,8 +354,12 @@ func answerDifference(readOnly, writer *httptest.ResponseRecorder, volatile []vo
 	}
 	if credential != nil {
 		object, _ := readOnlyBody.(map[string]any)
-		if problem := credential.holds(object); problem != "" {
+		if problem := credential.holds(object, readOnlySend, true); problem != "" {
 			return "the read-only answer does not describe its own credential: " + problem
+		}
+		object, _ = writerBody.(map[string]any)
+		if problem := credential.holds(object, writerSend, false); problem != "" {
+			return "the writer's answer does not describe its own credential: " + problem
 		}
 	}
 	paths := make([]string, 0, len(volatile))

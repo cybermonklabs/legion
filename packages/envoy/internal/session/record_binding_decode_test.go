@@ -180,3 +180,31 @@ func TestANewerBuildsFieldDoesNotHideARecord(t *testing.T) {
 		t.Fatalf("Lookup(ses_newer) = %s, want live", state)
 	}
 }
+
+// An earlier build wrote a session's repository gap mark under repository_gap, a key this build
+// does not read: the record decodes whole, and its write keeps the key as it found it
+// (SessionEntry.unknown, store.EncodeKeeping), so a listener of that build reading the record back
+// during a roll finds its mark. Control: a SessionEntry that names the key again reads it as a
+// field, and the unknown map holds nothing.
+func TestAnEarlierBuildsRepositoryGapKeyIsKeptAsAKeyThisBuildDoesNotRead(t *testing.T) {
+	value := []byte(`{"session_id":"ses_earlier_gap","machine_id":"edge-a","updated_at":` + strconv.FormatInt(time.Now().UnixMilli(), 10) +
+		`,"projects":["PRIV"],"repository_gap":"mark-an-earlier-build-wrote"}`)
+	entry, err := DecodeEntry("ses_earlier_gap", value)
+	if err != nil || entry.MachineID != "edge-a" {
+		t.Fatalf("DecodeEntry(ses_earlier_gap) = %+v, %v; want the record", entry, err)
+	}
+	if kept := string(entry.unknown["repository_gap"]); kept != `"mark-an-earlier-build-wrote"` {
+		t.Fatalf("DecodeEntry kept repository_gap as %q among the keys this build does not read, want the stored mark", kept)
+	}
+	written, err := encodeSessionEntry(entry)
+	if err != nil {
+		t.Fatalf("encode the entry of ses_earlier_gap: %v", err)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(written, &keys); err != nil {
+		t.Fatalf("read back the written entry %s: %v", written, err)
+	}
+	if kept := string(keys["repository_gap"]); kept != `"mark-an-earlier-build-wrote"` {
+		t.Errorf("the written entry %s carries repository_gap %q, want the stored mark", written, kept)
+	}
+}

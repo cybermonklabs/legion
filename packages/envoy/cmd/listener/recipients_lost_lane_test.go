@@ -49,7 +49,7 @@ func newLostLaneRig(t *testing.T) *relayRig {
 	consumers.deps.confirmed = newConfirmedRecord(t)
 	holdRouteBounds(consumers.deps)
 	holdRigDeliveryBounds(t, consumers)
-	rig := startUnownedRelayRig(t, consumers, url, nil)
+	rig := startUnownedRelayRig(t, consumers, url)
 	// Set before the binding starts the first relay.
 	rig.relays.clock = newRelayBounds()
 	rig.relays.setOwned(true)

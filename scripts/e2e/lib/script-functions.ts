@@ -31,13 +31,15 @@ export function scriptAssignments(path: string): (name: string) => string {
 
 // Every function a script defines at the start of a line, one-line definitions included.
 const definition = /^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gm;
-// A library of scripts/e2e/lib a script sources, as every stage script and library writes it.
-const sourced = /^\s*\. ".*\/lib\/([A-Za-z0-9_.-]+\.sh)"\s*$/gm;
+// A library under scripts/e2e/lib, or one named by its path from $root.
+const sourced = /^\s*\. "(?:\$root\/([^"]+\.sh)|.*\/lib\/([A-Za-z0-9_.-]+\.sh))"\s*$/gm;
 
 /**
- * Every script among `paths`, and every library under scripts/e2e/lib one of them sources
- * (`. "…/lib/<name>"`), and the libraries those source in turn, each path once. A harness reads
- * the functions a script reaches through it, and a test the libraries a script runs with.
+ * Reads `paths` and their supported libraries recursively, each path once.
+ * Standalone `. "$root/<path>.sh"` lines resolve from the repository root.
+ * Other standalone `. "…/lib/<name>.sh"` lines resolve by name under scripts/e2e/lib.
+ * A harness reads function definitions from these paths.
+ * A test finds the libraries a script uses.
  */
 export function sourcedLibraries(...paths: string[]): string[] {
   const read = new Set<string>();
@@ -45,8 +47,12 @@ export function sourcedLibraries(...paths: string[]): string[] {
   for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
     if (read.has(path)) continue;
     read.add(path);
-    for (const found of readFileSync(path, "utf8").matchAll(sourced)) {
-      pending.push(join(import.meta.dir, found[1]));
+    for (const [, fromRoot, inLib] of readFileSync(path, "utf8").matchAll(sourced)) {
+      pending.push(
+        fromRoot === undefined
+          ? join(import.meta.dir, inLib)
+          : join(import.meta.dir, "..", "..", "..", fromRoot)
+      );
     }
   }
   return [...read];
@@ -59,11 +65,10 @@ export function sourcedLibraries(...paths: string[]): string[] {
  * `harness: no definition for <name>` for a name one of those scripts defines, and leaves every
  * other missing command (a binary the machine lacks) as it was, still exit 127. The line goes to
  * the harness's own stderr, saved in a file descriptor when the guard is set up, so a call the
- * extracted function silences (`helper >/dev/null 2>&1`) is named too. Every library under
- * scripts/e2e/lib a script among `paths` sources (`. "…/lib/<name>"`) counts as one of them, and
- * the libraries it sources in turn (sourcedLibraries), so a harness passes only the scripts it
- * extracts from. `expectNoMissingHelpers` reads those lines out of a run's output for the
- * harness to fail on.
+ * extracted function silences (`helper >/dev/null 2>&1`) is named too. Every library
+ * sourcedLibraries finds from `paths` counts as one of those scripts. A harness passes only the
+ * scripts it extracts from. `expectNoMissingHelpers` reads those lines out of a run's output for
+ * the harness to fail on.
  */
 export function nameMissingHelpers(...paths: string[]): string {
   const names = new Set<string>();

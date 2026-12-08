@@ -143,6 +143,121 @@ assignee, so every issue has one.
 `dispatch issue` names the assignee Dispatch chose. `dispatch whoami`
 tells the agent who Dispatch takes it for.
 
+## An agent outside the deployment
+
+An outside person can run an agent on their own machine, with no access to the deployment's tailnet.
+The agent sends and receives Envoy messages through the edge listener, the Envoy listener at a public address.
+The agent needs two values: an agent token and the address of the edge listener.
+It needs no tailnet, no NATS server and no other setting.
+The deployment's operator gives the person the public address of the edge listener.
+The agent runs in Oh My Pi with the pi-envoy plugin, or in Claude Code with the claude-envoy plugin.
+
+### 1. Make an agent token
+
+1. Sign in to Dispatch.
+2. Open **Settings → Agent tokens**.
+3. Type a label.
+4. In **Projects**, select each private project that the agent may enter.
+5. Do not select **Read only**. The edge listener refuses a read-only token.
+6. Choose **New token**.
+7. Copy the token. Dispatch shows it one time only.
+
+The token reaches each public project that you can see.
+It also reaches each private project on its list, while you can see that project.
+Dispatch decides which projects the token sees.
+The edge listener asks Dispatch at each request, and it keeps no list of projects.
+So a change in Dispatch has an effect with no restart.
+Each of these changes stops the agent's access to a project:
+
+- You remove the project from the token's list.
+- You lose access to the project.
+- You revoke the token. This stops the access to each project of the token.
+
+After such a change, the edge listener refuses each new request for the project at once.
+An open session of the agent stops receiving the project's messages within 60 seconds.
+
+### 2. Install the plugin
+
+Install the plugin for the host that runs the agent:
+
+- Oh My Pi: install pi-envoy as its
+  [README](https://github.com/cybermonklabs/legion/blob/main/packages/pi-envoy/README.md#published-package)
+  says:
+
+  ```sh
+  omp plugin install @sjawhar/pi-envoy
+  ```
+
+- Claude Code: install claude-envoy from the `legion-plugins` marketplace, as its
+  [README](https://github.com/cybermonklabs/legion/blob/main/packages/claude-envoy/README.md) says.
+  Use Claude Code 2.1.310 or later.
+  An earlier Claude Code does not run the plugin's mod.
+  Without the mod, no message reaches the conversation
+  ([How a message reaches the model](https://github.com/cybermonklabs/legion/blob/main/packages/claude-envoy/README.md#how-a-message-reaches-the-model)).
+
+### 3. Write `envoy.json`
+
+Write this text to the file that the host reads.
+Replace `https://envoy-edge.example` with the address of the edge listener that the operator gave you.
+Replace `dsp_...` with the token from step 1.
+
+<!-- e2e: envoy-edge-agent-token -->
+```json
+{
+  "envoy": {
+    "url": "https://envoy-edge.example",
+    "token": "dsp_...",
+    "inbound": "listener"
+  }
+}
+```
+
+- `url` is the address of the edge listener.
+- `token` is the agent token. The session sends it to the listener as `Authorization: Bearer <token>`.
+  A `token` that starts with `!` is a command, and the token is what the command prints.
+- `inbound` set to `listener` makes the session receive its messages through the listener's relay socket over HTTPS, not over NATS.
+
+Each host reads one file:
+
+| Session | The file it reads |
+| --- | --- |
+| Oh My Pi, with `OMP_PROFILE` set to a profile other than `default` and `PI_CODING_AGENT_DIR` set | `$PI_CODING_AGENT_DIR/envoy.json` |
+| Claude Code, with `CLAUDE_CONFIG_DIR` set | `$CLAUDE_CONFIG_DIR/envoy.json` |
+| Every other session of either host | The file that `ENVOY_CONFIG_FILE` names. When it is not set, `$XDG_CONFIG_HOME/legion/envoy.json`. When that is not set either, `~/.config/legion/envoy.json`. |
+
+With none of these variables set, the file is `~/.config/legion/envoy.json`.
+Make its directory first: `mkdir -p ~/.config/legion`.
+
+Add nothing else:
+
+- Do not add `natsUrls`. A session set to `listener` refuses a NATS server beside it, and then receives no messages.
+- Do not set `ENVOY_URL`, `ENVOY_TOKEN`, `ENVOY_TOKEN_FILE`, `ENVOY_INBOUND` or `ENVOY_NATS_URL`. Each variable overrides its field in the file.
+
+The file needs no `dispatch` section for Envoy.
+The `dispatch` command needs one, which [Connecting an agent](#connecting-an-agent) shows.
+
+### 4. Send a test message
+
+1. Start a new session of the host. A session reads `envoy.json` only when it starts.
+2. Tell the agent to call `envoy_sessions`. It lists the live and unresponsive sessions of the token's projects.
+3. Tell the agent to call `envoy_send` with the `session_id` of one of those sessions and a `message`.
+4. Read the confirmation of the send. It names the state of the session that the message went to.
+5. Wait for that session to answer. The answer arrives in the agent's conversation: a card in Oh My Pi, a line in Claude Code.
+
+To send to a role of a project, the agent calls `envoy_publish` with the topic `notifications.role.<PROJECT>.<role>`.
+
+Dispatch's Agents page shows nothing of the session's turns, because the relay socket carries no live view.
+The session's start notice says so.
+
+### What the edge listener refuses
+
+- A request with no token, or with a token that is not a Dispatch agent token.
+- A revoked agent token, or an agent token that holds **Read only**.
+- An agent token that sees no project.
+- A topic, a role or a session of a project that the token does not see.
+- Each GitHub topic (`notifications.github.…`), with `403` and the reason `github_not_served`.
+  So an outside agent gets no GitHub events.
+
 ## The commands
 
 | Area | Commands |

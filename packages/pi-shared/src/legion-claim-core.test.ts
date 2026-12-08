@@ -433,8 +433,8 @@ test("a claim a person waits on gives up after its counted attempts, throwing th
 });
 
 // The same helper makes a subscription again on a 503: the controller's watched workflow topics
-// (`packages/pi-legion/src/controller-session.ts`), which an edge listener answers 503
-// `repositories_unknown` while it cannot read the project's repositories. Each wait's line names
+// (`packages/pi-legion/src/controller-session.ts`), which a listener answers 503 `consumer_error`
+// when its call on the session's consumer failed. Each wait's line names
 // what the listener answered and what is made again in the caller's own words, not a role claim's,
 // and the waits double as a role claim's do.
 test("a subscription made again on a 503 logs its own words and doubles its wait", async () => {

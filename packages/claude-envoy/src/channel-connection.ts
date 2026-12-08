@@ -1,4 +1,4 @@
-import type { RequestCredential } from "@legion/envoy-client/bearer"
+import type { BearerCredential } from "@legion/envoy-client/bearer"
 import { LoggableError } from "@legion/envoy-client/errors"
 import { inboundUnavailable } from "@legion/envoy-client/inbound-outage"
 import { connectListenerRelay, type RelayOutage } from "@legion/envoy-client/listener-relay"
@@ -106,7 +106,7 @@ export interface ChannelNatsSettings {
 
 export interface ChannelRelaySettings {
   readonly relaySetting: string
-  readonly relayCredential: RequestCredential
+  readonly relayCredential: BearerCredential
 }
 
 export type ChannelInboundSettings = ChannelNatsSettings | ChannelRelaySettings
@@ -224,12 +224,12 @@ export interface ChannelInbound {
   readonly stop: () => void
   /** The move a `/clear` or a `/new` runs before the new id's relay subject opens, where the
    *  connection is admitted as one session at a time: a NATS connection presenting the session's
-   *  broker token (`followNatsCredential`), and the relay socket, which is opened for one session
-   *  with that session's own token (`ListenerRelay.follow`). */
+   *  broker token (`followNatsCredential`), and the relay socket, which is opened for one session,
+   *  with the listener's bearer (`ListenerRelay.follow`). */
   readonly followSession?: () => Promise<void>
-  /** Has a refused trade of the connection's own told `outage`, the session's, rather than the
+  /** Has a later failure of the connection's own told `outage`, the session's, rather than the
    *  report it was opened with: the relay socket's (`ListenerRelay.reportOutagesTo`); absent for
-   *  NATS, which trades no token of its own outside the keeper. */
+   *  NATS, whose outages its registrations tell. */
   readonly reportOutagesTo?: (outage: RelayOutage) => void
   /** Whether the session's live view takes its control subject on the connection: never over the
    *  relay socket, which carries no agent stream (`ControlSubscriptionOptions.liveView`). */
@@ -239,14 +239,14 @@ export interface ChannelInbound {
 /**
  * Opens the session's inbound as its settings say: NATS (`dialChannelNats`, `dial` its `connect`),
  * or the relay socket of the listener at `listenerUrl` for the session `session` names now, with
- * the session's broker credential (`connectListenerRelay`), answered once its first socket is
- * open. The socket opens again on its own after a close for the server's life, warning on `warn`
- * why an open failed; a token the broker refused is told on `warn` until the session holds the
- * socket and tells its own outage (`ListenerRelay.reportOutagesTo`), which the session's first
- * accepted registration ends. `signal` aborting (the process is stopping) ends either wait at once.
- * `stopping` is the session's stop reading (R24 of dispatch://INFRA-3589): once it answers true,
- * the relay socket opens no socket again and closes for good instead (`ListenerRelayOptions`).
- * Unset, the session never reads as stopping.
+ * the listener's bearer (`relayCredential`, `connectListenerRelay`), answered once its first
+ * socket is open. The socket opens again on its own after a close for the server's life, warning
+ * on `warn` why an open failed; an open this process named no session for is told on `warn`
+ * until the session holds the socket and tells its own outage (`ListenerRelay.reportOutagesTo`),
+ * which the session's first accepted registration ends. `signal` aborting (the process is
+ * stopping) ends either wait at once. `stopping` is the session's stop reading: once it answers
+ * true, the relay socket opens no socket again and closes for good instead
+ * (`ListenerRelayOptions`). Unset, the session never reads as stopping.
  */
 export async function dialChannelInbound(
   inbound: ChannelInboundSettings,
@@ -267,13 +267,13 @@ export async function dialChannelInbound(
       session,
       credential: inbound.relayCredential,
       // The socket's report until the session holds it (`reportOutagesTo`): before the session
-      // starts there is no session to tell, so a refused trade is said once on stderr, worded
-      // (`inboundUnavailable`), however many trades fail. The socket tries the trade again on its
-      // own, 1 s doubling to a minute; once one succeeds the socket opens and the session starts,
-      // and nothing tells the session of the refusals before.
+      // starts there is no session to tell, so an open that failed is said once on stderr, worded
+      // (`inboundUnavailable`), however many fail. The socket opens again on its own, 1 s doubling
+      // to a minute; once one opens the session starts, and nothing tells the session of the
+      // failures before.
       outage: inboundUnavailable(({ why }) =>
         warn(
-          `this session's relay socket has no token: ${why}; the session starts once a trade succeeds`,
+          `this session's relay socket could not be opened: ${why}; the session starts once a socket opens`,
         ),
       ),
       log: (line) => warn(line),

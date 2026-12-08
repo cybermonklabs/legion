@@ -241,9 +241,9 @@ type Watcher struct {
 	// watcher delivered past this read's stream read is one the read can sweep until the current
 	// watcher delivers it again, and a recreated bucket's stream numbers from 1. A replaced
 	// generation's deliveries and completion are dropped after the install (applyCurrent,
-	// completes). appliedChanged is created when a WaitCaughtUp waiter blocks, and closed and
-	// cleared whenever applied moves or a read installs, so steady-state Apply calls allocate
-	// nothing.
+	// completes). appliedChanged is created when a WaitCaughtUp or WaitApplied waiter blocks, and
+	// closed and cleared whenever applied moves or a read installs, so steady-state Apply calls
+	// allocate nothing.
 	applied        uint64
 	appliedChanged chan struct{}
 	// streamReads counts the reads of the bucket's stream that this watcher's watches began, each

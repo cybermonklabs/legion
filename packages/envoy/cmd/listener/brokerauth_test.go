@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2/handler/rfc9449"
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
@@ -571,6 +572,15 @@ func TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken(t *testing.
 			assertBrokerRejectionLog(t, logged.String(), "unavailable", presented, "")
 		})
 	}
+}
+
+// keySetOutage is the broker's own answer to a call whose token it could not check because the
+// key set of the token's issuer could not be read, as a JSON route answers it
+// (unreadablekeysettest, json_route), asking for retryAfter, "" for no wait.
+func keySetOutage(t *testing.T, retryAfter string) *unreadablekeysettest.Answer {
+	t.Helper()
+	outage := unreadablekeysettest.Read(t).JSONRoute.Asking(retryAfter)
+	return &outage
 }
 
 // A spent-proof store that did not answer is not a refusal of the caller's token either: the

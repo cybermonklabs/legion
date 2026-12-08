@@ -8828,7 +8828,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/whoami` (GET; cookie, trusted header, bearer, or a broker-issued DPoP token)
 
   A browser gets `{kind: "user", login, scopes, admin, member_kind}`: lowercase email, scopes, `DISPATCH_ADMINS` membership, and `full` or `limited`.
-  Other credentials get `{kind: "agent", owner, service, session, project, project_scope, scopes, cut, sign_in_required}`.
+  Other credentials get `{kind: "agent", owner, service, session, project, projects, project_scope, scopes, cut, sign_in_required, token_id}`.
 
   - `owner` is the personal token's owner or the broker token's person (lowercase email), or null for shared tokens and broker service tokens.
 
@@ -8843,6 +8843,13 @@ Each item below names a path with its method and identity, then its purpose.
     A job's token whose entry names one project answers that project, while an entry that names `public` answers null.
     A token can also write to other projects, except to a private project it does not name.
 
+  - `projects` is the key of each project the credential sees at the moment of the request, sorted, or `[]` if it sees none; it is never null.
+    It holds each public project the credential's person sees and each private project its person sees that its list names, as `GET /api/v1/projects` lists them to it.
+    A credential that names no person, such as the shared token, sees each public project and each private project its list names.
+    Dispatch reads it from the request's viewer at each request (`store.ViewerFrom`), so a project taken off a token's list or a person taken off a project's access list leaves the next answer.
+    An Envoy listener in edge mode reads it to admit an agent token, with no project list of its own.
+    An older Dispatch omits it.
+
   - `project_scope` is a broker-issued token's project scope (`model.Credential.ProjectScope`), omitted for every other credential.
     It is `named` for a token an operator's or job's entry mapped to its project or for an exchange entry's account token.
     It is `public` for a job's token, `person` for a person's own token or a machine's, and `none` for a read entry's token.
@@ -8854,6 +8861,10 @@ Each item below names a path with its method and identity, then its purpose.
 
   - `sign_in_required` is true when a machine's broker-issued token receives `403 SIGN_IN_REQUIRED` for every write until a person signs in on its machine.
     It is false for every other credential, including a job's token, an exchange entry's account token, and every read-only credential.
+    An older Dispatch omits it.
+
+  - `token_id` is the id of the personal agent token the request presents (`agent_tokens.id`, or `agent_read_tokens.id` for a read-only token), never the token or a part of it.
+    It is null for every other credential: the shared token, a broker-issued token and a service-account token.
     An older Dispatch omits it.
 
   - `scopes` lists the credential's OAuth scopes, or `[]` if it holds none.
@@ -8868,6 +8879,8 @@ Each item below names a path with its method and identity, then its purpose.
     For a read-only token, Dispatch appends `read` after the other scopes.
     With `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` permits the three Legion issue writes on `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST).
     The owning architect's status write does not require those scopes (see `/api/v1/issues/{key}` (PATCH), below).
+
+  `GET /api/v2/me` answers `projects` and `token_id` too, in its one shape for every caller: a person at a browser gets `token_id` null and every project the person sees.
 
   Both shapes include the `origins` from `GET /auth/whoami` (`hostOrigins`), unless neither list is configured.
   The `dispatch` command recognizes references at those origins regardless of its configured address.

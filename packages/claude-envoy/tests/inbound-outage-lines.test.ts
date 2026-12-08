@@ -14,9 +14,9 @@ test("each kind of outage is written to stderr in exactly its own words", () => 
       line: "envoy-channel: this session's registration is not recorded for certain (WHY), and the session registers again at every heartbeat\n",
       told: "that its registration is not recorded for certain",
     },
-    github_withheld: {
-      line: "envoy-channel: the listener follows none of this session's GitHub topics now (WHY); the session's other messages still reach it if the listener already held its registration, and none reach it until a registration is accepted if it held none; registering again every heartbeat\n",
-      told: "that its GitHub messages are withheld",
+    deferred: {
+      line: "envoy-channel: the listener put this session's registration off (WHY) and changed nothing: a consumer the session already has keeps delivering, and the session registers again at every heartbeat\n",
+      told: "that the listener put its registration off",
     },
     refused: {
       line: "envoy-channel: this session receives nothing (WHY); registering again every heartbeat\n",
@@ -35,9 +35,9 @@ test("the end of each kind of outage is written to stderr in exactly its own wor
       line: "envoy-channel: the listener recorded a registration of this session\n",
       told: "that the listener recorded its registration",
     },
-    github_withheld: {
-      line: "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
-      told: "that the listener follows its GitHub topics again",
+    deferred: {
+      line: "envoy-channel: the listener accepted a registration of this session after it put one off\n",
+      told: "that the listener accepted its registration",
     },
     refused: {
       line: "envoy-channel: this session receives again: a registration was accepted\n",

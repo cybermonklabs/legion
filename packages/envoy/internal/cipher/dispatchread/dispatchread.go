@@ -1,12 +1,10 @@
-// Package dispatchread is the broker's one GET of a Dispatch access route, the read both of the
-// broker's clients of the Dispatch at BROKER_PROJECT_ACCESS_URL make: internal/cipher/projectaccess
-// (whether a person may see a project, and their member kind) and internal/cipher/projectrepos
-// (the repositories a project's issues resolve to). It holds what the two must not do two ways:
-// the read of the broker's own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE), the bound on one
-// call, the headers (the User-Agent naming which client asks among them), the bounded read of the
-// body, which failures are that token's and not Dispatch's (ErrBrokerRefused), and which are
-// Dispatch giving no answer at all (ErrNoAnswer). It decodes no answer: each client reads its own
-// route's body, so no field of one answer reaches a reader of the other.
+// Package dispatchread is the broker's one GET of a Dispatch access route, the read the broker's
+// client of the Dispatch at BROKER_PROJECT_ACCESS_URL makes: internal/cipher/projectaccess
+// (whether a person may see a project, and their member kind). It holds the read of the broker's
+// own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE), the bound on one call, the headers (the
+// User-Agent naming the client that asks), the bounded read of the body, which failures are that
+// token's and not Dispatch's (ErrBrokerRefused), and which are Dispatch giving no answer at all
+// (ErrNoAnswer). It decodes no answer: the client reads its own route's body.
 package dispatchread
 
 import (
@@ -166,7 +164,7 @@ func transportAnswers(err error) bool {
 	return errors.As(err, &name) && (name.IsNotFound || !name.IsTimeout && !name.IsTemporary)
 }
 
-// RefusalCode is the code a refusal's body names, cut by Clip, and empty for a body that is cut
+// RefusalCode is the code a refusal's body names, cut by clip, and empty for a body that is cut
 // short, holds more than one value or names none: the status has already decided what the answer
 // is, and the code only adds to its error.
 func RefusalCode(body []byte) string {
@@ -174,18 +172,18 @@ func RefusalCode(body []byte) string {
 		Code string `json:"code"`
 	}
 	_ = json.Unmarshal(body, &refusal)
-	return Clip(refusal.Code)
+	return clip(refusal.Code)
 }
 
-// MaxQuoted bounds how much of a string from Dispatch's answer an error quotes, so that a code, a
+// maxQuoted bounds how much of a string from Dispatch's answer an error quotes, so that a code, a
 // key or a value as long as the answer itself is never logged whole.
-const MaxQuoted = 64
+const maxQuoted = 64
 
-// Clip is text, or its first MaxQuoted bytes when it is longer: the most of a string from
+// clip is text, or its first maxQuoted bytes when it is longer: the most of a string from
 // Dispatch's answer that an error of the broker's quotes.
-func Clip(text string) string {
-	if len(text) > MaxQuoted {
-		return text[:MaxQuoted]
+func clip(text string) string {
+	if len(text) > maxQuoted {
+		return text[:maxQuoted]
 	}
 	return text
 }

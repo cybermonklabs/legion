@@ -67,12 +67,36 @@ func MakeCalloutKeys() (CalloutKeys, error) {
 	return keys, nil
 }
 
-// StaticUser is an nkey user a callout server admits by its own configuration, listed in the
-// callout's auth_users so the server never asks the service about it, with the grant the server
-// holds it to.
+// StaticUser is a user a callout server admits by its own configuration, listed in the callout's
+// auth_users so the server never asks the service about it, with the grant the server holds it
+// to. It is an nkey user (NKey), or, where NKey is empty, a user that names itself and its
+// password (User, Password), as a client whose URL carries them (nats://<user>:<password>@<host>)
+// connects with no credential of its own. A deny list holds back subjects of its direction's
+// allow list, as a rendered grant's does.
 type StaticUser struct {
-	NKey               string
-	Publish, Subscribe []string
+	NKey                       string
+	User, Password             string
+	Publish, Subscribe         []string
+	PublishDeny, SubscribeDeny []string
+}
+
+// name is the name the callout's auth_users lists user by: its nkey, or its user name.
+func (user StaticUser) name() string {
+	if user.NKey != "" {
+		return user.NKey
+	}
+	return user.User
+}
+
+// entry is user's entry in a configuration's users, with its grant.
+func (user StaticUser) entry() string {
+	identity := fmt.Sprintf("nkey: %q", user.NKey)
+	if user.NKey == "" {
+		identity = fmt.Sprintf("user: %q, password: %q", user.User, user.Password)
+	}
+	return fmt.Sprintf("{ %s, permissions: { publish: %s, subscribe: %s } }", identity,
+		grantRulesConfig(GrantRules{Allow: user.Publish, Deny: user.PublishDeny}),
+		grantRulesConfig(GrantRules{Allow: user.Subscribe, Deny: user.SubscribeDeny}))
 }
 
 // CalloutConfig is the configuration of a server with JetStream whose clients the auth service
@@ -118,13 +142,12 @@ func calloutAuthorization(keys CalloutKeys, static ...StaticUser) string {
 // calloutConfig is CalloutConfig, with every user in the global account when accounts is nil, and
 // in accounts' layout otherwise.
 func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticUser) string {
-	users := []string{
-		userEntry(keys.ServicePublic, []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
-	}
-	authUsers := []string{fmt.Sprintf("%q", keys.ServicePublic)}
+	service := StaticUser{NKey: keys.ServicePublic, Publish: []string{"$SYS._INBOX.>"}, Subscribe: []string{"$SYS.REQ.USER.AUTH"}}
+	users := []string{service.entry()}
+	authUsers := []string{fmt.Sprintf("%q", service.name())}
 	for _, user := range static {
-		users = append(users, userEntry(user.NKey, user.Publish, user.Subscribe))
-		authUsers = append(authUsers, fmt.Sprintf("%q", user.NKey))
+		users = append(users, user.entry())
+		authUsers = append(authUsers, fmt.Sprintf("%q", user.name()))
 	}
 	xkey := ""
 	if keys.XKeyPublic != "" {
@@ -190,29 +213,15 @@ authorization {
 }
 
 // GrantedUsersConfig is the configuration of a server with JetStream whose whole authorization is
-// users, each nkey user held to its grant's allow lists as a hub renders a static user: a client
-// that names none of them is refused, since the configuration names no no_auth_user. A subscribe
-// entry may carry a queue group after a space, as a grant writes one.
+// users, each held to its grant as a hub renders a static user: a client that names none of them
+// is refused, since the configuration names no no_auth_user. A subscribe entry may carry a queue
+// group after a space, as a grant writes one.
 func GrantedUsersConfig(users ...StaticUser) string {
 	entries := make([]string, len(users))
 	for i, user := range users {
-		entries[i] = userEntry(user.NKey, user.Publish, user.Subscribe)
+		entries[i] = user.entry()
 	}
 	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    %s\n  ]\n}\n", strings.Join(entries, "\n    "))
-}
-
-// userEntry is one nkey user of a configuration, with its grant.
-func userEntry(nkey string, publish, subscribe []string) string {
-	return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }",
-		nkey, quoted(publish), quoted(subscribe))
-}
-
-func quoted(subjects []string) string {
-	out := make([]string, len(subjects))
-	for index, subject := range subjects {
-		out[index] = fmt.Sprintf("%q", subject)
-	}
-	return strings.Join(out, ", ")
 }
 
 // StartWithCallout runs, in this process, the server CalloutConfig describes, shut down when the

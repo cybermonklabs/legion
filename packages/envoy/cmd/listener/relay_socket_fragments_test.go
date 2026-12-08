@@ -15,7 +15,7 @@ import (
 // and the row names it.
 func TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment(t *testing.T) {
 	t.Parallel()
-	if got := newRelaySockets(nil, nil, nil).upgrader.WriteBufferSize; got != relaySocketWriteFragment {
+	if got := newRelaySockets(nil, nil, nil, nil).upgrader.WriteBufferSize; got != relaySocketWriteFragment {
 		t.Fatalf("the upgrader's write buffer is %d bytes, want relaySocketWriteFragment (%d), the size of the pieces write hands gorilla", got, relaySocketWriteFragment)
 	}
 	for _, n := range []int{0, 1, relaySocketWriteFragment - 1, relaySocketWriteFragment, relaySocketWriteFragment + 1, 2 * relaySocketWriteFragment, 2*relaySocketWriteFragment + 1, 700 << 10} {

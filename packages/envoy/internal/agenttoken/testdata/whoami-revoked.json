@@ -1,0 +1,4 @@
+{
+  "code": "TOKEN_REVOKED",
+  "error": "agent token has been revoked"
+}

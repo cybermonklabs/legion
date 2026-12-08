@@ -123,9 +123,8 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
-	// BROKER_NATS_SERVICES alone runs no auth service, and is read for the edge listeners its
-	// entries name (GET /v1/project-repositories): with every entry an edge-listener one, it loads
-	// as it was given and the service stays off.
+	// BROKER_NATS_SERVICES alone runs no auth service, and with every entry an edge-listener one
+	// it loads as it was given and the service stays off.
 	t.Run("only edge-listener services is no service", func(t *testing.T) {
 		e := validEnv()
 		e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "broker"
@@ -138,10 +137,10 @@ func TestNATSCalloutSettings(t *testing.T) {
 			t.Fatalf("an environment naming only edge-listener services configured %+v, want them read and no service", cfg.NATS)
 		}
 	})
-	// An edge listener is a caller of the broker's API, so its entry needs the issuer whose
-	// identity token its account presents, as a BROKER_API_ACCOUNTS entry of the same kind does.
-	// A Google entry is a Google caller: it alone lets BROKER_GOOGLE_OIDC_AUDIENCE be set, and it
-	// is refused without that audience. A Kubernetes entry is refused without the cluster issuer.
+	// An edge listener's entry needs the issuer whose identity token its account presents, as a
+	// BROKER_API_ACCOUNTS entry of the same kind does. A Google entry is a Google caller: it alone
+	// lets BROKER_GOOGLE_OIDC_AUDIENCE be set, and it is refused without that audience. A
+	// Kubernetes entry is refused without the cluster issuer.
 	t.Run("a Google edge listener is the audience's Google caller", func(t *testing.T) {
 		e := validEnv()
 		e["BROKER_GOOGLE_OIDC_AUDIENCE"] = "https://broker.example/machines"
@@ -202,6 +201,31 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
+	// An edge session's entry needs the Dispatch the auth service asks about each agent token its
+	// connections present, BROKER_PROJECT_ACCESS_URL: with it the entry loads, and without it the
+	// start is refused naming the entry and that setting.
+	const edgeSession = "edge-session/example-edge/*=system:serviceaccount:example-ns:example-edge"
+	t.Run("an edge-session entry beside its Dispatch", func(t *testing.T) {
+		e := full()
+		e["BROKER_NATS_SERVICES"] = edgeSession
+		e["BROKER_PROJECT_ACCESS_URL"] = "http://dispatch.internal.example:8766"
+		e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+		cfg, err := Load(env(e))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.NATS.Enabled() || len(cfg.NATS.Services) != 1 || cfg.NATS.Services[0].Kind != NATSEdgeSession {
+			t.Fatalf("read %+v, want the auth service on with the edge-session entry %s", cfg.NATS, edgeSession)
+		}
+	})
+	t.Run("an edge-session entry with no Dispatch", func(t *testing.T) {
+		e := full()
+		e["BROKER_NATS_SERVICES"] = edgeSession
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_URL") || !strings.Contains(err.Error(), strconv.Quote(edgeSession)) {
+			t.Fatalf("want a refusal naming BROKER_PROJECT_ACCESS_URL and quoting %q, got %v", edgeSession, err)
+		}
+	})
 
 	refusals := []struct {
 		name  string

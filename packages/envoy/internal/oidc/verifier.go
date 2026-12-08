@@ -410,6 +410,7 @@ func LooksLikeJWT(s string) bool {
 // authenticate anything.
 type tokenClaims struct {
 	Issuer   string   `json:"iss"`
+	Subject  string   `json:"sub"`
 	Audience audience `json:"aud"`
 	Expiry   float64  `json:"exp"`
 }

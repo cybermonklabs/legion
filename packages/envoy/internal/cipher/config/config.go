@@ -541,16 +541,16 @@ type Config struct {
 	JudgeTestSkipChecks bool
 	// BROKER_PROJECT_ACCESS_URL: the base URL of the Dispatch the broker asks whether a project
 	// is private, whether a person may see it, what kind of member a person is, and which Slack
-	// channels a private project's owner named (internal/cipher/projectaccess), and which
-	// repositories a project's issues resolve to, the answer GET /v1/project-repositories relays
-	// to an edge listener (internal/cipher/projectrepos), an absolute http(s) URL, read without
-	// the slashes it ends in. The token exchange asks it about the projects a token names; a
-	// session's enrollment, about the projects its list names; each release and airlock
-	// connection of a secret carrying a dispatch-project tag, about that project and the
-	// credential's person; a project-channels secret asked for by a credential naming a private
-	// project, about that project's channels; the approval page, the pending lists and each
-	// decision, about the projects a request touches; the model judge, about whether a request is
-	// a private project's; and an edge listener, about its project's repositories. Set, it also
+	// channels a private project's owner named (internal/cipher/projectaccess), and whom an agent
+	// token names and which projects it sees now (GET /api/v1/whoami, internal/agenttoken), an
+	// absolute http(s) URL, read without the slashes it ends in. The token exchange asks it about
+	// the projects a token names; a session's enrollment, about the projects its list names; each
+	// release and airlock connection of a secret carrying a dispatch-project tag, about that
+	// project and the credential's person; a project-channels secret asked for by a credential
+	// naming a private project, about that project's channels; the approval page, the pending
+	// lists and each decision, about the projects a request touches; the model judge, about whether
+	// a request is a private project's; and the NATS auth service, about the agent token each edge
+	// session's connection presents, with that token as the bearer. Set, it also
 	// holds a restricted member's agents to no secret: an enrollment under a machine login or a
 	// pod login whose person Dispatch calls a restricted member is refused
 	// (enroll.Service.Projects), a session such a person already had is denied every secret
@@ -567,9 +567,9 @@ type Config struct {
 	// and serves every other secret as before; a token that names no project, and an operator
 	// entry's token, whose project that operator's own setting chose, are minted as before; a
 	// person's trade that names a project, and a session enrollment that names projects, are
-	// refused, since nothing could say that person may see them; every edge listener's read of a
-	// project's repositories is 503 REPOSITORIES_UNKNOWN; and every other enrollment and secret
-	// request is decided as before.
+	// refused, since nothing could say that person may see them; the NATS auth service refuses
+	// every edge session's connection, and an edge-session entry of BROKER_NATS_SERVICES refuses
+	// the start; and every other enrollment and secret request is decided as before.
 	ProjectAccessURL string
 	// BROKER_PROJECT_ACCESS_TOKEN_FILE: the file holding the broker's own projected
 	// ServiceAccount token for that Dispatch, minted for Dispatch's audience, which both of the
@@ -905,13 +905,14 @@ type Config struct {
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<* or ->=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find or
-	// ossv-find-consumers; webhook-listener is the listener that receives GitHub's webhook, the
-	// one listener whose grant publishes GitHub's lane; jsread is the JetStream reader, whose grant
-	// reads every stream's and consumer's names and infos and no message (natsgrant.JSRead): its
-	// entry takes no machine id and refuses -, and a deployment lists one for each account its
-	// Legion pods run under; stepdown is the leader step-down service, whose grant only publishes
-	// the leader step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
+	// listener, webhook-listener, edge-session, edge-listener, daemon, measure, jsread, stepdown,
+	// ossv-find or ossv-find-consumers; webhook-listener is the listener that receives GitHub's
+	// webhook, the one listener whose grant publishes GitHub's lane; jsread is the JetStream
+	// reader, whose grant reads every stream's and consumer's names and infos and no message
+	// (natsgrant.JSRead): its entry takes no machine id and refuses -, and a deployment lists one
+	// for each account its Legion pods run under; stepdown is the leader step-down service, whose
+	// grant only publishes the leader step-downs of ENVOY_NOTIFICATIONS and its consumers and
+	// subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
@@ -929,17 +930,22 @@ type Config struct {
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
 	// each account written as BROKER_API_ACCOUNTS writes one, every entry read once at load
-	// (ParseNATSServices). An edge listener's entry,
-	// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>, lists in place of * or
-	// - the projects its grant is built for and GET /v1/project-repositories answers that account
-	// about, whether or not the broker runs the auth service: BROKER_NATS_SERVICES set alone, every
-	// entry an edge listener's, starts no auth service and needs no NATS audience, and any other
-	// kind of entry needs the URLs and seeds. An edge listener's account needs the issuer its
-	// identity token comes from, as a BROKER_API_ACCOUNTS entry of its kind does:
-	// BROKER_K8S_OIDC_ISSUER for a Kubernetes account, BROKER_GOOGLE_OIDC_AUDIENCE for a google:
-	// one, which counts as that audience's Google caller; an entry without its issuer refuses the
-	// start, naming the entry. The auth service answers an edge listener's connection with
-	// natsgrant.Edge for the projects its entry lists. BROKER_NATS_K8S_AUDIENCE is the audience a
+	// (ParseNATSServices). An edge session's entry, edge-session/<machine id>/*=<account>, names
+	// the edge listener of that machine, whose account opens one connection for each session
+	// holding a relay socket there; its * names no project, any other scope refuses the start, and
+	// it needs BROKER_PROJECT_ACCESS_URL: the auth service asks that Dispatch about the agent token
+	// each such connection presents, and answers it natsgrant.EdgeSession of that token and its
+	// session. An edge listener's entry, edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>,
+	// lists in place of * or - the projects it served, and still parses whether or not the broker
+	// runs the auth service: BROKER_NATS_SERVICES set alone, every entry an edge listener's,
+	// starts no auth service and needs no NATS audience, and any other kind of entry needs the
+	// URLs and seeds. An edge listener's account needs the issuer its identity token comes from,
+	// as a BROKER_API_ACCOUNTS entry of its kind does: BROKER_K8S_OIDC_ISSUER for a Kubernetes
+	// account, BROKER_GOOGLE_OIDC_AUDIENCE for a google: one, which counts as that audience's
+	// Google caller; an entry without its issuer refuses the start, naming the entry. That is a
+	// load-time check edge-listener entries keep (checkEdgeProjects), so a setting that loads
+	// today still loads; the auth service refuses an edge listener's connection.
+	// BROKER_NATS_K8S_AUDIENCE is the audience a
 	// service's projected Kubernetes token must carry, verified against BROKER_K8S_OIDC_ISSUER,
 	// which it needs; it is refused at start, naming it and BROKER_K8S_OIDC_ISSUER, when it equals
 	// that issuer, a trailing / on either aside, since the Kubernetes API server takes a token
@@ -1602,9 +1608,8 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 // the approval relays take the deciding person's name from the caller, so the person's pod could
 // decide any request in any person's name. It refuses a mapped account that a
 // BROKER_NATS_SERVICES entry names, because the person's pod would then be answered as that
-// entry's service: by the NATS auth service
-// (internal/cipher/natscallout) with that entry's service grant and, for an edge-listener entry, also by
-// GET /v1/project-repositories with the repositories of the projects the entry lists. It reads
+// entry's service by the NATS auth service (internal/cipher/natscallout), with that entry's
+// service grant. It reads
 // each entry's account from cfg.NATS.Services, the one parse of that setting (ParseNATSServices),
 // which holds the account to ParseAccount's form. It refuses a mapped account that either side of
 // a BROKER_SESSION_ACCOUNT_PAIRS pair names (cfg.SessionAccountPairs), because a pair lets one
@@ -1703,7 +1708,7 @@ func mappedAccountRefusal(cfg *Config) error {
 			if last := len(entries) - 1; last > 0 {
 				named = "the BROKER_NATS_SERVICES entries " + strings.Join(entries[:last], ", ") + " and " + entries[last] + " name it; the person's pod would be answered as each of those services"
 			}
-			return fmt.Errorf("%s maps the service account %s to %s, and %s, by the NATS auth service with its NATS grant and, for an edge-listener entry, also by GET /v1/project-repositories, so take the account out of BROKER_NATS_SERVICES or out of %s", setting, account, person, named, setting)
+			return fmt.Errorf("%s maps the service account %s to %s, and %s, by the NATS auth service with its NATS grant, so take the account out of BROKER_NATS_SERVICES or out of %s", setting, account, person, named, setting)
 		}
 		if pair, paired := pairs[account]; paired {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_ACCOUNT_PAIRS pair %q names it; a pair lets either account take the session names the other holds, so the session names the token exchange binds for the person's account and for the other account would cross, and a person's account shares no session name with another account, so take the account out of the pair or out of %s", setting, account, person, pair, setting)
@@ -2892,11 +2897,23 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
-	// An edge listener is a caller of the API too (GET /v1/project-repositories), whether or not
-	// the auth service runs, so its entry needs the issuer whose identity token its account
-	// presents, as a BROKER_API_ACCOUNTS entry of the same kind does. Its provider says what it
-	// needs, in that provider's own words. Every NATS entry is a caller of the auth service too,
-	// which its provider holds to its own NATS audience where that service runs.
+	// The auth service admits an edge session's connection by asking Dispatch about the agent
+	// token it presents (internal/agenttoken), at BROKER_PROJECT_ACCESS_URL, the one Dispatch the
+	// broker reads: an edge-session entry with no such Dispatch could admit no connection, so it
+	// refuses the start rather than listing a service that reaches nothing.
+	if cfg.ProjectAccessURL == "" {
+		for _, entry := range cfg.NATS.Services {
+			if entry.Kind == NATSEdgeSession {
+				return Config{}, fmt.Errorf("%s entry %q is an edge session's, whose connections the NATS auth service admits by asking Dispatch about each agent token they present, and BROKER_PROJECT_ACCESS_URL, the Dispatch it asks, is not set", NATSServicesVariable, entry.Text)
+			}
+		}
+	}
+	// An edge listener's entry needs the issuer whose identity token its account presents, as a
+	// BROKER_API_ACCOUNTS entry of the same kind does, whether or not the auth service runs, and
+	// counts as a caller of that kind: a load-time check edge-listener entries keep
+	// (checkEdgeProjects). Its provider
+	// says what it needs, in that provider's own words. Every NATS entry is a caller of the auth
+	// service too, which its provider holds to its own NATS audience where that service runs.
 	for _, edge := range cfg.NATS.edgeEntries() {
 		callerKinds[edge.Account.Kind] = true
 		if err := cfg.Identity.Serves(edge.Account.Kind, identity.UseAPI, identity.Site{Setting: NATSServicesVariable, Entry: edge.Text, Edge: true}); err != nil {

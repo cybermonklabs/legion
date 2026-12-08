@@ -437,8 +437,8 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
 // for them, and nothing Envoy answers about one of them reaches the claim, so no such answer exits
 // the process, costs the role, the notice topic or a Slack topic, or keeps the ready from the
 // daemon, whose registration deadline would retire a controller that never reported ready. A 503
-// (an edge listener that cannot read the project's repositories answers `repositories_unknown`)
-// is waited out as a role claim's is, the wait doubling from 1 s to 30 s, and the session is told
+// (a listener whose call on the session's consumer failed answers `consumer_error`) is waited out
+// as a role claim's is, the wait doubling from 1 s to 30 s, and the session is told
 // once that the topic waits and once that it landed; any other refusal gives that topic up and
 // tells the session so. The session is told as Envoy tells it its own notices, as a message that
 // starts no turn; a notice the session refuses is logged, and reaches the claim no more than an
@@ -492,9 +492,9 @@ function registeredWith(watched: readonly WatchedWorkflow[]): () => Response {
   return () => Response.json({ ...(registration as object), watchedWorkflows: watched });
 }
 
-/** The listener's 503 to a registration while an edge listener cannot read the project's
- * repositories, as envoy-client's registration rejects with it. */
-const WITHHELD = "the project's repositories could not be read (reason: repositories_unknown)";
+/** The listener's 503 to a registration whose call on the session's consumer failed, as
+ * envoy-client's registration rejects with it. */
+const WITHHELD = "the session's consumer could not be updated (reason: consumer_error)";
 const withheld = (): Error => new ListenerAskedToClaimAgain(WITHHELD);
 
 /** The real time a fake-clock row's `turnsUntil` waits before it names a hang: inside a plain

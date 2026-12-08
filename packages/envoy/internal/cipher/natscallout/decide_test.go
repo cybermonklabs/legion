@@ -6,20 +6,29 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/nats-io/jwt/v2"
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
@@ -34,6 +43,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -408,9 +420,7 @@ func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testin
 // a listener's grant denies a publish on Dispatch's lane and on GitHub's lane, the webhook
 // listener's, the listener that receives GitHub's webhook, denies Dispatch's lane alone, and
 // Dispatch's denies GitHub's lane and the listener's resume lane. The deny is in the grant's
-// PublishDeny, which the answer's user carries (TestADenyEntryIsEncodedAndEnforced). An edge
-// listener's grant denies both lanes, as a listener's does
-// (TestTheAuthServiceAnswersTheEdgeItsGrant).
+// PublishDeny, which the answer's user carries (TestADenyEntryIsEncodedAndEnforced).
 func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -460,85 +470,235 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	}
 }
 
-// An edge listener's entry, read as BROKER_NATS_SERVICES writes it, is answered with the edge's
-// grant for its machine id and the projects the entry lists (natsgrant.Edge), named for its
-// machine id and expiring with its token, and that grant passes the guard every answer passes. The
-// grant publishes the role subjects of those projects and no other project's: an entry of two
-// projects publishes both, an entry of one the one. It is not the listener's grant, which
-// publishes every notification topic. It denies Dispatch's lane and GitHub's lane, as the
-// listener's grant does (check l5 of dispatch://INFRA-3589).
-func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
+// TestEdgeListenerEntryIsRefusedAtConnect: an edge listener's entry still parses, written as the
+// deployment writes it today (edge-listener/<machine id>/<KEY>=<account>), so a broker starts under
+// that setting, and the auth service refuses its connection edge_listener, naming the entry's
+// service, since no grant serves an edge listener: Decide refuses its verified platform token,
+// and on a hub behind the service the edge listener's connection is refused and counted under
+// that label. The same account listed in a listener entry instead is admitted, which shows the
+// refusal is the kind's.
+func TestEdgeListenerEntryIsRefusedAtConnect(t *testing.T) {
 	t.Parallel()
+	const entry = "edge-listener/edge-a/OEDGE=" + edgeAccount
+	listed, err := config.ParseNATSServices(entry)
+	require.NoError(t, err, "the edge listener's entry as the deployment writes it today")
 	now := time.Now()
-	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
-		"edge-token": {account: edgeAccount, issued: now, expiry: now.Add(time.Hour)},
-	})}
-	for _, test := range []struct {
-		entry    string
-		projects []string
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{"edge-token": {account: edgeAccount, issued: now, expiry: now.Add(time.Hour)}})}
+	_, err = Decide(t.Context(), deps, listed, serviceRequest("edge-token"))
+	var refused *Refusal
+	require.True(t, errors.As(err, &refused), "the edge listener's connection was admitted: %v", err)
+	require.Equal(t, labelEdgeListener, refused.Label)
+	require.Equal(t, "edge listener refused: no grant serves an edge listener: service edge-listener/edge-a", refused.Reason)
+	asListener, err := config.ParseNATSServices("listener/edge-a/*=" + edgeAccount)
+	require.NoError(t, err)
+	decision, err := Decide(t.Context(), deps, asListener, serviceRequest("edge-token"))
+	require.NoError(t, err, "control: the same account as a listener's entry")
+	require.Equal(t, "listener/edge-a", decision.Name)
+
+	hub := startJSReadHub(t, listed)
+	option, _ := natscred.Service(hourLong(edgeAccount))
+	nc, err := nats.Connect(hub.url, option, nats.NoReconnect(), nats.Timeout(5*time.Second))
+	if err == nil {
+		nc.Close()
+	}
+	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted the edge listener's connection")
+	testwait.Eventually(t, "the edge listener's refusal counted "+labelEdgeListener, func() bool {
+		return refusedFor(t, hub.registry, labelEdgeListener) == 1
+	})
+}
+
+// The edge listener's machine id and the account its platform token names, which an edge-session
+// entry lists.
+const (
+	edgeMachine        = "example-edge"
+	edgeSessionAccount = "system:serviceaccount:example-ns:example-edge"
+)
+
+// whoamiAnswer is what the stand-in Dispatch answers one agent token: a status and a body.
+type whoamiAnswer struct {
+	status int
+	body   []byte
+}
+
+// whoamiFixture is the body Dispatch's own handler answered for one row of internal/dispatch/api's
+// TestWhoamiAnswersTheTokenAndTheProjectsItSees, captured into internal/agenttoken's testdata.
+func whoamiFixture(t *testing.T, row string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("..", "..", "agenttoken", "testdata", "whoami-"+row+".json"))
+	require.NoError(t, err)
+	return body
+}
+
+// whoamiStandIn is a stand-in Dispatch serving GET /api/v1/whoami: each agent token of answers is
+// answered its status and body, and every other bearer 401. It counts the asks it answers.
+type whoamiStandIn struct {
+	server *httptest.Server
+	asks   atomic.Int64
+}
+
+func newWhoamiStandIn(t *testing.T, answers map[string]whoamiAnswer) *whoamiStandIn {
+	t.Helper()
+	s := &whoamiStandIn{}
+	s.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.asks.Add(1)
+		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		answer, known := answers[token]
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/whoami" || !known {
+			answer = whoamiAnswer{status: http.StatusUnauthorized, body: []byte(`{"code":"UNAUTHORIZED","error":"unknown credential"}`)}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(answer.status)
+		_, _ = w.Write(answer.body)
+	}))
+	t.Cleanup(s.server.Close)
+	return s
+}
+
+// admission is an agenttoken.Admission of the stand-in, on clk.
+func (s *whoamiStandIn) admission(clk clock.Clock) *agenttoken.Admission {
+	return agenttoken.New(agenttoken.Options{DispatchURL: s.server.URL, HTTPClient: s.server.Client(), Clock: clk})
+}
+
+// newAgentToken is a fresh token of a personal agent token's shape: dsp_ and 43 base64url
+// characters.
+func newAgentToken(t *testing.T) string {
+	t.Helper()
+	raw := make([]byte, 32)
+	_, err := rand.Read(raw)
+	require.NoError(t, err)
+	return "dsp_" + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// edgeSessionRequest is the authorization request the server sends for an edge session's
+// connection: user edge-session/<session id>, the edge's platform token as the password and the
+// caller's agent token as the token.
+func edgeSessionRequest(session, platform, agentToken string) Request {
+	return Request{UserNkey: "UUSER", ServerID: "NSERVER", Nonce: "nonce", User: natscred.EdgeSessionUserPrefix + session, Password: platform, Token: agentToken, Host: "10.0.0.8"}
+}
+
+// TestEdgeSessionDecisionGrantsOnlyItsOwnDeliverySubject: an edge session's connection, whose
+// platform token names the account an edge-session entry lists and whose agent token Dispatch
+// accepts, is answered with exactly natsgrant.EdgeSession of the id Dispatch answered for that
+// token and the session it names, named edge-session/<machine id>/<session id>, a grant that names
+// no project; its user expires 30 seconds after the decision (the default no deployment changes),
+// or at Deps.EdgeSessionLife after it, or at its platform token's expiry, or at the end of the life
+// of Dispatch's answer (agenttoken.AnswerLife), whichever is first. A revoked token, a read-only
+// token, a token that sees no project, the shared token, a bearer of no agent token's shape, an
+// account no edge-session entry lists, a session id that is not one subject token, and a Dispatch
+// that does not answer, answers 503 or that this broker does not read are each refused under their
+// own label, naming nothing of either token.
+func TestEdgeSessionDecisionGrantsOnlyItsOwnDeliverySubject(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, 30*time.Second, edgeSessionLife, "the default life of an edge session's user")
+	const session = "ses_edge"
+	now := time.Now().Truncate(time.Second)
+	accepted, readOnly, revoked, noProject, shared, unanswered := newAgentToken(t), newAgentToken(t), newAgentToken(t), newAgentToken(t), newAgentToken(t), newAgentToken(t)
+	dispatch := newWhoamiStandIn(t, map[string]whoamiAnswer{
+		accepted:   {http.StatusOK, whoamiFixture(t, "full-member")},
+		readOnly:   {http.StatusOK, whoamiFixture(t, "read-only")},
+		revoked:    {http.StatusUnauthorized, whoamiFixture(t, "revoked")},
+		shared:     {http.StatusOK, whoamiFixture(t, "shared")},
+		noProject:  {http.StatusOK, []byte(`{"cut":null,"kind":"agent","owner":"bob","project":null,"projects":[],"scopes":["person"],"service":null,"session":null,"sign_in_required":false,"token_id":"00000000-0000-4000-8000-000000000009"}`)},
+		unanswered: {http.StatusServiceUnavailable, []byte(`{"code":"UNAVAILABLE","error":"try again"}`)},
+	})
+	const acceptedID = "00000000-0000-4000-8000-000000000001"
+	services, err := config.ParseNATSServices("edge-session/" + edgeMachine + "/*=" + edgeSessionAccount + " listener/example-hub/*=" + listenerAccount)
+	require.NoError(t, err)
+	tokens := map[string]platformToken{
+		"edge-token":      {account: edgeSessionAccount, issued: now, expiry: now.Add(time.Hour)},
+		"edge-token-soon": {account: edgeSessionAccount, issued: now, expiry: now.Add(10 * time.Second)},
+		"listener-token":  {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+	}
+	depsOf := func(life time.Duration) Deps {
+		return Deps{
+			ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now },
+			AgentTokens: dispatch.admission(clocktest.New(now)), EdgeSessionLife: life,
+		}
+	}
+
+	want := must(natsgrant.EdgeSession(acceptedID, session))
+	for name, row := range map[string]struct {
+		life     time.Duration
+		platform string
+		expires  time.Time
 	}{
-		{entry: "edge-listener/edge-a/PRIV=" + edgeAccount, projects: []string{"PRIV"}},
-		{entry: "edge-listener/edge-a/PRIV,OTHER=" + edgeAccount, projects: []string{"OTHER", "PRIV"}},
+		"the 30 s default":                          {0, "edge-token", now.Add(30 * time.Second)},
+		"a platform token that expires sooner":      {0, "edge-token-soon", now.Add(10 * time.Second)},
+		"a shorter life a test sets":                {5 * time.Second, "edge-token", now.Add(5 * time.Second)},
+		"a life past the life of Dispatch's answer": {2 * time.Minute, "edge-token", now.Add(agenttoken.AnswerLife)},
 	} {
-		t.Run(test.entry, func(t *testing.T) {
-			services, err := config.ParseNATSServices(test.entry)
+		t.Run("accepted: "+name, func(t *testing.T) {
+			decision, err := Decide(t.Context(), depsOf(row.life), services, edgeSessionRequest(session, row.platform, accepted))
 			require.NoError(t, err)
-			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
-			require.NoError(t, err)
-			want, err := natsgrant.Edge("edge-a", test.projects)
-			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
-			for _, project := range test.projects {
-				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
-				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
-			}
-			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
-			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
-			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, decision.Grant.PublishDeny)
+			require.Equal(t, Decision{Name: "edge-session/" + edgeMachine + "/" + session, Grant: want, Expires: row.expires}, decision)
 			require.Nil(t, guard(decision.Grant))
+			for _, entry := range slices.Concat(decision.Grant.Publish, decision.Grant.Subscribe) {
+				for _, project := range []string{"PRIV", "PUB"} {
+					require.NotContains(t, entry, project, "the grant names the project %s", project)
+				}
+				for _, subject := range []string{"private.PRIV.notifications.agent.x", "notifications.role.PRIV.reviewer", "notifications.agent.ses_edge", bus.DeliverSubject(session)} {
+					require.False(t, natsserver.SubjectsCollide(entry, subject), "the entry %q reaches %s", entry, subject)
+				}
+			}
 		})
 	}
-}
 
-// Check l16 of dispatch://INFRA-3589 (R18) at the auth service, for an edge listener: an edge
-// listener whose machine id is a fully qualified host name is listed under that id, and the grant
-// the service answers it with spells the id as the listener does (bus.ListenerSpelling), each dot
-// as %2E: in its inbox prefix and its receipt family (natsgrant.EdgeInboxPrefix,
-// natsgrant.EdgeRelayReplyPrefix) and in its durable (bus.ListenerDurable). So each is one subject
-// token. cmd/listener's TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix checks that the edge
-// start names its inboxes under the same prefix.
-func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
-	t.Parallel()
-	const machineID = "host.example.internal"
-	text := "edge-listener/" + machineID + "/PRIV=" + edgeAccount
-	services, err := config.ParseNATSServices(text)
-	require.NoError(t, err)
-	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
-	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
-	grant := serviceGrant(services[0])
-	require.Equal(t, []string{
-		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
-		"notifications.envoy.deliver.*",
-		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
-	}, grant.Subscribe)
-	durable := bus.ListenerDurable(machineID)
-	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
-	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, grant.PublishDeny)
-	require.Nil(t, guard(grant))
-}
-
-// An edge listener's entry whose projects natsgrant.Edge refuses - one config.ParseNATSServices would not
-// have read, a wildcard among them - is answered with no grant, which the guard refuses as an open
-// direction, and never with a grant built of that list.
-func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
-	t.Parallel()
-	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}})
-	require.Equal(t, natsgrant.Permissions{}, grant)
-	refused := guard(grant)
-	require.NotNil(t, refused)
-	require.Equal(t, labelOpenDirection, refused.Label)
+	cancelled := depsOf(0)
+	cancelled.ServiceToken = func(context.Context, string) (identity.Caller, error) {
+		return identity.Caller{Account: inCluster(edgeSessionAccount), IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
+	}
+	spent, cancel := context.WithCancel(context.Background())
+	cancel()
+	stopped := newWhoamiStandIn(t, nil)
+	stopped.server.Close()
+	down := depsOf(0)
+	down.AgentTokens = stopped.admission(clock.Real())
+	noDispatch := depsOf(0)
+	noDispatch.AgentTokens = nil
+	for _, row := range []struct {
+		name   string
+		deps   Deps
+		ctx    context.Context
+		req    Request
+		label  string
+		reason string
+	}{
+		{"a revoked token", depsOf(0), nil, edgeSessionRequest(session, "edge-token", revoked), labelEdgeTokenNotAccepted, "edge token not accepted"},
+		{"a read-only token", depsOf(0), nil, edgeSessionRequest(session, "edge-token", readOnly), labelEdgeTokenNotAccepted, "edge token not accepted"},
+		{"a token that sees no project", depsOf(0), nil, edgeSessionRequest(session, "edge-token", noProject), labelEdgeTokenNotAccepted, "edge token not accepted"},
+		{"the shared token", depsOf(0), nil, edgeSessionRequest(session, "edge-token", shared), labelEdgeTokenNotAccepted, "edge token not accepted"},
+		{"a bearer of no agent token's shape", depsOf(0), nil, edgeSessionRequest(session, "edge-token", "not-an-agent-token"), labelEdgeTokenNotAccepted, "edge token not accepted"},
+		{"an account no edge-session entry lists", depsOf(0), nil, edgeSessionRequest(session, "listener-token", accepted), labelEdgeAccountNotListed, "edge account not listed: " + listenerAccount},
+		{"a platform token that does not verify", depsOf(0), nil, edgeSessionRequest(session, "forged", accepted), labelServiceToken, "service token not verified"},
+		{"a session id holding a dot", depsOf(0), nil, edgeSessionRequest("ses.edge", "edge-token", accepted), labelEdgeBadSession, "edge session id is not one subject token"},
+		{"a session id holding a wildcard", depsOf(0), nil, edgeSessionRequest("*", "edge-token", accepted), labelEdgeBadSession, "edge session id is not one subject token"},
+		{"no session id", depsOf(0), nil, edgeSessionRequest("", "edge-token", accepted), labelEdgeBadSession, "edge session id is not one subject token"},
+		{"a Dispatch that answers 503", depsOf(0), nil, edgeSessionRequest(session, "edge-token", unanswered), labelEdgeDispatchUnavailable, "edge dispatch unavailable"},
+		{"a Dispatch that does not answer", down, nil, edgeSessionRequest(session, "edge-token", accepted), labelEdgeDispatchUnavailable, "edge dispatch unavailable"},
+		{"a broker that reads no Dispatch", noDispatch, nil, edgeSessionRequest(session, "edge-token", accepted), labelEdgeDispatchUnavailable, "edge dispatch unavailable"},
+		{"a budget spent in the ask of Dispatch", cancelled, spent, edgeSessionRequest(session, "edge-token", accepted), labelBudget, "decision exceeded its budget at the agent token's ask of Dispatch"},
+	} {
+		t.Run("refused: "+row.name, func(t *testing.T) {
+			ctx := row.ctx
+			if ctx == nil {
+				ctx = t.Context()
+			}
+			_, err := Decide(ctx, row.deps, services, row.req)
+			var refused *Refusal
+			require.True(t, errors.As(err, &refused), "%v", err)
+			require.Equal(t, row.label, refused.Label)
+			require.True(t, strings.HasPrefix(refused.Reason, row.reason), "%q does not begin %q", refused.Reason, row.reason)
+			require.NotContains(t, refused.Reason, "\n")
+			for _, secret := range []string{row.req.Token, row.req.Password} {
+				require.NotContains(t, refused.Reason, secret)
+				if refused.Cause != nil {
+					require.NotContains(t, refused.Cause.Error(), secret)
+				}
+			}
+		})
+	}
+	require.Equal(t, credentialEdgeSession, credentialKind(edgeSessionRequest(session, "edge-token", accepted)))
+	require.Equal(t, credentialNone, credentialKind(edgeSessionRequest(session, "edge-token", "")), "an edge session's user with no agent token")
 }
 
 // Every refusal is one line naming why, carries nothing of the credential, and is counted under

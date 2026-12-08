@@ -11,13 +11,19 @@ import { describe, expect, test } from "bun:test";
 import {
   frame,
   opens,
+  RELAY_BEARER,
   registerOnce,
   relaySocketFixtures,
   until,
 } from "../../test/relay-socket-fixtures";
 import { startRelaySocketStandIn } from "../../test/relay-socket-stand-in";
-import { consumerDelivery, projectRefusal } from "../../test/subscribe-answer";
-import { brokerCredential } from "../broker-credential";
+import {
+  consumerDelivery,
+  DEFERRED_REGISTRATIONS,
+  deferralBody,
+  projectRefusal,
+} from "../../test/subscribe-answer";
+import { bearerCredential } from "../bearer";
 import { createConsumerDelivery } from "../consumer-delivery";
 import {
   type InboundUnavailable,
@@ -28,11 +34,12 @@ import {
   NoRelaySubjectError,
   type RegisteringRelay,
   RegistrationStoppingError,
+  refusedTopicsNoticeText,
   registerWithRelay,
 } from "../relay-registration";
 import { createEnvoyClient, EnvoyApiError, expandSubscriptionTopics } from "../transport";
 
-const { started, standIn, podEnvironment, opened } = relaySocketFixtures("relay-registration");
+const { started, standIn, opened } = relaySocketFixtures("relay-registration");
 
 const encoder = new TextEncoder();
 
@@ -225,19 +232,21 @@ describe("one registration", () => {
   });
 
   test("any other refusal is a refusal as before: nothing dropped, nothing sent again", async () => {
-    // The edge's own refusals that are not a project's: 503 `repositories_unknown` (it could not
-    // read which repositories the session's projects hold; every topic is kept and the heartbeat
-    // asks again) and 403 `token_not_admitted` (the token's fault, on any route). And a 403 whose
-    // reason is not one of the two project refusals though it names topics, and one of those two
-    // that names none. None drops a topic or sends again.
+    // The refusals a listener answers a registration that are not a topic refusal: 403
+    // `session_not_bound` (another token or an in-house credential registered the session), even
+    // where its body names topics, and 503 `consumer_error` (it could give the session no
+    // consumer). And a topic refusal that names no topic. And each that puts a registration off
+    // with nothing changed (`DEFERRED_REGISTRATIONS`), here without the Retry-After the listener
+    // sends. None drops a topic or sends again, and each fails the registration with the
+    // listener's own refusal, whose message is what the session is told (`inbound-outage.test.ts`
+    // holds the kind of each).
     for (const [status, body] of [
-      [
-        503,
-        { error: "the project's repositories could not be read", reason: "repositories_unknown" },
-      ],
-      [403, { error: "the token is not admitted here", reason: "token_not_admitted" }],
       [403, { error: "bound to another session", reason: "session_not_bound", refused: [TEAM] }],
+      [503, { error: "the consumer failed", reason: "consumer_error" }],
       [403, { error: "no project", reason: "topic_not_in_project" }],
+      ...DEFERRED_REGISTRATIONS.map(
+        (deferral) => [deferral.status, deferralBody(deferral)] as const
+      ),
     ] as const) {
       const told: string[] = [];
       const dropped: (readonly string[])[] = [];
@@ -260,7 +269,7 @@ describe("one registration", () => {
         log: () => undefined,
       }).catch((error: unknown) => error);
 
-      const answer = `${status} ${body.reason}`;
+      const answer = `${status} ${"reason" in body ? body.reason : body.code}`;
       expect(outcome).toBe(refused);
       expect({ answer, sent, dropped, told }).toEqual({
         answer,
@@ -306,8 +315,8 @@ describe("one registration", () => {
   test("a topic_not_in_project refusal naming a followed topic drops exactly it and registers the rest", async () => {
     // An edge listener answers a topic of no project of the token's (a Slack, team or WhatsApp
     // lane) 403 `topic_not_in_project`, naming it in `refused`: what a real edge listener answers a
-    // registration following `notifications.slack.alerts`. It is dropped as the GitHub refusal
-    // (`repository_not_in_project`) is, and the rest are registered again at once.
+    // registration following `notifications.slack.alerts`. It is dropped as a GitHub topic's
+    // refusal (`github_not_served`) is, and the rest are registered again at once.
     const SLACK = "notifications.slack.alerts";
     const told: string[] = [];
     const dropped: (readonly string[])[] = [];
@@ -347,6 +356,64 @@ describe("one registration", () => {
     expect(logs).toEqual([
       `the listener refused ${SLACK} for this session's projects (topic_not_in_project); the session no longer follows them and registers the rest`,
     ]);
+  });
+
+  test("a github_not_served refusal naming a followed GitHub topic drops exactly it, registers the rest, and the notice names the reason", async () => {
+    // A shared listener answers a registration of a session at the edge (one an edge listener
+    // forwards with its caller's agent token) that follows a GitHub topic 403 `github_not_served`,
+    // naming each GitHub topic in `refused`: no session at the edge follows one, whatever the
+    // token's projects. The topic is dropped as a project refusal's is, the rest registered again
+    // at once, and the session is told the listener serves it no GitHub topic, not that the topic
+    // is of no project of its token.
+    const GITHUB = "notifications.github.acme.site.pr.>";
+    const noticed: string[] = [];
+    const told: string[] = [];
+    const dropped: (readonly string[])[] = [];
+    const logs: string[] = [];
+    const sent: (readonly string[])[] = [];
+    const relay = fakeRelay();
+
+    const result = await registerWithRelay({
+      relay,
+      ownAgentSubject: AGENT,
+      followed: () => [ISSUE_TOPIC, GITHUB, TEAM],
+      outage: inboundUnavailable(({ why }) => told.push(why), {
+        restored: () => told.push("restored"),
+      }),
+      send: (topics) => {
+        sent.push(topics);
+        return topics.includes(GITHUB)
+          ? Promise.reject(refusal(403, projectRefusal([GITHUB], "github_not_served")))
+          : Promise.resolve("registered");
+      },
+      answered: () => undefined,
+      // What each host does with a dropped topic's reason: it tells the session with this notice.
+      drop: (topics, reason) => {
+        dropped.push(topics);
+        noticed.push(refusedTopicsNoticeText(topics, reason));
+      },
+      log: (line) => logs.push(line),
+    });
+
+    expect({ result, sent, dropped, told, unfollowed: relay.unfollowed }).toEqual({
+      result: "registered",
+      sent: [
+        [AGENT, ISSUE_TOPIC, GITHUB, TEAM],
+        [AGENT, ISSUE_TOPIC, TEAM],
+      ],
+      dropped: [[GITHUB]],
+      told: [],
+      unfollowed: [[GITHUB]],
+    });
+    expect(logs).toEqual([
+      `the listener refused ${GITHUB} because it serves no GitHub topic to this session (github_not_served); the session no longer follows them and registers the rest`,
+    ]);
+    expect(noticed).toHaveLength(1);
+    expect(noticed[0]).toContain("Envoy topics refused");
+    expect(noticed[0]).toContain(GITHUB);
+    expect(noticed[0]).toContain("github_not_served");
+    expect(noticed[0]).toContain("The listener serves no GitHub topic to this session");
+    expect(noticed[0]).not.toContain("projects");
   });
 
   test("a refusal answered after another registration added a topic keeps that topic, and its frame reaches the host", async () => {
@@ -608,65 +675,74 @@ describe("a relay socket", () => {
     expect(told.slice(1)).toEqual(["restored"]);
   };
 
-  test("a refused registration and then a 4401 whose fresh trade fails once tell the session no restored until a registration is accepted", async () => {
-    // The socket's own trade fails inside an outage a refused registration told: the shared report
-    // was told already, so the failed trade tells nothing, and the socket that opens after it must
+  test("a refused registration and then a socket open that fails once tell the session no restored until a registration is accepted", async () => {
+    // The socket's own open fails inside an outage a refused registration told: the shared report
+    // was told already, so the failed open tells nothing, and the socket that opens after it must
     // not end an outage it cannot tell apart from the registration's.
     const server = standIn();
     const { told, outage } = sharedOutage();
-    const tradeFails = { count: 0 };
-    const relay = await opened(server, "ses_a", { outage, tradeFails });
+    const logs: string[] = [];
+    let session = "ses_a";
+    const relay = await opened(server, () => session, { outage, logs });
     await registerOnce(outage, () => true);
     expect(told).toEqual([expect.stringContaining("consumer_error")]);
 
-    tradeFails.count = 1;
-    server.close(4401, "credential_expired");
+    // The process names no session for one open: that open fails, and the next one opens.
+    session = "";
+    server.close(1012, "listener_stopping");
+    await until(
+      () => logs.some((line) => line.includes("names no session")),
+      10_000,
+      () => `the open for no session was never logged; the log holds ${JSON.stringify(logs)}`
+    );
+    session = "ses_a";
     await until(
       () => opens(server).length === 2,
       10_000,
-      () => `no reopen after the 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
+      () => `no reopen once the session was named; upgrades ${JSON.stringify(server.upgrades)}`
     );
-    expect(tradeFails.count).toBe(0);
     await relay.flush();
     await restoredOnlyOnceAccepted(outage, told);
   });
 
-  test("a 4401 whose fresh trade fails once and then a refused registration tell the session no restored until a registration is accepted", async () => {
-    // The other order: the socket's failed trade tells the outage, and a registration refused
-    // after it tells nothing more. The socket that opens once the trade succeeds must not end it,
-    // since the registration's cause still stands.
+  test("a socket open that fails once and then a refused registration tell the session no restored until a registration is accepted", async () => {
+    // The other order: the socket's failed open tells the outage, and a registration refused
+    // after it tells nothing more. The socket that opens after it must not end it, since the
+    // registration's cause still stands.
     const server = standIn();
     const { told, outage } = sharedOutage();
-    const tradeFails = { count: 0 };
-    const relay = await opened(server, "ses_a", { outage, tradeFails });
+    let session = "ses_a";
+    const relay = await opened(server, () => session, { outage });
 
-    tradeFails.count = 1;
-    server.close(4401, "credential_expired");
+    session = "";
+    server.close(1012, "listener_stopping");
     await until(
       () => told.length > 0,
       10_000,
-      () => `the failed trade was never told; upgrades ${JSON.stringify(server.upgrades)}`
+      () => `the failed open was never told; upgrades ${JSON.stringify(server.upgrades)}`
     );
-    expect(told).toEqual([expect.stringContaining("the secrets broker refused the trade")]);
+    expect(told).toEqual(["this process names no session for its relay socket"]);
+    session = "ses_a";
     await registerOnce(outage, () => true);
     await until(
       () => opens(server).length === 2,
       10_000,
-      () => `no reopen after the failed trade; upgrades ${JSON.stringify(server.upgrades)}`
+      () => `no reopen once the session was named; upgrades ${JSON.stringify(server.upgrades)}`
     );
     await relay.flush();
     await restoredOnlyOnceAccepted(outage, told);
   });
 
   test("a topic the edge refuses for the session's projects is dropped, and the rest go on being delivered", async () => {
-    // An edge listener refuses a registration naming a topic of no project of the token's
-    // (`repository_not_in_project`, `topic_not_in_project`) and names each refused topic as the
-    // registration carried it. The session drops exactly those, says so once, and registers the
-    // rest at once and at every heartbeat after; a frame on a topic it kept still reaches it.
+    // An edge listener refuses a registration naming a GitHub topic (`github_not_served`) or a
+    // topic of no project of the token's (`topic_not_in_project`), and names each refused topic as
+    // the registration carried it. The session drops exactly those, says so once, and registers
+    // the rest at once and at every heartbeat after; a frame on a topic it kept still reaches it.
     const kept = "notifications.dispatch.issue.PRIV-1.>";
     const refusedRoot = "notifications.github.acme.priv";
     const registered: (readonly string[])[] = [];
     const server = startRelaySocketStandIn({
+      bearers: [RELAY_BEARER],
       routes: async (request) => {
         if (new URL(request.url).pathname !== "/v1/interests/subscribe") return undefined;
         const body = (await request.json()) as {
@@ -677,7 +753,7 @@ describe("a relay socket", () => {
         registered.push(body.topics);
         const refused = body.topics.filter((topic) => topic.startsWith(refusedRoot));
         if (refused.length > 0) {
-          return Response.json(projectRefusal(refused), { status: 403 });
+          return Response.json(projectRefusal(refused, "github_not_served"), { status: 403 });
         }
         return Response.json({
           session_id: body.session_id,
@@ -714,7 +790,7 @@ describe("a relay socket", () => {
     const client = createEnvoyClient({
       baseUrl: server.url,
       fetch,
-      credential: brokerCredential(podEnvironment(server), "ses_a"),
+      credential: bearerCredential(RELAY_BEARER),
     });
     const followed = new Set(expandSubscriptionTopics([kept, `${refusedRoot}.>`]));
     const logs: string[] = [];
@@ -770,7 +846,7 @@ describe("a relay socket", () => {
     ]);
     expect([...followed]).toEqual(keptTopics);
     expect(logs).toEqual([
-      `the listener refused ${expandSubscriptionTopics([`${refusedRoot}.>`]).join(", ")} for this session's projects (repository_not_in_project); the session no longer follows them and registers the rest`,
+      `the listener refused ${expandSubscriptionTopics([`${refusedRoot}.>`]).join(", ")} because it serves no GitHub topic to this session (github_not_served); the session no longer follows them and registers the rest`,
     ]);
     expect(told).toEqual([]);
 

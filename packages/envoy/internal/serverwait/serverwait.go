@@ -15,15 +15,14 @@
 // agent-secrets' own calls to the broker (cmd/cipher, apiError.RetryAfter), the broker-token
 // check's introspection (internal/ciphertoken, RetryAfter), Dispatch's switch of a project to
 // private for a count the broker did not answer (internal/dispatch/api, countUnansweredWait) and
-// the edge listener's read of its projects' repositories (cmd/listener, edgeRepositories.read).
+// the agent-token admission's ask of Dispatch (internal/agenttoken, UnavailableError.RetryAfter).
 // Each keeps its own fallback for an answer that names no wait. It imports the standard library
 // alone, so no binary that links it links a module more.
 //
 // A reader whose failures are otherwise plain errors carries the wait out in a Waited, which
-// WaitIn reads back from anywhere in an error's chain: the broker-token check's introspection and
-// the edge listener's read of its projects' repositories do, each putting the wait on as Read
-// reads it, capped at no bound of its own, since whoever reads it back answers a request it serves
-// with a wait no shorter. A schedule of the reader's own, the edge's refresh, keeps its own bound.
+// WaitIn reads back from anywhere in an error's chain: the broker-token check's introspection
+// does, putting the wait on as Read reads it, capped at no bound of its own, since whoever reads
+// it back answers a request it serves with a wait no shorter.
 package serverwait
 
 import (

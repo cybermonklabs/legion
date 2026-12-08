@@ -520,19 +520,20 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 // (outsideTheRoot). Each row is one kind's grant, its inbox prefix under the root once its client
 // moved, and the inboxes it still subscribes outside the root while its client moves
 // (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
-// the edge listener's own machine's prefix, the measurement job's prefix before its move,
-// the JetStream reader's prefix (JSReadInbox), the leader step-down service's prefix
-// (StepDownInbox), the OSS Verify find-index runner's prefix (OSSVFindInbox) and the prefix of the
-// Job that makes its durable (OSSVFindConsumersInbox). For each row, every reply inbox of the
-// grant is under the root or one the row names; each one the row names is one the grant subscribes
-// and one the root's export does not reach; and a prefix under the root is reached by the root's
-// export and admitted by the grant. So a kind that subscribes any other inbox outside the root
-// fails, naming it. The control is the edge row's grant checked without its listing, which names
-// the edge's prefix.
+// the measurement job's prefix before its move, the JetStream reader's prefix (JSReadInbox), the
+// leader step-down service's prefix (StepDownInbox), the OSS Verify find-index runner's prefix
+// (OSSVFindInbox) and the prefix of the Job that makes its durable (OSSVFindConsumersInbox). For
+// each row, every reply inbox of the grant is under the root or one the row names; each one the
+// row names is one the grant subscribes and one the root's export does not reach; and a prefix
+// under the root is reached by the root's export and admitted by the grant. So a kind that
+// subscribes any other inbox outside the root fails, naming it. The control is the listener row's
+// grant checked without its listing, which names nats.go's _INBOX.>.
 func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy", natsgrant.ReplyRoot)
 	export := natsgrant.ReplyRoot + ".>"
 	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	edgeSession, err := natsgrant.EdgeSession("00000000-0000-4000-8000-000000000001", "ses_a")
 	require.NoError(t, err)
 	rows := []struct {
 		name  string
@@ -549,6 +550,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
 		{"session", session, "", nil},
+		// An edge session subscribes no reply inbox: its receipts are publishes alone.
+		{"edge session", edgeSession, "", nil},
 		// The measurement job's prefix before its move shares the root's characters but not its
 		// token, so the root's export does not reach it; it goes when no job sets it.
 		{"measure", natsgrant.Measure(), natsgrant.MeasureInbox, []string{"_INBOX_envoy_measure.>"}},
@@ -570,13 +573,6 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// connects with, outside the root. The Job only sends requests, and a request's reply comes
 		// back through the service import's response mapping, which needs no export (ReplyRoot).
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
-		// The edge listener's own machine's prefix shares the root's characters but not its token,
-		// so a render with JetStream in an account of its own exports it once per edge machine
-		// until the edge listener moves under the root.
-		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
-		// A dotted machine id (R18) is one token of that prefix, spelled as the listener spells it,
-		// so the prefix a render exports for it is the spelled one, outside the root as well.
-		{"edge with a dotted machine id", edge(t, "host.example.internal", "PRIV"), "", []string{"_INBOX_envoy_edge_host%2Eexample%2Einternal.>"}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -600,8 +596,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 				"%s's grant does not admit its own inbox's subscription %q", row.name, subscription)
 		})
 	}
-	t.Run("control: the edge's grant without its listing names the edge's prefix", func(t *testing.T) {
-		require.Equal(t, []string{"_INBOX_envoy_edge_m.>"}, outsideTheRoot(edge(t, "m", "PRIV"), nil))
+	t.Run("control: the listener's grant without its listing names nats.go's inboxes", func(t *testing.T) {
+		require.Equal(t, []string{"_INBOX.>"}, outsideTheRoot(natsgrant.Listener("m"), nil))
 	})
 }
 
@@ -615,206 +611,6 @@ func outsideTheRoot(grant natsgrant.Permissions, transitional []string) []string
 		}
 	}
 	return outside
-}
-
-// edgeGolden is testdata/edge.golden.json: the edge listener's grant for the machine id and the
-// projects it names, which the deployment repository's hub user for an edge listener copies entry
-// for entry. It is written by hand and never regenerated, so a change to Edge, or to a name it is
-// built from, fails here until the golden and that copy change with it.
-type edgeGolden struct {
-	MachineID   string   `json:"machine_id"`
-	Projects    []string `json:"projects"`
-	Publish     []string `json:"publish"`
-	Subscribe   []string `json:"subscribe"`
-	PublishDeny []string `json:"publish_deny"`
-}
-
-// edge is natsgrant.Edge(machineID, projects), which must take the list.
-func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissions {
-	t.Helper()
-	grant, err := natsgrant.Edge(machineID, projects)
-	require.NoError(t, err, "Edge(%q, %v)", machineID, projects)
-	return grant
-}
-
-// The edge listener's grant is the golden, element for element and in order. Its publish deny is
-// the listener's, Dispatch's lane and GitHub's lane (check l5 of dispatch://INFRA-3589), and it has
-// no subscribe deny.
-func TestTheEdgeGrantIsTheGolden(t *testing.T) {
-	var golden edgeGolden
-	readJSON(t, "testdata/edge.golden.json", &golden)
-	require.Equal(t, "m", golden.MachineID)
-	require.Equal(t, []string{"PRIV"}, golden.Projects)
-	grant := edge(t, golden.MachineID, golden.Projects...)
-	requireSet(t, set{Publish: golden.Publish, Subscribe: golden.Subscribe}, grant, "Edge("+strconv.Quote(golden.MachineID)+", "+strings.Join(golden.Projects, ",")+")")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, golden.PublishDeny)
-	require.Equal(t, golden.PublishDeny, grant.PublishDeny)
-	require.Empty(t, grant.SubscribeDeny)
-}
-
-// Edge is Listener with the edge's changes and nothing else. In publish: in place of every
-// notification topic, the finite list of the edge's own subjects - the agent subjects, each
-// project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
-// lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
-// create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
-// the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
-// and none of the task bucket's reads (listenerTaskBucketReads), all of which Listener holds and
-// the edge's grant never does. In subscribe: its own machine's inbox prefix in
-// place of every reply inbox, every session's relay subject and its own machine's relay receipts,
-// and neither role-lane queue group. Its publish deny is Listener's. So a change to Listener
-// reaches Edge, and the golden above says that it did.
-func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
-	for _, id := range []string{"m", "example-hub"} {
-		require.Equal(t, "_INBOX_envoy_edge_"+id, natsgrant.EdgeInboxPrefix(id), "EdgeInboxPrefix(%q)", id)
-		require.Equal(t, "notifications.envoy.relayreply."+id, natsgrant.EdgeRelayReplyPrefix(id), "EdgeRelayReplyPrefix(%q)", id)
-		for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
-			listener, edge := natsgrant.Listener(id), edge(t, id, projects...)
-			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
-			require.Equal(t, "notifications.>", listener.Publish[0])
-			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
-				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || slices.Contains(listenerTaskBucketReads, entry)
-			})
-			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-len(listenerTaskBucketReads), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls, and the task bucket's reads", id)
-			own := []string{"notifications.agent.>"}
-			for _, project := range projects {
-				own = append(own, "notifications.role."+project+".>")
-			}
-			own = append(own, "notifications.envoy.deliver.*", "notifications.envoy.relayreply.>", "notifications.envoy.resume.>", "notifications.envoy.exceptions.notifications.agent.>")
-			for _, project := range projects {
-				own = append(own, "notifications.envoy.exceptions.notifications.role."+project+".>")
-			}
-			require.Equal(t, append(own, kept...), edge.Publish, "Edge(%q, %v) publish", id, projects)
-			require.Equal(t, []string{"_INBOX_envoy_edge_" + id + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + id + ".>"}, edge.Subscribe, "Edge(%q, %v) subscribe", id, projects)
-			require.Equal(t, listener.PublishDeny, edge.PublishDeny, "Edge(%q, %v) publish deny", id, projects)
-		}
-	}
-}
-
-// Check l16 of dispatch://INFRA-3589 (R18) for the edge: Edge takes a dotted machine id, such as a
-// fully qualified host name, and spells it in its inbox prefix and its receipt family as the
-// listener spells it in its durable (bus.ListenerSpelling): each dot as %2E, so each name is one
-// subject token. An id that holds none of the characters the spelling escapes keeps its prefix
-// byte for byte, so a deployed edge's prefix does not move.
-func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
-	const id, spelled = "host.example.internal", "host%2Eexample%2Einternal"
-	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
-	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
-	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>"}, grant.Subscribe)
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
-	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
-	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {
-		require.Equal(t, "_INBOX_envoy_edge_"+plain, natsgrant.EdgeInboxPrefix(plain), "EdgeInboxPrefix(%q)", plain)
-		require.Equal(t, "notifications.envoy.relayreply."+plain, natsgrant.EdgeRelayReplyPrefix(plain), "EdgeRelayReplyPrefix(%q)", plain)
-	}
-}
-
-// Two edge machines subscribe inbox prefixes and receipt families of their own, so neither is
-// delivered the other's replies nor reads the other's receipts: neither's subscribe entries match
-// a subject the other names. Each publishes the other's receipt, as the listener serving a
-// session's relay socket answers on the family of the machine holding the session's consumer. A
-// machine whose id begins another's (edge-a, edge-ab) is no exception, since a NATS wildcard
-// matches whole tokens, and nor is one whose id is another's and a dotted suffix (edge-a,
-// edge-a.internal), since the spelling makes the dotted id one token. The other machine's own
-// entries match the same subjects, which shows the matcher finds one.
-func TestEachEdgeMachineHoldsItsOwnInboxesAndReceipts(t *testing.T) {
-	for _, pair := range [][2]string{{"edge-a", "edge-b"}, {"edge-a", "edge-ab"}, {"edge-a", "edge-a.internal"}, {"edge-a.internal", "edge-a"}} {
-		a, b := edge(t, pair[0], "PRIV"), edge(t, pair[1], "PRIV")
-		inboxOfB := natsgrant.EdgeInboxPrefix(pair[1]) + ".nuid"
-		receiptOfB := natsgrant.EdgeRelayReplyPrefix(pair[1]) + ".nuid"
-		require.True(t, admits(b.Subscribe, inboxOfB), "%s does not subscribe its own inbox %s", pair[1], inboxOfB)
-		require.False(t, admits(a.Subscribe, inboxOfB), "%s subscribes %s's inbox %s", pair[0], pair[1], inboxOfB)
-		require.True(t, admits(b.Subscribe, receiptOfB), "%s does not subscribe its own receipt %s", pair[1], receiptOfB)
-		require.False(t, admits(a.Subscribe, receiptOfB), "%s subscribes %s's receipt %s", pair[0], pair[1], receiptOfB)
-		require.True(t, admits(a.Publish, receiptOfB), "%s does not publish %s's receipt %s, which the relay socket's answer needs", pair[0], pair[1], receiptOfB)
-	}
-}
-
-// Edge refuses, naming why and building no subject, a machine id whose prefixes would share
-// another machine's: a space, which the spelling writes as a hyphen, and one holding the escape
-// character '%' (a%2Eb would spell as a.b does). It also refuses what a BROKER_NATS_SERVICES entry
-// refuses (natsgrant.MachineIDToken): a wildcard and an empty id. It takes a dotted id, which the
-// spelling makes one token. It refuses a project list it cannot name: none, which would render the
-// whole consumer and key-value reach serving no project, or one oauthwire.ValidProjects refuses (a
-// wildcard here; its own tests read every rule).
-func TestTheEdgeGrantRefusesAMachineOrProjectsItCannotName(t *testing.T) {
-	for _, machineID := range []string{"example hub", "*", ">", "", "a%2Eb"} {
-		grant, err := natsgrant.Edge(machineID, []string{"PRIV"})
-		require.ErrorContains(t, err, strconv.Quote(machineID), "Edge(%q, [PRIV])", machineID)
-		require.Equal(t, natsgrant.Permissions{}, grant)
-	}
-	_, err := natsgrant.Edge("a.b", []string{"PRIV"})
-	require.NoError(t, err, "Edge(a.b, [PRIV])")
-	for name, projects := range map[string][]string{"no list": nil, "an empty list": {}, "a wildcard": {"*"}} {
-		grant, err := natsgrant.Edge("m", projects)
-		require.Error(t, err, "Edge(m, %s)", name)
-		require.Equal(t, natsgrant.Permissions{}, grant)
-	}
-	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
-		_, err := natsgrant.Edge("m", projects)
-		require.NoError(t, err, "Edge(m, %q)", projects)
-	}
-}
-
-// The edge publishes each of its own lanes and nothing else of the notification topics: no event
-// of another source, no Legion wake, no role subject of another project or in the form that names
-// none, no kept role lane or drain cursor, no exception lane but its own two, no reply to another
-// client's request and no agent stream subject, and it subscribes no agent stream subject either.
-// The listener's own grant admits each publish the edge's refuses, which shows the matcher can
-// find one.
-func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
-	for _, subject := range []string{
-		"notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
-		"notifications.github.acme.pub.pr.1.opened",
-		"notifications.slack.example-channel",
-		"notifications.legion.wake",
-		"notifications.team.deploy-squad",
-		"notifications.role.INFRA.x",
-		"notifications.role.legion-infra-controller",
-		"notifications.envoy.kept.role.x",
-		"notifications.envoy.kept.cursor.x",
-		"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
-		"notifications.envoy.exceptions.notifications.role.INFRA.x",
-		"notifications.envoy.exceptions.notifications.team.deploy-squad",
-		"notifications.envoy.relayreply",
-		"$JS.API.STREAM.CREATE.KV_envoy_interests",
-		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
-		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
-		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.k",
-		"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.$KV.envoy_dpop_proofs.k",
-		"$JS.API.STREAM.INFO.KV_envoy_listener",
-		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
-		"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-m",
-		"$KV.envoy_listener.lease.listener-m",
-		"$JS.API.STREAM.INFO.KV_envoy_last_seen",
-		"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
-		"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a",
-		"$KV.envoy_last_seen.seen.ses_a",
-	} {
-		require.False(t, admits(edge.Publish, subject), "Edge publishes %s", subject)
-		require.True(t, admits(listener.Publish, subject), "Listener does not publish %s, so the matcher finds nothing", subject)
-	}
-	for _, subject := range []string{
-		"notifications.agent.ses_a",
-		"notifications.role.PRIV.reviewer",
-		"notifications.envoy.deliver.ses_a",
-		"notifications.envoy.relayreply.m.t1",
-		"notifications.envoy.relayreply.other.t1",
-		"notifications.envoy.resume.ses_a",
-		"notifications.envoy.exceptions.notifications.agent.ses_a",
-		"notifications.envoy.exceptions.notifications.role.PRIV.reviewer",
-	} {
-		require.True(t, admits(edge.Publish, subject), "Edge does not publish %s", subject)
-	}
-	for _, entries := range [][]string{edge.Publish, edge.Subscribe} {
-		for _, entry := range entries {
-			require.False(t, strings.HasPrefix(entry, "agentstream."), "Edge names the agent stream subject %q", entry)
-		}
-	}
-	for _, entry := range edge.Publish {
-		require.False(t, strings.HasPrefix(entry, "_INBOX"), "Edge publishes to the reply inboxes %q", entry)
-	}
 }
 
 // Every session's last-seen record is in a bucket of its own, and every set built on
@@ -854,20 +650,6 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	}
 }
 
-// The auth service's guard passes the edge's grant: it opens neither direction and names no system
-// subject. The same check on a copy with no subscribe list finds that direction open.
-func TestTheEdgeGrantOpensNoDirection(t *testing.T) {
-	grant := edge(t, "m", "PRIV")
-	direction, open := natsgrant.OpenDirection(grant)
-	require.False(t, open, "Edge opens its %s direction", direction)
-	entry, named := natsgrant.NamesSystemSubject(grant)
-	require.False(t, named, "Edge names %q", entry)
-	grant.Subscribe = nil
-	direction, open = natsgrant.OpenDirection(grant)
-	require.True(t, open)
-	require.Equal(t, "subscribe", direction)
-}
-
 // A session's grant names its own subjects and no other session's - its replies too, under
 // _INBOX.*.<id>.>, where the shared pattern publishes every _INBOX. subject - and an id that is not
 // one subject token is refused, because a dot, a wildcard or a space in it would widen the grant.
@@ -883,9 +665,77 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b"} {
 		_, err := natsgrant.Session(id)
 		require.ErrorContains(t, err, strconv.Quote(id), "Session(%q)", id)
-		require.False(t, natsgrant.SessionToken(id), "SessionToken(%q)", id)
+		require.False(t, bus.SubjectToken(id), "bus.SubjectToken(%q)", id)
 	}
-	require.True(t, natsgrant.SessionToken("ses_a"))
+	require.True(t, bus.SubjectToken("ses_a"))
+}
+
+// An edge session's grant is one subscribe, the session's relay subject spelled with its token
+// (bus.EdgeDeliverSubject), and one publish, that session's receipts under that token
+// (bus.EdgeSessionReplies), and nothing else. It reaches no subject of another session or another
+// token, no session's plain relay or reply subject, no notification or private subject, no reply
+// inbox, no agent stream subject and no JetStream or KV call; it opens neither direction and names
+// no system subject, so the auth service's guard passes it. Either id that is not one subject token
+// is refused naming it. The control is each refused subject checked against an entry that reaches
+// it, which shows the check finds a collision.
+func TestEdgeSessionGrantNamesOnlyItsOwnDeliverySubject(t *testing.T) {
+	const tokenID, sessionID = "00000000-0000-4000-8000-000000000001", "ses_a"
+	grant, err := natsgrant.EdgeSession(tokenID, sessionID)
+	require.NoError(t, err)
+	require.Equal(t, natsgrant.Permissions{
+		Publish:   []string{"_INBOX.*." + tokenID + ".ses_a.>"},
+		Subscribe: []string{"notifications.envoy.deliver." + tokenID + ".ses_a"},
+	}, grant)
+	spelled := func(subject string, err error) string {
+		t.Helper()
+		require.NoError(t, err)
+		return subject
+	}
+	require.Equal(t, spelled(bus.EdgeSessionReplies(tokenID, sessionID)), grant.Publish[0])
+	require.Equal(t, spelled(bus.EdgeDeliverSubject(tokenID, sessionID)), grant.Subscribe[0])
+	direction, open := natsgrant.OpenDirection(grant)
+	require.False(t, open, "EdgeSession opens its %s direction", direction)
+	entry, named := natsgrant.NamesSystemSubject(grant)
+	require.False(t, named, "EdgeSession names %q", entry)
+
+	inbox := "_INBOX.Fq3kZ"
+	unreached := []string{
+		spelled(bus.EdgeDeliverSubject("tok-other", sessionID)),
+		spelled(bus.EdgeDeliverSubject(tokenID, "ses_b")),
+		spelled(bus.EdgeSessionReplySubject(inbox, "tok-other", sessionID)),
+		spelled(bus.EdgeSessionReplySubject(inbox, tokenID, "ses_b")),
+		bus.DeliverSubject(sessionID),
+		bus.SessionReplySubject(inbox, sessionID),
+		inbox,
+		inbox + ".7",
+		"notifications.agent.ses_a",
+		"notifications.role.PRIV.reviewer",
+		"private.PRIV.notifications.role.PRIV.reviewer",
+		contracts.AgentStreamFramesSubject(sessionID),
+		contracts.AgentStreamControlSubject(sessionID),
+		"$JS.API.INFO",
+		"$JS.API.STREAM.INFO." + bus.Stream,
+		"$JS.API.CONSUMER.CREATE." + bus.Stream + ".s-ses_a",
+		"$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + ".s-ses_a",
+		"$JS.API.DIRECT.GET.KV_" + bus.SessionBucket + ".$KV." + bus.SessionBucket + ".ses_a",
+		"$KV." + bus.SessionBucket + ".ses_a",
+	}
+	for _, subject := range unreached {
+		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+			require.False(t, natsserver.SubjectsCollide(entry, subject), "EdgeSession(%s, %s)'s entry %q reaches %q", tokenID, sessionID, entry, subject)
+		}
+		require.True(t, natsserver.SubjectsCollide(">", subject), "control: > does not reach %q", subject)
+	}
+	require.True(t, natsserver.SubjectsCollide(grant.Publish[0], spelled(bus.EdgeSessionReplySubject(inbox, tokenID, sessionID))),
+		"EdgeSession's publish does not reach its own receipts")
+
+	for _, bad := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b"} {
+		for _, ids := range [][2]string{{bad, sessionID}, {tokenID, bad}} {
+			refused, err := natsgrant.EdgeSession(ids[0], ids[1])
+			require.ErrorContains(t, err, strconv.Quote(bad), "EdgeSession(%q, %q)", ids[0], ids[1])
+			require.Equal(t, natsgrant.Permissions{}, refused)
+		}
+	}
 }
 
 // A BROKER_NATS_SERVICES entry's machine id is one MachineIDToken takes, a dotted one among them,
@@ -970,19 +820,22 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
+	edgeSession, err := natsgrant.EdgeSession("00000000-0000-4000-8000-000000000001", "ses_a")
+	require.NoError(t, err)
 	grants := map[string]natsgrant.Permissions{
-		"SessionPattern()":    natsgrant.SessionPattern(),
-		"Session(ses_a)":      session,
-		"Daemon()":            natsgrant.Daemon(),
-		"Measure()":           natsgrant.Measure(),
-		"JSRead()":            natsgrant.JSRead(),
-		"StepDown()":          natsgrant.StepDown(),
-		"OSSVFind()":          natsgrant.OSSVFind(),
-		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
-		"HoldProbe()":         natsgrant.HoldProbe(),
-		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
-		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
-		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),
+		"SessionPattern()":        natsgrant.SessionPattern(),
+		"Session(ses_a)":          session,
+		"EdgeSession(tok, ses_a)": edgeSession,
+		"Daemon()":                natsgrant.Daemon(),
+		"Measure()":               natsgrant.Measure(),
+		"JSRead()":                natsgrant.JSRead(),
+		"StepDown()":              natsgrant.StepDown(),
+		"OSSVFind()":              natsgrant.OSSVFind(),
+		"OSSVFindConsumers()":     natsgrant.OSSVFindConsumers(),
+		"HoldProbe()":             natsgrant.HoldProbe(),
+		"Operator(released)":      natsgrant.Operator(natsgrant.OperatorPhaseReleased),
+		"Operator(prepare)":       natsgrant.Operator(natsgrant.OperatorPhasePrepare),
+		"Operator(held)":          natsgrant.Operator(natsgrant.OperatorPhaseHeld),
 	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)
@@ -991,7 +844,6 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		grants["ListenerHost("+id+")"] = natsgrant.ListenerHost(id)
 		grants["Dispatch("+id+")"] = natsgrant.Dispatch(id)
 		grants["Host("+id+")"] = natsgrant.Host(id)
-		grants["Edge("+id+", PRIV)"] = edge(t, id, "PRIV")
 	}
 	return grants
 }

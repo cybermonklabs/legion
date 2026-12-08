@@ -294,7 +294,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 
 		release := rig.failClosed(t)
 		applyDeliveryOutcome(cfg, lane, deliveryOutcome{sessionID: recipient, exceptionReason: "delivery_failed"})
-		publishRefusalException(cfg.client, cfg.logger, nil, rig.view, refused, roles.Resolution{State: roles.Unclaimed})
+		publishRefusalException(cfg.client, cfg.logger, rig.view, refused, roles.Resolution{State: roles.Unclaimed})
 		if !applyDeliveryOutcome(cfg, fanned, refusal) {
 			t.Fatalf("a fan-out refusal of a message the stream delivers again asked for no retry while the view cannot tell %s, want the message given back", unsureProject)
 		}

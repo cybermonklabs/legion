@@ -45,9 +45,9 @@ func TestAnEdgeForgetsTheAdmissionOfASessionWhoseRecordIsGone(t *testing.T) {
 	requireAdmitted := func(when string, want map[string]bool) {
 		t.Helper()
 		for sessionID, admitted := range want {
-			projects, got := admissions.of(sessionID)
+			admission, got := admissions.admission(sessionID)
 			if got != admitted {
-				t.Errorf("%s, %s is admitted: %t (projects %v); want %t", when, sessionID, got, projects, admitted)
+				t.Errorf("%s, %s is admitted: %t (projects %v); want %t", when, sessionID, got, admission.projects, admitted)
 			}
 		}
 	}
@@ -59,7 +59,7 @@ func TestAnEdgeForgetsTheAdmissionOfASessionWhoseRecordIsGone(t *testing.T) {
 	requireAdmitted("after a pass past the grace", map[string]bool{live: true, deregistered: false, unwritten: false})
 
 	admissions.admit(deregistered, []string{"PRIV"}, "member@example.com")
-	if projects, admitted := admissions.of(deregistered); !admitted || len(projects) != 1 || projects[0] != "PRIV" {
-		t.Errorf("%s admitted again reads %v, %t; want [PRIV], true", deregistered, projects, admitted)
+	if admission, admitted := admissions.admission(deregistered); !admitted || len(admission.projects) != 1 || admission.projects[0] != "PRIV" {
+		t.Errorf("%s admitted again reads %v, %t; want [PRIV], true", deregistered, admission.projects, admitted)
 	}
 }

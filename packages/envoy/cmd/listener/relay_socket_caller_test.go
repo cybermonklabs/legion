@@ -1,10 +1,10 @@
 package main
 
-// relay_socket_caller_test.go holds the relay socket's in-process rows of what one caller takes
-// from a replica and is handed: at most its cap of the replica's sockets (relaySocketMaxPerCaller)
-// and its share of the replica's byte budget (relaySocketCallerPendingBytes), each given back once
-// its sockets close, and the frames of its own session's receipts alone (relayReceiptOf). They run
-// on the rig of relay_socket_fixture_test.go.
+// relay_socket_caller_test.go holds the relay socket's in-process rows of what one person takes
+// from a replica and is handed: at most their cap of the replica's sockets (relaySocketMaxPerCaller)
+// and their share of the replica's byte budget (relaySocketCallerPendingBytes), over every token of
+// theirs, each given back once their sockets close, and the frames of its own session's receipts
+// under its own token alone (edgeReceiptOf). They run on the rig of relay_socket_fixture_test.go.
 
 import (
 	"net/http"
@@ -20,32 +20,31 @@ import (
 )
 
 // relaySocketOtherPerson is a second person, whose sockets the rows hold apart from the rig's.
-const relaySocketOtherPerson = "another-outside@example.com"
+const relaySocketOtherPerson = "another-outside-person"
 
 // One person holds at most relaySocketMaxPerCaller sockets on a replica, over all of their
-// sessions, and the next is refused 429, so other people still open theirs. The replica's cap here
-// is one place more than that: one person opens their cap over four sessions of their own, their
-// next socket is refused 429, and another person's socket opens in the last place and is sent its
-// frame. Control: admit counting no caller; the person's next socket takes the last place, and the
-// row fails naming it.
+// sessions and tokens, and the next is refused 429, so other people still open theirs. The
+// replica's cap here is one place more than that: one person opens their cap, each socket with a
+// token of its own, their next socket is refused 429, and another person's socket opens in the
+// last place and is sent its frame. Control: admit counting no caller; the person's next socket
+// takes the last place, and the row fails naming it.
 func TestAReplicaServesOnePersonNoMoreSocketsThanTheirCap(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withMaxSockets(relaySocketMaxPerCaller+1))
-	sessionOf := func(i int) string { return "ses_edge_many_" + strconv.Itoa(i/relaySocketMaxPerSession) }
+	sessionOf := func(i int) string { return "ses_edge_many_" + strconv.Itoa(i/relaySocketMaxPerPair) }
 	for i := range relaySocketMaxPerCaller {
 		rig.open(t, sessionOf(i))
 	}
 	next := sessionOf(relaySocketMaxPerCaller)
-	token := "access-token-of-" + next
-	rig.broker.Says(token, relaySocketAnswer(next, rig.caller.JKT(), time.Hour, relaySocketProject))
-	if _, response, err := rig.dialAs(t, next, rig.upgradeHeader(t, next, token), relaySubprotocol); err == nil || response == nil || response.StatusCode != http.StatusTooManyRequests {
+	credential := rig.credential(t, relaySocketPerson)
+	if _, response, err := rig.dialAs(t, next, upgradeHeader(credential), relaySubprotocol); err == nil || response == nil || response.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("the person's socket past their cap of %d = %v (%s), want 429", relaySocketMaxPerCaller, err, describeUpgrade(response))
 	}
 
 	const other = "ses_edge_other_person"
-	client, _ := rig.openAs(t, relaySocketOtherPerson, other)
+	client, otherCredential := rig.openAs(t, relaySocketOtherPerson, other)
 	client.subscribeOwn(other)
-	sent := publishRelayFrame(t, rig.owner.url, other, natsgo.Header{})
+	sent := publishRelayFrame(t, rig.owner.url, otherCredential, other, natsgo.Header{})
 	if frame := client.next(5 * time.Second); frame.Op != "msg" || frame.Reply != sent.Reply {
 		t.Fatalf("the other person's socket was sent %s, want the msg %s", frame.raw, sent.Reply)
 	}
@@ -65,21 +64,23 @@ func TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget(t *testing.T) {
 	const budget, share = 8 << 20, 2 << 20
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withReplicaBudget(budget), withCallerBudget(share))
 	const other = "ses_edge_share_other"
-	client, _ := rig.openAs(t, relaySocketOtherPerson, other)
+	client, otherCredential := rig.openAs(t, relaySocketOtherPerson, other)
 	client.subscribeOwn(other)
 
 	sent := []int{4, 4, 4, 3}
 	sockets := make([]*relaySocket, len(sent))
+	credentials := make([]edgeAgentCredential, len(sent))
 	for i := range sent {
 		session := "ses_edge_share_" + strconv.Itoa(i)
-		held, _ := rig.open(t, session)
+		var held *relaySocketClient
+		held, credentials[i] = rig.open(t, session)
 		held.subscribeOwn(session)
 		sockets[i] = rig.openSocket(t, session)
 		sockets[i].writeMu.Lock()
 		t.Cleanup(sync.OnceFunc(sockets[i].writeMu.Unlock))
 	}
 	for i, n := range sent {
-		flood(t, rig.owner.url, sockets[i].session, n)
+		flood(t, rig.owner.url, credentials[i], sockets[i].session, n)
 	}
 	// Each socket has either taken every frame sent to it or closed.
 	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool {
@@ -94,7 +95,7 @@ func TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget(t *testing.T) {
 	}
 	t.Logf("the person's sockets hold %d bytes of their %d share; the replica holds %d of its %d", sockets[0].caller.buffered.Load(), share, rig.sockets.buffered.Load(), budget)
 
-	flood(t, rig.owner.url, other, 1)
+	flood(t, rig.owner.url, otherCredential, other, 1)
 	if frame := client.next(5 * time.Second); frame.Op != "msg" {
 		t.Fatalf("the other person's socket was sent %s, want its msg", frame.raw)
 	}
@@ -107,7 +108,7 @@ func TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget(t *testing.T) {
 func TestAPersonsClosedSocketsGiveTheirPlacesBack(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
-	sessionOf := func(i int) string { return "ses_edge_places_" + strconv.Itoa(i/relaySocketMaxPerSession) }
+	sessionOf := func(i int) string { return "ses_edge_places_" + strconv.Itoa(i/relaySocketMaxPerPair) }
 	var clients []*relaySocketClient
 	for i := range relaySocketMaxPerCaller {
 		client, _ := rig.open(t, sessionOf(i))
@@ -147,13 +148,13 @@ func TestAFrameTheReplicaRefusesLeavesNothingOnItsPerson(t *testing.T) {
 	kept.subscribeOwn(idle)
 	person := rig.openSocket(t, idle).caller
 
-	held, _ := rig.open(t, session)
+	held, credential := rig.open(t, session)
 	held.subscribeOwn(session)
 	socket := rig.openSocket(t, session)
 	socket.writeMu.Lock()
 	unlock := sync.OnceFunc(socket.writeMu.Unlock)
 	t.Cleanup(unlock)
-	flood(t, rig.owner.url, session, 6)
+	flood(t, rig.owner.url, credential, session, 6)
 	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, socket.ended.Load) {
 		t.Fatalf("the held socket did not close in time; the replica holds %d bytes", rig.sockets.buffered.Load())
 	}
@@ -179,13 +180,13 @@ func TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame(t *testing.T) {
 	// (testwait.Holds(time.Second)) after the client closes.
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
 	const session = "ses_edge_pump_last"
-	client, _ := rig.open(t, session)
+	client, credential := rig.open(t, session)
 	client.subscribeOwn(session)
 	socket := rig.openSocket(t, session)
 	socket.writeMu.Lock()
 	unlock := sync.OnceFunc(socket.writeMu.Unlock)
 	t.Cleanup(unlock)
-	publishRelayFrame(t, rig.owner.url, session, natsgo.Header{})
+	publishRelayFrame(t, rig.owner.url, credential, session, natsgo.Header{})
 	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool { frames, _ := socket.held(); return frames == 1 }) {
 		t.Fatal("the socket took no frame within the time this package gives a wait")
 	}
@@ -204,37 +205,35 @@ func TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame(t *testing.T) {
 	}
 }
 
-// A frame on a session's relay subject whose receipt names another session, or is no receipt of
-// the shape an edge relay names (relayReceiptOf), is not forwarded: the socket hands its client
-// only receipts of its own session's frames, so a frame anyone puts on the subject cannot have the
+// A frame on a session's relay subject whose receipt names another session, or another token, or
+// is no receipt of the shape the shared listener names for a session bound to a token
+// (edgeReceiptOf), is not forwarded: the socket hands its client only receipts of its own
+// session's frames under its own token, so a frame anyone puts on the subject cannot have the
 // client publish another session's receipt through the edge. The frames go out on one connection,
 // those first and then a frame of the session's own, so a frame forwarded wrongly reaches the
-// client first. Control: forward taking any receipt under the family (relayReceiptOf's session
-// test removed); the first frame reaches the client, and the row fails naming it.
+// client first. Control: forward taking any receipt (edgeReceiptOf's session test removed); the
+// first frame reaches the client, and the row fails naming it.
 func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)
 	const session, other = "ses_edge_own_receipts", "ses_edge_someone_else"
-	client, _ := rig.open(t, session)
+	client, credential := rig.open(t, session)
 	client.subscribeOwn(session)
+	another := rig.credential(t, relaySocketPerson)
 
 	publisher := testnats.Connect(t, rig.owner.url)
-	// The strays carry the same relay header subject of the token's project as the session's own
-	// frame, so the frame rule passes them and only the receipt check (relayReceiptOf) keeps them
-	// from the client: without it the strays would be withheld by the frame rule whether or not
-	// their receipt named another session, and the control below could not fail.
-	strayHeader := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
+	header := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for _, reply := range []string{
-		relayFrameReceipt(other),
-		bus.RelayReplyPrefix + "edge-rows.rows." + session,
-		relayFrameReceipt(session) + ".more",
+		relayFrameReceipt(t, credential, other),
+		relayFrameReceipt(t, another, session),
+		bus.SessionReplySubject(natsgo.NewInbox(), session),
+		relayFrameReceipt(t, credential, session) + ".more",
 	} {
-		if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: strayHeader, Data: []byte(`{"stray":true}`)}); err != nil {
+		if err := publisher.PublishMsg(&natsgo.Msg{Subject: relayFrameSubject(t, credential, session), Reply: reply, Header: header, Data: []byte(`{"stray":true}`)}); err != nil {
 			t.Fatalf("publish a frame whose receipt is %s: %v", reply, err)
 		}
 	}
-	own := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Data: []byte(`{"own":true}`),
-		Header: natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
+	own := &natsgo.Msg{Subject: relayFrameSubject(t, credential, session), Reply: relayFrameReceipt(t, credential, session), Data: []byte(`{"own":true}`), Header: header}
 	if err := publisher.PublishMsg(own); err != nil {
 		t.Fatalf("publish the session's own frame: %v", err)
 	}

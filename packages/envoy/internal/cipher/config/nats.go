@@ -71,8 +71,9 @@ func ParseNATSAccount(raw string) (string, error) {
 // parsed first (ParseNATSServices), so an entry of no form is refused for its form before any rule
 // here reads its kind or its account, and BROKER_NATS_ACCOUNT next (ParseNATSAccount). None set is
 // no service; BROKER_NATS_SERVICES alone is no service either, when every entry of it is an edge
-// listener's, which the broker reads for GET /v1/project-repositories whether or not it answers a
-// hub; any other set needs BROKER_NATS_URLS and the three seed files, each holding a seed of its
+// listener's, whose load-time checks it keeps (checkEdgeProjects); any other set needs
+// BROKER_NATS_URLS and the
+// three seed files, each holding a seed of its
 // own kind. Each kind of audience a service's token needs is its own identity provider's variable
 // (BROKER_NATS_K8S_AUDIENCE, BROKER_NATS_GOOGLE_AUDIENCE), read by that provider and checked
 // against the listed entries where Load reads them (boot.Settings.Serves). A hub URL carrying
@@ -108,9 +109,9 @@ func loadNATSCallout(getenv func(string) string, natsAudience bool) (NATSCallout
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
 		!natsAudience && rawAccount == "" {
-		// No service: only edge listeners' entries are read without one. Any other entry is
-		// the auth service's alone, which this broker would not run, so it is refused rather than
-		// silently admitting nothing.
+		// No service: only edge listeners' entries are read without one, whose load-time checks
+		// are kept (checkEdgeProjects). Any other entry is the auth service's alone, which this
+		// broker would not run, so it is refused rather than silently admitting nothing.
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS and the three seed files", entry.Text, NATSEdgeListener)
@@ -162,7 +163,8 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 }
 
 // edgeEntries is every edge-listener entry of Services, in the order the setting listed them:
-// the callers of the broker's API whose identity tokens need their own provider's audience.
+// accounts whose identity tokens need their own provider's audience, a load-time check such
+// entries keep (Load, checkEdgeProjects).
 func (n NATSCallout) edgeEntries() []NATSService {
 	var edges []NATSService
 	for _, entry := range n.Services {

@@ -189,28 +189,73 @@ const (
 	ReadsKeyTaken = "key-taken"
 )
 
-// EdgeRefusal is the body of an edge listener's refusal of a request its token's projects do not
-// cover (ENVOY_EDGE_PROJECTS). Reason names the rule: token_not_admitted, topic_not_in_project,
-// repository_not_in_project, repositories_unknown, topic_not_published, role_not_in_project,
-// session_not_in_project, legion_registry_not_written or sender_not_session (a send or a publish
-// whose source is not agent or whose source_session is not the token's session). Every listener
-// also answers this body with session_token_required to a request with no broker token that acts
-// as a session whose registration lists a closing or private project, unless the request proves
-// Dispatch's own principal (ENVOY_DISPATCH_PRINCIPAL) or, on DELETE /v1/sessions/<session>, the
-// principal of a Legion daemon that serves the project (ENVOY_LEGION_DAEMON_PRINCIPALS). Where
-// the registration lists no such project and one the listener's view cannot yet tell, that
-// request gets the 503 of CodePrivateProjectsUnconfirmed instead. Refused is set
-// on a registration's 403 alone: every topic of the request the edge refused, each once, as the
-// request carried it and in its order, which a client drops before it registers the rest again;
-// nothing of such a registration is stored. Reason is repository_not_in_project when every
-// refused topic is a GitHub topic, and topic_not_in_project when any is not. Expected names the
-// request fields the refusal is about.
+// EdgeRefusal is the body of a listener's refusal of a held request whose hold's projects do not
+// cover it: a limited member's request on a broker token, or one an edge listener forwarded with
+// its caller's agent token (AgentTokenHeader), held to the projects Dispatch answers that token
+// sees now. Reason names the rule: topic_not_in_project, topic_not_published,
+// role_not_in_project, session_not_in_project, legion_registry_not_written or sender_not_session
+// (a send or a publish whose source is not agent or whose source_session is not the token's
+// session). Every listener also answers this body with session_token_required to a request with
+// no broker token that acts as a session whose registration lists a closing or private project,
+// unless the request proves Dispatch's own principal (ENVOY_DISPATCH_PRINCIPAL) or, on
+// DELETE /v1/sessions/<session>, the principal of a Legion daemon that serves the project
+// (ENVOY_LEGION_DAEMON_PRINCIPALS). Where the registration lists no such project and one the
+// listener's view cannot yet tell, that request gets the 503 of CodePrivateProjectsUnconfirmed
+// instead. Refused is set on a registration's 403 alone: every topic of the request the hold
+// refused, each once, as the request carried it and in its order, which a client drops before it
+// registers the rest again; nothing of such a registration is stored. Expected names the request
+// fields the refusal is about.
+//
+// A shared listener answers this body to a request an edge listener forwarded with its caller's
+// agent token (AgentTokenHeader) with three reasons of its own: EdgeReasonSessionNotBound,
+// EdgeReasonGitHubNotServed and EdgeReasonSessionsAtBound. An edge listener answers it, with
+// Retry-After, to a request its gate refuses before it asks Dispatch about the request's agent
+// token, with two: EdgeReasonAgentTokenRateLimited and EdgeReasonAgentTokensAtBound.
 type EdgeRefusal struct {
 	Error    string   `json:"error"`
 	Reason   string   `json:"reason"`
 	Refused  []string `json:"refused,omitempty"`
 	Expected []string `json:"expected,omitempty"`
 }
+
+// AgentTokenHeader is the request header in which an edge listener forwards its caller's Dispatch
+// agent token to a shared listener, beside its own platform token as the bearer that proves the
+// hop. A shared listener admits an agent token only there, and refuses the header on any request
+// whose bearer is not that proof as it refuses every unknown credential.
+const AgentTokenHeader = "Envoy-Agent-Token"
+
+// The reasons of a shared listener's refusal of an edge-forwarded request (EdgeRefusal.Reason).
+// EdgeReasonSessionNotBound is a request on a session whose record another agent token, or another
+// credential, registered: 403. EdgeReasonGitHubNotServed is a registration naming a GitHub topic,
+// which no session at the edge follows: 403, with every refused topic in Refused, and
+// topic_not_in_project instead where a refused topic is not a GitHub one. EdgeReasonSessionsAtBound
+// is a first registration that would give the token's person more live sessions at the edge than
+// the shared listeners hold for one person: 429 with Retry-After.
+// EdgeReasonFirstRegistrationInFlight is a registration of a session whose first registration with
+// the same agent token has not been answered yet: 503 with Retry-After, and the client registers
+// again then.
+const (
+	EdgeReasonSessionNotBound           = "session_not_bound"
+	EdgeReasonGitHubNotServed           = "github_not_served"
+	EdgeReasonSessionsAtBound           = "edge_sessions_at_bound"
+	EdgeReasonFirstRegistrationInFlight = "first_registration_in_flight"
+)
+
+// The reasons of an edge listener's refusal of a request before it asks Dispatch about the
+// request's agent token (EdgeRefusal.Reason). EdgeReasonAgentTokenRateLimited is a request whose
+// agent token has spent its bucket at the edge replica: 429, with the wait until the bucket holds
+// one request as Retry-After. EdgeReasonAgentTokensAtBound is a request of a token the replica
+// keeps no bucket for, while it keeps as many buckets as it holds and every one of them holds
+// what its token spent: 503, with the wait until the first of them is full again as Retry-After.
+const (
+	EdgeReasonAgentTokenRateLimited = "agent_token_rate_limited"
+	EdgeReasonAgentTokensAtBound    = "agent_tokens_at_bound"
+)
+
+// CodeAgentTokenUnanswered is the code of a shared listener's 503, with Retry-After, for an
+// edge-forwarded request whose agent token Dispatch gave no answer about: the caller tries again
+// once Dispatch answers.
+const CodeAgentTokenUnanswered = "agent_token_unanswered"
 
 // MessageBody is the message a send or a publish carries, which the listener builds the envelope
 // it puts on the bus from. A sender that leaves Source out speaks as an agent.
@@ -527,12 +572,13 @@ type SessionInfo struct {
 	// Projects is the sorted list of the projects the token that registered the session lists
 	// (the listener's session.SessionEntry.Projects), which Dispatch reads to bound what the
 	// session may be shown and serves to no caller: [] for a registration whose token lists none
-	// or that presented no broker token. An edge listener answers only the projects of the
-	// caller's own token. Nil, and so absent under omitzero, for a session whose entry records
-	// no list (one an earlier build wrote) and from a listener that predates the field. Under
-	// omitzero nil drops the key and [] keeps it, so the two stay apart on the wire: a list the
-	// listener did not send is one Dispatch does not know, which it must not read as a
-	// credential that names no project (access.SessionClause).
+	// or that presented no broker token. A held request (a limited member's, or one an edge
+	// listener forwarded with an agent token) is answered only the projects of its hold. Nil, and
+	// so absent under omitzero, for a session whose entry records no list (one an earlier build
+	// wrote) and from a listener that predates the field. Under omitzero nil drops the key and []
+	// keeps it, so the two stay apart on the wire: a list the listener did not send is one Dispatch
+	// does not know, which it must not read as a credential that names no project
+	// (access.SessionClause).
 	Projects []string `json:"projects,omitzero"`
 	// The plugin the session registered through and its build; absent for a session whose plugin
 	// predates the fields.
@@ -962,9 +1008,10 @@ type LegionAgentList struct {
 // the role token's own project last stated in its answering record, false while the project has
 // stated none. It is written out whether the read holds entries or not, so a reader learns whether
 // a daemon answers for a role the registry holds no entry for: a reader that keeps a message for
-// such a role for its first holder does so only while one does. An edge listener answers it
-// only for a role of one of its token's projects, and false for any other. A listener that
-// predates the field leaves it out, which decodes as false.
+// such a role for its first holder does so only while one does. A held request (a limited
+// member's, or one an edge listener forwarded with an agent token) is answered it only for a role
+// of one of its hold's projects, and false for any other. A listener that predates the field
+// leaves it out, which decodes as false.
 type LegionRoleAgentList struct {
 	LegionAgentList
 	Answering bool `json:"answering"`

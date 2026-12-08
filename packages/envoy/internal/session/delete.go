@@ -59,10 +59,11 @@ func (r *SessionRegistry) recordOf(sessionID string) func(value []byte) bool {
 // remove, and what DELETE /v1/sessions/<session_id> words for the client that named a condition.
 // The outcomes that keep the entry are told apart because they are separate facts: one says
 // another client instance's registration is stored under that session id, one that the stored
-// registration is newer than the delete that asked for it, and the last that the stored value
-// kept changing under the conditional delete, which says nothing about what is stored now.
-// One "kept" answer for all three would make the route's reason false for whichever case it did
-// not describe.
+// registration is newer than the delete that asked for it, one that the stored value kept
+// changing under the conditional delete, which says nothing about what is stored now, and the
+// last that the stored entry is not bound to the agent token the delete acts for. One "kept"
+// answer for all of them would make the route's answer false for whichever case it did not
+// describe.
 type DeleteOutcome uint8
 
 const (
@@ -85,6 +86,10 @@ const (
 	// heartbeat. The entry stayed, and whose registration it holds now is exactly what this
 	// call did not learn.
 	EntryKeptAfterLostRace
+	// EntryKeptNotBound: the stored entry is not bound to the agent token the delete names
+	// (DeleteConditions.EdgeToken), so it is another token's session or another credential's,
+	// which a request of that token does not remove.
+	EntryKeptNotBound
 )
 
 // String names the outcome, for the log line or test failure that reports one.
@@ -98,6 +103,8 @@ func (o DeleteOutcome) String() string {
 		return "kept for a later registration"
 	case EntryKeptAfterLostRace:
 		return "kept after a lost compare-and-swap"
+	case EntryKeptNotBound:
+		return "kept: not bound to the agent token"
 	default:
 		return "unanswered"
 	}
@@ -121,11 +128,20 @@ type DeleteConditions struct {
 	// the relaunch of that claim writes under the same session id, which is newer than the
 	// stop, stays. Zero or negative compares no moment.
 	NotRegisteredAfter int64
+	// EdgeToken is the Dispatch id of the agent token an edge-forwarded delete acts for: the
+	// entry is removed only while it is bound to that token (SessionEntry.BoundTo). The edge's
+	// request was admitted on a read that found the record bound to its token, and this
+	// condition holds at the revision the delete names, so a registration or a role claim of
+	// another credential that ended the binding after that read keeps its record. Empty compares
+	// no binding.
+	EdgeToken string
 }
 
 // keeps is the outcome that keeps stored, or EntryDeleted for an entry every condition admits.
 func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 	switch {
+	case c.EdgeToken != "" && !stored.BoundTo(c.EdgeToken):
+		return EntryKeptNotBound
 	case !InstanceMatches(stored.ClientInstanceID, c.ClientInstanceID):
 		return EntryKeptForAnotherInstance
 	case c.NotRegisteredAfter > 0 && stored.UpdatedAt > c.NotRegisteredAfter:
@@ -209,13 +225,16 @@ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, condit
 			// is the one the stream's leader reports (ReadStored), the sequence the value is
 			// stored at: a copy the server stored carries its source's Nats-Sequence header
 			// ahead of its own, and a delete fenced on the revision a direct get reports for it
-			// is refused at every attempt.
+			// is refused at every attempt. A delete that names an agent token keeps it: no
+			// such value is bound to the token, so it is no session of the token's to remove.
 			stored = SessionEntry{}
-			r.logger().Warn("session registry deleting a malformed value under a conditional delete",
-				slog.String("key", entry.Key()),
-				slog.Uint64("revision", revision),
-				slog.String("error", err.Error()),
-			)
+			if conditions.EdgeToken == "" {
+				r.logger().Warn("session registry deleting a malformed value under a conditional delete",
+					slog.String("key", entry.Key()),
+					slog.Uint64("revision", revision),
+					slog.String("error", err.Error()),
+				)
+			}
 		}
 		if kept := conditions.keeps(stored); kept != EntryDeleted {
 			if !fromLeader {

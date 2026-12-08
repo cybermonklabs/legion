@@ -146,7 +146,7 @@ func TestAnEdgeRoleClaimWritesNoForgedProjectsBack(t *testing.T) {
 	if !rig.edgeOn() {
 		t.Skip("the listener serves no project, so no edge confirmation applies")
 	}
-	project := rig.projects[0]
+	const project = "PRIV"
 	const forged = "ses_role_forge_other_project"
 	const outside, role = "ses_role_forge_outside", "legion-priv-priv-1-tester"
 	token := rig.personToken(outside, project)

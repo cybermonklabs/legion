@@ -54,7 +54,7 @@ func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T
 	}
 	returned := make(chan outcome, 1)
 	clock.goStart(func() {
-		lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", io.Discard), start)
+		lane, err := startRoleLane(cfg, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", io.Discard), start)
 		returned <- outcome{lane, err}
 	})
 	got, waits := heldFinish(t, clock, returned, "the role lane's connect", mainsTenTries)
@@ -95,7 +95,7 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 	}
 	returned := make(chan outcome, 1)
 	clock.goStart(func() {
-		lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", io.Discard), start)
+		lane, err := startRoleLane(cfg, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", io.Discard), start)
 		returned <- outcome{lane, err}
 	})
 	w, early, first := heldNext(t, clock, returned, "the role lane's step")
@@ -165,7 +165,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 		{
 			name: "the role lane",
 			connect: func(cfg config.Service, _ *bus.Client, _ *session.SessionRegistry, start *natsStart) (func(), error) {
-				lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
+				lane, err := startRoleLane(cfg, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
 				if err != nil {
 					return nil, err
 				}
@@ -175,7 +175,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 		{
 			name: "the session-consumer connection",
 			connect: func(cfg config.Service, client *bus.Client, sessions *session.SessionRegistry, start *natsStart) (func(), error) {
-				delivery, err := startSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, allPublicView(), sessions, logger, nil, start)
+				delivery, err := startSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, allPublicView(), sessions, logger, start)
 				if err != nil {
 					return nil, err
 				}
@@ -212,7 +212,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 			base := serveStartRoutes(t, start)
 			mainBegun = true
 			clock.goStart(func() {
-				client, err := connectListenerBus(cfg, nil, listenerTryInstance, start)
+				client, err := connectListenerBus(cfg, listenerTryInstance, start)
 				mainClient <- connected{client, err}
 			})
 			held, opened, connectedFirst := heldNext(t, clock, mainClient, "the start's main client")

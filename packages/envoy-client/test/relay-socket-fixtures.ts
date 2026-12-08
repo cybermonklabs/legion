@@ -1,17 +1,19 @@
 // packages/envoy-client/test/relay-socket-fixtures.ts
 //
 // What the relay socket's test files share: a stand-in listener and broker per row
-// (`./relay-socket-stand-in.ts`), a pod's environment that trades at it, a relay socket opened on
-// it, a relay frame as the listener sends one, and one registration through a shared outage
-// report. `relaySocketFixtures` registers, in the file that calls it at its top level, the hooks
-// that stop what each row started and forget the broker clients after it.
+// (`./relay-socket-stand-in.ts`) that admits the bearer `RELAY_BEARER`, a pod's environment whose
+// broker route is that stand-in, a relay socket opened on it with that bearer, a relay frame as
+// the listener sends one, and one registration through a shared outage report.
+// `relaySocketFixtures` registers, in the file that calls it at its top level, the hooks that stop
+// what each row started and forget the broker clients after it.
 
 import { afterEach } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { brokerCredential, forgetBrokerClients } from "../src/broker-credential";
+import { bearerCredential } from "../src/bearer";
+import { forgetBrokerClients } from "../src/broker-credential";
 import type { EnvoyEnvironment } from "../src/envoy-settings";
 import type { InboundUnavailable } from "../src/inbound-outage";
 import { connectListenerRelay, type ListenerRelay, type RelayOutage } from "../src/listener-relay";
@@ -24,6 +26,10 @@ import {
   startRelaySocketStandIn,
 } from "./relay-socket-stand-in";
 
+/** The bearer every fixture socket opens with, and every fixture stand-in admits: a Dispatch agent
+ *  token as an edge listener takes it. */
+export const RELAY_BEARER = fixtureSecret("agent");
+
 /** What a row of the relay socket's test files may say it heard on a socket it opened. */
 export interface Heard {
   readonly logs?: string[];
@@ -32,9 +38,6 @@ export interface Heard {
    *  where a row gives none. */
   readonly outage?: RelayOutage;
   readonly boundMs?: number;
-  /** While above 0, each time the relay asks for the upgrade's headers the trade fails, as a
-   *  broker that refuses it does, and the count goes down by one. */
-  readonly tradeFails?: { count: number };
 }
 
 /** The fixtures of one test file, its rows' cleanup registered (the file's header). */
@@ -48,7 +51,7 @@ export function relaySocketFixtures(prefix: string) {
   afterEach(forgetBrokerClients);
 
   function standIn(): RelaySocketStandIn {
-    const server = startRelaySocketStandIn();
+    const server = startRelaySocketStandIn({ bearers: [RELAY_BEARER] });
     started.push(() => server.stop());
     return server;
   }
@@ -67,28 +70,24 @@ export function relaySocketFixtures(prefix: string) {
     };
   }
 
-  /** A relay socket for `session` at `server`, open once the first socket opens or `boundMs`
-   *  pass; closed after the row. `heard.asks` counts each time the relay asks the credential for
-   *  the upgrade's headers. */
+  /** A relay socket for `session` at `server`, presenting `RELAY_BEARER`, open once the first
+   *  socket opens or `boundMs` pass; closed after the row. `heard.asks` counts each time the relay
+   *  asks the credential for the upgrade's headers. */
   async function opened(
     server: RelaySocketStandIn,
     session: string | (() => string),
     heard: Heard = {}
   ): Promise<ListenerRelay> {
-    const credential = brokerCredential(podEnvironment(server), session);
+    const credential = bearerCredential(RELAY_BEARER);
     const relay = await connectListenerRelay(
       {
         url: server.url,
         session,
         credential: {
           ...credential,
-          headers: (...args) => {
+          headers: () => {
             if (heard.asks !== undefined) heard.asks.count += 1;
-            if (heard.tradeFails !== undefined && heard.tradeFails.count > 0) {
-              heard.tradeFails.count -= 1;
-              return Promise.reject(new Error("the secrets broker refused the trade (fixture)"));
-            }
-            return credential.headers(...args);
+            return credential.headers();
           },
         },
         outage: heard.outage ?? { refused: () => undefined },

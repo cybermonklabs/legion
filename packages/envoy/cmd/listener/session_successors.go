@@ -56,11 +56,9 @@ const sessionSuccessorsPattern = "/v1/sessions/{session}/successors"
 // design, so a broker token is not narrowed to its own session here, as the registry route's read
 // is not.
 //
-// An edge listener reads the records too: its grant (natsgrant.Edge) keeps the stream's
-// STREAM.INFO, though it publishes no takeover lane and so writes no record of its own; the
-// records are the shared listeners'. A successor is another session, so the edge names one only
-// where it shows that session, confirmed by its stored record as a row of the session list is
-// (shownSuccessors); a confirmation that did not answer is the bus-unavailable 503.
+// A held session's request reads the records too: a successor is another session, so a hold names
+// one only where it shows that session, confirmed by its stored record as a row of the session
+// list is (shownSuccessors); a confirmation that did not answer is the bus-unavailable 503.
 func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -79,7 +77,7 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 			writeBusUnavailable(w, fmt.Errorf("read the sessions that replaced session %s: %w", sessionID, err))
 			return
 		}
-		shown, err := shownSuccessors(ctx, edgeScopeOf(r, nil), d.sessions, successors)
+		shown, err := shownSuccessors(ctx, edgeScopeOf(r), d.sessions, successors)
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return

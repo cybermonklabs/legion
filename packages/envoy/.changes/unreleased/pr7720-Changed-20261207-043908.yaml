@@ -1,0 +1,100 @@
+kind: Changed
+body: |-
+  The listener's edge mode now admits the agent token a person makes in Dispatch, in place of a
+  broker token, and no setting of it names a project. `ENVOY_EDGE_UPSTREAM_URL`, the address of a
+  shared listener, turns it on; the edge also needs `ENVOY_EDGE_UPSTREAM_TOKEN_FILE` (its
+  projected platform token for that shared listener), `ENVOY_AGENT_TOKEN_DISPATCH_URL`,
+  `NATS_URLS`, and `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`. It refuses to start
+  with a `NATS_URLS` entry that carries a user or a password, which would replace each session's
+  own credential, and beside `ENVOY_API_TOKEN`, `ENVOY_DISPATCH_PRINCIPAL`,
+  `ENVOY_LEGION_DAEMON_PRINCIPALS`,
+  `ENVOY_EDGE_ACCOUNTS`, any `ENVOY_OIDC_*` or `ENVOY_EDGE_HOP_OIDC_*` setting, `ENVOY_WEBHOOKS`,
+  `ENVOY_GITHUB_WEBHOOK_SECRET`, `ENVOY_SLACK_SIGNING_SECRET`, `ENVOY_AGENT_SECRETS_URL`,
+  `ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, `ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE`,
+  `ENVOY_PUBLIC_URL`, `NATS_NKEY_SEED`, `NATS_NKEY_SEED_FILE` or `ENVOY_NATS_SOCKS5_PROXY`, naming
+  each, and every listener, edge or not, refuses to start with `ENVOY_EDGE_PROJECTS` set, naming
+  it. The edge holds no NATS connection, bucket, stream read, session consumer or role lane of its
+  own, and `GET /healthz` and `GET /readyz` answer it `200 {"status":"serving","mode":"edge"}`
+  whenever it serves.
+
+  At every request but `/healthz`, `/readyz` and `/livez` the edge spends one request of its
+  caller's address bucket (a burst of 20, then five a second; `429` with `Retry-After` past it),
+  keyed behind Google's load balancer on the address the balancer forwards, and then asks Dispatch
+  about the bearer: anything but an agent token Dispatch accepts at that moment (a person's token,
+  not revoked and not read-only, that sees at least one project) is refused `401`
+  `{"error":"unauthorized"}`, or `503` `agent_token_unanswered` with `Retry-After` while Dispatch
+  gives no answer, and nothing of it is forwarded. An admitted request gives its request back to
+  the address bucket. Before it asks Dispatch, the edge also spends one request of the bucket of
+  the bearer (a burst of 64, then two a second, kept by the bearer's hash and never the bearer):
+  `429 agent_token_rate_limited` with `Retry-After` past it, and `503 agent_tokens_at_bound` with
+  `Retry-After` while it keeps 10,000 such buckets, none of them full. The edge forwards only the
+  clients' nine `/v1` session routes and its own
+  `POST /v1/sessions/{session}/edge-check` to the shared listener, with its platform token as the
+  bearer and the caller's token in `Envoy-Agent-Token`; every other path, each of the broker's
+  among them, is `404`. It follows no redirect the shared listener answers, and a forward, like a
+  socket's check and its NATS connection at its open, ends 9 seconds after the request reached
+  the edge: the client then gets `503` with `Retry-After: 1`.
+
+  The relay socket, `GET /v1/sessions/{session}/relay`, opens on the agent token as a bearer once
+  the shared listener's edge check of the session passes: a session another token or an in-house
+  credential registered is refused with that check's `403 session_not_bound`, and an id with no
+  record yet is served. A replica holds at most 4 sockets of one pair of a token and a session
+  (else `429`), 16 of one person (else `429`) and 256 in all (else `503`). The sockets of one pair
+  share one NATS connection, which the NATS auth service admits as
+  `edge-session/<machine id>/<session id>` with the edge's platform token and the agent token, and
+  holds to that session's delivery subject and the receipts of its frames. Every 20 seconds the
+  socket asks Dispatch about its token again and forwards the edge check, and it closes
+  `4403 credential_refused` once Dispatch no longer accepts the token, `4403 session_not_bound`
+  once the shared listener refuses the check, `1013 dispatch_unavailable` or
+  `1013 upstream_unavailable` once the last answer that held it open is 40 seconds old,
+  `1013 nats_unavailable` once its subscription is lost, and `1013 slow_consumer` past 32 frames
+  or 16 MiB + 64 KiB held for its client.
+
+  A shared listener with the edge hop's four settings, `ENVOY_EDGE_HOP_OIDC_ISSUER`,
+  `ENVOY_EDGE_HOP_OIDC_AUDIENCE`, `ENVOY_EDGE_ACCOUNTS` and `ENVOY_AGENT_TOKEN_DISPATCH_URL` (all
+  four or none), admits an agent token only in `Envoy-Agent-Token`, on a request whose bearer is a
+  platform token that the hop's own verifier, apart from the `ENVOY_OIDC_*` pair, verifies for an
+  account `ENVOY_EDGE_ACCOUNTS` lists, and runs that verifier only for a token whose subject is
+  one of those accounts. It asks Dispatch about the token at every request (`503`
+  `agent_token_unanswered` while Dispatch gives no answer) and counts the request as
+  `credential="agent_token"` in `envoy_listener_requests_total`. The header on any other request
+  gets the `401` every unknown credential gets, a listed account's token without it gets `403`, and
+  every other caller keeps the admission it had. The request is held as a limited member's is, to
+  the projects Dispatch answers the token sees now, and a registration that names a GitHub topic is
+  refused `403 github_not_served`, a GitHub topic in a private project's form among them. The
+  first edge-forwarded registration of a session binds it to its token on its `envoy_sessions`
+  record (`edge_token`, `edge_owner`, `edge_checked_at`) before anything else of the session
+  changes, and reads that binding again before each change another session could suffer (the
+  known-session principal, the release of role claims, the consumer and the interest row). An
+  edge-forwarded request records no admission on the replica: an edge-bound session's private
+  filters and frames are held to its record's projects. A role claim, an unsubscribe or a
+  registration's interest row written for an agent token is written back at the revision it landed
+  at once another credential took the session first, a write whose answer was lost and which a
+  read from the bucket stream's leader finds landed among them.
+  A role claim whose answer was lost is identified by its session and unique grant id, and an
+  interest row by the unique `Nats-Msg-Id` it was stored under, so a lagging copy cannot hide the
+  claim and a later writer's identical row keeps its revision and value.
+  A later edge-forwarded request on a session another token or another credential registered,
+  its interests read included, is refused `403 session_not_bound`. A second first registration
+  of an id while the first is in flight is refused `503 first_registration_in_flight` with
+  `Retry-After`. A session's delete by its token removes the record only while it is still bound
+  to that token, and another credential's registration, heartbeat or role claim ends the binding.
+  An edge-bound session's frames go on
+  `notifications.envoy.deliver.<token id>.<session id>`, its consumer holds at most 16 frames in
+  flight (what the edge's socket holds of the largest frames), and no task frame is published to it.
+  Each edge-forwarded request and edge check
+  writes Dispatch's answer on the record when its projects changed or it is 15 seconds old (and
+  only an answer asked later than the one the record holds, in every writer), and
+  the relay sends the session a frame only while that answer is younger than 40 seconds and names
+  the frame's project, and drops the topics of a project it no longer names, so a revoked token, a
+  project taken off the token or the person's lost access to a project stops that delivery within
+  60 seconds. One person holds at most 16 live edge-bound sessions, also against first
+  registrations sent at once to several shared listeners: a first registration past that is
+  refused `429 edge_sessions_at_bound` with `Retry-After: 60`.
+
+  `legacy-subjects-gate.sh` counts neither an `edge-listener` nor an `edge-session` entry of
+  `BROKER_NATS_SERVICES` as a publisher of a notification subject: the NATS auth service refuses
+  the first's connection, and the second's grant publishes only its own session's receipts.
+time: 2026-12-07T04:39:08Z
+custom:
+  Issue: pr7720

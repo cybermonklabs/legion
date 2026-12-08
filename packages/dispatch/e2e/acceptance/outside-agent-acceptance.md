@@ -9,7 +9,7 @@ The gate must pass before the deployment names a real person from outside on any
 | File | What it is |
 | --- | --- |
 | `outside-agent-tailnet.sh` | The one command. It runs on a developer box on the private network, runs rows T1-T4 there, starts the public leg and prints the gate. |
-| `outside-agent-public.sh` | The public leg, rows P1-P10 and the Codex leg's C0-C7. A workflow on a runner on the public internet runs it, after that workflow's browser signs the test person in. |
+| `outside-agent-public.sh` | The public leg, rows P1-P7, P9 and P10 and the Codex leg's C0-C7. A workflow on a runner on the public internet runs it, after that workflow's browser signs the test person in. |
 | `outside-agent-codex.sh` | The Codex leg, rows C0-C7: the outside person's Codex CLI with the codex-envoy plugin's npm release, under row P2's device login, and that release's provenance. The public leg runs it after P10. |
 | `outside-agent-codex-model.ts` | The Codex leg's keyless stand-in model, which speaks the Responses API and plays one scripted turn per run. It binds a port of the kernel's choosing and answers `/_ready` with the leg's nonce. |
 | `outside-agent-codex-provenance.ts` | The Codex leg's reads of row C0: the registry's record and provenance attestation of the plugin's release, and the byte comparison of two builds' bundles. |
@@ -17,10 +17,10 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-peer.sh` | The tailnet leg's peer of row P4 and its session outside the project of row P6. |
 | `outside-agent-sweep.sh` | The tailnet leg's half of the read sweep and its two controls. |
 | `outside-agent-pins.sh` | The tailnet leg's reads of the deployed pins and of the build Dispatch serves, for rows pins and pins-end. |
-| `outside-agent-probe.ts` | The calls that carry a broker credential (DPoP), which a shell cannot sign, the scripted peer, and the public session's keyless model. Both legs run it with `bun`. |
+| `outside-agent-probe.ts` | The calls that carry a broker credential (DPoP), which a shell cannot sign, the calls that carry the agent token to the edge listener, the scripted peer, and the public session's keyless model. Both legs run it with `bun`. |
 | `outside-path-reach.sh` | The TCP reach check that row P9 runs. |
 | `../__tests__/outside-agent-acceptance.test.ts` | The test that each leg prints UNKNOWN, never PASS, for a row whose target is absent, with its control; that `reap` stops each child shape the legs use and no other process; that `await_child` ends as its child ends and at its bound; and that the tailnet leg's own judgments hold against stand-ins. |
-| `../__tests__/outside-agent-public.test.ts` | The test that the public leg's own judgments (P6, P7, P10 and T5's agent part) hold against stand-ins. |
+| `../__tests__/outside-agent-public.test.ts` | The test that the public leg's own judgments (P5, P6, P7, P10 and T5's agent part) hold against stand-ins, and that the rows at the edge wait on the agent token. |
 | `../__tests__/outside-agent-codex.test.ts` | The test that the Codex leg's rows hold against stand-ins, each beside the change that makes it fail, and that its stand-in model answers the requests Codex sends as the rows need. |
 | `../__tests__/outside-agent-fixture.ts` | What the test files share: where the legs are, the rows each prints, and the helpers that copy a leg and read its TSV. |
 | `../__tests__/outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
@@ -35,7 +35,7 @@ that did not answer, or a row it needs that did not pass. A row never reads `PAS
 not run, and a verdict that is none of the three, copied from another file, counts as `UNKNOWN`.
 Each leg exits 0 when every row passed, 1 when a row failed, and 2 otherwise.
 
-The public leg ends with a `verdict` row. The tailnet leg prints its own rows, then rows P1-P10 and
+The public leg ends with a `verdict` row. The tailnet leg prints its own rows, then the P rows and
 C0-C7 as the public leg's TSV has them, then a `public` row (the public leg's own verdict,
 revocations and end), the sweep, `pins-end` (the pins and Dispatch's serving build read again) and
 a `gate` row. The gate passes only when every row reads PASS; its `got` names each row that did not,
@@ -59,6 +59,7 @@ OUTSIDE_DISPATCH_COMMITS='<the merge commit of the approve scope gate> <the merg
 OUTSIDE_TAILNET_BROKER_URL=https://secrets.internal.example \
 OUTSIDE_TAILNET_DISPATCH_URL=https://dispatch.internal.example \
 OUTSIDE_LISTENER_URL=https://envoy.edge.example \
+OUTSIDE_PEER_AGENT_TOKEN_FILE=peer-agent-token.txt \
 OUTSIDE_INTERNAL_LISTENER_URL=https://envoy.internal.example \
 OUTSIDE_FOREIGN_PROJECT=<a project of the box's person other than the scratch project> \
 OUTSIDE_FULL_COOKIE_FILE=full-member-cookie.txt \
@@ -74,6 +75,12 @@ OUTSIDE_WORKFLOW_INPUTS='invite_url=https://dispatch.edge.example/enroll#<token>
 OUTSIDE_TAILNET_TSV=tailnet.tsv \
   bash packages/dispatch/e2e/acceptance/outside-agent-tailnet.sh EXAMPLE
 ```
+
+`OUTSIDE_PEER_AGENT_TOKEN_FILE` may name its file relative to the directory the leg is run from, as
+above. The leg reads the path from there and hands the peer, which runs in a directory of its own,
+the file's absolute path, as it does the box's `AGENT_SECRETS_*_FILE` and `AGENT_SECRETS_*_DIR`
+settings and `OUTSIDE_PEER_PLUGIN_DIR`; a path that names no file this account can read leaves P4
+and P6 UNKNOWN, naming the path.
 
 `pins.txt` holds exactly one `name file key` line for each of `broker`, `dispatch` and
 `edge-listener` (a second line of one name reads UNKNOWN, since only one image could be held): the
@@ -119,17 +126,21 @@ The tailnet leg does these steps, in this order:
    unless the broker's build holds the enrollment refusal, Dispatch serves its pin's build on every
    process (`commit` and `fleet_commit` both the pin's), and that build holds each commit of
    `OUTSIDE_DISPATCH_COMMITS`: the approve scope gate, which P7's refusal and control test, and the restricted-member repository check.
-   The repository check decides which repositories P5 and the sweep's GitHub proxy rows read (`git merge-base --is-ancestor`).
+   The repository check decides which repositories the sweep's GitHub proxy rows read (`git merge-base --is-ancestor`).
 2. It finds or makes the scratch project's issue that names `OUTSIDE_REPOSITORY`, with the box's
-   own `dispatch` command. Row P5's admitted interest reads that repository.
+   own `dispatch` command. The Codex leg comments on it (C3).
 3. It starts a scratch `agent-secrets-helper serve` in a `mktemp -d` directory, with its own HOME,
    XDG directories and `AGENT_SECRETS_*` paths, the test person in its operator file, and the
    broker's private origin as `AGENT_SECRETS_URL`. It runs `agent-secrets machine login` there and
    reads the code.
-4. It starts the peer at the edge listener, with the box's own identity and a token that names the
-   project. By default (`OUTSIDE_PEER=omp`) the peer is an Oh My Pi session in tmux whose model
+4. It starts the peer at the edge listener, with the box's own identity, a token that names the
+   project, and, at the edge, the agent token in `OUTSIDE_PEER_AGENT_TOKEN_FILE`: an agent token
+   of the box's person that lists the scratch project, since the edge listener admits a Dispatch
+   agent token alone. Without it, P4 and P6 read UNKNOWN, as without `OUTSIDE_LISTENER_URL`.
+   By default (`OUTSIDE_PEER=omp`) the peer is an Oh My Pi session in tmux whose model
    answers the public side. Its input is Envoy cards from any session the edge admits into the
-   project, so it runs with nothing of the box but its model and its broker identity: `env -i`, a
+   project, so it runs with nothing of the box but its model, its broker identity and that agent
+   token (as `ENVOY_TOKEN_FILE`): `env -i`, a
    scratch HOME holding only copies of the model's configuration and credential (the files
    `OUTSIDE_PEER_AGENT_FILES` names, default `config.yml models.yml agent.db`, out of
    `OUTSIDE_PEER_AGENT_DIR`, default `~/.omp/agent`), the box's `AGENT_SECRETS_*` settings with its
@@ -141,7 +152,8 @@ The tailnet leg does these steps, in this order:
    keeps a session outside the project, `<peer>-foreign`, registered at the private listener, for
    row P6. Its token names `OUTSIDE_FOREIGN_PROJECT` alone: a token naming no project carries every
    project of the box's person, the scratch project among them, and the edge would rightly list it.
-   The probe presents that token to the edge too, which must refuse it `token_not_admitted`.
+   The probe also reads the projects the private listener records for that session: where they
+   name the scratch project, the edge rightly shows that session, and P6's absence cannot be asked.
 5. It runs the read sweep's full-member half: `restricted-sweep.sh` (beside this file, added by
    #4608; until #4608 merges the file is absent, the sweep row reads UNKNOWN, and so the gate cannot
    pass) in its fills mode with the box's full member (`OUTSIDE_SWEEP_PROJECT`,
@@ -221,7 +233,7 @@ The tailnet leg does these steps, in this order:
    a run not ended by then reads as no end, and the public row UNKNOWN), downloads its artifacts
    `outside-agent-public`, `outside-edge-revocations` and `restricted-sweep`, stops the sweep's
    writer, and runs row T4. The wait for the T5 window to open is held to an hour alike.
-10. It judges T5 from the public leg's T5 rows and the removal's two clocks, prints rows P1-P10
+10. It judges T5 from the public leg's T5 rows and the removal's two clocks, prints the P rows
     and C0-C7, the public leg's own last word and the sweep, reads the pins and Dispatch's serving
     build again (row `pins-end`), and prints the gate.
 11. It stops every child it started and waits for each, stops the peer's tmux server and waits
@@ -234,6 +246,7 @@ The workflow runs `outside-agent-public.sh` after its own sign-in, with:
 | Variable | What it holds |
 | --- | --- |
 | `OUTSIDE_DISPATCH_URL`, `OUTSIDE_BROKER_URL`, `OUTSIDE_LISTENER_URL` | The three edge origins. |
+| `OUTSIDE_AGENT_TOKEN_FILE` | A file holding the test person's Dispatch agent token, which lists the scratch project (Settings, Agent tokens): the one credential the edge listener admits. The leg writes it into the Oh My Pi and Codex sessions' `envoy.json` as the docs page's block does, and the probe presents it at the edge. The deployment's workflow must pass this input. Without it, P4, P5, P6, P10, T5 and C1 read UNKNOWN naming it, as they do without `OUTSIDE_LISTENER_URL`, and C4 and C5 after C1. |
 | `OUTSIDE_PROJECT`, `OUTSIDE_PERSON`, `OUTSIDE_PEER_SESSION` | The scratch project, the test person, our peer session. |
 | `OUTSIDE_APPROVE_COMMAND` | A command line that approves one device-login code as the signed-in test person. Run with the code as its last word, it prints `APPROVED <code>` and exits 0, or exits 1 (refused) or 2 (could not tell). |
 | `OUTSIDE_PI_ENVOY_VERSION` | The `@sjawhar/pi-envoy` release that row P1 installs. |
@@ -255,16 +268,17 @@ on 127.0.0.1 that answers every turn with one fixed line (`--model outside-e2e/s
 reads a request body of at most 4 MiB.
 
 Programs on PATH: bash, curl, tmux, bun, `omp`, git and tar, and npm (with node), which the Codex
-leg installs `@openai/codex@0.171.0` and verifies the plugin's release with. The step needs about 50
-minutes: P5 waits up to 15 minutes for a GitHub event, beside P4 and P8, P8 waits for a token to
-expire (300 s), the Codex leg takes a few minutes (two npm installs and three interactive Codex
-runs, each bounded), and the T5 window lasts up to 20 minutes.
+leg installs `@openai/codex@0.171.0` and verifies the plugin's release with. The step's longest
+parts are the Codex leg's few minutes (two npm installs and three interactive Codex runs, each
+bounded) and the T5 window, up to 20 minutes.
 
 After P10 and the revocations the leg opens the T5 window. It tells the peer
 `outside-e2e t5-open <nonce> at <ms>`, starts `OUTSIDE_T5_COMMAND`, trades P2's device login afresh
-every 10 s, and keeps a relay socket open with the newest token, opening another when one closes,
-as the agent would. Once a trade is refused, it watches the socket open then until it closes or
-325 s pass, and goes on trading every 10 s meanwhile and once more as it closes. It prints rows
+every 10 s, and keeps a relay socket open at the edge with the agent token, as the agent would. A
+socket that closes with any other code is opened again; one that closes 4403, the edge's close of a
+socket whose token Dispatch no longer accepts, is the close the row reads, and no other opens after
+it. Once a trade is refused, the leg goes on trading every 10 s for 325 s, or until the socket open
+then closes, and once more after that. It prints rows
 `T5-agent` (with `last_answered_at=`, the time of the last trade answered, `refused_at=`,
 `socket_opened_at=`, `socket_closed_at=` in Unix seconds, the close `code=`, the count of
 `refusals=` and of `unread_after=`, the later trades with no readable answer), `T5-cookie` and
@@ -277,10 +291,12 @@ uploads its rows, one per revoke, `revoke-<credential id>`, as artifact `outside
 ## The public leg's rows
 
 Every process the leg starts runs with `env -i`, a HOME of its own, and these settings alone:
-`ENVOY_URL`, `ENVOY_INBOUND=listener`, `DISPATCH_URL`, `DISPATCH_TOKEN_BROKER=1`,
-`AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY=device-login` and `AGENT_SECRETS_PROJECTS`,
+`DISPATCH_URL`, `DISPATCH_TOKEN_BROKER=1`, `AGENT_SECRETS_URL`,
+`AGENT_SECRETS_MACHINE_IDENTITY=device-login` and `AGENT_SECRETS_PROJECTS`,
 beside `OMP_SKIP_SETUP=1`, Oh My Pi's own switch that keeps its first-run setup wizard shut in a
-fresh HOME. The leg links the real `bun`, `omp` and `tmux` for them, because a version manager's
+fresh HOME. That HOME's `~/.config/legion/envoy.json`, mode 0600, is the docs page's block: the
+edge listener's address, the agent token and `"inbound": "listener"`. The leg links the real
+`bun`, `omp` and `tmux` for them, because a version manager's
 shim finds its program through the caller's HOME. A program it finds and cannot link reads P1
 UNKNOWN naming the program and the reason, and every row that starts a child under that PATH waits
 on P1. The tailnet leg reads every row from its pins on UNKNOWN the same way, and the Codex leg
@@ -291,14 +307,13 @@ every one of its rows.
 | P1 | `omp plugin install @sjawhar/pi-envoy@<version>` installs that version. |
 | P2 | `dispatch login --device --person <person>` prints a code, the approve command approves it, the login exits 0, and `~/.config/legion/device-login.json` has mode 0600. |
 | P3 | Dispatch's `GET /api/v1/whoami` with the agent's token answers `kind` `"agent"`, `owner` the test person, `project` `null`, `project_scope` `"person"` and `scopes` `["person"]`. |
-| P4 | An Oh My Pi session in tmux registers at the edge listener, and the edge serves a relay socket. The probe, as that session's own session id, sends the peer `outside-e2e ping <nonce> at <ms>`. The session holds the peer's `pong` and then its `hello` within 10 s of the peer's sends. The probe sends `outside-e2e reply <nonce> at <ms>`, and the session holds the peer's `done` within 10 s. What the session holds is read from its transcript, since the TUI folds an Envoy card to its header, and a card's lag is timed from its envelope `at`, the time its sender's client sent it. A card held with no envelope `at` reads UNKNOWN. |
-| P5 | Interests in another project's Dispatch topic (403), in `notifications.slack.>`, `notifications.whatsapp.>` and `notifications.team.>` (403 `topic_not_in_project`), in another repository and in `notifications.github.>` (403 `repository_not_in_project`), and a publish of the project's own Dispatch event (403 `topic_not_published`) are refused. An interest in `OUTSIDE_REPOSITORY`'s events is admitted, and one of its events arrives within 15 minutes; the probe opens its socket again on a fresh token each time the edge closes one at its token's expiry. A 5xx is the edge not deciding, and reads UNKNOWN. |
+| P4 | An Oh My Pi session in tmux registers at the edge listener with the agent token from its `envoy.json`, and the edge serves a relay socket. The probe, as that session's own session id and with the same agent token, sends the peer `outside-e2e ping <nonce> at <ms>`. The session holds the peer's `pong` and then its `hello` within 10 s of the peer's sends. The probe sends `outside-e2e reply <nonce> at <ms>`, and the session holds the peer's `done` within 10 s. What the session holds is read from its transcript, since the TUI folds an Envoy card to its header, and a card's lag is timed from its envelope `at`, the time its sender's client sent it. A card held with no envelope `at` reads UNKNOWN. |
+| P5 | Interests in another project's Dispatch topic (403), in `notifications.slack.>`, `notifications.whatsapp.>` and `notifications.team.>` (403 `topic_not_in_project`), in `OUTSIDE_REPOSITORY`'s GitHub topic, in another repository's and in `notifications.github.>` (403 `github_not_served`: the edge serves no GitHub event to an outside agent), and a publish of the project's own Dispatch event (403 `topic_not_published`) are refused. A 5xx is the edge not deciding, and reads UNKNOWN. |
 | P6 | `GET /v1/sessions` lists the peer, which is the control, and not `<peer>-foreign`; a send to `<peer>-foreign` is answered 404, as a send to a session no listener knows; and a relay-socket `sub` to the peer's subject is refused `subject_not_granted`. Its `got` ends with each part's reading: `peer_listed`, `foreign_listed`, `foreign_send` and `sub`. |
 | P7 | `POST /api/v1/me/agent-tokens` and a credential-request approve with the agent's token each answer 403 `OAUTH_SCOPE_REQUIRED`, the refusal of a credential that lacks the route's scope. A 403 with another code says nothing of that rule, and reads FAIL. |
-| P8 | A relay socket closes with 4401 within 25 s after its token's expiry, and the token lasts at most 300 s. A close before the expiry, such as a dropped connection, reads UNKNOWN: it shows nothing of a close at the expiry. A message sent to the Oh My Pi session 330 s after it was first listed is in its transcript within 10 s, so the session opened its socket again: every token its first socket rode was traded before it was listed. |
 | P9 | `outside-path-reach.sh` from the Dispatch edge origin passes. |
-| P10 | No live view of the outside session reaches Dispatch. A session's live view is its `agentstream` frames, which Dispatch reads for its own people's sessions. As the Oh My Pi session's own session id at the edge, a publish of `agentstream.<session>.frames` is refused 403 `topic_not_published`, an interest in `agentstream.>` 403 `topic_not_in_project`, and a relay-socket `sub` of `agentstream.<session>.>` `subject_not_granted`. Another answer reads FAIL; a 5xx or no readable answer reads UNKNOWN. It runs after P8, because its interest and its socket, made as that session, replace the session's own. |
-| T5-agent | After the first refused trade, every later trade is refused too, and the socket open at that refusal closes with the edge's own code, 4401 or 4403. A trade answered later reads FAIL; a later trade with no readable answer reads UNKNOWN, since whether it was refused is not read. With no socket open at the refusal (the removal came before one opened), or a close with another code, the socket part reads UNKNOWN. |
+| P10 | No live view of the outside session reaches Dispatch. A session's live view is its `agentstream` frames, which Dispatch reads for its own people's sessions. As the Oh My Pi session's own session id at the edge, a publish of `agentstream.<session>.frames` is refused 403 `topic_not_published`, an interest in `agentstream.>` 403 `topic_not_in_project`, and a relay-socket `sub` of `agentstream.<session>.>` `subject_not_granted`. Another answer reads FAIL; a 5xx or no readable answer reads UNKNOWN. It runs after P4, because its interest and its socket, made as that session, replace the session's own. |
+| T5-agent | After the first refused trade, every later trade is refused too, and the agent token's relay socket closes with the edge's 4403, before or after that refusal. A trade answered later reads FAIL; a later trade with no readable answer reads UNKNOWN, since whether it was refused is not read. With no socket open before the refusal (the removal came before one opened), or a close with another code (4401 among them, a broker token's expiry, which an agent token has none of), the socket part reads UNKNOWN. A socket still open 325 s after the refusal reads FAIL. |
 
 ## The Codex leg's rows
 
@@ -321,7 +336,7 @@ is, so the Codex agent trades the same login and no second one is approved. The 
   never `codex exec`, in a folder that is a git repository, with no approval policy, sandbox mode
   or folder trust of the leg's own (its `config.toml` names the stand-in model's provider alone),
   under `env -i`, that HOME, the `CODEX_HOME` and the outside person's settings alone: the main run
-  (C1-C5), a run with `ENVOY_URL` at `http://127.0.0.1:1`, a port no process but root's can listen
+  (C1-C5), a run with `ENVOY_URL` at `http://127.0.0.1:1`, with the agent token's file as `ENVOY_TOKEN_FILE`, a port no process but root's can listen
   on, read to refuse a connection before and after the run (C6), and a run with `DISPATCH_URL` at
   `OUTSIDE_INSIDE_DISPATCH_URL` (C2's control). It reads each screen and answers those the outside
   person is told how to answer: "Trust this folder?" (the folder's first start) with "Trust and
@@ -364,9 +379,9 @@ name, and the plugin's version, its integrity at the registry and the root Codex
 | C1 | The session id the plugin's SessionStart hook recorded for the Codex process is on the edge's session list within 30 s (`OUTSIDE_CODEX_LIST_SECONDS`) while Codex runs. Not listed in that time while it runs reads FAIL, and the run is stopped. The hook runs as the session starts, before the turn's first request, so the leg waits for the record until the turn's next request (`whoami` or `end` in the model's log), at most that window: no record by then reads UNKNOWN, naming it. |
 | C2 | `dispatch whoami` through the plugin's tool names the Codex session and the test person as owner, with no caller project or other session. The same call with `DISPATCH_URL` at `OUTSIDE_INSIDE_DISPATCH_URL` must exit 1 or higher. If the plugin refuses its own configuration, C2 reads FAIL. If the inside control does not run, exits 0 or ends without a command exit, C2 reads UNKNOWN. |
 | C3 | `dispatch comment` through the tool on the scratch issue exits 0. The probe reads the comment back with author kind `session`, the Codex session id, proof from the credential, the test person as owner and no author project. A limited member's machine-login token uses `person`, not `named`. Dispatch checks the write against the person's visibility and the token's project list without stamping the author with a project. A refusal, missing comment or incorrect author reads FAIL. With no Codex session record to compare, the row reads UNKNOWN. |
-| C4 | The probe sends the session `outside-e2e codex-in <nonce>` through the edge, and a model request holds it within 20 s: the plugin's PostToolUse hook puts it there. The control: before that the probe sends `<peer>-foreign`, the session outside the project of row P6, another message, which the edge answers 404 and which no request ever holds. That message reaching the session reads FAIL, and so does the session's own message never reaching it; a control send answered otherwise than 404 reads UNKNOWN. The tailnet leg holds C4's PASS as it holds P6's: where that session outside the project was not set up (its `foreign_problem`), C4 reads UNKNOWN. |
+| C4 | The probe, as its receiver's session, which the agent token registered at the edge, sends the session `outside-e2e codex-in <nonce>` through the edge, and a model request holds it within 20 s: the plugin's PostToolUse hook puts it there. The control: before that the probe sends `<peer>-foreign`, the session outside the project of row P6, another message, which the edge answers 404 and which no request ever holds. That message reaching the session reads FAIL, and so does the session's own message never reaching it; a control send answered otherwise than 404 reads UNKNOWN. The tailnet leg holds C4's PASS as it holds P6's: where that session outside the project was not set up (its `foreign_problem`), C4 reads UNKNOWN. |
 | C5 | The model's `envoy_send` reaches the probe's receiver, a session of the project that opened its relay socket first, within 10 s, sent as the Codex session. The 10 s count from the model's send, or from the leg's "Always allow" at Codex's approval prompt where that came later, as the send waits for the outside person there. An error from the tool, nothing received, or another sender reads FAIL. |
-| C6 | With `ENVOY_URL` at `http://127.0.0.1:1`, which refuses a connection before and after the run, `dispatch whoami` still names the session and test person, with no caller project. It is read only after C2's caller check passes. A port that did not refuse reads UNKNOWN. |
+| C6 | With `ENVOY_URL` at `http://127.0.0.1:1`, which refuses a connection before and after the run, and the agent token's file as `ENVOY_TOKEN_FILE`, `dispatch whoami` still names the session and test person, with no caller project. It is read only after C2's caller check passes. A port that did not refuse reads UNKNOWN. |
 | C7 | The installed release's `bun <root>/dist/dispatch.js whoami` runs from a terminal under P2's login, with the outside person's settings, the host `codex` and its own terminal session. It names the test person and no caller project. A missing entry, configuration refusal, wrong person, wrong session or named project reads FAIL. |
 
 ## The tailnet leg's rows
@@ -379,7 +394,7 @@ name, and the plugin's version, its integrity at the registry and the root Codex
 | T2 | `agent-secrets register` through the scratch helper is refused `403 RESTRICTED_MEMBER_ENROLLS_NOTHING`, by that code and no other, and the canary asked for through it gets no value, its session refused by that same code. A canary that gets no value for another reason, such as a requesters list on the secret that names someone else, reads FAIL: it says nothing of the member kind. |
 | T3 | A fresh session enrolled through the full member's helper, whose broker is `OUTSIDE_TAILNET_BROKER_URL`, the broker T2's helper enrolls at, is granted the canary at once, and its value is 64 characters long. This is T2's positive control: the same broker grants the canary to a full member's session, so a refusal in T2 is the member kind's. Without the full member's helper (its login not approved by the full member's browser), T3 reads UNKNOWN. |
 | T4 | The public leg's revoke step, before the T5 window, revokes the scratch login: its `revoke-<credential id>` row, the only row read for it, passes. `agent-secrets machine list` through the scratch helper is then refused `LAUNCHER_INVALID`, a reading beside the row and no proof of the revoke alone, since an expired or skewed proof is refused so too. A revoke row whose verdict is none of PASS, FAIL and UNKNOWN reads UNKNOWN. |
-| T5 | The owner's removal, made during the public run's T5 window between the two clocks the leg read around it; before it, the test person is on the project's access list (the control, read with the full member's browser session at `OUTSIDE_TAILNET_DISPATCH_URL`), and after the run the list no longer names them (else UNKNOWN). From the public leg's rows, each part stopped at or after the first clock: the cookie got 401 within 30 s of it, and the passkey sign-in, a fresh trade of the person's device login, and the relay socket open then each stopped within 325 s of it. A part that stopped more than its bound after the second clock reads FAIL, and so does a trade answered more than 325 s after the second clock (`last_answered_at`), refused trade or not, once the list confirms the removal; a part between the two bounds reads UNKNOWN, as does one that stopped before the first clock. The socket part counts only for a socket opened before the first clock. A restricted member's token lasts at most 300 s and the edge checks an open socket every 20 s plus a 5 s cache. No terminal, no peer to open the window to, or a part not read, reads UNKNOWN. |
+| T5 | The owner's removal, made during the public run's T5 window between the two clocks the leg read around it; before it, the test person is on the project's access list (the control, read with the full member's browser session at `OUTSIDE_TAILNET_DISPATCH_URL`), and after the run the list no longer names them (else UNKNOWN). From the public leg's rows, each part stopped at or after the first clock: the cookie got 401 within 30 s of it, the passkey sign-in and a fresh trade of the person's device login each stopped within 325 s of it, and the agent token's relay socket closed 4403 within 60 s of it (the edge asks Dispatch about the token every 20 s, and a project the token lost stops delivery within a minute). A part that stopped more than its bound after the second clock reads FAIL, and so does a trade answered more than 325 s after the second clock (`last_answered_at`), refused trade or not, once the list confirms the removal; a part between the two bounds reads UNKNOWN, as does one that stopped before the first clock. The socket part counts only for a socket opened before the first clock. No terminal, no peer to open the window to, or a part not read, reads UNKNOWN. |
 | public | The public leg's own `verdict` row and `revocations` row pass, and it ended well: exit 0 for a local command, or the run's conclusion `success`. A run concludes `failure` for an exit 1 and an exit 2 alike, so its verdict row says which. A public leg that failed, or left no verdict, never lets the gate pass. |
 | sweep | `restricted-sweep.sh` on the runner exits 0 (read from the run's `restricted-sweep` artifact), and two controls of this box hold: at least one of the writer's writes was delivered to the full member's own feed, and began after the sweep's `live window` opened and ended before it closed, so its finding that nothing reached the test person's feed means something; and the proxy control held (a `can_fail` line in the fills for each of the five proxy reads, and the full member answered 200 by the proxy, with their browser session where `OUTSIDE_FULL_COOKIE_FILE` is given and with their token where it is not), so the runner's finding that the GitHub proxy answers the test person as for a repository the App is not installed on means something. Without either it reads UNKNOWN, as it does, naming the refusal, where a build refuses the token; a FAIL of the sweep stands. |
 | pins-end | The pins read again at the end, from `OUTSIDE_PINS_REPO`'s main, are those read at the start, and Dispatch still serves the build it served at the start, on every process. A pin that moved between the legs, or a Dispatch build that changed, reads UNKNOWN: the rows ran against builds the start did not check. Without `OUTSIDE_PINS_REPO` it reads UNKNOWN. |
@@ -393,15 +408,16 @@ start. A PASS of P4 also needs the peer's own side: the peer was shown the ping 
 10 s of their stamps, read from its transcript (or the scripted peer's log); not seen there, it
 reads UNKNOWN, and so does a lag below -2 s on either side, a message shown before it was sent,
 which says the two clocks disagree.
-A PASS of P5 reads UNKNOWN when the issue row did not pass. A PASS of P6 reads
+A PASS of P6 reads
 UNKNOWN when the peer did not start, the private listener did not list `<peer>-foreign`, or the
-edge admits that session's token, which puts it in the project. A PASS of P7 reads UNKNOWN when
+private listener records that session under the scratch project, where the edge rightly shows it. A PASS of P7 reads UNKNOWN when
 P7's control did not return 201 and 200.
 The harness uses no machine broker token whose person confirmed `approve` for that sign-in.
 The agent token's 403 is evidence about that token only if a browser session succeeds on the same routes.
 A FAIL of P5, P6 or P7 stands, because a missing refusal or a listed foreign session is evidence by
-itself, with one exception: where the edge admits `<peer>-foreign`'s token, P6's parts about that
-session (its listing and the send to it) are no evidence, since it is then in the project, and a
+itself, with one exception: where the private listener records `<peer>-foreign` under the scratch
+project, P6's parts about that session (its listing and the send to it) are no evidence, since the
+edge then rightly shows it, and a
 P6 FAIL of those parts alone reads UNKNOWN. A P6 FAIL whose relay `sub` was granted, or refused with
 another code, stands whatever the foreign session did.
 
@@ -494,12 +510,16 @@ run's owner add puts them back on the list and its invite makes a new link.
 
 ## The controls, run first and recorded
 
-Run each control on `packages/envoy/scripts/dev-stack.sh`, which runs the real broker, Dispatch
-and listener on one machine, with `OUTSIDE_ALLOW_HTTP=1` and `OUTSIDE_PUBLIC_COMMAND`:
+Run each control on `packages/envoy/scripts/dev-stack.sh --callout --edge`, which runs the real
+broker, Dispatch, the shared listener and an edge listener on one machine, with
+`OUTSIDE_ALLOW_HTTP=1` and `OUTSIDE_PUBLIC_COMMAND`:
 
-- With the listener's edge mode off, rows P5-P8 and P10 do not pass: the listener admits every
-  interest and publish and lists every session.
-- With edge mode on and a repository answer of `[]`, P5's admitted interest is refused.
+- With the edge listener off (`OUTSIDE_LISTENER_URL` at the shared listener), rows P5, P6 and P10
+  do not pass: that listener admits an agent token only on a request an edge forwards, so it
+  answers the probe's plain bearer 401 on every call and refuses its relay socket. P5 and P6 read
+  FAIL, since neither reads a 401 as the edge's refusal, and P10 reads UNKNOWN, since P4 then
+  finds no Oh My Pi session at the edge.
+- With an edge that serves a GitHub topic, P5 reads FAIL.
 - With Dispatch built to admit the harness's broker token on the approve route, P7 reads FAIL.
   The approve the agent's token then reaches answers 404 for the record it names, not 403. P7's positive control
   is the tailnet leg's own and runs in every run: the full member's browser is answered 201 by the
@@ -517,11 +537,14 @@ stop; and a process on the leg's list that is no child of the leg, as a reused p
 ends (the control), and at the child's end, with its exit status, for one that ends far inside its
 bound.
 
-It runs the public leg against stand-ins of the plugin, the device login and the probe: P6, P7 and
-P10 pass on the edge's own refusals and fail on an accepted send or another refusal code, and T5's
-agent part passes on refused trades and a 4401 close, fails on a trade answered after the refusal,
-and reads UNKNOWN for a later trade with no readable answer, a removal before any socket opened
-and a 1006 close.
+It runs the public leg against stand-ins of the plugin, the device login and the probe: P5, P6, P7
+and P10 pass on the edge's own refusals and fail on an accepted interest, send or publish or another
+refusal code, and T5's agent part passes on refused trades and a 4403 close, before the refusal or
+after it, fails on a trade answered after the refusal, and reads UNKNOWN for a later trade with no
+readable answer, a removal before any socket opened, and a 1006 or 4401 close. With no
+`OUTSIDE_AGENT_TOKEN_FILE`, P4, P5, P6, P10 and the whole T5 window (T5-agent, T5-cookie and
+T5-passkey, since the window opens only with a socket at the edge) read UNKNOWN naming it, and P3
+and P7 still pass.
 
 The stand-in Dispatch's port is its own: under a squat that takes over any port a listener of the
 test process closes, a prepared run's origin still serves that run's stand-in, and the squat
@@ -572,8 +595,6 @@ rows UNKNOWN, and `OUTSIDE_GATE` of another word every row.
 
 - The broker's policy denial behind an enrollment is reached only by its unit test: a refused
   enrollment leaves no session to ask with.
-- P8's 300 s bound is read on the token that the trade answered, not on a revoke that a person
-  makes.
 - P4's 10 s bounds compare the peer's clock with the runner's, so they hold only as well as both
   machines keep time. The public side times a card from its envelope `at`, to the second.
 - T5 compares the runner's clock, which stamps the public leg's T5 rows, with this box's, which
@@ -582,8 +603,8 @@ rows UNKNOWN, and `OUTSIDE_GATE` of another word every row.
   their pins': the check cannot see either running another build than the deployment repository's
   configuration names. Dispatch's serving build is read, at the start and at the end, and held to
   its pin.
-- The browser gate proves nothing of the agents' path: the device login, the relay socket, rows
-  P1-P10 and T1-T4, and T5's trade and socket parts are the agents' gate's, `OUTSIDE_GATE=all`. Its
+- The browser gate proves nothing of the agents' path: the device login, the relay socket, the P
+  rows and T1-T4, and T5's trade and socket parts are the agents' gate's, `OUTSIDE_GATE=all`. Its
   row unlisted reads the owner's invite route; that an address taken off the list cannot sign in
   again is its T5's passkey part.
 - Row grants reads which grants every signed-in person is listed from the fields the full member's

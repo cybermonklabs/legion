@@ -39,17 +39,17 @@ func seedEnvironment(seed string) bus.ConnectOption {
 // expiryGrantHub is a hub on the hub's image whose users hold the sets the expiry notice's grant
 // rows test, each by its nkey seed, with the stream a listener's user owns.
 type expiryGrantHub struct {
-	uri                                               string
-	owner                                             *bus.Client
-	listener, dispatch, session, shared, daemon, edge string
-	listenerHost, host, reader                        string
+	uri                                         string
+	owner                                       *bus.Client
+	listener, dispatch, session, shared, daemon string
+	listenerHost, host, reader                  string
 }
 
 // startExpiryGrantHub starts an expiryGrantHub: the listener's (natsgrant.Listener), Dispatch's
 // (natsgrant.Dispatch), one session's (natsgrant.Session), the users every session on a host shares
-// (natsgrant.SessionPattern), the Legion daemon's (natsgrant.Daemon), an edge listener's
-// (natsgrant.Edge), a listener host's (natsgrant.ListenerHost) and a host's (natsgrant.Host), and a
-// reader of every notification topic of the test's own.
+// (natsgrant.SessionPattern), the Legion daemon's (natsgrant.Daemon), a listener host's
+// (natsgrant.ListenerHost) and a host's (natsgrant.Host), and a reader of every notification topic
+// of the test's own.
 func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	t.Helper()
 	var hub expiryGrantHub
@@ -58,24 +58,21 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	sessionSeed, sessionKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	daemonSeed, daemonKey := testnats.User(t)
-	edgeSeed, edgeKey := testnats.User(t)
 	listenerHostSeed, listenerHostKey := testnats.User(t)
 	hostSeed, hostKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
-	hub.listener, hub.dispatch, hub.session, hub.shared, hub.daemon, hub.edge = listenerSeed, dispatchSeed, sessionSeed, sharedSeed, daemonSeed, edgeSeed
+	hub.listener, hub.dispatch, hub.session, hub.shared, hub.daemon = listenerSeed, dispatchSeed, sessionSeed, sharedSeed, daemonSeed
 	hub.listenerHost, hub.host, hub.reader = listenerHostSeed, hostSeed, readerSeed
 	listener, dispatch, daemon, shared := natsgrant.Listener("m"), natsgrant.Dispatch("m"), natsgrant.Daemon(), natsgrant.SessionPattern()
 	listenerHost, host := natsgrant.ListenerHost("m"), natsgrant.Host("m")
 	own, err := natsgrant.Session("ses_expiry_grant")
 	require.NoError(t, err)
-	edge := edge(t, "m", "PRIV")
 	_, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: dispatchKey, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
 		testnats.StaticUser{NKey: sessionKey, Publish: own.Publish, Subscribe: own.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: daemonKey, Publish: daemon.Publish, Subscribe: daemon.Subscribe},
-		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerHostKey, Publish: listenerHost.Publish, Subscribe: listenerHost.Subscribe},
 		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{"notifications.>"}},
@@ -98,10 +95,10 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 //     the stored-message read its outbox makes;
 //   - a publish on the subject by the listener's, Dispatch's, a listener host's and a host's users
 //     is accepted, and the same publish by a session's user, the users every session on a host
-//     shares, the Legion daemon's and an edge listener's is each refused naming the subject;
+//     shares and the Legion daemon's is each refused naming the subject;
 //   - a listener host's and a host's users receive a notice on their subscription to every
 //     notification topic;
-//   - a subscription to the subject by each of the four refused users is refused naming it, and so
+//   - a subscription to the subject by each of the three refused users is refused naming it, and so
 //     is a session's stored-message read of the stream, so no session's user reads a notice by
 //     either road.
 //
@@ -149,7 +146,7 @@ func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
 		// connection instead, and the listener's publish afterwards is the first message the
 		// reader takes, which shows none of the refused ones reached it.
 		for _, other := range []struct{ name, seed string }{
-			{"a session", hub.session}, {"the sessions sharing a host", hub.shared}, {"the Legion daemon", hub.daemon}, {"an edge listener", hub.edge},
+			{"a session", hub.session}, {"the sessions sharing a host", hub.shared}, {"the Legion daemon", hub.daemon},
 		} {
 			conn, errs := grantedConnection(t, hub.uri, other.seed)
 			require.NoError(t, conn.Publish(subject, []byte(other.name)))
@@ -177,9 +174,9 @@ func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
 		}
 	})
 
-	t.Run("no session, daemon or edge user subscribes to it or reads it from the stream", func(t *testing.T) {
+	t.Run("no session or daemon user subscribes to it or reads it from the stream", func(t *testing.T) {
 		for _, other := range []struct{ name, seed string }{
-			{"a session", hub.session}, {"the sessions sharing a host", hub.shared}, {"the Legion daemon", hub.daemon}, {"an edge listener", hub.edge},
+			{"a session", hub.session}, {"the sessions sharing a host", hub.shared}, {"the Legion daemon", hub.daemon},
 		} {
 			conn, errs := grantedConnection(t, hub.uri, other.seed)
 			_, err := conn.SubscribeSync(subject)

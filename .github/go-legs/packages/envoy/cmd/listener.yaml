@@ -18,7 +18,6 @@
   - TestAClaimsViewThatCannotAnswerIsTheBusNotAnsweringOnTheSessionRoutes  # 20.3 s
   - TestACleanStopDeletesTheConsumerOfACallerThatHungUpOnceItsRecordWasGone  # 0.3 s
   - TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen  # 0.4 s
-  - TestAClearAfterAHandoverLeavesTheMarkOfALaterWithheldEvent  # 0.4 s
   - TestAConditionalRoleClaimNamingAnotherRevisionIsRefusedAndWritesNothing  # 0.3 s
   - TestAConditionalRoleClaimNamingTheCurrentRevisionTakesTheRole  # 0.3 s
   - TestAConditionalStopDeletesTheConsumerOnlyWhenItDeletesTheRecord  # 0.4 s
@@ -51,9 +50,6 @@
   - TestAFullStreamIsAnsweredAsFullNotAsABusThatDidNotAnswer  # 0.0 s
   - TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait  # 8.1 s
   - TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished  # 12.1 s
-  - TestAGiveBackWhoseNakFailsIsLoggedEveryTime  # 0.0 s
-  - TestAGivenBackEventIsLoggedOnceUntilItsSessionsEntryTakesAMark  # 7.4 s
-  - TestAGoodRegistrationReadEndsARunOfFailedRefreshes  # 0.0 s
   - TestAHandedOverMessageKeepsOneIdentityAcrossHops  # 0.0 s
   - TestAHandoverEndsWhenTheReplacedSessionRegistersAsAnotherPrincipal  # 1.0 s
   - TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder  # 0.3 s
@@ -62,7 +58,6 @@
   - TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole  # 3.6 s
   - TestAHandoverRetriesMoreFailedWalksThanItsIdleWalksAllow  # 15.4 s
   - TestAHundredPublishesSendNoJetStreamAPIRequest  # 0.5 s
-  - TestAHungRepositoryReadStillRenewsTheEdgeSession  # 2.9 s
   - TestAJoinedStoreErrorIsTheStoresAnswerOnlyWhenEveryPartIs  # 0.0 s
   - TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess  # 1.4 s
   - TestAKeptAnswerOfAnotherSendersCopyIsDuplicateOutsideARepeat  # 0.3 s
@@ -84,8 +79,6 @@
   - TestAListenerWithNoKnownSessionStoreCarriesNeitherCount  # 0.4 s
   - TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass  # 0.7 s
   - TestALookupOfALapsedHolderReportsItsStandingClaimRevisionWhichThenClaims  # 0.3 s
-  - TestANakGapReMarkRunsOffTheReceiptCallback  # 0.1 s
-  - TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice  # 0.3 s
   - TestANameThatIsNoRoleIsNotCountedAsAnOldForm  # 0.6 s
   - TestANewKeyIDDuringASlowReadIsAnswered503  # 9.2 s
   - TestANonEdgeListenerServesNoRelaySocket  # 0.3 s
@@ -136,7 +129,6 @@
   - TestARegistrationEveryPlanOfWhichIsOutrunLeavesTheConsumerFilteredOnTheStoredRow  # 0.4 s
   - TestARegistrationFromAnotherProcessRenewsNothing  # 0.3 s
   - TestARegistrationInTheNewFormIsNamedInNoWarning  # 0.3 s
-  - TestARegistrationKeepsAGapMarkAnotherListenerSetSinceItsRead  # 0.4 s
   - TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim  # 1.8 s
   - TestARegistrationRacedByAnotherListenersDeleteKeepsItsConsumer  # 0.8 s
   - TestARegistrationRenewsTheRoleItHoldsWhateverTopicsItCarries  # 1.0 s
@@ -168,7 +160,6 @@
   - TestARelaySocketWhoseSubscriptionFallsBehindClosesSlowConsumer  # 0.6 s
   - TestARelaySocketWhoseWriteFailsIsDroppedAtOnce  # 10.7 s
   - TestARelaySocketsCloseGoesBetweenTheFragmentsOfAFrame  # 0.4 s
-  - TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer  # 8.8 s
   - TestARepairWhoseConsumerCallAnsweredNothingTriesAgainOverTheRowThatMoved  # 0.4 s
   - TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy  # 3.4 s
   - TestARepeatAnswersTheStoredCopysExpectsReply  # 0.3 s
@@ -176,11 +167,8 @@
   - TestARepeatWhoseStoredCopyCannotBeReadAnswers503  # 0.4 s
   - TestAReplyNamingAnotherSessionMovesNoFrame  # 0.0 s
   - TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing  # 0.0 s
-  - TestARepositoryGapOutlivesARelayRestart  # 0.5 s
-  - TestARepositoryThatLeavesTheProjectStopsReachingTheEdge  # 0.4 s
   - TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored  # 5.8 s
   - TestARestoredConsumerDoesNotOfferTheAckedFramesAgain  # 1.5 s
-  - TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery  # 1.1 s
   - TestARoleClaimRecordThatNamesNoProcessIsWeighedByTheMomentItWasClaimed  # 0.3 s
   - TestARoleClaimThatStatesNoProcessIsWeighedByTheStandingClaimsRenewal  # 0.3 s
   - TestARoleClaimUnderAProjectItDoesNotWorkForIsRefused  # 0.4 s
@@ -203,7 +191,6 @@
   - TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward  # 1.1 s
   - TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget  # 3.8 s
   - TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes  # 0.3 s
-  - TestARunOfGiveBacksEndsWhenAFreshAnswerRelaysTheEvent  # 4.4 s
   - TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown  # 0.4 s
   - TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheRoleClaimViewCannotAnswer  # 0.3 s
   - TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace  # 0.3 s
@@ -231,7 +218,6 @@
   - TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife  # 7.2 s
   - TestASweepsPassesFallAtItsPhaseOfTheClock  # 0.0 s
   - TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim  # 0.4 s
-  - TestATakeoverCopyIsJudgedAnOutboxCopyByItsOwnKeyAfterEveryMove  # 0.0 s
   - TestATakeoverCopyThatStopsOrRunsAgainLosesNothing  # 49.5 s
   - TestATakeoverNarrowsTheFormerHolderWhileTheRoleCopyIsBehind  # 0.4 s
   - TestATakeoverNarrowsTheFormerHoldersFilterAtOnce  # 0.8 s
@@ -241,7 +227,6 @@
   - TestAV1BodyIsJudgedByItsDecodeAndTheReadOfItsRest  # 0.1 s
   - TestAWakeReportIsRetriedUntilTheBusTakesIt  # 3.3 s
   - TestAWakeReportWithNoBusIsDropped  # 0.0 s
-  - TestAWithheldEventIsGivenBackWhileTheSessionHasNoEntry  # 3.4 s
   - TestAWriteThatLandedWhoseReadOfTheBucketFailsNamesTheSessionTheRevisionAndTheError  # 0.8 s
   - TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay  # 2.7 s
   - TestAdminInterestsHandler_DeleteBySession  # 0.8 s
@@ -255,34 +240,21 @@
   - TestAnAgentMessageIsTheSessionConsumersAlone  # 46.5 s
   - TestAnAgentSubjectNamesItsSessionInEitherForm  # 0.0 s
   - TestAnAnswersExpectsReplyIsTheAnsweredEnvelopesInTheRequestsSpelling  # 0.0 s
-  - TestAnEdgeComparesRepositoriesIgnoringCase  # 0.4 s
   - TestAnEdgeEchoJudgesAnUnreadStoredForwardByTheEarlierHolderItWentTo  # 0.3 s
   - TestAnEdgeForgetsTheAdmissionOfASessionWhoseRecordIsGone  # 0.3 s
   - TestAnEdgeHoldsATokenOfTwoServedProjectsToBoth  # 0.4 s
-  - TestAnEdgeListenerGrantRefusesAListThatIsNoListOfProjectKeys  # 0.0 s
-  - TestAnEdgeListenerLeavesTheAgentWakeToTheSharedListeners  # 2.3 s
-  - TestAnEdgeListenerStartWaitsOutACredentialRefusal  # 0.1 s
-  - TestAnEdgeListenerStartWaitsOutAnAuthorizationRefusalItsReadMeetsAsTheConnectionsLastError  # 4.2 s
   - TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects  # 0.4 s
-  - TestAnEdgePruneLogsTheEndOfARunTheSessionEndsByUnsubscribing  # 0.4 s
-  - TestAnEdgePublishToAnUnheldRoleIsRefusedAndKeptNowhere  # 0.3 s
   - TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects  # 0.4 s
-  - TestAnEdgeRefreshLogsARunOfFailedReadsOnceAndItsEnd  # 0.0 s
-  - TestAnEdgeRefreshReadsEachProjectOnItsOwn  # 0.0 s
   - TestAnEdgeRefusalNamesOnlyTheRefusedTopics  # 0.4 s
   - TestAnEdgeRefusedRoleForwardNamesNoHiddenHolder  # 0.3 s
   - TestAnEdgeRefusesToStartBesideDispatchsPrincipal  # 0.0 s
   - TestAnEdgeRegistrationViewShowsOnlySessionsOfItsProjects  # 0.4 s
   - TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject  # 0.4 s
-  - TestAnEdgeRelaysTheGitHubEventsOfItsProjectsRepositories  # 0.4 s
   - TestAnEdgeReleasesAClaimNoRowNamesWhileTheClaimViewRefills  # 0.4 s
   - TestAnEdgeReleasesAnotherProjectsClaimWhileTheClaimViewRefills  # 0.4 s
   - TestAnEdgeReleasesTheRoleClaimsOfOtherProjects  # 0.4 s
-  - TestAnEdgeRepositoriesRefusalCopiesNoBrokerText  # 0.3 s
-  - TestAnEdgeRepositoriesRefusalRecordsTheUnrenewedClaims  # 0.4 s
   - TestAnEdgeRoleSendJudgesAnInProcessErrorByTheHolderItsForwardWentTo  # 4.4 s
   - TestAnEdgeRoleSendThatEndedInProcessNamesNoHiddenHolder  # 8.4 s
-  - TestAnEdgeSessionStaysRegisteredThroughARepositoryOutage  # 0.5 s
   - TestAnEdgeShowsALegionAgentOnlyOfASessionOfItsIssuesProject  # 0.4 s
   - TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey  # 0.0 s
   - TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites  # 4.4 s
@@ -291,7 +263,6 @@
   - TestAnInProcessResendThatWaitsOutAReconnectNamesIt  # 0.1 s
   - TestAnOrphanedDeferralSlotIsReclaimedAtItsExpiry  # 0.0 s
   - TestAnOutboxCopyWhoseHourEndsIsToldToDispatch  # 5.1 s
-  - TestAnUnknownRepositoryAnswerWithholdsOnlyGitHubFrames  # 0.4 s
   - TestAnUnreadableInterestRecordIsAnsweredAsUnreadable  # 0.3 s
   - TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed  # 0.0 s
   - TestAnUnsubscribeNamesEveryFormItRemoved  # 0.3 s
@@ -317,8 +288,6 @@
   - TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer  # 13.9 s
   - TestDurableConsumerRestart  # 0.1 s
   - TestEachActReadsTheRecordInBothDirections  # 7.8 s
-  - TestEdgeAdmitsOnlyTokensOfItsProjects  # 0.0 s
-  - TestEdgeAloneGivesAProofBackOnA503  # 0.0 s
   - TestEdgeForwardedAddressIsReadByTheEdgeAlone  # 0.0 s
   - TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward  # 0.0 s
   - TestEdgeFrameVerdict  # 0.0 s
@@ -328,10 +297,7 @@
   - TestEdgeFrameVerdictTellsARoleAsTheRelayDoes  # 0.0 s
   - TestEdgeHoldsRolesToTheTokensProjects  # 0.4 s
   - TestEdgeReadsListOnlyTheTokensProjects  # 0.4 s
-  - TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote  # 0.0 s
-  - TestEdgeRetryOfAProofAfterAPostAuth503  # 0.1 s
   - TestEdgeSessionEntryRecordsTheRegisteringTokensProjects  # 0.4 s
-  - TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent  # 0.0 s
   - TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo  # 0.2 s
   - TestFixtureBeforeRowForASessionWithNoInterestRecordDiffersOnlyInTopics  # 0.0 s
   - TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment  # 0.0 s
@@ -498,7 +464,6 @@
   - TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt  # 0.0 s
   - TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt  # 1.1 s
   - TestTheEdgeAndTheRelayReadAFramesFieldsAlike  # 0.0 s
-  - TestTheEdgeRefusesToStartWithoutTheStream  # 0.9 s
   - TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne  # 0.0 s
   - TestTheFanoutRecordsARecipientItCannotReachBeforeItsException  # 0.6 s
   - TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt  # 3.5 s
@@ -527,7 +492,6 @@
   - TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked  # 0.3 s
   - TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked  # 0.4 s
   - TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor  # 0.0 s
-  - TestTheRelayHoldsANotAdmittedFrameRatherThanAcknowledgingIt  # 0.0 s
   - TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey  # 2.1 s
   - TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn  # 3.1 s
   - TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained  # 0.8 s
@@ -561,7 +525,6 @@
   - TestThermoOpsListenerConfigAllowsExplicitWidening  # 0.0 s
   - TestThermoOpsListenerConfigDefaultsToLoopback  # 0.0 s
   - TestTopicPrefix  # 0.0 s
-  - TestTwoReMarksOfOneSessionDoNotRunAtOnce  # 0.0 s
   - TestUnplaceableDeferralsStopAtTheirCap  # 1.3 s
   - TestUnplaceableRetryWindowFitsTheBoundsItDependsOn  # 0.0 s
   - TestUnsubscribeAnswersTheTopicsItRemoved  # 1.3 s
@@ -589,11 +552,9 @@
   - TestADeleteRestoresTheConsumerOfASessionItsCacheHasNoRecordOf  # 0.6 s
   - TestADeliveredSendAndADeafHoldersSendBothKeepNothing  # 0.3 s
   - TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole  # 38.9 s
-  - TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix  # 0.0 s
   - TestADottedMachineIDStartsAndDelivers  # 2.4 s
   - TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies  # 0.5 s
   - TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCopy  # 0.3 s
-  - TestADropNoAnswerDecidedLeavesARunOfGiveBacksOpen  # 3.4 s
   - TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce  # 4.6 s
   - TestADurableMessageOnAPrivateSubjectAStoredRowNamesReachesNoOtherSession  # 0.4 s
   - TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt  # 0.4 s
@@ -633,8 +594,6 @@
   - TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503  # 1.6 s
   - TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer  # 0.5 s
   - TestALostRoleClaimIsNotPutBackByARecordTheWatcherStillHeld  # 0.5 s
-  - TestAMarkAnotherRelayWritesDuringARunReachesTheRunsNextFrame  # 0.4 s
-  - TestANakReMarkWhoseWriteFailsStillOwesAFreshMark  # 0.1 s
   - TestANarrowingFilterNamesTheMessagesItPassesOver  # 0.7 s
   - TestANewListenerDurableDoesNotReplayTheStream  # 15.0 s
   - TestANewOldPluginSessionRegistersAfterAFailedFirstPass  # 5.4 s
@@ -655,7 +614,7 @@
   - TestAPublishWithKeepFalseToAnUnclaimedRoleIsRefusedAndKeepsNothing  # 0.3 s
   - TestAPublishWithNoSourceSessionReadsTheHolderFromTheLeaderWhileACopyIsBehind  # 1.1 s
   - TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused  # 0.9 s
-  - TestAReceiptARelaySocketPublishesWhileNATSReconnectsFailsByName  # 0.4 s
+  - TestAReceiptARelaySocketPublishesWhileNATSReconnectsGoesOutOnceItIsBack  # 0.4 s
   - TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack  # 0.8 s
   - TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther  # 0.7 s
   - TestARefusalExceptionCarriesThePayloadOnlyWhileItFitsItsBound  # 0.0 s
@@ -680,7 +639,6 @@
   - TestARegistrationWithAPortIsAnswered400NamingThePortField  # 0.3 s
   - TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames  # 0.4 s
   - TestARelayRestartKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther  # 0.7 s
-  - TestARelayRunCarriesAMarkOnceWhileItsCopyTrailsTheClear  # 0.4 s
   - TestARelaySocketClosesOnABinaryFrame  # 0.3 s
   - TestARelaySocketClosesOnAFrameItCannotRead  # 0.4 s
   - TestARelaySocketClosesOnAFrameOverItsReadLimit  # 0.4 s
@@ -689,7 +647,6 @@
   - TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession  # 0.8 s
   - TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame  # 1.4 s
   - TestARelaySocketHandlesASubWholeBeforeItReadsTheNextFrame  # 1.9 s
-  - TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd  # 0.1 s
   - TestARelaySocketRefusesASessionThatIsNotOneSubjectToken  # 0.3 s
   - TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted  # 1.8 s
   - TestARelaySocketRefusesASubscriptionPastItsLimit  # 2.3 s
@@ -699,8 +656,6 @@
   - TestARepeatWhoseCopyReadDoesNotAnswerAnswers503  # 0.2 s
   - TestARepeatedKeepIsOneCopyUntilItEnds  # 7.0 s
   - TestAReplicaServesOnePersonNoMoreSocketsThanTheirCap  # 0.4 s
-  - TestARepositoryGapOutlivesAMoveToAnotherListener  # 0.5 s
-  - TestARepositoryGapSentForgetsOnlyTheMarkTheFrameCarried  # 0.1 s
   - TestARequestBodyOverTheLimitIsRefused  # 11.2 s
   - TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored  # 8.1 s
   - TestARestoreKeepsTheTopicARegistrationAddedUnderItsRead  # 0.7 s
@@ -746,8 +701,7 @@
   - TestATakeoverThatLeavesTheFormerHoldersFilterSaysSo  # 4.3 s
   - TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow  # 0.4 s
   - TestAWakeReportTheGrantRefusesIsGivenUpAtOnce  # 2.0 s
-  - TestAWithheldEventIsAcknowledgedOnlyOnceItsGapMarkIsStored  # 3.4 s
-  - TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted  # 0.0 s
+  - TestAWithheldFrameIsLoggedWithItsSubjectAndReason  # 0.0 s
   - TestAWriteThroughANATSReconnectWaitsOrFailsByName  # 10.1 s
   - TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession  # 0.3 s
   - TestAdminInterestsHandler_MethodNotAllowed  # 0.3 s
@@ -759,29 +713,18 @@
   - TestAnEdgeFollowsOnlyTheSessionsOwnAgentSubject  # 0.4 s
   - TestAnEdgeGrantsNoScopeToARecordNamingNoKey  # 0.8 s
   - TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict  # 0.7 s
-  - TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver  # 0.3 s
-  - TestAnEdgeListenerPublishesNoDeliveryExceptionItsGrantDoesNotHold  # 0.3 s
-  - TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream  # 5.1 s
-  - TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd  # 0.3 s
-  - TestAnEdgePruneLogsARunOfFailedRemovalsOnce  # 0.4 s
-  - TestAnEdgePruneLogsTheEndOfARunWhenTheRepositoryComesBack  # 0.4 s
-  - TestAnEdgePruneLogsTheEndOfARunWhenTheSessionMovesToAnotherListener  # 0.4 s
-  - TestAnEdgePruneLogsTheEndOfARunWhenTheSessionsRecordIsGone  # 0.4 s
   - TestAnEdgePublishNamesItsOwnSession  # 0.4 s
   - TestAnEdgeRefusesAnotherProjectsTopicAndEveryWildcardAcrossProjects  # 0.4 s
-  - TestAnEdgeRefusesAnotherRepositorysEvents  # 0.4 s
   - TestAnEdgeRefusesEverySubjectOfNoProjectButGitHub  # 0.3 s
   - TestAnEdgeRegistrationWhoseRoleReleaseFailsIsRefused  # 0.3 s
-  - TestAnEdgeRelaysOnlyTheEventsOfTheRepositoryItsAnswerNames  # 0.4 s
   - TestAnEdgeRoleAnswerNamesNoForeignHolder  # 8.5 s
-  - TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission  # 0.4 s
   - TestAnEdgeSendNamesItsOwnSession  # 0.4 s
   - TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration  # 0.4 s
   - TestAnEdgeWritesNoLegionAgentEntry  # 0.4 s
   - TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder  # 0.5 s
   - TestAnInterestReadFailingWithARawSocketErrorIsTheBusNotAnswering  # 0.3 s
-  - TestAnOpenSocketClosesAtItsTokensExpiry  # 1.6 s
-  - TestAnOpenSocketClosesByTheBrokersAnswer  # 10.5 s
+  - TestAnOpenSocketAsksAgainWhenItsAnswerAges  # 1.6 s
+  - TestAnOpenSocketClosesByTheAnswersOfItsChecks  # 10.5 s
   - TestAnUnlistedGoogleIdentityIsRefused  # 0.2 s
   - TestAnUnreadableInterestRecordIsNotAnsweredAsTheBusNotAnswering  # 0.3 s
   - TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes  # 0.4 s
@@ -817,11 +760,9 @@
   - TestEdgeForwardedAddressKeysEachCallersOwnBucket  # 0.0 s
   - TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation  # 0.0 s
   - TestEdgeFrameVerdictReadsEachFieldByItsExactKey  # 0.1 s
-  - TestEdgeGivesBackOnlyItsOwnRequestsProof  # 0.0 s
   - TestEdgeListenerLinksNoDispatchStore  # 0.9 s
   - TestEdgePublishesOnlyRoleSubjectsOfItsProjects  # 0.4 s
   - TestEdgeRefusesToStartBesideSharedCredentials  # 0.0 s
-  - TestEdgeRetryOfAProofAfterAPreAuth503IsServed  # 0.0 s
   - TestEdgeSendsOnlyToSessionsOfTheTokensProjects  # 0.4 s
   - TestEveryAdmittedRequestCountsItsCredential  # 0.1 s
   - TestEveryWakeReportCrossesTheBusAsAValidEnvelope  # 0.0 s
@@ -971,7 +912,7 @@
   - TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote  # 0.5 s
   - TestTheRecipientCountsShortcutLeavesOutNothingTheFullFilterWould  # 0.3 s
   - TestTheRecordersGhostWisprPublishIsStoredOnce  # 2.0 s
-  - TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten  # 0.4 s
+  - TestTheRelayLoopHoldsAFrameItsRuleCannotPlaceYet  # 0.4 s
   - TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads  # 1.5 s
   - TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200  # 4.5 s
   - TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException  # 3.1 s

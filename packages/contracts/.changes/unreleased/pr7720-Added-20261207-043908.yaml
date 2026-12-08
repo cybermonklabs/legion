@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `schemas/dispatch-openapi.json` (an agent's answer of `GET /api/v1/whoami`, and so
+  `WhoamiAgent`) and `schemas/dispatch-openapi-v2.json` (`GET /api/v2/me`) carry two new
+  fields: `token_id`, the id of the personal agent token the request presents, null for every
+  other credential, and `projects`, the key of each project the caller sees at that moment, sorted
+  and never null. A client reads a missing field as a Dispatch older than the field, never as no
+  token or no project.
+time: 2026-12-07T04:39:08Z
+custom:
+  Issue: pr7720

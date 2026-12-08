@@ -141,6 +141,7 @@ import {
   NoRelaySubjectError,
   RegistrationStoppingError,
   refusedTopicsNoticeText,
+  refusedTopicsWhy,
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
 import {
@@ -1492,11 +1493,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // host moves to, and what keeps it.
   //
   // Under `ENVOY_INBOUND=listener` it is the listener's relay socket for the session this process
-  // runs now, presenting that session's broker token (`connectListenerRelay`), answered once a
-  // socket is open within the same bound a NATS start's trade waits, and within what a queued
-  // task (`limit`) has left before it must confirm a subscription and register; the socket opens
-  // again on its own after a close, and a token the broker refuses is this session's inbound
-  // outage, told once (`inboundOutage`).
+  // runs now, presenting the listener's bearer, the Dispatch agent token an edge listener admits
+  // (`relayCredential`, `connectListenerRelay`), answered once a socket is open within the same
+  // bound a NATS start's trade waits, and within what a queued task (`limit`) has left before it
+  // must confirm a subscription and register; the socket opens again on its own after a close,
+  // and a refusal of the session's own relay subject is this session's inbound outage, told once
+  // (`inboundOutage`).
   //
   // A NATS dial that fails is dialed again (`connectNats`): the hub closes a dial whose CONNECT the
   // host's busy start delayed past its 2 s authentication timeout, and answers the next one. A
@@ -5134,17 +5136,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     await registrationState.deregister(id, endsAt === undefined ? undefined : endsAt - Date.now());
   };
 
-  // Said once per outage: the listener refused this session's registration or may not have
-  // recorded it, or the session holds no relay subject. The session still runs, and the heartbeat
-  // registers again every tick until one is accepted. The outage's kind (`InboundOutageKind`,
-  // which says what each kind means for what reaches the session) picks the log line and the pane
-  // note (`INBOUND_UNAVAILABLE_LINES`), and `inboundUnavailableNoticeText` words the notice for
-  // every host. A first relay open still being tried at the start, or a run of bus-outage 503s,
-  // is told only once `INBOUND_FIRST_OPEN_BOUND_MS` has passed. The log does not wait for the
-  // start race: the first registration that found no relay subject is logged at once, at warn
-  // (`held`). That line says only what the registration found, and why, and makes no claim about
-  // what the session receives. The notice, its card, its pane note and the warning that the
-  // session receives nothing wait for the bound.
+  // Said once per outage: the listener refused this session's registration, put it off or may not
+  // have recorded it, or the session holds no relay subject. The session still runs, and the
+  // heartbeat registers again every tick until one is accepted. The outage's kind
+  // (`InboundOutageKind`, which says what each kind means for what reaches the session) picks the
+  // log line and the pane note (`INBOUND_UNAVAILABLE_LINES`), and `inboundUnavailableNoticeText`
+  // words the notice for every host. A first relay open still being tried at the start, or a run
+  // of bus-outage 503s, is told only once `INBOUND_FIRST_OPEN_BOUND_MS` has passed. The log does
+  // not wait for the start race: the first registration that found no relay subject is logged at
+  // once, at warn (`held`). That line says only what the registration found, and why, and makes no
+  // claim about what the session receives. The notice, its card, its pane note and the warning
+  // that the session receives nothing wait for the bound.
   // An accepted registration after a told outage tells the session once, by the same path, worded
   // for the kind of the last outage it was told (`INBOUND_RESTORED_LINES`). A session whose stop
   // has begun is told neither (`stopping`): the stop closed the relay on purpose, and the record
@@ -5203,8 +5205,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // `relayMissing` is why the pass could not open the relay, which the refusal of a registration
   // with none, and so the outage notice, names. A registration sent outside a pass while the
   // session's relay subject is missing names why it went (`Relay.missing`) instead. `dropped`, where
-  // given, takes every topic an edge listener refused in this registration, for a caller that names
-  // them by what its own registration was answered rather than by what the session follows after.
+  // given, takes every topic the listener refused in this registration, with the reason of the
+  // refusal that named it, for a caller that names them by what its own registration was answered
+  // rather than by what the session follows after.
   //
   // A stopping session registers nothing (R24 of dispatch://INFRA-3589). Its stop closes the
   // relay on purpose and deletes the record next, so a registration that a queued pass or a timer
@@ -5218,7 +5221,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const sendRegistration = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     relayMissing?: string,
-    dropped?: string[]
+    dropped?: Map<string, string>
   ): Promise<SubscribeResult> => {
     if (shuttingDown) return Promise.reject(new RegistrationStoppingError());
     // Taken in the turn this call starts, with no await ahead of it, so the whole body is built
@@ -5267,23 +5270,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ...(place === undefined ? {} : { place }),
         }),
       // A registration the listener refused, for any of the reasons `ErrorWireSchema.reason`
-      // lists, leaves the session with no consumer at all: the session is told once, at once, and
-      // the heartbeat asks again. A registration the bus-outage 503 answered (`isBusUnanswered`)
-      // is not recorded for certain, but its consumer may still deliver. That failure is held
-      // for the bound first (`INBOUND_FIRST_OPEN_BOUND_MS`): the session is told once only when
-      // such a failure comes at or after the bound's end, and an accepted registration inside
-      // the bound ends the hold with nothing said.
+      // lists but the three that put it off, leaves the session with no consumer at all: the
+      // session is told once, at once, and the heartbeat asks again. A registration the listener
+      // put off (`deferred`: the edge's 429 `agent_token_rate_limited` or 503
+      // `agent_tokens_at_bound`, a shared listener's 503 `first_registration_in_flight`, or the
+      // 503 `agent_token_unanswered` of either, a code) changed nothing, so a consumer the
+      // session already has goes on delivering: it is told once, at once, as a registration put
+      // off, and the heartbeat asks again. A registration the
+      // bus-outage 503 answered (`isBusUnanswered`) is not recorded for certain, but its consumer
+      // may still deliver. That failure is held for the bound first
+      // (`INBOUND_FIRST_OPEN_BOUND_MS`): the session is told once only when such a failure comes
+      // at or after the bound's end, and an accepted registration inside the bound ends the hold
+      // with nothing said.
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
       },
-      // An edge listener refused these topics for the projects of the session's token: they stop
-      // being followed, here and in the ledger, so no later registration carries them and a
-      // restore does not follow them again, and the session is told which, once, in the places
-      // it is told an outage, whichever path registered. Registrations are not serialized, so one
-      // that carried a topic another already dropped tells nothing of it again. A session the
-      // host has since left keeps its own.
+      // The listener refused these topics, which it serves this session no message of (one of no
+      // project of the session's token, or, at the edge, a GitHub topic): they stop being
+      // followed, here and in the ledger, so no later registration carries them and a restore does
+      // not follow them again, and the session is told which and why, once, in the places it is
+      // told an outage, whichever path registered. Registrations are not serialized, so one that
+      // carried a topic another already dropped tells nothing of it again. A session the host has
+      // since left keeps its own.
       drop: (topics, reason) => {
-        dropped?.push(...topics);
+        for (const topic of topics) dropped?.set(topic, reason);
         if (sessionID !== registeringFor) return;
         const stillFollowed = topics.filter((topic) => followed.delete(topic));
         // A role's topic the edge refused leaves the role's and is not followed again for it
@@ -5300,7 +5310,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         });
         notify(
           activeSessionContext,
-          `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`,
+          `envoy: the listener refused ${stillFollowed.join(", ")} ${refusedTopicsWhy(reason)} (${reason}); the session no longer follows them`,
           "warning"
         );
         sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
@@ -5316,7 +5326,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // the answer on the one clock the heartbeat's stall test reads. It is recorded as on the wire
   // for its session, so a deregistration of that session waits it out.
   // `dropped` as `sendRegistration`'s.
-  const registerSession = (dropped?: string[]) =>
+  const registerSession = (dropped?: Map<string, string>) =>
     trackRegistration(
       sessionID,
       sendRegistration(registrationState.refreshRegistration, undefined, dropped)
@@ -7584,9 +7594,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
             let warnings: readonly string[] = [];
             let registrationError: string | undefined;
-            // The topics this call's own registration was refused, whatever another registration
-            // or an unsubscribe did to what the session follows meanwhile.
-            const dropped: string[] = [];
+            // The topics this call's own registration was refused, each with the reason of the
+            // refusal that named it, whatever another registration or an unsubscribe did to what
+            // the session follows meanwhile.
+            const dropped = new Map<string, string>();
             try {
               warnings = warningsForNamedTopics(await registerSession(dropped), named);
             } catch (error) {
@@ -7596,18 +7607,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             // from here on and nothing the stream stored before it; a role's subject claimed as
             // the session's own is now recorded as its own.
             if (added.length > 0 || claimed) await ledgerFollowedChanged();
-            // An edge listener refuses a topic of no project of the session's token, and the
-            // registration drops it from what the session follows (`registerWithRelay`): the
-            // caller asked for it by name, so it is told by name, not reported subscribed.
-            const refused = added.filter((topic) =>
-              expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
+            // The listener refuses a topic it serves this session no message of (one of no project
+            // of the session's token, or, at the edge, a GitHub topic), and the registration drops
+            // it from what the session follows (`registerWithRelay`): the caller asked for it by
+            // name, so it is told by name, with why, not reported subscribed.
+            const refused = added.flatMap((topic) => {
+              const reason = expandSubscriptionTopics([topic])
+                .map((subject) => dropped.get(subject))
+                .find((found) => found !== undefined);
+              return reason === undefined ? [] : [{ topic, why: refusedTopicsWhy(reason) }];
+            });
+            const kept = added.filter(
+              (topic) => !refused.some((refusal) => refusal.topic === topic)
             );
-            const kept = added.filter((topic) => !refused.includes(topic));
             const lines = [`Subscribed: ${kept.join(", ") || "(none new)"}`];
-            if (refused.length > 0) {
-              lines.push(
-                `Refused by the listener for this session's projects: ${refused.join(", ")}`
-              );
+            for (const why of new Set(refused.map((refusal) => refusal.why))) {
+              const topics = refused
+                .filter((refusal) => refusal.why === why)
+                .map(({ topic }) => topic);
+              lines.push(`Refused by the listener ${why}: ${topics.join(", ")}`);
             }
             if (warnings.length > 0) {
               lines.push(`Warnings: ${warnings.join("; ")}`);
@@ -7615,7 +7633,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             return toolSuccess(lines.join("\n"), {
               added: kept,
               already,
-              ...(refused.length === 0 ? {} : { refused }),
+              ...(refused.length === 0 ? {} : { refused: refused.map(({ topic }) => topic) }),
               ...(warnings.length === 0 ? {} : { warnings }),
               ...(registrationError === undefined ? {} : { registrationError }),
             });

@@ -137,8 +137,8 @@ carries the same variable. `envoy_unsubscribe` of a subject the held role wants 
 it lasts while the session holds the role, and drops only the session's own want of it;
 `envoy_subscribe` of one makes it the session's own too, so the role's end leaves it.
 `envoy_role_set` says which it now follows. They are not one plugin's: a move to another role
-with `envoy_role_set` closes them and follows the new role's. A topic an edge listener refuses
-leaves the role's and is not followed again for it until the role ends.
+with `envoy_role_set` closes them and follows the new role's. A topic the listener refuses for a
+held session leaves the role's and is not followed again for it until the role ends.
 
 A process that ends closes nothing, so the listener's row still holds the role's topics when that
 session id resumes. The resumed session follows as its own only what its transcript remembers as
@@ -238,16 +238,17 @@ recorded for certain, since the retry may have landed, and, when one is accepted
 listener recorded one. A retry the listener refuses with a reason, such as `consumer_limit`, is
 told at once as Envoy inbound unavailable. A refusal or a lost relay subject after that
 notice is told once more, as Envoy inbound unavailable, and the accepted registration after it
-says that Envoy inbound is restored. An edge listener's 503 `repositories_unknown` (it could not
-read the repositories of the session's projects) is told at once as Envoy GitHub topics withheld:
-the listener withholds the messages of the session's GitHub topics. If the listener already held
-the session's registration, it kept that registration and the session's consumer, so the session
-receives its other messages; if it held none, the session receives nothing until a registration
-is accepted. The notice, the pane note and the log line say both. The accepted registration after
-it says that the listener follows those topics again. A refusal or a lost relay subject after that
-notice is told once more, as Envoy inbound unavailable. At the session's start the first NATS
-dial can fail: the start warns in the pane that the session is not registered and keeps trying in
-the background, but the session is told that Envoy inbound is unavailable only when no
+says that Envoy inbound is restored. A registration the listener puts off with nothing changed
+(an edge listener's `429 agent_token_rate_limited` or `503 agent_tokens_at_bound`, a shared
+listener's `503 first_registration_in_flight`, or the `503 agent_token_unanswered` either answers
+while Dispatch gives no answer about the session's agent token) is told at once, once, as a
+registration put off, with the wait its `Retry-After` names, never as Envoy inbound unavailable:
+a consumer the session already has keeps delivering, and a session that has none gets one with
+its first accepted registration. A refusal or a lost relay subject after it is told once more,
+and the accepted registration after a registration put off
+says that the session has a consumer of every topic it follows. At the session's start the first
+NATS dial can fail: the start warns in the pane that the session is not registered and keeps
+trying in the background, but the session is told that Envoy inbound is unavailable only when no
 registration is accepted within two minutes. The log does not wait: the first registration that
 finds no relay subject
 writes a warning at once, `envoy: a registration found that this session holds no relay subject`,
@@ -664,17 +665,19 @@ field; a file's token goes with
 `ENVOY_NATS_URL` only when it names the file's NATS servers, so another server needs its own token
 or seed variable. `ENVOY_INBOUND=listener` (or `"inbound": "listener"` in the `envoy` section)
 takes inbound messages through the listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`,
-over HTTPS alone, with the session's own broker token, rather than over NATS: for an agent on a
-machine with no NATS connection to the deployment. It is refused beside `ENVOY_NATS_URL` or
-`envoy.natsUrls`, naming both, with a bearer for the listener, with no broker route, and for a
-process that names no session. With the setting, a listener at a plain http address of another
+over HTTPS alone, with the listener's bearer (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`, a
+Dispatch agent token that an edge listener admits) as `Authorization: Bearer <token>`, rather than
+over NATS: for an agent on a machine with no NATS connection to the deployment. It is refused
+beside `ENVOY_NATS_URL` or `envoy.natsUrls`, naming both, with neither a bearer for the listener
+nor a broker route, on the session's broker token alone, which no listener admits on the socket,
+and for a process that names no session. With the setting, a listener at a plain http address of another
 machine turns Envoy off as a whole, its tools included, a NATS server named or not (the token
 would cross the network unencrypted; a conflict with a NATS server is named first; this machine's
 own listener may be plain http, and a session not set to `listener` keeps plain http); the
 socket carries no live view, so the session opens none and the start notice says so (the
 `@legion/envoy-client` README, "The listener's relay socket"). A session on the socket is relayed
-no Legion task value: only an edge listener serves the socket, and an edge listener runs no task
-relay. Each reopen of the socket still begins a new epoch, which the client's `answered` reports
+no Legion task value: the edge's socket forwards only a frame whose reply is a receipt of its own
+token and session, and a task frame carries none. Each reopen of the socket still begins a new epoch, which the client's `answered` reports
 and the plugin passes on to the Legion entry's taker, if one is set
 (`@legion/pi-shared/task-values`). `DISPATCH_TOKEN_FILE` (a path whose trimmed contents are the
 token — how the Legion daemon delivers it to a pane) never falls back when unreadable. Omitting

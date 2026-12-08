@@ -122,6 +122,10 @@ type meV2 struct {
 	Session *string `json:"session"`
 	Service *string `json:"service"`
 	Project *string `json:"project"`
+	// Projects is the key of each project the caller sees at the moment of the request, sorted
+	// (seenProjects), [] for none and never null, as GET /api/v1/whoami answers an agent: for a
+	// person at a browser, each project the person sees.
+	Projects []string `json:"projects" nullable:"false"`
 	// ProjectScope is a broker-issued token's project scope as the broker answered it, read as its
 	// base word (model.Credential.ProjectScope), as GET /api/v1/whoami answers it; null for every
 	// other credential, a person at a browser included.
@@ -132,17 +136,26 @@ type meV2 struct {
 	// signs in on its machine (403 SIGN_IN_REQUIRED), the decision writeNeedsASignedInPerson acts
 	// on (signInRequired), as GET /api/v1/whoami answers it; false for a person at a browser.
 	SignInRequired bool `json:"sign_in_required"`
+	// TokenID is the id of the personal agent token the request presents (whoamiTokenID), as GET
+	// /api/v1/whoami answers it, and null for every other credential, a person at a browser
+	// included.
+	TokenID *string `json:"token_id"`
 }
 
 // getMeV2 answers GET /api/v2/me: who GET /api/v1/whoami tells the caller it is, in one shape. The
-// server's origins, which whoami names beside it (Deps.WhoamiOrigins), are no member of meV2.
+// server's origins, which whoami names beside it (Deps.WhoamiOrigins), are no member of meV2. One
+// shape answers every caller, so a person at a browser is told the projects they see and a null
+// token_id too, which whoami's browser body leaves out.
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
+	me := meV2{
+		Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential),
+		TokenID: whoamiTokenID(actor.Credential),
+	}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
@@ -159,6 +172,10 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
 	_, me.SignInRequired = s.signInRequired(r)
+	if me.Projects, err = s.seenProjects(r.Context()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, me)
 }
 

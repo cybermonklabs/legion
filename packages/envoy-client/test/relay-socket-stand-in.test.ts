@@ -5,10 +5,11 @@
 
 import { describe, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { opens, relaySocketFixtures } from "./relay-socket-fixtures";
+import { brokerCredential } from "../src/broker-credential";
+import { opens, RELAY_BEARER, relaySocketFixtures } from "./relay-socket-fixtures";
 import { startRelaySocketStandIn } from "./relay-socket-stand-in";
 
-const { started, opened } = relaySocketFixtures("relay-socket-stand-in");
+const { started, podEnvironment, opened } = relaySocketFixtures("relay-socket-stand-in");
 
 describe("a relay socket", () => {
   test("the stand-in asks a test's own routes first, and the trade and 404 take what they leave", async () => {
@@ -20,6 +21,7 @@ describe("a relay socket", () => {
     // Random, as a broker's token is: the client holds every token it is handed.
     const deviceToken = fixtureSecret("device");
     const server = startRelaySocketStandIn({
+      bearers: [RELAY_BEARER],
       routes: async (request) => {
         const { pathname } = new URL(request.url);
         const grant = new URLSearchParams(await request.text()).get("grant_type") ?? "";
@@ -40,7 +42,8 @@ describe("a relay socket", () => {
     });
     expect(await device.json()).toEqual({ access_token: deviceToken });
     expect((await fetch(`${server.url}/v1/messages/send`, { method: "POST" })).status).toBe(404);
-    // The session's own trade goes through the routes and on to the stand-in's trade.
+    // The pod's own trade goes through the routes and on to the stand-in's trade.
+    await brokerCredential(podEnvironment(server), "ses_a").headers("GET", server.url);
     await opened(server, "ses_a");
     expect(asked).toEqual([
       "POST /v1/subscribe",

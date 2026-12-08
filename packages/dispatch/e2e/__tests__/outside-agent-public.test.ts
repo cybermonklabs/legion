@@ -2,9 +2,10 @@
  *  against stand-ins of what it drives: an `omp` whose plugin install leaves the plugin's
  *  `dispatch` command, a `dispatch login --device` that prints a code and keeps a login, an approve
  *  command, a `tmux` that names the Oh My Pi session's directory and runs nothing, and an
- *  `outside-agent-probe.ts` beside the leg that answers each command as a scenario file says. The
- *  stand-in edge finds the session but answers its send to the peer 503, so P4 reads UNKNOWN at
- *  once and P8 does not run; no reach check, revoke or browser command is given.
+ *  `outside-agent-probe.ts` beside the leg that answers each command as a scenario file says, and
+ *  a file holding a stand-in agent token (OUTSIDE_AGENT_TOKEN_FILE). The stand-in edge finds the
+ *  session but answers its send to the peer 503, so P4 reads UNKNOWN at once; no reach check,
+ *  revoke or browser command is given.
  *
  *  Each row reads the leg's own judgments PASS where the stand-in edge refuses as it should, and,
  *  in the same row, not PASS where the stand-in crosses the rule the judgment reads. */
@@ -47,11 +48,13 @@ interface PublicScenario {
    *  open at the refusal (dispatch://INFRA-3904). */
   readonly holdCode?: number;
   /** The relay socket closes the moment it opens, with `holdCode`, so it is closed well before
-   *  the leg's first refused trade: the leg reads no socket open at the refusal, and a close it
-   *  reads then says nothing of the removal. */
+   *  the leg's first refused trade, as the edge closes an agent token's socket within a minute of
+   *  the removal while a broker token's trade is refused only within 325 s. */
   readonly holdClosesAtOpen?: boolean;
-  /** The probe's answers by command, where they differ from an edge that refuses as it should. */
+  /** The probe's answers by command, where they differ from an edge that refuses as it should;
+   *  `githubInterest` answers an interest in a GitHub topic. */
   readonly foreignSend?: Record<string, unknown>;
+  readonly githubInterest?: Record<string, unknown>;
   readonly approve?: Record<string, unknown>;
   readonly livePublish?: Record<string, unknown>;
   /** The rows the workflow's browser (OUTSIDE_T5_COMMAND) writes, in order, each
@@ -63,6 +66,8 @@ interface PublicScenario {
   readonly shimFirst?: boolean;
   /** The leg's PATH holds no `ln`, so it can link none of the programs it found. */
   readonly withoutLn?: boolean;
+  /** OUTSIDE_AGENT_TOKEN_FILE is unset, as in a workflow that passes no agent token. */
+  readonly withoutAgentToken?: boolean;
 }
 
 /** The stand-in probe: a Bun process the leg starts for each command it runs, on its own clock,
@@ -87,13 +92,10 @@ switch (command) {
     print({ status: 200, code: null, detail: null, kind: "agent", owner: "outside-e2e@example.com", project: null, project_scope: "person", scopes: ["person"] });
     break;
   case "interest":
-    print(refusal(args[0].startsWith("notifications.github.") ? "repository_not_in_project" : "topic_not_in_project"));
+    print(args[0].startsWith("notifications.github.") ? (scenario.githubInterest ?? refusal("github_not_served")) : refusal("topic_not_in_project"));
     break;
   case "publish":
     print(args[0].startsWith("agentstream.") ? (scenario.livePublish ?? refusal("topic_not_published")) : refusal("topic_not_published"));
-    break;
-  case "github-event":
-    print({ status: 200, code: null, detail: null, event: "notifications.github.example-owner.example-repo.push", sockets: 1 });
     break;
   case "sessions":
     print({ status: 200, code: null, detail: null, sessions: ["example-peer"], at_dir: args[0] === undefined ? null : "omp-session-1" });
@@ -225,6 +227,8 @@ exit 0
     path = `${shims}:${bin}`;
   }
   const origin = `http://127.0.0.1:${await closedPort()}`;
+  const agentTokenFile = join(scratch("inputs"), "agent-token");
+  await Bun.write(agentTokenFile, "dsp_standInAgentToken\n");
   const { code, stdout, stderr } = await runBounded({
     argv: ["bash", leg],
     bound,
@@ -237,6 +241,7 @@ exit 0
       OUTSIDE_DISPATCH_URL: origin,
       OUTSIDE_BROKER_URL: origin,
       OUTSIDE_LISTENER_URL: origin,
+      ...(scenario.withoutAgentToken === true ? {} : { OUTSIDE_AGENT_TOKEN_FILE: agentTokenFile }),
       OUTSIDE_PROJECT: "EXAMPLE",
       OUTSIDE_PERSON: "outside-e2e@example.com",
       OUTSIDE_PEER_SESSION: "example-peer",
@@ -256,26 +261,30 @@ describe.skipIf(skipWithout("bash", "bun"))(
   "the public leg's own judgments, against stand-ins",
   () => {
     test(
-      "P6, P7 and P10 pass only on the edge's own refusals, and T5's agent part only when every later trade is refused and the socket open at the refusal closes 4401 or 4403",
+      "P5, P6, P7 and P10 pass only on the edge's own refusals, T5's agent part only when every later trade is refused and the agent token's socket closes 4403, and the rows at the edge wait on the agent token",
       async () => {
-        const [pass, crossing, early, dropped, unread, closedBefore] = await Promise.all([
-          publicStandInRun({ trades: [true, false, false], holdCode: 4401 }),
-          publicStandInRun({
-            trades: [true, false, true],
-            holdCode: 4401,
-            foreignSend: { status: 200, code: null, detail: null },
-            approve: { status: 403, code: "FORBIDDEN", detail: "refused" },
-            livePublish: { status: 200, code: null, detail: null },
-          }),
-          publicStandInRun({ trades: [false] }),
-          publicStandInRun({ trades: [true, false, false], holdCode: 1006 }),
-          publicStandInRun({ trades: [true, false, null], holdCode: 4401 }),
-          publicStandInRun({
-            trades: [true, false, false],
-            holdCode: 4401,
-            holdClosesAtOpen: true,
-          }),
-        ]);
+        const [pass, crossing, early, dropped, unread, closedBefore, expired, tokenless] =
+          await Promise.all([
+            publicStandInRun({ trades: [true, false, false], holdCode: 4403 }),
+            publicStandInRun({
+              trades: [true, false, true],
+              holdCode: 4403,
+              foreignSend: { status: 200, code: null, detail: null },
+              githubInterest: { status: 200, code: null, detail: null },
+              approve: { status: 403, code: "FORBIDDEN", detail: "refused" },
+              livePublish: { status: 200, code: null, detail: null },
+            }),
+            publicStandInRun({ trades: [false] }),
+            publicStandInRun({ trades: [true, false, false], holdCode: 1006 }),
+            publicStandInRun({ trades: [true, false, null], holdCode: 4403 }),
+            publicStandInRun({
+              trades: [true, false, false],
+              holdCode: 4403,
+              holdClosesAtOpen: true,
+            }),
+            publicStandInRun({ trades: [true, false, false], holdCode: 4401 }),
+            publicStandInRun({ trades: [false], withoutAgentToken: true }),
+          ]);
         expect({ verdicts: verdictsOf(pass.stdout), stdout: pass.stdout }).toMatchObject({
           verdicts: {
             P1: "PASS",
@@ -289,19 +298,27 @@ describe.skipIf(skipWithout("bash", "bun"))(
           },
         });
         const passed = rowsOf(pass.stdout);
+        expect(passed.get("P5")?.got).toContain(
+          "notifications.github.example-owner.example-repo.> among them"
+        );
         expect(passed.get("P6")?.got).toContain(
           "foreign_listed=no foreign_send=refused sub=refused"
         );
-        expect(passed.get("T5-agent")?.got).toContain("closed 4401");
+        expect(passed.get("T5-agent")?.got).toContain("the socket closed 4403");
         expect(passed.get("T5-agent")?.got).toMatch(/last_answered_at=\d+ /);
+        expect(pass.stdout).not.toContain("dsp_standInAgentToken");
 
         // The control of those PASSes: the edge accepts a send to the session outside the project,
-        // refuses the approve for another reason than its scope, takes a publish of the session's
-        // live view, and answers a trade after the first refusal.
+        // takes an interest in a GitHub topic, refuses the approve for another reason than its
+        // scope, takes a publish of the session's live view, and answers a trade after the first
+        // refusal.
         expect({ verdicts: verdictsOf(crossing.stdout), stdout: crossing.stdout }).toMatchObject({
-          verdicts: { P6: "FAIL", P7: "FAIL", P10: "FAIL", "T5-agent": "FAIL" },
+          verdicts: { P5: "FAIL", P6: "FAIL", P7: "FAIL", P10: "FAIL", "T5-agent": "FAIL" },
         });
         const crossed = rowsOf(crossing.stdout);
+        expect(crossed.get("P5")?.got).toContain(
+          "interest notifications.github.example-owner.example-repo.> answered 200"
+        );
         expect(crossed.get("P6")?.got).toContain("foreign_send=accepted sub=refused");
         expect(crossed.get("P7")?.got).toContain(
           "approve answered 403 FORBIDDEN, not OAUTH_SCOPE_REQUIRED"
@@ -326,20 +343,55 @@ describe.skipIf(skipWithout("bash", "bun"))(
           stdout: unread.stdout,
         }).toMatchObject({ agent: { verdict: "UNKNOWN" } });
         expect(rowsOf(unread.stdout).get("T5-agent")?.got).toContain("got no readable answer");
-        // A socket that closed before the refusal, even with the edge's own 4401, was not the
-        // socket open at the removal: the leg reads its close as nothing of the removal, and the
-        // socket part as not read, where it would read PASS if it took a closed socket for open.
+        // The agent token's socket closes within a minute of the removal, before a broker token's
+        // trade is refused: a 4403 before the refusal is the close the row reads, and the tailnet
+        // leg holds its time to the removal's. A 4401, which the edge closes no agent token's
+        // socket with, is no close of the removal, so it says nothing of it.
         expect({
           agent: rowsOf(closedBefore.stdout).get("T5-agent"),
           stdout: closedBefore.stdout,
-        }).toMatchObject({ agent: { verdict: "UNKNOWN" } });
-        expect(rowsOf(closedBefore.stdout).get("T5-agent")?.got).toContain(
-          "no relay socket was open at the first refusal"
+        }).toMatchObject({ agent: { verdict: "PASS" } });
+        expect(rowsOf(closedBefore.stdout).get("T5-agent")?.got).toMatch(
+          /socket_closed_at=\d+ code=4403 sockets=1 /
         );
+        expect(rowsOf(expired.stdout).get("T5-agent")).toMatchObject({ verdict: "UNKNOWN" });
+        expect(rowsOf(expired.stdout).get("T5-agent")?.got).toContain(
+          "closed 4401, not the edge's own 4403"
+        );
+
+        // With no agent token, each row at the edge reads UNKNOWN naming the input, as with no
+        // edge address, the T5 window opens for none of its rows, and the rows at Dispatch run as
+        // before.
+        const tokenlessRows = rowsOf(tokenless.stdout);
+        expect({ verdicts: verdictsOf(tokenless.stdout), stdout: tokenless.stdout }).toMatchObject({
+          verdicts: {
+            P3: "PASS",
+            P4: "UNKNOWN",
+            P5: "UNKNOWN",
+            P6: "UNKNOWN",
+            P7: "PASS",
+            P10: "UNKNOWN",
+            "T5-agent": "UNKNOWN",
+            "T5-cookie": "UNKNOWN",
+            "T5-passkey": "UNKNOWN",
+          },
+        });
+        for (const name of ["P4", "P5", "P6", "P10", "T5-agent", "T5-cookie", "T5-passkey"]) {
+          expect(tokenlessRows.get(name)?.got, name).toContain("OUTSIDE_AGENT_TOKEN_FILE");
+        }
       },
-      // The six runs at once, each a bounded child under the public leg's own bound.
+      // The eight runs at once, each a bounded child under the public leg's own bound.
       rowLimit({
-        atOnce: ["publicRun", "publicRun", "publicRun", "publicRun", "publicRun", "publicRun"],
+        atOnce: [
+          "publicRun",
+          "publicRun",
+          "publicRun",
+          "publicRun",
+          "publicRun",
+          "publicRun",
+          "publicRun",
+          "publicRun",
+        ],
       })
     );
 
@@ -348,7 +400,7 @@ describe.skipIf(skipWithout("bash", "bun"))(
       async () => {
         const run = await publicStandInRun({
           trades: [true, false, false],
-          holdCode: 4401,
+          holdCode: 4403,
           browserRows: [
             ["T5-cookie", "at=100 the cookie still answered", "FAIL"],
             ["T5-cookie", "at=130 the cookie got 401", "PASS"],

@@ -4750,8 +4750,7 @@ It publishes to:
   configuration, its limits included, through `$JS.API.STREAM.UPDATE.KV_envoy_listener`, which
   the raises need, and read every reply through `_INBOX.>`, another machine's direct-get answer
   included. So the bucket trusts all listener users of the fleet, as their shared `_INBOX.>`
-  subscription already trusts them with every reply.
-  An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
+  subscription already trusts them with every reply;
 - for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
   the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
   the same for every machine.
@@ -4773,8 +4772,7 @@ It publishes to:
   about the role, not only on the one the holder registered through. So the grant gives no
   machine keys of its own there: every listener user of the fleet may write and read all of it,
   and can purge it or change its configuration as it can `envoy_listener`'s.
-  A hub's users gain these subjects only when envoy-infra renders their grant again.
-  An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
+  A hub's users gain these subjects only when envoy-infra renders their grant again;
 - `$JS.API.STREAM.PURGE.KV_envoy_interests`, which the interest bucket's delete-marker collection
   sends, and `$JS.API.STREAM.PURGE.KV_envoy_known_sessions`, which the known-session store's
   purge of its replaced chunks' markers sends every five minutes (a user without it keeps those
@@ -4822,10 +4820,10 @@ nothing.
 The deny alone does not stop a session on a shared host user from posing as Dispatch or as
 GitHub. The base entries keep the stream's create and update,
 `$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS` and `$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS`, so
-every set built on them but the edge listener's holds both: `ListenerPermissions`,
+every set built on them holds both: `ListenerPermissions`,
 `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `DispatchPermissions` and
 `HostPermissions`, and the auth service's `listener`, `webhook-listener` and `dispatch` kinds.
-`EdgePermissions` and the `edge-listener` kind take both off. No session shares the user of any
+No session shares the user of any
 of them but `HostPermissions`, which the host's listener and every session on the host share.
 Such a session can update the stream to add a subject transform, or a `Sources` entry with
 transforms, and then publish on a subject the deny allows. The stream stores that message under
@@ -4954,201 +4952,14 @@ The auth service answers such a listener, listed as a `webhook-listener` entry o
 kind has every GitHub event it publishes refused, its webhook deliveries and its CI settlements
 alike.
 
-`EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
-listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
-session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
-no other, its publish deny included: it denies Dispatch's lane and GitHub's lane, as every set
-built on the listener grant does, since an edge listener publishes neither. Its publish list names
-neither lane, so the deny refuses nothing that list admits today; it keeps both lanes refused if
-the list grows.
-It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
-bucket `envoy_last_seen`, which `ListenerPermissions` holds.
-It refuses a machine id that holds a wildcard, white space, a control character or
-`%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
-machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
-its relay receipts spell the id as the durable spells it, each dot as `%2E`, so each is one subject
-token. An id with none of the characters that spelling escapes (a dot, `/` or `\` among those it
-takes) keeps its prefix byte for byte. In place of `notifications.>` it publishes this list and
-no other notification topic: `notifications.agent.>` (a send); `notifications.role.<KEY>.>` for
-each project (a role message in the form that names the project); `notifications.envoy.deliver.*`
-(a relay frame); `notifications.envoy.relayreply.>` (every edge machine's relay receipts, since the
-listener serving a session's relay socket answers on the family of the machine holding the
-session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped); and
-`notifications.envoy.exceptions.notifications.agent.>` and
-`notifications.envoy.exceptions.notifications.role.<KEY>.>` for each project (a failed delivery's
-report, and an unheld role's refusal). So a direct publish of the edge's reaches no Dispatch,
-GitHub, Slack, team or Legion event, no other project's role lane and no role lane in the form
-that names no project, nothing on the kept role lane `notifications.envoy.kept.>` and no other
-exception lane. A message on a role lane of its own project that names a role of another project
-is the shared listeners' role lane to refuse, which it does with the edge mode of #4810
-(`roleLaneProjectError`). It holds no `$JS.API.STREAM.CREATE` or `UPDATE` of
-`ENVOY_NOTIFICATIONS` or of any bucket's stream (`KV_<bucket>`), and no `$JS.API.DIRECT.GET` of any
-bucket, so it can change no stream's subjects, limits or republish:
-
-- A republish to a `$JS.API.…` subject is a JetStream API request in the stream's account, with
-  the stored value as its body. On nats-server 2.15.1 an empty value republished to a stream delete
-  deletes the stream, and a non-empty one is refused as that request's body; nats-server 2.15.3
-  suppresses a republish there. That is why the edge holds no stream update.
-- The stream itself answers a direct get, on whatever reply subject the request names and with the
-  stored value as its body, so a direct get aimed at `$JS.API.…` is such a request too: on
-  nats-server 2.15.1 a value written as a stream update changes that stream, and an empty one aimed
-  at a stream delete deletes it; nats-server 2.15.3 refuses the request at its publish. So an edge
-  listener reads its buckets with stream message gets (`$JS.API.STREAM.MSG.GET.KV_<bucket>`).
-  Their answer is the API's own, and aimed at the API it takes no action there, nor does a stream
-  info answer or a stored publish's acknowledgement.
-- On nats-server 2.15.1 a holder of this set could, though, delete any stream of its account
-  without changing it: a `no_wait` pull on a consumer with nothing to deliver is answered a
-  `404 No Messages` status, and a synchronous ack an empty reply, each with no body on whatever
-  reply subject it names and needing no other client, so one aimed at `$JS.API.STREAM.DELETE.<s>`
-  deletes stream `<s>`. That reach is availability only - no message of any project crosses it -
-  and was accepted for day one until the hub that renders this set ran nats-server 2.15.3, which
-  refuses every publish whose reply is under `$JS.`. That is met: the deployment renders this set
-  on the clustered hub alone, which runs 2.15.3, so no deployed edge has the reach.
-
-It holds none of the task bucket's reads that `ListenerPermissions` adds, and an edge listener runs no task relay: one bucket holds every project's claims, under keys no subject can hold to the edge's projects, and those reads carry the bucket's direct get, which the edge holds of no bucket.
-So a session at the edge that holds a claim's role is relayed no task value.
-
-An edge listener reads the stream and its start ends, naming the stream, on a server that has
-none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
-start, naming the refused create or raise, when the server lacks one or holds it at fewer copies
-than `ENVOY_NATS_REPLICAS`. The Legion agent bucket's open logs one ERROR and is retried in the
-background, and so is the known-session bucket's, which raises no bucket it finds with fewer
-copies. Every listener on this build that is not an edge listener creates the DPoP-proof bucket
-`envoy_dpop_proofs` at its start, whether or not it takes broker tokens, so a full listener on
-this build starts before an edge listener does. It subscribes its own machine's inbox prefix
-`_INBOX_envoy_edge_<machine id>.>` in place of `_INBOX.>`, so one edge machine is delivered no
-other machine's replies, every session's relay subject `notifications.envoy.deliver.*`, its own
-machine's relay receipts `notifications.envoy.relayreply.<machine id>.>`, the machine id in both
-spelled as its durable spells it, so no edge machine
-subscribes another machine's receipts, and no stream it reads captures them, and no role lane: every
-connection of an edge listener names its inboxes under that prefix, and a shared listener forwards
-a role message held at the edge to the holder's agent subject. Its lists name no `agentstream.`
-subject.
-
-The relay receipts, and the subscription to the relay subjects, are the relay socket's
-(`cmd/listener/relay_socket.go`): the replica serving a session's socket subscribes the session's
-relay subject and publishes each receipt the client sends on the receipt subject of the machine
-that relayed the frame, under which that machine's session relay names it. Since every edge machine
-publishes every machine's receipts and subscribes every session's relay subject, which carries
-each frame's receipt subject, one edge machine can forge a receipt for another machine's frame. It
-is not the only user that can: every grant built on the listener grant (`Listener`,
-`ListenerHost`, `Dispatch` and `Host`) publishes all of `notifications.>`, the receipt family
-included, and `ListenerHost` and `Host` also subscribe `notifications.>`, so they read each frame's
-receipt subject as it is relayed and can answer it too. A forged `done` acknowledges a frame its
-session then never receives. For an edge machine and a `ListenerHost` user that adds nothing past
-the reach below, since each can already update or delete any session consumer; a `Host` user holds
-no session-consumer call, so for it the receipt is reach it would not have otherwise, which a deny
-of `notifications.envoy.relayreply.>` on every grant but the edge's would take away.
-
-An edge listener holds itself to that list. It keeps no role message for a role's next holder and
-hands no kept lane over, so a publish to a role no session holds is answered 404 with its refusal's
-exception, and the shared listeners' sweeps, every five minutes, hand the kept lane of a role held
-at the edge to its holder. A claim at the edge that takes a role from another session writes no
-takeover record and runs no takeover pass, and its session relay copies no role message to a kept
-lane: a frame of a role another session holds goes to the edge session as every frame does. Two
-limits of edge mode follow from that, against the role takeover's promise that a session taking a
-role receives what the previous holder had not read. When a claim lands at the edge, the role's
-new holder does not receive the role messages its previous holder had not read: they stay on the
-previous holder's own subject, which that session receives if it comes back and nothing else
-reads. And a role message forwarded to an edge session that has since lost the role still reaches
-that session, while a takeover pass a shared listener runs for the new holder copies it to the new
-holder too, so both sessions receive it (read from the code, not run). A
-delivery exception whose lane the list does not hold, such as the
-report of a refused GitHub or Dispatch event a session follows, is not published: the message is
-acknowledged undelivered to that session and counted on
-`envoy_edge_exceptions_withheld_total{topic_prefix, reason}`.
-
-What the lists do not hold back:
-
-- The session consumers' calls name the consumer by `*`, since each session's consumer is named
-  for its session. A NATS wildcard matches a whole token and a consumer name is one token, so no
-  permission can hold these calls to the edge's own consumers. The edge can create, update,
-  delete, read and pull any consumer of the stream, every other listener's durable, Dispatch's
-  and every session's consumer among them. By updating another listener's durable it can take
-  that listener's push deliveries, and a consumer it creates on any filter reads any stored
-  message, another project's Dispatch event among them.
-- nats-server checks a push consumer's deliver subject against no permission, only that the
-  stream does not carry it, and delivers only where a client subscribes. A delivery is sent under
-  the message's own stream subject, not the deliver subject: each subscription matching the
-  deliver subject receives it as a message of the stream's subject. So through a consumer it
-  creates, the edge can hand any message it stored, or any message of the stream, to any
-  subscriber of any subject the stream does not carry: every project's role lanes and their
-  exception lanes, any reply inbox, and the agent stream subjects. A deliver subject the stream
-  carries is refused as a cycle: the agent subjects, Dispatch, GitHub, Slack, Legion, Ghostwispr,
-  WhatsApp and team topics, the exception lanes of the agent subjects and of team topics, the
-  kept lane, the resume lane and the takeover lane.
-- A push consumer's delivery takes no JetStream API action: the API's import sees the stream
-  subject, not `$JS.API.`, so a delivery to `$JS.API.STREAM.DELETE`, `PURGE` or `UPDATE` of a
-  stream, or to the delete of a bucket's stream, leaves the stream as it was. A stream whose
-  subjects take the deliver subject - another stream of the account, a key-value bucket's stream
-  among them - stores the delivery under its stream subject, as a message of that stream and
-  never as a key, and counts it toward that stream's limits. Both need some other client to
-  subscribe the deliver subject. A consumer created with an idle heartbeat also sends heartbeats,
-  empty status messages that carry no stored subject, to its deliver subject while a client
-  subscribes it; on nats-server 2.15.1 such a heartbeat aimed at a stream delete deletes the stream,
-  and nats-server 2.15.3 refuses the create of a push consumer delivering under `$JS.API.`
-  (`TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt`). No Envoy client
-  subscribes a `$JS.API.` subject, and the edge's own grant subscribes none.
-- nats-server (2.15.1 and 2.15.3) admits a subscription to `notifications.envoy.deliver.>` under the
-  allow entry `notifications.envoy.deliver.*`, and delivers it a subject two tokens past the prefix.
-  No Envoy program publishes such a subject: a relay subject names its session by one token.
-- Today's agent, relay and resume subjects name no project, so an edge listener can publish on
-  any session's.
-- Its key-value calls write every record of the seven listener buckets: interests, roles,
-  sessions, known sessions, Legion agents, CI state and DPoP proofs. They include a consumer on
-  each bucket's stream, which does not carry the notification subjects, so such a consumer can
-  deliver a bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept, resume and
-  takeover subjects wherever a client subscribes them: the cycle refusal above holds only for the
-  notification stream's own consumers. No row creates such a consumer: this one is read from the
-  server's rule above.
-
-Its read is the whole bus until subjects and keys name their project, and its writes through the
-consumer calls are as wide until something other than the edge creates its consumers. The auth
-service answers an `edge-listener` entry of `BROKER_NATS_SERVICES` with the same set for the
-projects the entry lists, and the deployment repository's hub user for an edge listener copies it
-entry for entry from `packages/envoy/natsgrant/testdata/edge.golden.json`, rendered for machine `m`
-and project `PRIV`.
-
-Under the `natslive` tag, against the clustered hub's image (`testnats.HubImage`, nats-server
-2.15.3), `natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
-lane, another project's role, a role that names no project, the Legion wake topic, a Slack topic
-and a GitHub exception lane, and the server refuses exactly the second group.
-`TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts` there has one edge
-machine answer another machine's frame on that machine's receipt subject, and be refused a
-subscription to that machine's receipts. `TestTheEdgeGrantsConsumerCallsReachPastItsPublishList`
-pins the notification stream's consumer reach above: a push consumer of the edge's delivers on
-another project's role subject, a consumer of the edge's reads another project's stored Dispatch
-event, a deliver subject the stream carries is refused as a cycle, the edge updates and deletes
-another listener's durable, and a subscription under `deliver.>` is delivered a two-token subject.
-
-`natsgrant/natsgrant_jsapi_live_test.go` holds five rows that aim a server's own answer at the
-JetStream API, each run on nats-server 2.15.1 (`testnats.VMHubImage`) and on 2.15.3
-(`testnats.HubImage`). `TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI` pins the
-JetStream API and capture outcomes on scratch streams and buckets of the edge's account, and the
-stream subject a delivery is received under, and
-`TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt` the heartbeat's.
-`TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI` has the server refuse the edge's update
-of a bucket's stream, and its control an administrator's republish of an empty value to a stream
-delete. `TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI` has the edge's direct gets
-refused, a listener's direct gets aimed at the API as its control, and the edge's stream message
-get, stream info and key write aimed the same way. `TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete`
-has a `no_wait` pull's `404 No Messages` status and a synchronous ack's empty reply aimed at the
-stream-delete API, the edge's own direct delete refused and the same pull and ack answered on its
-inbox as controls. On 2.15.1 each answer aimed at the API reaches it: the republish, the
-listener's direct gets, the heartbeat, the pull status and the ack reply each delete or change a
-scratch stream. On 2.15.3 each is refused: a publish whose reply is under `$JS.` at the publish, a
-push consumer delivering under `$JS.API.` at its create, and a republish there by suppressing it,
-each row with a control that the same route works to a plain subject. The deployment renders the
-edge set on the clustered hub alone, which runs 2.15.3, so no deployed edge has these reaches, and
-day one's acceptance of the edge's stream delete, until the hub that renders the set ran 2.15.3,
-is met. Of the users these rows run, only the listener's is one the VM hub renders, on 2.15.1: its
-direct get still reaches the API there. The rows keep their 2.15.1 half, and
-`testnats.VMHubImage`, until the VM hub is removed.
-`cmd/listener/edge_live_test.go` runs the listener under the set: it starts, relays a send, is
-reached by a role message through a shared listener, takes a role another session holds and is
-relayed a role message of a role another session holds, with no refusal, and its start ends,
-naming the prefix, under the set without it. Its relay frames are answered by an observer whose
-grant publishes the edge's inbox prefix, reach no rendered set holds.
+No set here serves an edge listener (`ENVOY_EDGE_UPSTREAM_URL`): it holds no NATS user of its own.
+Its only NATS connections are its relay sockets' session connections, one for each pair of an
+agent token and a session, which the NATS auth service admits under an
+`edge-session/<machine id>/*=<account>` entry of `BROKER_NATS_SERVICES`, an entry that names no
+project, with the caller's agent token, and answers with `natsgrant.EdgeSession`: one subscribe,
+that session's relay subject spelled with the token's Dispatch id, and one publish, that session's
+frame receipts under the same token, and nothing else (`packages/envoy/README.md`, "The relay
+socket"). The auth service refuses an `edge-listener` entry at connect.
 
 `DaemonPermissions()` is the grant of a Legion daemon's dedicated NATS user. It publishes the
 notification stream's info request, its stored-message get
@@ -5265,13 +5076,11 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   listener lease message, with its headers, onto any captured subject; Daemon can have a
   notification it may pull stored, under the notification's own subject, in any stream that
   captures the pull's reply subject, and OSSVFind can the same with a notification its durable
-  admits; Edge, which writes buckets but holds no direct get of them, can publish a notification
-  and have it stored elsewhere through its pull of any consumer, as Daemon can; OSSVFindConsumers,
-  while its durable is absent, can create it as a push consumer whose deliver subject it chooses,
-  and Edge can create such consumers on a bucket's stream or the notification stream, so that while
-  some client subscribes that subject any stream capturing it stores each message the consumer's
-  filters admit (`EdgePermissions`, above, says what such a delivery reaches); every
-  other principal can store only a server JSON document,
+  admits; OSSVFindConsumers, while its durable is absent, can create it as a push consumer whose
+  deliver subject it chooses, so that while some client subscribes that subject any stream
+  capturing it stores each message the consumer's filters admit (`natsgrant.OSSVFindConsumers()`,
+  below, says what such a delivery reaches); every other principal can store only a server JSON
+  document,
   and the held operator writes keys by design. Session grants hold no `$JS.API.` publish. So no
   record the hold trusts for completion is in NATS (the broker's cutover record in Postgres
   decides), and every reader of a bucket value decodes strictly and fails closed on a value that is
@@ -5347,9 +5156,9 @@ other kind that reads consumers of the stream reaching all of them (`Daemon()` a
 kinds' session consumer calls), and it holds no consumer create, so the runner cannot change the
 filters it reads through, and no stored-message get and no direct get. nats-server checks the
 reply subject of a pull against no permission, and 2.15.3, which the clustered hub runs, refuses
-only one under `$JS.` (`EdgePermissions`, above), so, as `Daemon()` can, a holder can have each
-notification its durable admits delivered to a subject of its choosing and stored by any stream
-that captures that subject (`released`, above). So only the runner, which runs reviewed code,
+only one under `$JS.`, so, as `Daemon()` can, a holder can have each notification its durable
+admits delivered to a subject of its choosing and stored by any stream that captures that subject
+(`released`, above). So only the runner, which runs reviewed code,
 holds this kind; the deployment's test Jobs hold no NATS credential, and no second durable is
 named.
 `natsgrant.OSSVFindConsumers()` is the grant of the Job that makes that consumer: it publishes
@@ -5361,15 +5170,17 @@ the inbox prefix `_INBOX_ossv_find_consumers`; it holds no next message, no ackn
 consumer delete, no stored-message get and no direct get. Each prefix is one subject token, with
 no trailing dot, so neither kind's subscribe reaches the other's inbox. NATS authorizes subjects
 alone, so a create's body can name any filter subject and, for a push consumer, a deliver subject
-of its choosing, which nats-server checks against no permission (`EdgePermissions`, above, says
-what each version does check). So while the durable does not exist (at the first
+of its choosing, which nats-server checks against no permission, only that the stream does not
+carry it; 2.15.3 also refuses the create of a push consumer delivering under `$JS.API.`. A
+delivery is sent under the message's own stream subject to each subscriber of the deliver
+subject. So while the durable does not exist (at the first
 apply, or after the hub loses it), a holder of `ossv-find-consumers` can create it as a push
 consumer and have every message a filter it names admits delivered to a subject of its choosing:
 to its own inbox, which it reads, or to another subject, where any subscriber reads it and, while
-a client subscribes it, any stream that captures that subject stores it, as the edge listener's
-consumer creates can (`EdgePermissions`, above). An existing pull durable cannot become a push
-consumer, but an update can set its inactive threshold, after which the server deletes it once no
-client has pulled from it for that long, so a holder can bring that absence about. So the
+a client subscribes it, any stream that captures that subject stores it. An existing pull durable
+cannot become a push consumer, but an update can set its inactive threshold, after which the
+server deletes it once no client has pulled from it for that long, so a holder can bring that
+absence about. So the
 deployment runs that kind only in the Job of its apply. Both grants name a consumer of the
 notification stream, which serves every project, so neither can be held to projects: each entry
 takes no machine id and `*` alone, and the broker refuses one with a machine id, with `-` or with

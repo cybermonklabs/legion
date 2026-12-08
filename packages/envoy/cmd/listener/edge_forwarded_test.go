@@ -7,10 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"authelia.com/provider/oauth2/handler/rfc9449"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -19,128 +20,104 @@ import (
 
 // The edge listener behind Google's global external Application Load Balancer. Every request
 // reaches it from a Google Front End proxy in 35.191.0.0/16 or 130.211.0.0/22, with the caller's
-// address as the second-to-last entry of the one X-Forwarded-For line the balancer writes, and
-// the balancer sends a body-less request that got a 502, 503 or 504 once more, with the same
-// headers, its DPoP proof included.
+// address as the second-to-last entry of the one X-Forwarded-For line the balancer writes. The
+// edge's gate (edgeGate) spends a request of the caller's address bucket before it asks Dispatch
+// about the request's agent token, and gives an admitted request's back, so only junk spends it.
 
 const (
-	// edgeLBProject is the project the edge of these rows serves.
-	edgeLBProject = "PRIV"
 	// edgeLBAddress is the balancer's own address, the last entry Google appends.
 	edgeLBAddress = "34.120.0.1"
-	// edgeLBToken is the collaborator's live token, of edgeLBProject.
-	edgeLBToken = "access-token-of-the-collaborator"
 )
+
+// edgeLBToken is the collaborator's live agent token, which the stand-in Dispatch accepts.
+var edgeLBToken = "dsp_" + strings.Repeat("c", 43)
 
 // forwardedFor is the X-Forwarded-For line Google's balancer writes for a client at address.
 func forwardedFor(address string) string { return address + ", " + edgeLBAddress }
 
-// edgeLBPresentation is one request a caller signed: its Authorization and its DPoP proof, which a
-// retry of the request sends again unchanged.
-type edgeLBPresentation struct {
-	method, path, body   string
-	authorization, proof string
+// edgeLBDispatch is a stand-in Dispatch that answers GET /api/v1/whoami for edgeLBToken as a
+// person's agent token of PRIV and 401 for every other bearer, and counts the asks it is sent.
+type edgeLBDispatch struct {
+	server *httptest.Server
+	asked  atomic.Int64
 }
 
-// presentEdgeLB is the request caller's client signs for method and path under token.
-func presentEdgeLB(t *testing.T, caller *ciphertokentest.Caller, method, path, token, body string) edgeLBPresentation {
+func newEdgeLBDispatch(t *testing.T) *edgeLBDispatch {
 	t.Helper()
-	signed := caller.Signed(t, method, listenerBrokerOrigin+path, token)
-	return edgeLBPresentation{method: method, path: path, body: body,
-		authorization: signed.Header.Get("Authorization"), proof: signed.Header.Get("DPoP")}
-}
-
-// through is the presentation as it reaches the listener over a connection from peer, carrying
-// each of forwarded as one X-Forwarded-For line.
-func (p edgeLBPresentation) through(peer string, forwarded ...string) *http.Request {
-	request := httptest.NewRequest(p.method, p.path, strings.NewReader(p.body))
-	request.Host = "127.0.0.1:9020"
-	request.RemoteAddr = peer
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", p.authorization)
-	request.Header.Set("DPoP", p.proof)
-	for _, line := range forwarded {
-		request.Header.Add("X-Forwarded-For", line)
-	}
-	return request
-}
-
-// edgeLBBroker is a stub broker that calls edgeLBToken the collaborator's live token, of
-// edgeLBProject and bound to caller's key.
-func edgeLBBroker(t *testing.T, caller *ciphertokentest.Caller) *ciphertokentest.StubBroker {
-	t.Helper()
-	broker := ciphertokentest.NewStubBroker(t)
-	answer := sessionAnswer("ses_collaborator", "outside@example.com", caller.JKT())
-	answer.Projects = []string{edgeLBProject}
-	broker.Says(edgeLBToken, answer)
-	return broker
-}
-
-// edgeLBTokens is the broker-token credential over the broker at brokerURL and replay
-// (listenerBrokerTokensOver), with two introspections an address and a clock that does not move:
-// no bucket refills between two requests however slowly the box runs them, so which request a
-// bucket refuses is decided by the requests alone.
-func edgeLBTokens(t *testing.T, brokerURL string, replay rfc9449.DPoPReplayStorage) *brokerTokens {
-	t.Helper()
-	frozen := time.Now()
-	return listenerBrokerTokensOver(t, brokerURL, replay, func(options *ciphertoken.Options) {
-		options.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 2}
-		options.Now = func() time.Time { return frozen }
-	})
-}
-
-// edgeLBAuth is the edge's admission of edgeLBProject over tokens.
-func edgeLBAuth(tokens *brokerTokens, logger *logging.Logger) listenerAPIAuth {
-	return listenerAPIAuth{brokers: tokens, edgeProjects: []string{edgeLBProject}, privateProjects: allPublicView(), logger: logger}
+	d := &edgeLBDispatch{}
+	d.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.asked.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer "+edgeLBToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":"UNAUTHORIZED","error":"unknown credential"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"kind":"agent","owner":"collaborator","project":null,"scopes":["person"],"service":null,"session":null,` +
+			`"sign_in_required":false,"token_id":"tok-collaborator","projects":["PRIV"]}`))
+	}))
+	t.Cleanup(d.server.Close)
+	return d
 }
 
 // noContent is a route that serves every request it is handed.
 var noContent = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-// edgeLBSender sends GET /v1/sessions as caller through handler, the edge's admission over a
-// stub broker that knows edgeLBToken alone.
+// edgeLBSender sends GET /v1/sessions through the edge's gate over the stand-in Dispatch, to a
+// route that answers 204 every request the gate admits.
 type edgeLBSender struct {
-	t       *testing.T
-	caller  *ciphertokentest.Caller
-	broker  *ciphertokentest.StubBroker
-	handler http.Handler
-	junk    int
+	t        *testing.T
+	dispatch *edgeLBDispatch
+	handler  http.Handler
+	junk     int
 }
 
-// newEdgeLBSender is an edge over edgeLBTokens and an in-memory spent-proof store, logging to
-// logged (nil discards the log).
+// newEdgeLBSender is the edge's gate with two requests an address and a clock that does not move:
+// no bucket refills between two requests however slowly the box runs them, so which request a
+// bucket refuses is decided by the requests alone. It logs to logged (nil discards the log).
 func newEdgeLBSender(t *testing.T, logged io.Writer) *edgeLBSender {
 	t.Helper()
 	if logged == nil {
 		logged = io.Discard
 	}
-	caller := ciphertokentest.NewCaller(t)
-	broker := edgeLBBroker(t, caller)
-	handler := apiAuth(edgeLBAuth(edgeLBTokens(t, broker.Server.URL, &spentProofsInMemory{}), logging.NewWithWriter("test-machine", logged)), noContent)
-	return &edgeLBSender{t: t, caller: caller, broker: broker, handler: handler}
+	dispatch := newEdgeLBDispatch(t)
+	frozen := time.Now()
+	gate := &edgeGate{
+		tokens: agenttoken.New(agenttoken.Options{DispatchURL: dispatch.server.URL, HTTPClient: dispatch.server.Client()}),
+		bucket: ratelimit.NewKeyed(ratelimit.Limit{Every: time.Hour, Burst: 2}),
+		spent:  ratelimit.NewBounded(edgeTokenLimit, edgeTokenBucketsKept),
+		logger: logging.NewWithWriter("test-machine", logged),
+		now:    func() time.Time { return frozen },
+	}
+	return &edgeLBSender{t: t, dispatch: dispatch, handler: gate.wrap(noContent)}
 }
 
-// send is one request under token, or under a token the broker never issued, a fresh one each
-// call, when token is empty, from peer with each of forwarded as one X-Forwarded-For line. It
+// send is one request under token, or under an agent token Dispatch never issued, a fresh one
+// each call, when token is empty, from peer with each of forwarded as one X-Forwarded-For line. It
 // answers the response.
 func (s *edgeLBSender) send(token, peer string, forwarded ...string) *httptest.ResponseRecorder {
 	s.t.Helper()
 	if token == "" {
 		s.junk++
-		token = fmt.Sprintf("junk-token-%d", s.junk)
+		token = fmt.Sprintf("dsp_%043d", s.junk)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	request.RemoteAddr = peer
+	request.Header.Set("Authorization", "Bearer "+token)
+	for _, line := range forwarded {
+		request.Header.Add("X-Forwarded-For", line)
 	}
 	recorder := httptest.NewRecorder()
-	s.handler.ServeHTTP(recorder, presentEdgeLB(s.t, s.caller, http.MethodGet, "/v1/sessions", token, "").through(peer, forwarded...))
+	s.handler.ServeHTTP(recorder, request)
 	return recorder
 }
 
-// A stranger behind Google's proxies spends the introspection bucket of its own address, the
-// second-to-last X-Forwarded-For entry, and no other caller's: tokens the broker never issued,
-// sent through one proxy, leave the collaborator behind the same proxy its own bucket, and the
-// stranger's bucket follows it to a proxy of the other range. An IPv6 caller is keyed by its /64,
-// as the broker's own edge keys it, so one host cannot take a fresh bucket from each of its
-// addresses, and an IPv4 address written as IPv6 is that IPv4 address, the proxy's and the
-// caller's alike.
+// A stranger behind Google's proxies spends the bucket of its own address, the second-to-last
+// X-Forwarded-For entry, and no other caller's: agent tokens Dispatch never issued, sent through
+// one proxy, leave the collaborator behind the same proxy its own bucket, and the stranger's
+// bucket follows it to a proxy of the other range. An IPv6 caller is keyed by its /64, as the
+// broker's own edge keys it, so one host cannot take a fresh bucket from each of its addresses,
+// and an IPv4 address written as IPv6 is that IPv4 address, the proxy's and the caller's alike.
 func TestEdgeForwardedAddressKeysEachCallersOwnBucket(t *testing.T) {
 	t.Parallel()
 	sender := newEdgeLBSender(t, nil)
@@ -170,11 +147,10 @@ func TestEdgeForwardedAddressKeysEachCallersOwnBucket(t *testing.T) {
 	}
 }
 
-// A peer outside Google's ranges is keyed by its own connection, as every request was before the
-// edge read a forwarded address, and its X-Forwarded-For chooses nothing: naming the
-// collaborator's address spends the peer's own bucket and not the collaborator's, naming another
-// address does not give it a fresh one, and two lines or one entry are not refused, since nothing
-// is read from them.
+// A peer outside Google's ranges is keyed by its own connection, and its X-Forwarded-For chooses
+// nothing: naming the collaborator's address spends the peer's own bucket and not the
+// collaborator's, naming another address does not give it a fresh one, and two lines or one entry
+// are not refused, since nothing is read from them.
 func TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing(t *testing.T) {
 	t.Parallel()
 	sender := newEdgeLBSender(t, nil)
@@ -199,7 +175,7 @@ func TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing(t *testing.T) {
 
 // A request from Google's proxies whose X-Forwarded-For is not the one line Google writes - none,
 // two lines, one entry, or an entry there that is no address - is refused 400 before anything of
-// it is judged: the broker is asked nothing and no bucket is spent, since such a request names no
+// it is judged: Dispatch is asked nothing and no bucket is spent, since such a request names no
 // caller to charge, and reading the wrong entry would hand the choice of a bucket to the caller.
 func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
 	t.Parallel()
@@ -216,15 +192,15 @@ func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
 		{name: "an entry that is no address", forwarded: []string{"unknown, " + edgeLBAddress}},
 	} {
 		logged.Reset()
-		asked := sender.broker.Count()
+		asked := sender.dispatch.asked.Load()
 		recorder := sender.send(edgeLBToken, "35.191.7.7:40001", tc.forwarded...)
 		if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "X-Forwarded-For") {
 			t.Errorf("%s: status %d body %s, want 400 naming X-Forwarded-For", tc.name, recorder.Code, recorder.Body.String())
 		}
-		if got := sender.broker.Count(); got != asked {
-			t.Errorf("%s: the broker was asked %d times about a request the edge refused", tc.name, got-asked)
+		if got := sender.dispatch.asked.Load(); got != asked {
+			t.Errorf("%s: Dispatch was asked %d times about a request the edge refused", tc.name, got-asked)
 		}
-		if !strings.Contains(logged.String(), "listener: edge request without the address Google's load balancer forwards") {
+		if !strings.Contains(logged.String(), "edge: request without the address Google's load balancer forwards") {
 			t.Errorf("%s: the refusal logged no line saying why: %s", tc.name, logged.String())
 		}
 	}
@@ -235,27 +211,53 @@ func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
 	}
 }
 
-// A listener that is no edge reads no forwarded address, whoever its peer is: a request from
-// Google's ranges is keyed on its connection, its X-Forwarded-For chooses nothing, and a header of
-// two lines is no refusal.
+// A listener that is no edge reads no forwarded address, whoever its peer is: its broker-token
+// credential's introspection bucket keys a request from Google's ranges on its connection, its
+// X-Forwarded-For chooses nothing, and a header of two lines is no refusal.
 func TestEdgeForwardedAddressIsReadByTheEdgeAlone(t *testing.T) {
 	t.Parallel()
-	sender := newEdgeLBSender(t, nil)
-	sender.handler = apiAuth(listenerAPIAuth{brokers: edgeLBTokens(t, sender.broker.Server.URL, &spentProofsInMemory{}), privateProjects: allPublicView(),
-		logger: logging.NewWithWriter("test-machine", io.Discard)}, noContent)
+	caller := ciphertokentest.NewCaller(t)
+	broker := ciphertokentest.NewStubBroker(t)
+	const collaborator = "access-token-of-the-collaborator"
+	answer := sessionAnswer("ses_collaborator", "outside@example.com", caller.JKT())
+	answer.Projects = []string{"PRIV"}
+	broker.Says(collaborator, answer)
+	frozen := time.Now()
+	tokens := listenerBrokerTokensOver(t, broker.Server.URL, &spentProofsInMemory{}, func(options *ciphertoken.Options) {
+		options.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 2}
+		options.Now = func() time.Time { return frozen }
+	})
+	handler := apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", io.Discard)}, noContent)
+	junk := 0
 	for _, step := range []struct {
 		what        string
 		token, peer string
 		forwarded   []string
 		want        int
 	}{
-		{what: "two lines from Google's range", token: edgeLBToken, peer: "35.191.7.7:40001", forwarded: []string{"198.51.100.9", forwardedFor("203.0.113.9")}, want: http.StatusNoContent},
+		{what: "two lines from Google's range", token: collaborator, peer: "35.191.7.7:40001", forwarded: []string{"198.51.100.9", forwardedFor("203.0.113.9")}, want: http.StatusNoContent},
 		{what: "a junk token forwarded for one address", peer: "35.191.7.8:40002", forwarded: []string{forwardedFor("198.51.100.1")}, want: http.StatusUnauthorized},
 		{what: "a second, forwarded for it again", peer: "35.191.7.8:40003", forwarded: []string{forwardedFor("198.51.100.1")}, want: http.StatusUnauthorized},
 		{what: "a third from the same proxy, forwarded for another address", peer: "35.191.7.8:40004", forwarded: []string{forwardedFor("198.51.100.2")}, want: http.StatusTooManyRequests},
 	} {
-		if got := sender.send(step.token, step.peer, step.forwarded...).Code; got != step.want {
-			t.Errorf("%s (peer %s, X-Forwarded-For %q): status %d, want %d", step.what, step.peer, step.forwarded, got, step.want)
+		token := step.token
+		if token == "" {
+			junk++
+			token = fmt.Sprintf("junk-token-%d", junk)
+		}
+		signed := caller.Signed(t, http.MethodGet, listenerBrokerOrigin+"/v1/sessions", token)
+		request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+		request.Host = "127.0.0.1:9020"
+		request.RemoteAddr = step.peer
+		request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+		request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+		for _, line := range step.forwarded {
+			request.Header.Add("X-Forwarded-For", line)
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != step.want {
+			t.Errorf("%s (peer %s, X-Forwarded-For %q): status %d, want %d", step.what, step.peer, step.forwarded, recorder.Code, step.want)
 		}
 	}
 }

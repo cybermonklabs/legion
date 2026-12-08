@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/legiontasks"
 )
@@ -62,6 +63,9 @@ const (
 	// taskRelayWithheldLine: a value of a project the holder does not see, not relayed (INFO;
 	// sessionRelays.taskVerdict).
 	taskRelayWithheldLine = "task relay withheld a claim's task value of a closing or private project the holder does not see"
+	// taskRelayEdgeBoundLine: a value not relayed to a holder bound to an agent token, whose relay
+	// socket at the edge hands its client no task frame (INFO; sessionRelays.taskVerdict).
+	taskRelayEdgeBoundLine = "task relay withheld a claim's task value from a holder bound to an agent token: its relay socket at the edge hands its client no task frame"
 )
 
 // taskRecord is a key's newest record as the task bucket's watch delivered it: a put of value, or a
@@ -123,6 +127,9 @@ type taskRelayed struct {
 // (privateProjects.whenAnswered) or at the claim's next change, which the holder's next
 // registration here writes. A value of a project the holder does not see is relayed to no one,
 // its line written once for each record, until a change of the claim finds a holder that sees it.
+// A holder whose record binds it to an agent token is relayed no value of any project, its own
+// line written once for each record: its relay socket at the edge hands its client only a frame
+// that carries its session's receipt subject, which a task frame never does.
 // The frame is a core message on the holder's relay subject and is stored nowhere, so it has no
 // private form of its own; the rule is its only gate.
 //
@@ -131,14 +138,7 @@ type taskRelayed struct {
 // how the listener learns its NATS user holds the session consumers' calls. Only the grants of the
 // listeners no session shares a user with hold those calls, and they hold the task bucket's reads
 // beside them (natsgrant.Listener and natsgrant.ListenerHost), so a listener connecting as a host
-// or Dispatch user never opens the bucket, and logs nothing of it. The edge listener's grant holds
-// the session consumers' calls and none of the bucket's reads (natsgrant.Edge), so an edge listener
-// runs no task relay at all (startTaskRelay). So no task frame reaches an edge session's relay
-// socket (relay_socket.go): no listener publishes one on its relay subject, since the edge runs no
-// task relay and every other listener relays only the sessions whose consumer it relays
-// (sessionRelays.wanted), which an edge session's entry does not name; and the socket forwards only
-// a frame whose reply is a relay receipt naming its session (relayReceiptOf), and a task frame
-// carries no reply (sessionRelays.publishTaskFrame).
+// or Dispatch user never opens the bucket, and logs nothing of it.
 //
 // It opens the bucket and never creates it (bus.OpenKeyValue): the Legion daemons create it. A
 // bucket that does not exist yet is waited for quietly, looked up again every interval, with one
@@ -209,13 +209,8 @@ type taskRelay struct {
 // whole again readInterval after each whole read that completed. It ties itself to that
 // connection: a disconnect stops its copy following the bucket, a reconnect watches the bucket
 // again on the new connection in the background, and the connection's drain ends its watcher
-// (end). An edge listener (relays' edge grant set) gets nil, a relay that does not run, whose stop
-// does nothing: its grant holds none of the bucket's reads (natsgrant.Edge), so it asks the server
-// for none of them.
+// (end).
 func startTaskRelay(relays *sessionRelays, interval, readInterval, openWait time.Duration) *taskRelay {
-	if relays.cfg.edge != nil {
-		return nil
-	}
 	client := relays.cfg.client
 	r := &taskRelay{
 		client:       client,
@@ -442,8 +437,11 @@ func (r *taskRelay) relayKey(key string) {
 	// weighed on, or at the claim's next change, which the holder's next registration here writes;
 	// one of a project the holder does not see is relayed at the claim's next change that finds the
 	// holder sees it, its line written once.
+	// The record is read once, from this listener's copy of the session bucket, and both the rule
+	// and the frame's subject take it (sessionRelays.taskVerdict, publishTaskFrame).
+	entry, _ := r.relays.sessions.Get(holder)
 	project := roleProject(key)
-	verdict, answer := r.relays.taskVerdict(holder, project)
+	verdict, answer := r.relays.taskVerdict(holder, entry, project)
 	switch verdict {
 	case privateFrameHold:
 		if answer.unknown() {
@@ -461,7 +459,11 @@ func (r *taskRelay) relayKey(key string) {
 			return
 		}
 		r.relayedTo(key, withheld)
-		r.logger.Info(taskRelayWithheldLine,
+		line := taskRelayWithheldLine
+		if entry.Edge != nil {
+			line = taskRelayEdgeBoundLine
+		}
+		r.logger.Info(line,
 			slog.String("claim", key),
 			slog.String("session_id", holder),
 			slog.String("project", project),
@@ -469,7 +471,7 @@ func (r *taskRelay) relayKey(key string) {
 			slog.Uint64("revision", record.revision))
 		return
 	}
-	if err := r.publish(key, holder, epoch, record); err != nil {
+	if err := r.publish(key, holder, entry, epoch, record); err != nil {
 		if r.ctx.Err() != nil {
 			return
 		}
@@ -500,10 +502,11 @@ func (r *taskRelay) relayedTo(key string, sent taskRelayed) {
 }
 
 // publish publishes record, key's record of epoch, to holder as a task frame
-// (sessionRelays.publishTaskFrame): a core message on the holder's relay subject carrying the four
-// legiontasks headers and the value's bytes as the bucket holds them, empty for a delete, and no
-// reply subject, since the relay asks nothing of the session.
-func (r *taskRelay) publish(key, holder, epoch string, record taskRecord) error {
+// (sessionRelays.publishTaskFrame): a core message on the holder's relay subject, spelled from
+// entry, the holder's record the value was weighed on, carrying the four legiontasks headers and
+// the value's bytes as the bucket holds them, empty for a delete, and no reply subject, since the
+// relay asks nothing of the session.
+func (r *taskRelay) publish(key, holder string, entry session.SessionEntry, epoch string, record taskRecord) error {
 	header := nats.Header{}
 	header.Set(legiontasks.HeaderClaim, key)
 	header.Set(legiontasks.HeaderEpoch, epoch)
@@ -511,7 +514,7 @@ func (r *taskRelay) publish(key, holder, epoch string, record taskRecord) error 
 	header.Set(legiontasks.HeaderOp, record.op)
 	ctx, cancel := context.WithTimeout(r.ctx, sessionConsumerCallTimeout)
 	defer cancel()
-	return r.relays.publishTaskFrame(ctx, holder, header, record.value)
+	return r.relays.publishTaskFrame(ctx, holder, entry, header, record.value)
 }
 
 // disconnected is the relay's disconnect hook: its copy stops following the bucket

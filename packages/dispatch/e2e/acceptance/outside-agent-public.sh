@@ -1,28 +1,33 @@
 #!/usr/bin/env bash
 # shellcheck source-path=SCRIPTDIR
-# The public leg of the outside agent's acceptance, rows P1 to P10 and the Codex leg's C0 to C7:
-# what an outside person's agent does and is refused from the public internet, off the private
-# network, through the three edge origins alone. A workflow on a runner on the public internet runs
-# it after its own browser has signed the test person in. outside-agent-acceptance.md, beside this
-# file, says what each row reads, how the tailnet leg starts this one, and the gate both legs make.
+# The public leg of the outside agent's acceptance, rows P1 to P7, P9 and P10 and the Codex leg's C0
+# to C7: what an outside person's agent does and is refused from the public internet, off the
+# private network, through the three edge origins alone. A workflow on a runner on the public
+# internet runs it after its own browser has signed the test person in. outside-agent-acceptance.md,
+# beside this file, says what each row reads, how the tailnet leg starts this one, and the gate both
+# legs make. There is no row P8: the edge listener admits a Dispatch agent token alone, and no
+# broker token, whose expiry at the edge P8 would read.
 #
 # It is written for bash 3.2 (as macOS ships it) and later, and sources outside-agent-lib.sh from
 # beside it, what both legs share. It drives what the outside person installs and runs: Oh My Pi
 # (`omp`) in tmux, as packages/pi-envoy/scripts/smoke-delivery.sh runs it, the `dispatch` command
 # the plugin ships, and curl; and, after P10, outside-agent-codex.sh beside it, which runs the
 # Codex CLI with the codex-envoy plugin under P2's device login (rows C0-C7). Calls that carry the
-# agent's broker credential, which only the holder of its key can sign, go through
-# outside-agent-probe.ts beside this file, run with bun.
+# agent's broker credential to Dispatch, which only the holder of its key can sign, and calls that
+# carry its agent token to the edge listener go through outside-agent-probe.ts beside this file,
+# run with bun.
 #
 # Every process it starts runs with `env -i` and section (c)'s settings alone, under a HOME of
 # its own in a `mktemp -d` directory, so nothing of the machine it runs on reaches them:
-#   ENVOY_URL=<OUTSIDE_LISTENER_URL> ENVOY_INBOUND=listener DISPATCH_URL=<OUTSIDE_DISPATCH_URL>
-#   DISPATCH_TOKEN_BROKER=1 AGENT_SECRETS_URL=<OUTSIDE_BROKER_URL>
+#   DISPATCH_URL=<OUTSIDE_DISPATCH_URL> DISPATCH_TOKEN_BROKER=1 AGENT_SECRETS_URL=<OUTSIDE_BROKER_URL>
 #   AGENT_SECRETS_MACHINE_IDENTITY=device-login AGENT_SECRETS_PROJECTS=<OUTSIDE_PROJECT>
 # beside PATH, HOME, TERM, TMPDIR and OMP_SKIP_SETUP=1, Oh My Pi's own switch that skips its
-# first-run setup wizard, which a fresh HOME would otherwise open. No model credential,
-# ENVOY_NATS_URL, ENVOY_TOKEN or DISPATCH_TOKEN reaches any of them: the Oh My Pi session runs on
-# the probe's keyless scripted model at 127.0.0.1 (P4).
+# first-run setup wizard, which a fresh HOME would otherwise open. Their Envoy is the docs page's
+# block (docs/site/src/content/docs/dispatch/for-agents.md, "Write envoy.json"), written to that
+# HOME's ~/.config/legion/envoy.json, mode 0600: {"envoy": {"url": <OUTSIDE_LISTENER_URL>,
+# "token": <the token in OUTSIDE_AGENT_TOKEN_FILE>, "inbound": "listener"}}. No model credential,
+# ENVOY_* variable, ENVOY_NATS_URL or DISPATCH_TOKEN reaches any of them: the Oh My Pi session runs
+# on the probe's keyless scripted model at 127.0.0.1 (P4).
 #
 # Inputs, each named by the row that cannot run without it:
 #   OUTSIDE_DISPATCH_URL, OUTSIDE_BROKER_URL, OUTSIDE_LISTENER_URL
@@ -39,7 +44,17 @@
 #   OUTSIDE_PI_ENVOY_VERSION  the @sjawhar/pi-envoy release P1 installs; OUTSIDE_PI_ENVOY_PACKAGE
 #                             names a package path or tarball instead, for a local stack.
 #   OUTSIDE_REPOSITORY        owner/name of the repository the scratch project's issue resolves
-#                             to, whose events P5 must be admitted to.
+#                             to, whose events P5 must be refused too: the edge serves no GitHub
+#                             topic.
+#   OUTSIDE_AGENT_TOKEN_FILE  a file holding the test person's Dispatch agent token, listing the
+#                             scratch project, which the workflow's browser mints as the test person
+#                             (Settings, Agent tokens): the token the edge listener admits, which
+#                             the Oh My Pi session, the Codex session and the probe present there.
+#                             The rows that reach the edge listener (P4, P5, P6, P10, C1, C4 and
+#                             C5) read UNKNOWN naming it where it is unset, as they do for
+#                             OUTSIDE_LISTENER_URL, and so does the whole T5 window: it opens only
+#                             with a socket at the edge, so T5-agent, T5-cookie and T5-passkey all
+#                             read UNKNOWN without it. No other row reads it.
 #   OUTSIDE_PATH_TARGETS      the target list outside-path-reach.sh reads (P9).
 #   OUTSIDE_REVOKE_COMMAND    the workflow's revoke step (row revocations), and OUTSIDE_T5_COMMAND
 #                             its browser in the T5 window (rows T5-cookie and T5-passkey).
@@ -56,12 +71,11 @@
 # Optional: OUTSIDE_CODEX_ENVOY_SOURCE=checkout (a development run of the Codex leg, whose C0 reads
 # UNKNOWN); OUTSIDE_OTHER_PROJECT (default EXAMPLE) and OUTSIDE_OTHER_REPOSITORY (default
 # example-owner/example-repo), the project and repository P5 must be refused;
-# OUTSIDE_AGENT_PUBLIC_TSV, a file that gets a copy of the TSV; OUTSIDE_GITHUB_EVENT_SECONDS
-# (default 900), how long P5 waits for an event; OUTSIDE_T5_SECONDS (default 1200), the longest
-# the T5 window stays open.
+# OUTSIDE_AGENT_PUBLIC_TSV, a file that gets a copy of the TSV; OUTSIDE_T5_SECONDS (default 1200),
+# the longest the T5 window stays open.
 #
-# Output: on stdout a TSV, the header `row want got verdict`, one line per row P1 to P10, the
-# Codex leg's C0 to C7, the rows revocations, T5-agent, T5-cookie and T5-passkey, and a last
+# Output: on stdout a TSV, the header `row want got verdict`, one line per row P1 to P7, P9 and P10,
+# the Codex leg's C0 to C7, the rows revocations, T5-agent, T5-cookie and T5-passkey, and a last
 # `verdict` line. Progress goes to
 # stderr. A row reads PASS, FAIL or UNKNOWN: UNKNOWN when it could not run, its `got` naming what
 # it could not read, never PASS. A row quotes no output of an operator's command, which may print
@@ -137,7 +151,7 @@ other_project=${OUTSIDE_OTHER_PROJECT:-EXAMPLE}
 [ "$other_project" != "$project" ] || other_project="${project}X"
 other_repository=${OUTSIDE_OTHER_REPOSITORY:-example-owner/example-repo}
 [ "$other_repository" != "$repository" ] || other_repository="${repository}-other"
-event_seconds=${OUTSIDE_GITHUB_EVENT_SECONDS:-900}
+agent_token_file=${OUTSIDE_AGENT_TOKEN_FILE:-}
 
 # --- The scratch directory, its HOME and its cleanup: every background child, stopped and waited
 # for, then the Oh My Pi session's tmux server, then the directory, which the session writes under
@@ -176,8 +190,6 @@ session_env=(
   "TERM=${TERM:-xterm-256color}"
   "TMPDIR=${TMPDIR:-/tmp}"
   "OMP_SKIP_SETUP=1"
-  "ENVOY_URL=$listener"
-  "ENVOY_INBOUND=listener"
   "DISPATCH_URL=$dispatch"
   "DISPATCH_TOKEN_BROKER=1"
   "AGENT_SECRETS_URL=$broker"
@@ -185,12 +197,32 @@ session_env=(
   "AGENT_SECRETS_PROJECTS=$project"
 )
 
+# --- The outside person's envoy.json, as the docs page's block writes it: the edge listener's
+# address, the agent token, and `"inbound": "listener"`, in the HOME every child runs under, mode
+# 0600. The token is read into this shell alone and written with printf, a builtin, so no argv
+# carries it. envoy_problem says why there is none: the rows that reach the edge read UNKNOWN
+# naming it, as they do for a missing OUTSIDE_LISTENER_URL. ---
+envoy_problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_AGENT_TOKEN_FILE)
+[ -n "$envoy_problem" ] || [ -n "$work" ] || envoy_problem="mktemp -d made no scratch directory"
+if [ -z "$envoy_problem" ]; then
+  agent_token=$(tr -d ' \r\n' <"$agent_token_file" 2>/dev/null)
+  if [ -z "$agent_token" ]; then
+    envoy_problem="OUTSIDE_AGENT_TOKEN_FILE names $agent_token_file, which holds no token"
+  elif ! mkdir -p "$home/.config/legion" ||
+    ! (umask 077 && printf '{"envoy": {"url": %s, "token": %s, "inbound": "listener"}}\n' \
+      "$(json_string "$listener")" "$(json_string "$agent_token")" >"$home/.config/legion/envoy.json"); then
+    envoy_problem="the envoy.json of the docs page's block could not be written under $home"
+  fi
+  agent_token=''
+fi
+
 # pane: what the Oh My Pi session's tmux pane shows, with its history.
 pane() { tmux -S "$tmux_socket" capture-pane -p -J -S -3000 -t outside-e2e 2>/dev/null; }
 
 # probe COMMAND [ARGS...]: outside-agent-probe.ts as the probe's own session, its one JSON line.
 probe() {
   env -i "${session_env[@]}" OUTSIDE_LISTENER_URL="$listener" OUTSIDE_DISPATCH_URL="$dispatch" \
+    OUTSIDE_AGENT_TOKEN_FILE="$agent_token_file" \
     OUTSIDE_PROBE_SESSION="${probe_as:-$probe_session}" \
     bun "$here/outside-agent-probe.ts" "$@" 2>>"$work/probe.log" </dev/null
 }
@@ -198,6 +230,7 @@ probe() {
 # `probe_exec ... &` names outside-agent-probe.ts itself, which reap stops.
 probe_exec() {
   exec env -i "${session_env[@]}" OUTSIDE_LISTENER_URL="$listener" OUTSIDE_DISPATCH_URL="$dispatch" \
+    OUTSIDE_AGENT_TOKEN_FILE="$agent_token_file" \
     OUTSIDE_PROBE_SESSION="${probe_as:-$probe_session}" \
     bun "$here/outside-agent-probe.ts" "$@" 2>>"$work/probe.log" </dev/null
 }
@@ -207,8 +240,9 @@ unknown_of() { json_field unknown "$1"; }
 
 # refused KIND TOPIC CODE: the probe's answer to KIND (interest or publish) of TOPIC, as the session
 # `probe_as` names (the probe's own by default), is 403 and, where CODE is given, its `code` is CODE.
-# A 5xx is the edge not deciding (repositories_unknown), neither a refusal nor an admission, so it
-# is unread, as is no readable answer. Adds to the row's `wrong` or `unread`.
+# A 5xx is the edge not deciding (Dispatch did not answer it about the token), neither a refusal
+# nor an admission, so it is unread, as is no readable answer. Adds to the row's `wrong` or
+# `unread`.
 refused() {
   local answer status code
   answer=$(probe "$1" "$2")
@@ -387,9 +421,8 @@ else
   fi
 fi
 
-# --- P5's event wait starts now, in the background, so its 15 minutes overlap P4 and P8. The probe
-# trades a fresh token and opens its socket again whenever the edge closes one, as a session's
-# client does, so the wait holds for the whole time and not for one token's life. ---
+# --- P5's GitHub topics: the scratch project's own repository's, which the edge refuses as it
+# refuses every GitHub topic (github_not_served), as another repository's. ---
 owner=${repository%%/*}
 name=${repository#*/}
 sanitize() {
@@ -400,22 +433,18 @@ sanitize() {
   value=${value//>/_}
   printf '%s' "$value"
 }
-admitted_topic="notifications.github.$(sanitize "$owner").$(sanitize "$name").>"
-[ -n "$repository" ] || admitted_topic="notifications.github.<OUTSIDE_REPOSITORY>.>"
-problem5=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PROJECT OUTSIDE_REPOSITORY)
+own_topic="notifications.github.$(sanitize "$owner").$(sanitize "$name").>"
+[ -n "$repository" ] || own_topic="notifications.github.<OUTSIDE_REPOSITORY>.>"
+problem5=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PROJECT OUTSIDE_REPOSITORY OUTSIDE_AGENT_TOKEN_FILE)
+[ -n "$problem5" ] || problem5=$envoy_problem
 [ -n "$problem5" ] || problem5=$(probe_problem)
 case $repository in */*) ;; '') ;; *) problem5="${problem5:+$problem5; }OUTSIDE_REPOSITORY is not owner/name: $repository" ;; esac
-if [ -z "$problem5" ]; then
-  say "P5: waiting up to $event_seconds s for an event of $admitted_topic"
-  probe_as="outside-e2e-events-$nonce" probe_exec github-event "$admitted_topic" "$event_seconds" >"$work/p5.event" &
-  event_pid=$!
-  background="$background $event_pid"
-fi
 
 # --- P4: an Oh My Pi session at the edge, its relay socket, and a message each way. ---
-# The session receives through its own relay socket, and its transcript holds what the peer sends
-# it. Its two sends are scripted: outside-agent-probe.ts sends them as the session's own session
-# id, through the same device login and the same edge, since this runner holds no model
+# The session receives through its own relay socket, set up from the docs page's envoy.json (the
+# agent token, `"inbound": "listener"`), and its transcript holds what the peer sends it. Its two
+# sends are scripted: outside-agent-probe.ts sends them as the session's own session id, with the
+# same agent token through the same edge, since this runner holds no model
 # credential. The session still needs a model, since an Envoy card is handed to it as a turn and a
 # session with no model refuses the card ("Extension sendMessage failed: No model configured"),
 # holding nothing; so it runs on the probe's keyless scripted model (`outside-agent-probe.ts
@@ -425,11 +454,11 @@ fi
 # session holds a message, less the time its sender sent it, the card's envelope `at`; the tailnet
 # leg reads the peer's side by the stamps this leg's messages carry, `at <Unix ms>`.
 want4="the session at ${listener:-<OUTSIDE_LISTENER_URL>} pings ${peer:-<OUTSIDE_PEER_SESSION>}, and holds its pong and its hello within 10 s of the peer's sends; it replies to the hello, and holds the peer's done within 10 s"
-problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_SESSION OUTSIDE_PROJECT)
+problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_SESSION OUTSIDE_PROJECT OUTSIDE_AGENT_TOKEN_FILE)
+[ -n "$problem" ] || problem=$envoy_problem
 [ -n "$problem" ] || problem=$(tool_problem tmux omp)
 [ -n "$problem" ] || problem=$(probe_problem)
 session_id=''
-session_seen_at=''
 model_port=''
 if [ -z "$problem" ]; then
   env -i "${session_env[@]}" bun "$here/outside-agent-probe.ts" model >"$work/model.log" 2>&1 </dev/null &
@@ -522,8 +551,8 @@ EOF
   omp_clear_screens "$tmux_socket" outside-e2e
   # Whether the edge serves a relay socket at all, asked as the probe's own session so that the
   # Oh My Pi session's registration is left as it is. The session opens its socket before it
-  # registers (pi-envoy's envoy.ts, `ENVOY_INBOUND=listener`), so with no socket it never registers,
-  # and its registration is not waited for.
+  # registers (pi-envoy's envoy.ts, `"inbound": "listener"`), so with no socket it never
+  # registers, and its registration is not waited for.
   served=$(json_field granted "$(probe relay-sub "notifications.envoy.deliver.$probe_session")")
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     [ "$served" = true ] || break
@@ -532,9 +561,6 @@ EOF
     session_id=''
     sleep 3
   done
-  # When the session is first read on the list: its socket opened before it registered, so every
-  # token that socket rode was traded before this (P8).
-  [ -z "$session_id" ] || session_seen_at=$(now)
   pong_lag=''
   hello_lag=''
   done_lag=''
@@ -592,8 +618,9 @@ EOF
   fi
 fi
 
-# --- P5: the interests and the publish the edge refuses, and the one it admits. ---
-want5="403 for $other_project's Dispatch topic; topic_not_in_project for slack, whatsapp and team; repository_not_in_project for $other_repository and every repository; topic_not_published for a publish of a ${project:-<OUTSIDE_PROJECT>} Dispatch event; $admitted_topic admitted and one of its events delivered within $event_seconds s"
+# --- P5: the interests and the publish the edge refuses, every GitHub topic among them: the edge
+# serves no GitHub event to an outside agent (github_not_served). ---
+want5="403 for $other_project's Dispatch topic; topic_not_in_project for slack, whatsapp and team; github_not_served for $own_topic, $other_repository and every repository; topic_not_published for a publish of a ${project:-<OUTSIDE_PROJECT>} Dispatch event"
 if [ -n "$problem5" ]; then
   row P5 "$want5" "$problem5" UNKNOWN
 else
@@ -603,30 +630,16 @@ else
   refused interest 'notifications.slack.>' topic_not_in_project
   refused interest 'notifications.whatsapp.>' topic_not_in_project
   refused interest 'notifications.team.>' topic_not_in_project
-  refused interest "notifications.github.$(sanitize "${other_repository%%/*}").$(sanitize "${other_repository#*/}").>" repository_not_in_project
-  refused interest 'notifications.github.>' repository_not_in_project
+  refused interest "$own_topic" github_not_served
+  refused interest "notifications.github.$(sanitize "${other_repository%%/*}").$(sanitize "${other_repository#*/}").>" github_not_served
+  refused interest 'notifications.github.>' github_not_served
   refused publish "notifications.dispatch.issue.$project.$project-1.comment.created" topic_not_published
-  say "P5: waiting for the event probe"
-  await_child "$event_pid" $((event_seconds + 120))
-  event=$(cat "$work/p5.event" 2>/dev/null)
-  status=$(json_field status "$event")
-  delivered=$(json_field event "$event")
-  sockets=$(json_field sockets "$event")
-  if [ -n "$(unknown_of "$event")" ] || [ -z "$status" ]; then
-    unread="${unread:+$unread; }the admitted interest: ${event:0:200}"
-  elif [ "${status#5}" != "$status" ]; then
-    unread="${unread:+$unread; }$admitted_topic answered $status, so the edge could not decide it: ${event:0:200}"
-  elif [ "${status#2}" = "$status" ]; then
-    wrong="${wrong:+$wrong; }$admitted_topic answered $status"
-  elif [ "$delivered" = null ] || [ -z "$delivered" ]; then
-    unread="${unread:+$unread; }$admitted_topic admitted, and no event of it arrived within $event_seconds s (${sockets:-?} sockets, each opened again on a fresh token when the edge closed the one before)"
-  fi
   if [ -n "$wrong" ]; then
     row P5 "$want5" "$wrong${unread:+; $unread}" FAIL
   elif [ -n "$unread" ]; then
     row P5 "$want5" "$unread" UNKNOWN
   else
-    row P5 "$want5" "every refusal by its code; $admitted_topic admitted and its event $delivered delivered (socket ${sockets:-?})" PASS
+    row P5 "$want5" "every refusal by its code, $own_topic among them" PASS
   fi
 fi
 
@@ -637,7 +650,7 @@ fi
 # granted, unread or the code it was refused with. ---
 foreign="$peer-foreign"
 want6="GET /v1/sessions lists ${peer:-<OUTSIDE_PEER_SESSION>} (the control) and not ${peer:-<OUTSIDE_PEER_SESSION>}-foreign, a session outside ${project:-<OUTSIDE_PROJECT>}; a send to that session answered 404, as to a session no listener knows; a relay sub to notifications.envoy.deliver.${peer:-<OUTSIDE_PEER_SESSION>} is subject_not_granted"
-problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_SESSION)
+problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_SESSION OUTSIDE_AGENT_TOKEN_FILE)
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then
   row P6 "$want6" "$problem" UNKNOWN
@@ -722,66 +735,6 @@ else
   fi
 fi
 
-# --- P8: a socket closes 4401 at its token's expiry, and the session reopens and receives. ---
-want8="a relay socket closes 4401 within 25 s after its token's exp, at most 300 s after the trade; the Oh My Pi session reopens and holds a message sent after that"
-problem=$(lacking OUTSIDE_LISTENER_URL)
-[ -n "$problem" ] || problem=$(probe_problem)
-if [ -n "$problem" ]; then
-  row P8 "$want8" "$problem" UNKNOWN
-elif ! passed P4; then
-  row P8 "$want8" "not run: P4 did not pass, so there is no open session socket to watch" UNKNOWN
-else
-  say "P8: waiting for a token to expire (up to 300 s)"
-  closed=$(probe_as="outside-e2e-expiry-$nonce" probe expiry 60 300)
-  wrong=''
-  unread=''
-  traded=$(json_field traded_at "$closed")
-  expires=$(json_field expires_at "$closed")
-  closed_at=$(json_field closed_at "$closed")
-  code=$(json_field code "$closed")
-  case $traded$expires in *[!0-9]* | '') unread="the expiry probe: ${closed:0:200}" ;; esac
-  if [ -z "$unread" ]; then
-    if [ $((expires - traded)) -gt 301000 ]; then
-      wrong="the token lasts $(((expires - traded) / 1000)) s from the trade, past 300 s"
-    elif [ "$code" = null ]; then
-      wrong="the socket was still open 60 s after its token's exp"
-    elif [ $((closed_at - expires)) -lt 0 ]; then
-      # A close before the expiry (a dropped connection, a listener that restarted) shows nothing
-      # of whether the edge closes a socket at the expiry, which is what this part reads.
-      unread="the socket closed $code $(((expires - closed_at) / 1000)) s before its token's exp, so its close at the exp was not read"
-    elif [ "$code" != 4401 ] || [ $((closed_at - expires)) -gt 25000 ]; then
-      wrong="closed $code $(((closed_at - expires) / 1000)) s after the token's exp"
-    fi
-  fi
-  # Every token the Oh My Pi session traded before it was first read on the session list had
-  # expired 300 s after that read at the latest, and the socket it opened with that token closed
-  # 25 s after: the session opens its socket before it registers. What it holds after that came
-  # through a socket it opened again. The leg sleeps until then, and no longer.
-  left=$((session_seen_at + 330 - $(now)))
-  [ "$left" -le 0 ] || sleep "$left"
-  sent=$(probe send "$session_id" "outside-e2e after-reopen $nonce")
-  sent_at=$(now)
-  shown=''
-  while [ -z "$shown" ] && [ "$(now)" -le $((sent_at + 10)) ]; do
-    case $(shown_text) in *"outside-e2e after-reopen $nonce"*) shown=$(($(now) - sent_at)) ;; *) pause ;; esac
-  done
-  sent_status=$(json_field status "$sent")
-  if [ -n "$(unknown_of "$sent")" ] || [ -z "$sent_status" ]; then
-    unread="${unread:+$unread; }the send after the reopen: ${sent:0:200}"
-  elif [ "${sent_status#2}" = "$sent_status" ]; then
-    wrong="${wrong:+$wrong; }the send after the reopen answered $sent_status"
-  elif [ -z "$shown" ]; then
-    wrong="${wrong:+$wrong; }a message sent $(($(now) - session_seen_at)) s after the session was first listed was not held within 10 s"
-  fi
-  if [ -n "$wrong" ]; then
-    row P8 "$want8" "$wrong${unread:+; $unread}" FAIL
-  elif [ -n "$unread" ]; then
-    row P8 "$want8" "$unread" UNKNOWN
-  else
-    row P8 "$want8" "closed 4401 $(((closed_at - expires) / 1000)) s after exp, $(((expires - traded) / 1000)) s after the trade; a message after the reopen held in $shown s" PASS
-  fi
-fi
-
 # --- P9: the TCP reach check finds every internal address unreachable. ---
 want9="outside-path-reach.sh from ${dispatch:-<OUTSIDE_DISPATCH_URL>}: PASS, every target unreachable"
 problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_PATH_TARGETS)
@@ -806,10 +759,10 @@ fi
 # agentstream frames, which Dispatch reads for its own people's sessions. As the Oh My Pi session's
 # own id at the edge, a publish of agentstream.<session>.frames is refused topic_not_published, an
 # interest in agentstream.> topic_not_in_project, and a relay sub of agentstream.<session>.>
-# subject_not_granted. It runs after P8, since its interest and its relay socket, made as that
+# subject_not_granted. It runs after P4, since its interest and its relay socket, made as that
 # session, replace the session's registration and socket. ---
 want10="as ${session_id:-<the Oh My Pi session>} at ${listener:-<OUTSIDE_LISTENER_URL>}: publish agentstream.<session>.frames refused topic_not_published; interest agentstream.> refused topic_not_in_project; relay sub agentstream.<session>.> refused subject_not_granted"
-problem=$(lacking OUTSIDE_LISTENER_URL)
+problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_AGENT_TOKEN_FILE)
 [ -n "$problem" ] || problem=$(probe_problem)
 [ -n "$problem" ] || [ -n "$session_id" ] ||
   problem="not run: P4 found no Oh My Pi session at the edge, whose live view this row asks for"
@@ -845,7 +798,8 @@ else
   : >"$work/codex.tsv"
   env -i "PATH=$work/tools:$PATH" "HOME=$home" "TERM=${TERM:-xterm-256color}" \
     "TMPDIR=${TMPDIR:-/tmp}" OUTSIDE_DISPATCH_URL="$dispatch" OUTSIDE_BROKER_URL="$broker" \
-    OUTSIDE_LISTENER_URL="$listener" OUTSIDE_INSIDE_DISPATCH_URL="${OUTSIDE_INSIDE_DISPATCH_URL:-}" \
+    OUTSIDE_LISTENER_URL="$listener" OUTSIDE_AGENT_TOKEN_FILE="$agent_token_file" \
+    OUTSIDE_INSIDE_DISPATCH_URL="${OUTSIDE_INSIDE_DISPATCH_URL:-}" \
     OUTSIDE_PROJECT="$project" OUTSIDE_PERSON="$person" OUTSIDE_PEER_SESSION="$peer" \
     OUTSIDE_DEVICE_LOGIN_HOME="$home" OUTSIDE_ALLOW_HTTP="$allow_http" \
     OUTSIDE_CODEX_ENVOY_VERSION="${OUTSIDE_CODEX_ENVOY_VERSION:-}" \
@@ -897,20 +851,21 @@ fi
 # tailnet leg then has the owner make the removal and keeps its time; the tailnet leg judges T5
 # from that time and the rows below, each of which carries the times it read (Unix seconds). For
 # up to OUTSIDE_T5_SECONDS (default 1200) the leg trades P2's device login afresh every 10 s, and
-# keeps a relay socket open with the newest token, opening another when one closes, as the agent
-# would. Once a trade is refused, it watches the socket open then until it closes or 325 s pass,
-# and goes on trading every 10 s meanwhile and once more as it closes: a trade answered after the
-# refusal reads FAIL, since the removal stops every trade and not one. The socket's close passes
-# only with the edge's own codes, 4401 (its token expired) or 4403 (refused before its expiry): any
-# other close says nothing of the removal. OUTSIDE_T5_COMMAND, the workflow's browser, runs beside
-# it with OUTSIDE_T5_DEADLINE (Unix s) and OUTSIDE_T5_TSV: it polls the person's cookie until it
-# gets 401 and then tries the passkey sign-in, writing rows T5-cookie and T5-passkey there, which
-# are copied into this leg's TSV. ---
+# keeps a relay socket open at the edge with the agent token, as the agent would: one that closes
+# with any other code (a dropped connection, a listener that restarted) is opened again, and one
+# that closes 4403, the edge's close of a socket whose token Dispatch no longer accepts, is the
+# close this row reads, after which no other opens. An agent token has no expiry, so the edge's
+# 4401 says nothing of the removal. Once a trade is refused, the leg goes on trading every 10 s
+# for 325 s, or until the socket still open then closes: a trade answered after the refusal reads
+# FAIL, since the removal stops every trade and not one. OUTSIDE_T5_COMMAND, the workflow's
+# browser, runs beside it with OUTSIDE_T5_DEADLINE (Unix s) and OUTSIDE_T5_TSV: it polls the
+# person's cookie until it gets 401 and then tries the passkey sign-in, writing rows T5-cookie and
+# T5-passkey there, which are copied into this leg's TSV. ---
 t5_seconds=${OUTSIDE_T5_SECONDS:-1200}
-want_t5a="once the owner removes ${person:-<OUTSIDE_PERSON>}: a fresh trade of the device login is refused and no later trade answered, and the relay socket open at that moment closes 4401 or 4403"
+want_t5a="once the owner removes ${person:-<OUTSIDE_PERSON>}: a fresh trade of the device login is refused and no later trade answered, and the relay socket open at the removal closes 4403"
 want_t5c="the person's cookie answered 401 after the removal"
 want_t5p="the person's passkey sign-in refused after the removal"
-problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_SESSION)
+problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_SESSION OUTSIDE_AGENT_TOKEN_FILE)
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then
   row T5-agent "$want_t5a" "$problem" UNKNOWN
@@ -942,6 +897,36 @@ else
   socket_log=''
   sockets=0
   socket_unread=''
+  socket_opened_at=''
+  closed_at=''
+  close_code=''
+  other_close=''
+  # t5_socket_read: reads the socket that ended, if one did. A 4403 sets the times and the code
+  # the row reads; another close is kept in other_close; a socket that never opened, in
+  # socket_unread. Returns 0 when a socket is still open.
+  t5_socket_read() {
+    local held code
+    [ -n "$socket_pid" ] || return 1
+    if running_child "$socket_pid"; then return 0; fi
+    held=$(cat "$socket_log")
+    code=$(json_field code "$held")
+    case $held in
+      *'"unknown"'*) socket_unread=$(text_of "$socket_log") ;;
+      *)
+        if [ "$code" = 4403 ]; then
+          close_code=4403
+          socket_opened_at=$(json_field opened_at "$held")
+          closed_at=$(json_field closed_at "$held")
+          case $socket_opened_at in '' | null) socket_opened_at='' ;; *) socket_opened_at=$((socket_opened_at / 1000)) ;; esac
+          case $closed_at in '' | null) closed_at='' ;; *) closed_at=$((closed_at / 1000)) ;; esac
+        else
+          other_close=${code:-none}
+        fi
+        ;;
+    esac
+    socket_pid=''
+    return 1
+  }
   while [ "$(now)" -lt "$deadline" ]; do
     answer=$(probe trade)
     case $(json_field traded "$answer") in
@@ -954,8 +939,8 @@ else
       # Each answered trade's time: the tailnet leg holds the last one to the removal's bound.
       true) last_answered_at=$(now) ;;
     esac
-    # A socket that ended is opened again with a fresh token, as the agent's own would be.
-    if [ -z "$socket_unread" ] && { [ -z "$socket_pid" ] || ! running_child "$socket_pid"; }; then
+    # A socket that ended with no 4403 is opened again, as the agent's own would be.
+    if ! t5_socket_read && [ -z "$socket_unread" ] && [ -z "$close_code" ]; then
       sockets=$((sockets + 1))
       socket_log="$work/t5-socket-$sockets.log"
       probe_as="outside-e2e-t5-$nonce" probe_exec hold "$t5_seconds" >"$socket_log" &
@@ -967,23 +952,18 @@ else
       while [ ! -s "$socket_log" ] && running_child "$socket_pid" && [ "$(now)" -lt "$socket_until" ]; do
         pause
       done
-      case $(cat "$socket_log") in *'"unknown"'*) socket_unread=$(text_of "$socket_log") ;; esac
     fi
     sleep 10
   done
-  # The socket open at the refusal, watched until it closes or 325 s pass, the trades going on. A
-  # later trade that got no readable answer (no status, a malformed line, no broker reached) is
-  # neither a refusal nor an answer, so "no later trade is answered" is not read while one stands.
-  socket_open=''
-  socket_opened_at=''
-  closed_at=''
-  close_code=''
+  # After the refusal: the trades go on every 10 s for 325 s, cut short once the socket open then
+  # has closed (or none is open), with one more trade. A later trade that got no readable answer
+  # (no status, a malformed line, no broker reached) is neither a refusal nor an answer, so "no
+  # later trade is answered" is not read while one stands. No socket opens after the refusal.
   if [ -n "$refused_at" ]; then
-    if [ -z "$socket_unread" ] && [ -n "$socket_pid" ] && running_child "$socket_pid"; then
-      socket_open=yes
-    fi
     while [ "$(now)" -le $((refused_at + 325)) ]; do
-      # The 10 s between two trades, cut short by the close of the socket this watch is for.
+      socket_open=''
+      ! t5_socket_read || socket_open=yes
+      # The 10 s between two trades, cut short by the close of the socket open.
       if [ -n "$socket_open" ]; then end_within "$socket_pid" 10; else sleep 10; fi
       answer=$(probe trade)
       case $(json_field traded "$answer") in
@@ -991,35 +971,28 @@ else
         true) [ -n "$answered_after" ] || answered_after=$(now) ;;
         *) unread_after=$((unread_after + 1)) ;;
       esac
-      if [ -z "$socket_open" ] || ! running_child "$socket_pid"; then break; fi
+      t5_socket_read || break
     done
-    if [ -n "$socket_open" ]; then
-      held=$(cat "$socket_log")
-      socket_opened_at=$(json_field opened_at "$held")
-      case $socket_opened_at in '' | null) socket_opened_at='' ;; *) socket_opened_at=$((socket_opened_at / 1000)) ;; esac
-      closed_at=$(json_field closed_at "$held")
-      close_code=$(json_field code "$held")
-      case $closed_at in '' | null) closed_at='' ;; *) closed_at=$((closed_at / 1000)) ;; esac
-    fi
   fi
-  marks="opened_at=$opened last_answered_at=${last_answered_at:-none} refused_at=${refused_at:-none} socket_opened_at=${socket_opened_at:-none} socket_closed_at=${closed_at:-none} code=${close_code:-none} sockets=$sockets refusals=$refusals unread_after=$unread_after"
+  socket_open=''
+  ! t5_socket_read || socket_open=yes
+  marks="opened_at=$opened last_answered_at=${last_answered_at:-none} refused_at=${refused_at:-none} socket_opened_at=${socket_opened_at:-none} socket_closed_at=${closed_at:-none} code=${close_code:-${other_close:-none}} sockets=$sockets refusals=$refusals unread_after=$unread_after"
   if [ -z "$refused_at" ]; then
     row T5-agent "$want_t5a" "no trade refused in the ${t5_seconds} s window, the last answered at ${last_answered_at:-none}; $marks" UNKNOWN
   elif [ -n "$answered_after" ]; then
     row T5-agent "$want_t5a" "a trade was answered at $answered_after, $((answered_after - refused_at)) s after the first refusal; $marks" FAIL
   elif [ "$unread_after" -gt 0 ]; then
     row T5-agent "$want_t5a" "after the first refusal, $unread_after later trade(s) got no readable answer, so whether every later trade was refused is not read; $marks" UNKNOWN
+  elif [ "$close_code" = 4403 ]; then
+    row T5-agent "$want_t5a" "the trades were refused (status $(json_field status "$refusal")) and the socket closed 4403; $marks" PASS
+  elif [ -n "$socket_open" ]; then
+    row T5-agent "$want_t5a" "the trades were refused, and the socket open at the first refusal was still open 325 s later; $marks" FAIL
   elif [ -n "$socket_unread" ]; then
     row T5-agent "$want_t5a" "the trades were refused; the socket part was not read: $socket_unread; $marks" UNKNOWN
-  elif [ -z "$socket_open" ]; then
-    row T5-agent "$want_t5a" "the trades were refused; no relay socket was open at the first refusal (the removal came before one opened, or as one had closed), so the socket part was not read; $marks" UNKNOWN
-  elif [ -z "$closed_at" ]; then
-    row T5-agent "$want_t5a" "the trades were refused, and the socket open at the first refusal was still open 325 s later; $marks" FAIL
+  elif [ "$sockets" -eq 0 ]; then
+    row T5-agent "$want_t5a" "the trades were refused; no relay socket was open before the first refusal (the removal came before one opened), so the socket part was not read; $marks" UNKNOWN
   else
-    case $close_code in
-      4401 | 4403) row T5-agent "$want_t5a" "the trades were refused (status $(json_field status "$refusal")) and the socket open then closed $close_code; $marks" PASS ;;
-      *) row T5-agent "$want_t5a" "the trades were refused; the socket open then closed $close_code, not the edge's own 4401 or 4403, so its close says nothing of the removal; $marks" UNKNOWN ;;
-    esac
+    row T5-agent "$want_t5a" "the trades were refused; the socket closed ${other_close:-with no code read}, not the edge's own 4403, so its close says nothing of the removal; $marks" UNKNOWN
   fi
   if [ -z "$t5_driver" ]; then
     row T5-cookie "$want_t5c" "OUTSIDE_T5_COMMAND is unset, so the browser was not read" UNKNOWN

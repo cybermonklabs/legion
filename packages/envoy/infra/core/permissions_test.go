@@ -26,9 +26,8 @@ import (
 // ledger alone, then the last-seen bucket's stream info, create and update and its reads and
 // writes of every session's last-seen record, then the interest bucket's purge and the
 // known-session bucket's. HostPermissions and DispatchPermissions are built on it, so neither
-// holds a session consumer's call; the edge set (EdgePermissions) and the auth service's edge
-// answers (natsgrant.Edge) hold both purges too. TestSessionPermissions's exact list holds none of
-// it: no session gets the stored-message read or a consumer.
+// holds a session consumer's call. TestSessionPermissions's exact list holds none of it: no session
+// gets the stored-message read or a consumer.
 var listenerBasePublish = []string{
 	"notifications.>",
 	"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
@@ -220,56 +219,6 @@ func TestListenerPermissionsNameTheDurableAndQueueOfAMachineIDWithASpace(t *test
 	require.Contains(t, p.Subscribe.Allow, "notifications.role.> envoy-listener-example-host")
 }
 
-// edgePermissions is core.EdgePermissions(machineID, projects), which must take the list.
-func edgePermissions(t *testing.T, machineID string, projects ...string) core.Permissions {
-	t.Helper()
-	p, err := core.EdgePermissions(machineID, projects)
-	require.NoError(t, err, "EdgePermissions(%q, %v)", machineID, projects)
-	return p
-}
-
-// EdgePermissions refuses what natsgrant.Edge refuses, and renders nothing of it: here a wildcard
-// key, which would render every project's role subjects.
-func TestEdgePermissionsRefuseWhatTheEdgeGrantRefuses(t *testing.T) {
-	p, err := core.EdgePermissions("example-host-a", []string{"*"})
-	require.Error(t, err)
-	require.Equal(t, core.Permissions{}, p)
-}
-
-// A user holding EdgePermissions subscribes to no reply inbox of another client: its replies come
-// under its own machine's prefix, which no other client's inbox begins with, another edge
-// machine's included. The rules are read from the rendered block, as the server reads them; the
-// listener's own set, which the same check reads, subscribes to every reply inbox.
-func TestEdgePermissionsRefuseASubscribeToOtherClientsInboxes(t *testing.T) {
-	_, subscribe := renderedRules(t, edgePermissions(t, "example-host-a", "PRIV"))
-	require.Contains(t, subscribe, "_INBOX_envoy_edge_example-host-a.>")
-	for _, entry := range subscribe {
-		require.False(t, admitsInbox(entry), "the edge's subscribe entry %q admits a reply inbox", entry)
-	}
-	_, other := renderedRules(t, edgePermissions(t, "example-host-b", "PRIV"))
-	require.NotContains(t, other, "_INBOX_envoy_edge_example-host-a.>")
-	_, listener := renderedRules(t, core.ListenerPermissions("example-host-a"))
-	require.True(t, slices.ContainsFunc(listener, admitsInbox), "the listener's set subscribes to the inboxes")
-}
-
-// EdgePermissions is natsgrant.Edge as the rules a User takes, list for list and in order, its
-// publish deny the listener's (Dispatch's lane and GitHub's lane) and no subscribe deny: a rig that
-// renders its edge users from natsgrant.Edge, as cmd/listener's and natsgrant's live tests do since
-// those packages cannot import this one, holds exactly what a hub renders from this set.
-func TestEdgePermissionsAreTheEdgeGrant(t *testing.T) {
-	for _, id := range []string{"m", "example-edge-a"} {
-		for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
-			grant, err := natsgrant.Edge(id, projects)
-			require.NoError(t, err)
-			rules := edgePermissions(t, id, projects...)
-			require.Equal(t, grant.Publish, rules.Publish.Allow, "EdgePermissions(%q, %v) publish", id, projects)
-			require.Equal(t, grant.Subscribe, rules.Subscribe.Allow, "EdgePermissions(%q, %v) subscribe", id, projects)
-			require.Equal(t, listenerDeny, rules.Publish.Deny, "EdgePermissions(%q, %v) publish deny", id, projects)
-			require.Empty(t, rules.Subscribe.Deny, "EdgePermissions(%q, %v) subscribe deny", id, projects)
-		}
-	}
-}
-
 // A session subscribes to its own relay subject and its agent stream's control subject, and to no
 // notification topic that carries a message: a notification reaches it as a relay frame of its own
 // consumer, which the listener owning the session publishes there, or not at all.
@@ -400,8 +349,7 @@ func TestDispatchPermissions(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
-func permissionSets(t *testing.T) map[string]core.Permissions {
-	t.Helper()
+func permissionSets() map[string]core.Permissions {
 	return map[string]core.Permissions{
 		"listener":              core.ListenerPermissions("example-host-a"),
 		"listener host":         core.ListenerHostPermissions("example-host-a"),
@@ -410,12 +358,11 @@ func permissionSets(t *testing.T) map[string]core.Permissions {
 		"host":                  core.HostPermissions("example-host-a"),
 		"daemon":                core.DaemonPermissions(),
 		"dispatch":              core.DispatchPermissions("example-host-a"),
-		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
 	}
 }
 
 func TestOnlyDispatchsSetReachesTheRoomSubjects(t *testing.T) {
-	for name, p := range permissionSets(t) {
+	for name, p := range permissionSets() {
 		t.Run(name, func(t *testing.T) {
 			require.NoError(t, roomSetProblem(name, p, name == "dispatch"))
 		})
@@ -471,15 +418,14 @@ func roomSetProblem(name string, p core.Permissions, dispatch bool) error {
 	return nil
 }
 
-// The session consumers' calls belong to the sets of a user no session shares, the listener's, the
-// listener-host and the edge listener's: a user built on the same base grant, Dispatch's or a
-// host's, holds none of them, nor does a session's, so a listener connecting as one of those users
-// keeps its own durable alone and serves its sessions over core NATS.
+// The session consumers' calls belong to the sets of a user no session shares, the listener's and
+// the listener-host: a user built on the same base grant, Dispatch's or a host's, holds none of
+// them, nor does a session's, so a listener connecting as one of those users keeps its own durable
+// alone and serves its sessions over core NATS.
 func TestOnlyTheListenersOwnSetsHoldTheSessionConsumersCalls(t *testing.T) {
 	require.Subset(t, core.ListenerPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
 	require.Subset(t, core.ListenerHostPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
 	require.Subset(t, core.WebhookListenerHostPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
-	require.Subset(t, edgePermissions(t, "example-host-a", "PRIV").Publish.Allow, sessionConsumerPublish)
 	for name, p := range map[string]core.Permissions{
 		"host":     core.HostPermissions("example-host-a"),
 		"dispatch": core.DispatchPermissions("example-host-a"),
@@ -494,7 +440,7 @@ func TestOnlyTheListenersOwnSetsHoldTheSessionConsumersCalls(t *testing.T) {
 // nats-server takes a repeated entry, so a duplicate would be noise in every rendered block; none of
 // the sets holds one, the union included.
 func TestNoSetRepeatsAnEntry(t *testing.T) {
-	for name, p := range permissionSets(t) {
+	for name, p := range permissionSets() {
 		for direction, entries := range map[string][]string{
 			"publish": p.Publish.Allow, "publish deny": p.Publish.Deny, "subscribe": p.Subscribe.Allow,
 		} {
@@ -677,17 +623,6 @@ func TestDispatchPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 // A session reads its value from the relay frame its listener publishes, never from the bucket.
 func TestSessionPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	requireNoTaskBucketGrant(t, core.SessionPermissions())
-}
-
-// An edge listener's user holds nothing of the task bucket, though its set is the listener's with
-// the edge's changes: one bucket holds every project's claims, under keys no grant can hold to the
-// edge's projects, and the listener's reads carry the bucket's direct get, which the edge holds of
-// no bucket. So an edge listener runs no task relay, and a session at the edge is relayed no task
-// value.
-func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
-	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
-		requireNoTaskBucketGrant(t, edgePermissions(t, "example-host-a", projects...))
-	}
 }
 
 // The daemon is the task bucket's one writer, and its user holds nothing of the bucket: the daemon

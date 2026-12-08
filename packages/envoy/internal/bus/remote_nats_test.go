@@ -271,7 +271,7 @@ func remoteLookingURL(t *testing.T, uri string) string {
 // the URL by its position and the override, and carries none of remote: the refusal is logged, so
 // it names no part of the URL. nats.go authenticates with a URL's userinfo, a user name alone as a
 // token and user:password as a password, so either part is a secret, and a URL's host can be a
-// piece of a credential a comma split (refuseRemoteNATS).
+// piece of a credential a comma split (bus.RefuseRemoteNATS).
 func checkRefusal(t *testing.T, err error, remote string) {
 	t.Helper()
 	parsed, parseErr := url.Parse(remote)

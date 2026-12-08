@@ -81,12 +81,17 @@ type requestSender struct {
 	private *projectAnswer
 }
 
-// senderOf is the sender of r, whose route built item from it.
+// senderOf is the sender of r, whose route built item from it. An edge-forwarded agent token
+// proves the session its message names, which sessionNotBound held to a session bound to the
+// token, and the projects Dispatch answered for the token, with no person (tokenProjects).
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r)}
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
 		sender.tokenProjects, sender.tokenPerson = caller.Projects, caller.Person
+	} else if caller, ok := agentCallerOf(r); ok {
+		sender.proven, sender.tokenSession = true, item.SourceSession
+		sender.tokenProjects = caller.Projects
 	}
 	return sender
 }

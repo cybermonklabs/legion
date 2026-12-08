@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+  A listener bearer token (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`), such as a Dispatch
+  agent token, now opens the listener's relay socket when the inbound is `listener`
+  (`ENVOY_INBOUND` or `envoy.inbound`), and every open presents that bearer as it is. The
+  session's broker token no longer opens it, which no listener admits it on: on that credential
+  alone the session's inbound messages are off and the session is told why. The socket trades no
+  broker token and signs no proof, and a close 4401 is no longer opened again at once. A GitHub
+  topic the listener refuses a session at the edge (403 `github_not_served`) is now dropped and
+  the session's other topics registered, where before the whole registration failed and the
+  session received nothing; the notice, the warning and `envoy_subscribe`'s answer say that the
+  listener serves the session no GitHub topic. A 503 `repositories_unknown`, which no listener
+  sends, is told as Envoy inbound unavailable: the card "Envoy GitHub topics withheld", its pane
+  note and its log line are gone, and so is the card "Envoy GitHub topics followed again". A 403
+  `repository_not_in_project` no longer drops a topic. A registration the listener puts off with
+  nothing changed (an edge listener's 429 `agent_token_rate_limited` or 503
+  `agent_tokens_at_bound`, a shared listener's 503 `first_registration_in_flight`, or the 503
+  `agent_token_unanswered` either answers while Dispatch gives no answer about the session's agent
+  token) is now told once in the card "Envoy registration deferred", its pane note and its warning
+  `envoy: the listener put this session's registration off and changed nothing: <why>`, which say
+  that a consumer the session already has keeps delivering and name the wait the listener's
+  `Retry-After` gives, where they said that the session received nothing, and the accepted
+  registration after it in the card "Envoy registration accepted".
+time: 2026-12-07T01:32:41Z
+custom:
+  Issue: pr7720

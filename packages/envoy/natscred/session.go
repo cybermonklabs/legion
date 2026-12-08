@@ -1,9 +1,11 @@
 // Package natscred is the credential a Go NATS client presents to a hub whose connections the
 // auth service admits (internal/cipher/natscallout): a session's broker access token beside a
-// proof of its key over the server's nonce (Session), or a service's platform identity token
-// (Service). Each comes as the nats.Option a connection is dialled with and a Keeper that holds the
-// open connection to a credential the server still admits, reconnecting it before the user the
-// service answered with expires.
+// proof of its key over the server's nonce (Session), a service's platform identity token
+// (Service), or an edge session's: the edge listener's platform identity token beside the agent
+// token of the caller it serves (EdgeSession). Session and Service each come as the nats.Option a
+// connection is dialled with and a Keeper that holds the open connection to a credential the server
+// still admits, reconnecting it before the user the service answered with expires; EdgeSession's
+// user lives seconds, and its connection reconnects at the user's expiry.
 package natscred
 
 import (

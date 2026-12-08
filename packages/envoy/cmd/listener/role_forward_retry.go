@@ -224,8 +224,7 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 // That is one publish and at most one read, however long the lane is. A copy that stands hands the
 // role's holder the frame's message under the frame's event id, so a holder whose own consumer
 // holds the frame too is sent the message twice under that one id, which its host shows once
-// (packages/envoy-client delivery.ts, createDeliveryDedupe). An edge listener stores nothing on a
-// kept lane (natsgrant.Edge), so it settles no late frame. A failure to settle the frame returns
+// (packages/envoy-client delivery.ts, createDeliveryDedupe). A failure to settle the frame returns
 // errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict. The publish
 // and read each have roleForwardTimeout, as the send's window may be ending.
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role, project string) (bool, error) {
@@ -234,10 +233,6 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 	requestedRole := role
 	role = frameRole(frame, role)
-	if cfg.edge != nil {
-		return false, fmt.Errorf("%w: the frame at sequence %d was stored late, and an edge listener stores no copy on role %s's kept lane to ask the stream whether it was withdrawn",
-			errLateFrameUnsettled, seq, role)
-	}
 	faults := cfg.takeoverFaults.faults()
 	copyCtx, cancelCopy := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
 	defer cancelCopy()

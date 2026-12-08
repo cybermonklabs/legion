@@ -99,10 +99,10 @@ func (w *Watcher) waitFor(ctx context.Context, ready func() bool) error {
 	}
 }
 
-// wakeComplete wakes every waiter of WaitComplete and WaitFollowing (waitFor), which then reads the
-// state the caller changed. The caller holds mu for writing, so a waiter that took the channel
-// before this reading of the state is woken, and one that takes it after reads the new state with
-// the channel that replaces the closed one.
+// wakeComplete wakes every waiter of WaitComplete and WaitFollowing (waitFor), and of WaitApplied,
+// which then reads the state the caller changed. The caller holds mu for writing, so a waiter that
+// took the channel before this reading of the state is woken, and one that takes it after reads
+// the new state with the channel that replaces the closed one.
 func (w *Watcher) wakeComplete() {
 	close(w.completeChanged)
 	w.completeChanged = make(chan struct{})
@@ -195,8 +195,60 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 	}
 }
 
-// wakeApplied wakes every WaitCaughtUp waiter, under mu. appliedChanged is created only when a
-// waiter blocks, so steady-state Apply calls allocate nothing.
+// WaitApplied blocks until the copy follows its bucket (Following) and the current read has
+// applied a record at or past seq, a sequence of the bucket's stream (the revision a write landed
+// at), and then returns nil.
+//
+// What it proves: what WaitCaughtUp proves on CaughtUp, for seq in place of the stream's LastSeq.
+// The current read reached seq: it completed at a Read.LastSeq at or past it, or the current
+// watcher, since its watch installed, handed Cache.Apply a record at or past it. Only that read's
+// own progress counts, since every install starts applied again at 0, and a record a write site
+// applied counts toward nothing, so a caller that wrote seq itself waits for the current
+// watcher's own delivery of it, or for a read that completed past it. A watcher delivers in stream
+// order, and that read has completed too (Following), so every record the bucket stored up
+// through seq is in the copy, or a later record of its key: whichever client wrote it, since every
+// copy of the bucket reads the one stream in one order.
+//
+// What it does not prove: that the copy still follows its bucket once it returns, that no record
+// landed past seq, nor anything of a seq written through a handle of an earlier epoch, since a
+// recreated bucket's stream numbers from 1 again. It returns early, as WaitComplete does, on the
+// current watcher's terminal error (Err), which only a Rewatch clears, and on a stop, after which
+// the watcher arms nothing, and with ctx's error when ctx ends first: callers bound ctx, since a
+// bucket can be unreachable. Each reading takes following, applied, the error, the stop and both
+// channels under mu held for writing, since it makes appliedChanged when it must block, as
+// WaitCaughtUp does, so no wake-up between the reading and the wait is lost: a read's completion,
+// which restores following (wakeComplete), and applied moving or a read installing (wakeApplied).
+func (w *Watcher) WaitApplied(ctx context.Context, seq uint64) error {
+	for {
+		w.mu.Lock()
+		err, stopped, done := w.err, w.stopped, w.following && w.applied >= seq
+		var completed, applied chan struct{}
+		if err == nil && !done && !stopped {
+			if w.appliedChanged == nil {
+				w.appliedChanged = make(chan struct{})
+			}
+			completed, applied = w.completeChanged, w.appliedChanged
+		}
+		w.mu.Unlock()
+		switch {
+		case err != nil:
+			return err
+		case done:
+			return nil
+		case stopped:
+			return fmt.Errorf("%s watcher stopped before its copy applied stream sequence %d", w.name, seq)
+		}
+		select {
+		case <-completed:
+		case <-applied:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// wakeApplied wakes every WaitCaughtUp and WaitApplied waiter, under mu. appliedChanged is created
+// only when a waiter blocks, so steady-state Apply calls allocate nothing.
 func (w *Watcher) wakeApplied() {
 	if w.appliedChanged != nil {
 		close(w.appliedChanged)
@@ -205,7 +257,7 @@ func (w *Watcher) wakeApplied() {
 }
 
 // advanceApplied raises applied to seq for a record of the current epoch and wakes every
-// WaitCaughtUp waiter, under mu.
+// WaitCaughtUp and WaitApplied waiter, under mu.
 func (w *Watcher) advanceApplied(epoch, seq uint64) {
 	if epoch == w.epoch && seq > w.applied {
 		w.applied = seq

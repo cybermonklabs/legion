@@ -17,10 +17,10 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
       `envoy-channel: this session's registration is not recorded for certain (${why}), and the session registers again at every heartbeat\n`,
     told: "that its registration is not recorded for certain",
   },
-  github_withheld: {
+  deferred: {
     line: (why) =>
-      `envoy-channel: the listener follows none of this session's GitHub topics now (${why}); the session's other messages still reach it if the listener already held its registration, and none reach it until a registration is accepted if it held none; registering again every heartbeat\n`,
-    told: "that its GitHub messages are withheld",
+      `envoy-channel: the listener put this session's registration off (${why}) and changed nothing: a consumer the session already has keeps delivering, and the session registers again at every heartbeat\n`,
+    told: "that the listener put its registration off",
   },
   refused: RECEIVES_NOTHING,
   no_relay: RECEIVES_NOTHING,
@@ -41,9 +41,9 @@ export const INBOUND_RESTORED_LINES: Record<InboundOutageKind, RestoredLines> = 
     line: "envoy-channel: the listener recorded a registration of this session\n",
     told: "that the listener recorded its registration",
   },
-  github_withheld: {
-    line: "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
-    told: "that the listener follows its GitHub topics again",
+  deferred: {
+    line: "envoy-channel: the listener accepted a registration of this session after it put one off\n",
+    told: "that the listener accepted its registration",
   },
   refused: RECEIVES_AGAIN,
   no_relay: RECEIVES_AGAIN,

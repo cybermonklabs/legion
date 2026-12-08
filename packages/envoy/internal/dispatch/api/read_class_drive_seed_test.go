@@ -75,8 +75,11 @@ type driveWorld struct {
 	caller *brokerCaller
 	// readOnly is the golden machine-login narrowed answer's token (read-person, P, S) and
 	// writer the same answer with the project scope person and no read; personalReadOnly is P's
-	// personal token holding read and person, and personalWriter P's holding person.
+	// personal token holding read and person, and personalWriter P's holding person;
+	// personalReadOnlyID and personalWriterID are the ids of P's two tokens, as the mint answered
+	// them.
 	readOnly, writer, personalReadOnly, personalWriter string
+	personalReadOnlyID, personalWriterID               string
 	values                                             map[string]string
 }
 
@@ -242,12 +245,12 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 		}
 	}
 	for _, token := range []struct {
-		target   *string
-		scopes   []string
-		readOnly bool
+		target, id *string
+		scopes     []string
+		readOnly   bool
 	}{
-		{&w.personalReadOnly, []string{model.ScopeRead, model.ScopePerson}, true},
-		{&w.personalWriter, []string{model.ScopePerson}, false},
+		{&w.personalReadOnly, &w.personalReadOnlyID, []string{model.ScopeRead, model.ScopePerson}, true},
+		{&w.personalWriter, &w.personalWriterID, []string{model.ScopePerson}, false},
 	} {
 		minted := mintPersonalToken(t, w.rig.handler, drivePerson, fmt.Sprintf("the drive's %v token", token.scopes), token.scopes)
 		actor, _, err := w.rig.served.optionalActor(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+minted.Token, ""))
@@ -256,7 +259,7 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 			t.Fatalf("P's personal token holding %v: Dispatch's credential is %+v (%v), want one of %s holding person, read-only %v",
 				token.scopes, credential, err, drivePerson, token.readOnly)
 		}
-		*token.target = minted.Token
+		*token.target, *token.id = minted.Token, minted.ID
 	}
 }
 

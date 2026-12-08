@@ -171,9 +171,8 @@ func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *tes
 // refusedWait is nats.go's wait for requests where nats.go gives the request no context of its
 // own: a legacy bucket handle's reads and writes, which wait the MaxWait of the JetStream context
 // the handle was looked up on and take nothing from that context's own nats.Context
-// (nats.go@v1.55.0 jsm.go getJSContextOpts, js.go PublishMsg), and the stream message reads of a
-// client that takes them (WithStreamMessageReads), which wait the client's request wait
-// (WithRequestWait). The short wait ends tries, not the row. A request the row needs answered, the
+// (nats.go@v1.55.0 jsm.go getJSContextOpts, js.go PublishMsg). The short wait ends tries, not the
+// row. A request the row needs answered, the
 // lookup that opens a handle (shortWaitKeyValue) and a row's control read, is sent again through
 // testwait while its wait ends unanswered. A request the row needs refused (refusedInTime) or left
 // unanswered beside refusals of another subject (requireUnansweredBesideInTime) is sent again

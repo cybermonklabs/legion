@@ -4,9 +4,9 @@
 # developer box on the private network runs it, with its project's key as the one argument. It
 # reads the deployed pins and Dispatch's serving build, and refuses to start unless the secrets
 # broker's build holds the enrollment refusal and Dispatch's build holds the changes the check
-# rests on; makes the scratch project's issue the public leg's GitHub row reads; starts a scratch
+# rests on; makes the scratch project's issue the Codex leg comments on; starts a scratch
 # agent-secrets-helper whose machine login the test person approves from the public leg's browser;
-# starts our peer session; starts the public leg (outside-agent-public.sh, rows P1-P10 and its
+# starts our peer session; starts the public leg (outside-agent-public.sh, rows P1-P7, P9, P10 and its
 # Codex leg's C0-C7) on a runner on the public internet; runs rows T1-T4 against the broker's
 # private origin, the one place its enrollment route is served; reads, with a full member's browser
 # session, the positive controls rows T3, P7 and sweep are held to; reads the public leg's TSV;
@@ -70,6 +70,11 @@
 #                                it; the full member's browser session reads T5's access list and
 #                                the positive controls there.
 #   OUTSIDE_LISTENER_URL         the edge listener, where the peer session registers.
+#   OUTSIDE_PEER_AGENT_TOKEN_FILE  a file holding a Dispatch agent token of this box's person
+#                                that lists the scratch project: the edge listener admits a Dispatch
+#                                agent token alone, so the peer and the probe that finds it present
+#                                this one there. Without it P4 and P6 read UNKNOWN, as without
+#                                OUTSIDE_LISTENER_URL.
 #   OUTSIDE_INTERNAL_LISTENER_URL  a listener on the private network, where a session outside the
 #                                project (<peer>-foreign) registers for P6's control.
 #   OUTSIDE_FOREIGN_PROJECT      a project of this box's person other than the scratch project,
@@ -245,7 +250,7 @@ mark_word() {
   printf '%s' "${rest%%[ ;]*}"
 }
 
-public_rows='P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 C0 C1 C2 C3 C4 C5 C6 C7'
+public_rows='P1 P2 P3 P4 P5 P6 P7 P9 P10 C0 C1 C2 C3 C4 C5 C6 C7'
 project=${1:-}
 person=${OUTSIDE_PERSON:-}
 canary=${OUTSIDE_CANARY:-}
@@ -390,7 +395,7 @@ checkout=${OUTSIDE_LEGION_CHECKOUT:-$here}
 # The broker's build must hold the enrollment refusal (T2), and Dispatch's build each commit
 # OUTSIDE_DISPATCH_COMMITS names: the approve scope gate, which P7's refusal and its control test,
 # and the change that refuses a restricted member an issue's
-# repository, which decides the repositories P5 and the sweep's GitHub proxy rows read. Dispatch's
+# repository, which decides the repositories the sweep's GitHub proxy rows read. Dispatch's
 # build is the one its /healthz says it serves, which must be its pin's and every process's: a
 # deployment that serves another build than its pin, or is half rolled out, holds the gate.
 lacks=''
@@ -432,8 +437,8 @@ elif [ -n "$problem" ]; then
 fi
 row pins "$want_pins" "$pins_line" PASS
 
-# --- issue: the scratch project's issue whose repository the edge relays (P5's admitted row), and
-# which the Codex leg comments on (C3). ---
+# --- issue: the scratch project's issue that names its repository, which the Codex leg comments
+# on (C3). ---
 issue_title=$(outside_issue_title)
 want_issue="an issue of $project named '$issue_title' on ${repository:-<OUTSIDE_REPOSITORY>}"
 problem=$(lacking OUTSIDE_REPOSITORY)
@@ -1403,20 +1408,24 @@ fi
 
 # --- T5, judged from the public leg's three T5 rows against the removal's two clocks. The removal
 # was made at some time between removal_from and removal_to. A part must have stopped no earlier
-# than removal_from, and within its bound of it to pass: 325 s (a token lives at most 300 s, and
-# the edge checks an open socket every 20 s plus a 5 s cache), the cookie 30 s. A part that stopped
-# more than its bound after removal_to fails. One that stopped before removal_from stopped for some
-# other reason, and one between those bounds may or may not be within its bound of the removal:
-# each reads UNKNOWN. The socket part counts only for a socket opened before removal_from, since a
-# socket opened later may never have held a token from before the removal. The browser gate judges
-# the cookie part (30 s) and the passkey part (325 s) alone, from its window step's artifact
-# outside-edge-t5: no device login and no socket of the person's exist on its path. ---
-want_t5="once the owner removes ${person:-<OUTSIDE_PERSON>} from ${project:-<project>}'s access list: the person's cookie gets 401 within 30 s, their passkey sign-in is refused, a fresh trade of their live device login is refused and no later trade answered, and the relay socket open then, opened before the removal, closes 4401 or 4403, each within 325 s"
-# The bound of a trade's refusal, of the socket's close and of the passkey sign-in (above).
+# than removal_from, and within its bound of it to pass: a trade and the passkey 325 s, the relay
+# socket 60 s (the edge asks Dispatch about the agent token every 20 s, and a token's lost project
+# stops delivery within a minute, as the docs page says), the cookie 30 s. A part that
+# stopped more than its bound after removal_to fails. One that stopped before removal_from
+# stopped for some other reason, and one between those bounds may or may not be within its bound
+# of the removal: each reads UNKNOWN. The socket part counts only for a socket opened before
+# removal_from, since a socket opened later never served the person before the removal. The
+# browser gate judges the cookie part (30 s) and the passkey part (325 s) alone, from its window
+# step's artifact outside-edge-t5: no device login and no socket of the person's exist on its
+# path. ---
+want_t5="once the owner removes ${person:-<OUTSIDE_PERSON>} from ${project:-<project>}'s access list: the person's cookie gets 401 within 30 s, their passkey sign-in is refused and a fresh trade of their live device login is refused with no later trade answered, each within 325 s, and the relay socket their agent token holds open, opened before the removal, closes 4403 within 60 s"
+# The bound of a trade's refusal and of the passkey sign-in (above).
 trade_bound=325
+# The bound of the agent token's socket (above).
+socket_bound=60
 t5_tsv=$public_tsv
 t5_source='the public TSV'
-t5_parts="T5-agent:refused_at:$trade_bound T5-agent:socket_closed_at:$trade_bound T5-cookie:at:30 T5-passkey:at:$trade_bound"
+t5_parts="T5-agent:refused_at:$trade_bound T5-agent:socket_closed_at:$socket_bound T5-cookie:at:30 T5-passkey:at:$trade_bound"
 t5_readd="Re-adding ${person:-<OUTSIDE_PERSON>} is the owner's own act"
 if [ "$outside_gate" = browser ]; then
   want_t5="once the owner's remove command takes ${person:-<OUTSIDE_PERSON>} off ${project:-<project>}'s access list while the workflow's step '$window_step' runs: the person's cookie gets 401 within 30 s, and their passkey sign-in is refused within $trade_bound s"
@@ -1499,20 +1508,19 @@ EOF
     ;;
   esac
   # A result this leg's own setup cannot stand behind reads UNKNOWN. P4 depends on the peer
-  # answering, so any verdict of it without the peer is unproven. A PASS of P5, P6 or P7 rests on a
-  # control this leg made: P5's admission on the issue naming the repository, P6's absences on
-  # the peer and on a session outside the project that a private listener lists and the edge
-  # refuses, P7's refusals on the full member's browser being answered 201 and 200 on the same
-  # routes. A FAIL of any of them is evidence by itself (a refusal missing, a foreign session
-  # listed) and stands, but for P6's parts about <peer>-foreign: its listing and the send to it
-  # (marks foreign_listed and foreign_send) are no evidence where the edge admits that session's
-  # token (foreign_in_project), since that session is then in the project. A P6 FAIL whose relay
-  # sub (mark sub) was granted or refused with another code stands whatever the foreign session
-  # did.
+  # answering, so any verdict of it without the peer is unproven. A PASS of P6 or P7 rests on a
+  # control this leg made: P6's absences on the peer and on a session outside the project that a
+  # private listener lists under other projects, P7's refusals on the full member's browser being
+  # answered 201 and 200 on the same routes. A FAIL of either is evidence by itself (a refusal
+  # missing, a foreign session listed) and stands, but for P6's parts about <peer>-foreign: its
+  # listing and the send to it (marks foreign_listed and foreign_send) are no evidence where the
+  # private listener records that session under the scratch project (foreign_in_project), since
+  # the edge then rightly shows it. A P6 FAIL whose relay sub (mark sub) was granted or refused
+  # with another code stands whatever the foreign session did. P5's refusals need no control: each
+  # names its own reason, and the edge serves no GitHub topic at all.
   held_by=''
   case $name:$verdict in
     P4:*) held_by=$peer_problem ;;
-    P5:PASS) passed issue || held_by="the issue row did not pass, so no repository is known to resolve to $project" ;;
     P6:PASS) held_by=$peer_problem${foreign_problem:+${peer_problem:+; }$foreign_problem} ;;
     # C4's control is a send to <peer>-foreign answered 404, which says something only where that
     # session exists outside the project: the session P6's absences rest on (foreign_start).

@@ -1,14 +1,15 @@
 // packages/envoy-client/test/relay-socket-stand-in.ts
 //
-// A stand-in of the listener's relay socket (`src/listener-relay.ts` says the wire), with the
-// secrets broker's token exchange on the same origin, so a test's session trades for its token
-// and opens its socket at one address: `AGENT_SECRETS_URL` and `ENVOY_URL` both name `url`.
+// A stand-in of the edge listener's relay socket (`src/listener-relay.ts` says the wire), with
+// the secrets broker's token exchange on the same origin, so a test's pod has a broker route at
+// the address of the listener it opens its socket at: `AGENT_SECRETS_URL` and `ENVOY_URL` both
+// name `url`.
 //
-// It serves the wire as a listener in edge mode does. The upgrade takes `Authorization: DPoP
-// <token>` and a proof of the token's key whose `htm` is GET, whose `htu` is the socket's own
-// http(s) URL and whose `ath` names the token (401 otherwise); the token must be one this broker
-// minted, live and not revoked, and must name the session the path names (403 otherwise); it asks
-// for the subprotocol `envoy-relay.v1` (400 otherwise); and a fifth socket of one session is 429.
+// It serves the wire as a listener in edge mode does. The upgrade takes `Authorization: Bearer
+// <token>` with no proof, as an edge listener takes a Dispatch agent token, where the test names
+// that bearer (`RelaySocketStandInOptions.bearers`; 401 otherwise, and for an upgrade with no
+// bearer), under whatever session the path names. It asks for the subprotocol `envoy-relay.v1`
+// (400 otherwise); and a fifth socket of one session is 429.
 // It reads a socket's frames one at a time and handles each in full before the next, a ping
 // included, whose pong Bun sends as it reads it: so a `sub` is held, and every frame before a ping
 // handled, by the time that ping's pong goes out, and a successful `sub` has no answer of its own.
@@ -30,14 +31,7 @@
 //
 // Nothing here registers a hook: a test file pushes the stand-in's `stop` onto its own cleanup.
 
-import {
-  createHash,
-  createPublicKey,
-  type JsonWebKeyInput,
-  randomBytes,
-  verify,
-} from "node:crypto";
-import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
+import { createPublicKey, type JsonWebKeyInput, randomBytes, verify } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 
 /** The subprotocol a relay socket speaks. */
@@ -59,8 +53,6 @@ const PING_EVERY_MS = 20_000;
 export interface StandInToken {
   readonly value: string;
   readonly session: string;
-  readonly jkt: string;
-  readonly expiresAt: number;
 }
 
 /** One upgrade the stand-in was asked for, and how it answered. */
@@ -71,8 +63,8 @@ export interface StandInUpgrade {
   /** 101 for a socket it opened, else the status it refused with. */
   readonly status: number;
   readonly why: string;
-  /** The DPoP proof a socket it opened was upgraded with; "" for an upgrade it refused. */
-  readonly proof: string;
+  /** The `Authorization` header the upgrade presented, as it was sent; "" for none. */
+  readonly authorization: string;
 }
 
 /** A frame the stand-in delivers: the headers a listener's relay frame carries, each name to the
@@ -125,15 +117,13 @@ export interface RelaySocketStandIn {
   /** Every client frame whose members are not the wire's for its `op` (the file's header), as it
    *  was sent. */
   readonly malformed: string[];
-  /** How the broker answers a trade: `mint` (the default), or `refuse`, as a broker that says no
-   *  to the identity it was shown. */
-  trades: "mint" | "refuse";
-  /** How many trades the broker was asked, answered or refused. */
+  /** How many trades the broker was asked. */
   tradesAsked: number;
   /** How long each token the broker mints lives: an hour by default, past the token client's
    *  five-minute renewal window, so a token in hand is presented again rather than traded anew. */
   tokenSeconds: number;
-  /** A status every upgrade is refused with while set, as an edge whose broker is away (503). */
+  /** A status every upgrade is refused with while set, as an edge that cannot have Dispatch
+   *  answer refuses it (503). */
   refuseUpgrades: number | undefined;
   /** While true, a `sub` of the session's own relay subject is refused `subject_not_granted` too:
    *  the wire allows it, though #4658 answers so only another subject (it closes the socket 1013
@@ -156,8 +146,6 @@ export interface RelaySocketStandIn {
   drop(session: string): void;
   /** Closes every open socket of `session`, or of every session, with `code`. */
   close(code: number, reason: string, session?: string): void;
-  /** Ends a token before it lapses, as a revoke does. */
-  revoke(token: string): void;
   stop(): void;
 }
 
@@ -166,17 +154,10 @@ export function standInDeliverSubject(session: string): string {
   return `${DELIVER_PREFIX}${session}`;
 }
 
-/** A proof's header and claims as sent: the members the stand-in reads, any of which may be
- *  missing or of the wrong type. */
-interface ProofPart {
+/** A proof's header as sent: the member the stand-in reads, which may be missing or of the wrong
+ *  type. */
+interface ProofHeader {
   readonly jwk?: unknown;
-  readonly htm?: unknown;
-  readonly htu?: unknown;
-  readonly ath?: unknown;
-}
-
-function decoded(part: string): ProofPart {
-  return JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as ProofPart;
 }
 
 /** A frame a client sent, before the handler checks it: the wire's members (the file's header),
@@ -188,23 +169,19 @@ interface ClientFrame {
   readonly data?: unknown;
 }
 
-/** A proof's header and claims, verified with the key its own header embeds; undefined when it
- *  is not a compact JWS or its signature does not verify. */
-function verifiedProof(
-  proof: string
-): { readonly jwk: JsonWebKeyInput["key"]; readonly claims: ProofPart } | undefined {
+/** Whether a trade's DPoP proof is a compact JWS whose signature verifies with the key it embeds. */
+function verifiedProof(proof: string): boolean {
   const [header = "", claims = "", signature = ""] = proof.split(".");
   try {
-    const read = { header: decoded(header), claims: decoded(claims) };
+    const read = JSON.parse(Buffer.from(header, "base64url").toString("utf8")) as ProofHeader;
     // The header's key as it was sent: `createPublicKey` refuses any that is no JWK.
-    const jwk = read.header.jwk as JsonWebKeyInput["key"];
+    const jwk = read.jwk as JsonWebKeyInput["key"];
     const key = createPublicKey({ key: jwk, format: "jwk" });
     const signed = Buffer.from(`${header}.${claims}`);
     const raw = Buffer.from(signature, "base64url");
-    if (!verify("sha256", signed, { key, dsaEncoding: "ieee-p1363" }, raw)) return undefined;
-    return { jwk, claims: read.claims };
+    return verify("sha256", signed, { key, dsaEncoding: "ieee-p1363" }, raw);
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -220,6 +197,12 @@ export interface RelaySocketStandInOptions {
     request: Request,
     standIn: RelaySocketStandIn
   ) => Response | undefined | Promise<Response | undefined>;
+  /**
+   * The bearers the upgrade admits as `Authorization: Bearer <token>`, with no proof, as an edge
+   * listener admits a Dispatch agent token: under whatever session the path names, since a
+   * bearer names no session. Any other bearer is refused 401; unset, every bearer is.
+   */
+  readonly bearers?: readonly string[];
 }
 
 /** Starts the stand-in on a port the kernel picks. */
@@ -227,22 +210,23 @@ export function startRelaySocketStandIn(
   options: RelaySocketStandInOptions = {}
 ): RelaySocketStandIn {
   const minted: StandInToken[] = [];
-  const revoked = new Set<string>();
   const upgrades: StandInUpgrade[] = [];
   const open = new Set<ServerWebSocket<SocketData>>();
   let nextSocket = 0;
   // The origin, known once the server below has bound its port.
   let origin = "";
 
-  const refuse = (session: string, token: string, status: number, why: string): Response => {
-    upgrades.push({ session, token, at: Date.now(), status, why, proof: "" });
-    return new Response(why, { status });
-  };
+  const bearers = new Set(options.bearers ?? []);
 
-  const live = (token: string): StandInToken | undefined => {
-    const held = minted.find((one) => one.value === token);
-    if (held === undefined || held.expiresAt <= Date.now() || revoked.has(token)) return undefined;
-    return held;
+  const refuse = (
+    session: string,
+    token: string,
+    authorization: string,
+    status: number,
+    why: string
+  ): Response => {
+    upgrades.push({ session, token, at: Date.now(), status, why, authorization });
+    return new Response(why, { status });
   };
 
   const send = (socket: ServerWebSocket<SocketData>, frame: Record<string, unknown>): void => {
@@ -268,7 +252,6 @@ export function startRelaySocketStandIn(
     refusedPublishes: [],
     handled: [],
     malformed: [],
-    trades: "mint",
     tradesAsked: 0,
     tokenSeconds: 3600,
     refuseUpgrades: undefined,
@@ -316,9 +299,6 @@ export function startRelaySocketStandIn(
         if (session === undefined || socket.data.session === session) socket.close(code, reason);
       }
     },
-    revoke(token) {
-      revoked.add(token);
-    },
     stop() {
       for (const socket of open) clearInterval(socket.data.ping);
       server.stop(true);
@@ -328,29 +308,14 @@ export function startRelaySocketStandIn(
   const trade = async (request: Request): Promise<Response> => {
     const form = new URLSearchParams(await request.text());
     standIn.tradesAsked += 1;
-    if (standIn.trades === "refuse") {
-      return Response.json(
-        {
-          error: "invalid_grant",
-          error_description: "the broker refuses this identity a token",
-        },
-        { status: 400 }
-      );
-    }
-    const proof = verifiedProof(request.headers.get("DPoP") ?? "");
-    if (proof === undefined) {
+    if (!verifiedProof(request.headers.get("DPoP") ?? "")) {
       return Response.json(
         { error: "invalid_dpop_proof", error_description: "the request carries no DPoP proof" },
         { status: 400 }
       );
     }
     const value = `relay-standin-${randomBytes(16).toString("hex")}`;
-    minted.push({
-      value,
-      session: form.get("session") ?? "",
-      jkt: await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]),
-      expiresAt: Date.now() + standIn.tokenSeconds * 1000,
-    });
+    minted.push({ value, session: form.get("session") ?? "" });
     return Response.json({
       access_token: value,
       issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -375,36 +340,35 @@ export function startRelaySocketStandIn(
       }
       const session = decodeURIComponent(matched[1] ?? "");
       const authorization = request.headers.get("Authorization") ?? "";
-      const token = authorization.startsWith("DPoP ") ? authorization.slice("DPoP ".length) : "";
+      const token = authorization.startsWith("Bearer ")
+        ? authorization.slice("Bearer ".length)
+        : "";
       if (standIn.refuseUpgrades !== undefined) {
-        return refuse(session, token, standIn.refuseUpgrades, "refused while the test says so");
+        return refuse(
+          session,
+          token,
+          authorization,
+          standIn.refuseUpgrades,
+          "refused while the test says so"
+        );
       }
-      const proof = verifiedProof(request.headers.get("DPoP") ?? "");
-      const held = live(token);
-      if (held === undefined) return refuse(session, token, 401, "the token is not live");
-      if (proof === undefined) return refuse(session, token, 401, "the proof does not verify");
-      const jkt = await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]);
-      const ath = createHash("sha256").update(token).digest("base64url");
-      const htu = `${standIn.url}/v1/sessions/${matched[1]}/relay`;
-      if (
-        jkt !== held.jkt ||
-        proof.claims.htm !== "GET" ||
-        proof.claims.htu !== htu ||
-        proof.claims.ath !== ath
-      ) {
-        return refuse(session, token, 401, "the proof does not name this request and token");
-      }
-      if (held.session !== session) {
-        return refuse(session, token, 403, `the token names ${held.session}, not ${session}`);
+      if (!bearers.has(token)) {
+        return refuse(session, token, authorization, 401, "the bearer is not one it admits");
       }
       const asked = (request.headers.get("Sec-WebSocket-Protocol") ?? "")
         .split(",")
         .map((one) => one.trim());
       if (!asked.includes(SUBPROTOCOL)) {
-        return refuse(session, token, 400, `the upgrade asks for no ${SUBPROTOCOL}`);
+        return refuse(session, token, authorization, 400, `the upgrade asks for no ${SUBPROTOCOL}`);
       }
       if (standIn.sockets(session) >= MOST_SOCKETS) {
-        return refuse(session, token, 429, `${session} holds ${MOST_SOCKETS} sockets`);
+        return refuse(
+          session,
+          token,
+          authorization,
+          429,
+          `${session} holds ${MOST_SOCKETS} sockets`
+        );
       }
       nextSocket += 1;
       const data: SocketData = {
@@ -415,17 +379,10 @@ export function startRelaySocketStandIn(
         replies: new Map(),
       };
       if (srv.upgrade(request, { headers: { "Sec-WebSocket-Protocol": SUBPROTOCOL }, data })) {
-        upgrades.push({
-          session,
-          token,
-          at: Date.now(),
-          status: 101,
-          why: "",
-          proof: request.headers.get("DPoP") ?? "",
-        });
+        upgrades.push({ session, token, at: Date.now(), status: 101, why: "", authorization });
         return undefined;
       }
-      return refuse(session, token, 400, "the request is no WebSocket upgrade");
+      return refuse(session, token, authorization, 400, "the request is no WebSocket upgrade");
     },
     websocket: {
       maxPayloadLength: MOST_FRAME_BYTES,
