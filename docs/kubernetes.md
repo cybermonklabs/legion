@@ -3708,16 +3708,6 @@ A deleted row is a hook's words that no worker reads for that move.
 The counts of moves back a task's row holds (`plan_tasks.backward_moves`) can keep a pair in another order; the release before reads the map and lists only its own pairs in a hook's words, so such a count stays and harms nothing.
 The outbox and the plan rows are shared by every project's daemon on the database, and each statement above takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen), so one project can roll back while another stays on this release.
 
-#### Rolling back the release that takes keys in a plan
-
-This release takes a key on a step of `projects.<KEY>.default_steps`, which the release before refuses (`… names the key <key>. This release of Legion does not carry it out yet.`), and with it the whole `legion.yaml`.
-So a rollback past it removes each key from each project's `default_steps`, all but `acceptance:owner`'s, before the earlier image is pinned; a daemon of the release before does not start on a file it refuses.
-The `register_plan` of the release before refuses `409 PLAN_REFUSED` each version of a plan that keeps a key on a step, all but `acceptance:owner`'s (`plan.Supported`), and a version that drops the key changes the steps of a running task, which it refuses too (`plan.RunningChange`).
-So a running task whose steps hold such a key runs on, but its architect can give its later starts no new text.
-Before the rollback, let each such task finish; or, once the release before runs, have its architect stop it (`stop_task`) and give the plan again with no key but `acceptance:owner`'s (`register_plan`), which that release takes for a stopped task and which starts the task again at its first step.
-Give that version to the release before; this release takes it too, naming a step that drops a key and would take the name the key's agent holds `<role>-2`, a name, a claim and a session of its own (`record.NameAgents`).
-Run the way back of `20261201072042_plan_key_names.up.sql`, the last paragraph of its header, in its place among the ways back of the rollback ([The ways back a rollback runs](#the-ways-back-a-rollback-runs)).
-
 #### Rolling back the release that counts each step's models
 
 This release names, on the end of each step record, the model the step's role was set to (`set_model`) and each model that answered (`answers`).

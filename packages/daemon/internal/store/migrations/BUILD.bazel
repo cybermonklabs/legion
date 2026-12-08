@@ -13,11 +13,9 @@ go_library(
 
 go_test(
     name = "migrations_test",
-    srcs = [
-        "embed_test.go",
-        "next_number_test.go",
-        "way_back_test.go",
-    ],
+    # Every test file of the directory, for the reason the store's test target gives. `# keep`:
+    # Gazelle leaves the glob as it is.
+    srcs = glob(["*_test.go"]),  # keep
     embed = [":migrations"],
     deps = ["//packages/envoy/migrationid"],
 )
