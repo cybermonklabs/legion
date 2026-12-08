@@ -60,7 +60,10 @@ const (
 	// listener that is stopping -- gives its pulls' hand-overs to end (Detach's ctx).
 	SessionPullDrainWait = time.Second
 	// sessionPullFlushBound is nats.go's own bound on a flush (Conn.Flush, 10 s in nats.go
-	// v1.55.0), which Detach's flush keeps for a ctx that has no deadline.
+	// v1.55.0), and so the bound of the flush its drain opens with (checkDrained), after which
+	// nats.go ends the drain whether or not the server answered. Every flush of Detach ends by the
+	// drain's start plus this bound, whatever its caller's deadline, and Detach counts no answer it
+	// reads from then on as the server's confirmation.
 	sessionPullFlushBound = 10 * time.Second
 	// sessionPullDrainPoll is how often Detach reads whether the pull's inbox subscription has
 	// gone invalid. On an open connection that means nats.go handed over every message it held
@@ -121,17 +124,20 @@ type SessionPull struct {
 	wake chan struct{}
 	// detachMu guards the detach state: detachInitiated is made once a Detach begins the drain
 	// of the inbox subscription and closed once Drain returns, with detachReconnects the
-	// connection's reconnect count read just before it; detachConfirmed once the server has
-	// answered a flush sent after the drain's UNSUB; and detachDone once the first Detach to reach
-	// the drain's terminal outcome records it, detachErr, which no later one replaces. A caller whose
-	// own context ended leaves no terminal outcome, so the next caller resumes where it stopped. It
-	// is separate from mu, so receive holding mu never blocks a Detach reading this state, and no
-	// Detach holds it across the drain, the flush, an observer or the wait for the drain.
+	// connection's reconnect count and detachBegan the time (with its monotonic reading), both
+	// read just before it; detachConfirmed once the server has answered a flush sent after the
+	// drain's UNSUB and a Detach read that answer before detachBegan plus sessionPullFlushBound;
+	// and detachDone once the first Detach to reach the drain's terminal outcome records it,
+	// detachErr, which no later one replaces. A caller whose own context ended leaves no terminal
+	// outcome, so the next caller resumes where it stopped. It is separate from mu, so receive
+	// holding mu never blocks a Detach reading this state, and no Detach holds it across the
+	// drain, the flush, an observer or the wait for the drain.
 	detachMu         sync.Mutex
 	detachInitiated  chan struct{}
 	detachConfirmed  bool
 	detachDone       bool
 	detachReconnects uint64
+	detachBegan      time.Time
 	detachErr        error
 
 	// mu guards queue, heard, droppedLoggedAt and droppedHeld.
@@ -155,17 +161,21 @@ type SessionPull struct {
 	drain func() error
 }
 
-// SessionPullFlushEnd is how the flush Detach sends after its drain's UNSUB ended, as a flush
-// observer is told (SessionConsumers.SetFlushObserver).
+// SessionPullFlushEnd is how a flush Detach sends after its drain's UNSUB ended, as a flush
+// observer is told (SessionConsumers.SetFlushObserver). Detach sends one only before the drain's
+// start plus sessionPullFlushBound.
 type SessionPullFlushEnd int
 
 const (
-	// SessionPullFlushAnswered: the server answered, so it took the UNSUB.
+	// SessionPullFlushAnswered: the server answered, so it took the UNSUB. Detach counts the
+	// answer as its confirmation only when it read it before the drain's start plus
+	// sessionPullFlushBound.
 	SessionPullFlushAnswered SessionPullFlushEnd = iota + 1
 	// SessionPullFlushEndedByCaller: Detach's caller's context ended before the server answered.
 	SessionPullFlushEndedByCaller
 	// SessionPullFlushEndedOtherwise: anything else ended it before the server answered, nats.go's
-	// own bound on a flush (sessionPullFlushBound) or the connection's close among them.
+	// own bound on the drain (sessionPullFlushBound from the drain's start) or the connection's
+	// close among them.
 	SessionPullFlushEndedOtherwise
 )
 
@@ -448,9 +458,9 @@ const sessionPullStopFlush = 2 * time.Second
 // caller asks before it detaches the pull (Detach): while nats.go reconnects that connection it
 // sends no unsubscribe and keeps the subscription, which the reconnect subscribes again on the new
 // connection, so a detach then takes no interest away at the server, and its drain fails however it
-// ends: Detach reports the reconnect, or a drain the server did not confirm before nats.go's own
-// bound on a flush (sessionPullFlushBound) for a caller with no deadline. A caller whose own
-// context ends first is told so, and that is no outcome of the drain's: a later Detach resumes it.
+// ends: Detach reports the reconnect, or a drain the server did not confirm within nats.go's own
+// bound on the drain (sessionPullFlushBound from its start). A caller whose own context ends first
+// is told so, and that is no outcome of the drain's: a later Detach resumes it.
 func (p *SessionPull) Connected() bool { return p.watch.conn.IsConnected() }
 
 // WaitConnected waits within ctx for the connection the pull's requests go out on while nats.go
@@ -479,12 +489,16 @@ func (p *SessionPull) WaitConnected(ctx context.Context) bool {
 // the first call to reach it records it, and every call after that one answers it. A caller that
 // gives no deadline waits as long as nats.go makes the drain take, which nats.go bounds (the flush
 // the drain opens with carries 10 s in nats.go v1.55.0, and a link that drops releases it at
-// once), and Detach's own flush keeps the same bound for it (sessionPullFlushBound): a relay's
-// hand-over and its deferred detach of a pull it kept (cmd/listener, sessionRelays.handOverCtx)
-// both detach that way until a stop. It reports a drain the server did not confirm, on a link that
-// stopped answering or across a reconnect: the server may then still deliver into the inbox, and
-// what it delivers there is not returned. It also reports a closed connection: an invalid
-// subscription on that connection does not prove nats.go handed over every message it held unread.
+// once): a relay's hand-over and its deferred detach of a pull it kept (cmd/listener,
+// sessionRelays.handOverCtx) both detach that way until a stop. Every flush of Detach ends by the
+// drain's start plus that bound (sessionPullFlushBound), whatever its caller's deadline, and no
+// call flushes once that has passed: from then on nats.go may have ended the drain without the
+// server's answer and dropped what the server delivered into the inbox, so no answer read then
+// confirms the drain. It reports a drain the server did not confirm before that bound, on a link
+// that stopped answering or across a reconnect: the server may then still deliver into the inbox,
+// or nats.go may have dropped a delivery, and what it delivers there is not returned. It also
+// reports a closed connection: an invalid subscription on that connection does not prove nats.go
+// handed over every message it held unread.
 func (p *SessionPull) Detach(ctx context.Context) error {
 	p.detachMu.Lock()
 	if p.detachDone {
@@ -496,6 +510,9 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	if begins {
 		p.detachInitiated = make(chan struct{})
 		p.detachReconnects = p.watch.conn.Stats().Reconnects
+		// Read before the drain is called, so no later than nats.go starts the timer of the flush
+		// its drain opens with (checkDrained).
+		p.detachBegan = time.Now()
 	}
 	initiated := p.detachInitiated
 	p.detachMu.Unlock()
@@ -539,14 +556,33 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 		p.detachMu.Unlock()
 		return err
 	}
-	confirmed, reconnects := p.detachConfirmed, p.detachReconnects
+	confirmed, reconnects, began := p.detachConfirmed, p.detachReconnects, p.detachBegan
 	p.detachMu.Unlock()
 	// The server reads a connection in order, so its answer to a PING sent after the drain's
 	// UNSUB confirms it took the UNSUB. nats.go's drain flushes too but ends the drain whether or
 	// not the server answered, so Detach asks for itself, until the server has answered once.
+	//
+	// That answer proves nats.go dropped nothing the server delivered only if nats.go read it
+	// while the subscription was still registered. nats.go removes a draining subscription once
+	// its own flush (checkDrained) returns: when the server answered it, after every MSG the
+	// server sent before the UNSUB, which nats.go then waits to hand to receive; on a close or a
+	// reconnect, which the end of Detach reports; or at its timeout, which starts after began and
+	// so passes no sooner than bound. readLoop handles MSGs and PONGs in order, so an answer read
+	// before bound came while the subscription was still registered, after every MSG the server
+	// sent before the UNSUB was queued on it; none comes after the UNSUB. From bound on, nats.go
+	// may have removed the subscription without the server's answer and dropped what the server
+	// delivered into the inbox since, so Detach sends no flush then and counts no answer it reads
+	// then.
+	bound := began.Add(sessionPullFlushBound)
 	var flushErr error
 	if !confirmed && (begins || ctx.Err() == nil) {
-		if flushErr = p.flushWithin(ctx); flushErr == nil {
+		if time.Now().Before(bound) {
+			flushErr = p.flushWithin(ctx, bound)
+		}
+		if flushErr == nil && !time.Now().Before(bound) {
+			flushErr = fmt.Errorf("nats.go's own bound on the drain, %s from its start, passed before Detach read the server's answer, and past it nats.go may have ended the drain without that answer and dropped what the server delivered into the inbox", sessionPullFlushBound)
+		}
+		if flushErr == nil {
 			p.detachMu.Lock()
 			p.detachConfirmed = true
 			p.detachMu.Unlock()
@@ -606,15 +642,12 @@ func (p *SessionPull) detachEnded(err error) error {
 }
 
 // flushWithin is the server's answer to a PING sent now: nil once it answered, else why it did
-// not before ctx ended, or before nats.go's own bound on a flush (sessionPullFlushBound) for a ctx
-// with no deadline of its own. It tells the pull's flush observer, if any, how the flush ended.
-func (p *SessionPull) flushWithin(ctx context.Context) error {
-	bounded := ctx
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		bounded, cancel = context.WithTimeout(ctx, sessionPullFlushBound)
-		defer cancel()
-	}
+// not before ctx ended or bound passed, bound being the drain's start plus nats.go's own bound on
+// a flush (sessionPullFlushBound). It tells the pull's flush observer, if any, how the flush
+// ended.
+func (p *SessionPull) flushWithin(ctx context.Context, bound time.Time) error {
+	bounded, cancel := context.WithDeadline(ctx, bound)
+	defer cancel()
 	err := p.watch.conn.FlushWithContext(bounded)
 	if p.flushEnded != nil {
 		p.flushEnded(flushEndOf(ctx, err))

@@ -9,6 +9,9 @@ body: |-
   took: a hand-over the server did not confirm is logged as failed, not whole. A connection
   that closes before the drain completes also reports a failed hand-over, even after the
   unsubscribe was confirmed: messages still queued in nats.go may not reach the pull.
+  A hand-over whose drain the server confirmed only after nats.go's own 10 s bound from the
+  drain's start also reports a failed hand-over, because nats.go may by then have dropped a
+  message the server delivered into the pull's inbox.
   A relay restart that drains a pull which ended waits for that drain within the restart's
   own 5 s call budget.
   A caller whose context ends while a detach waits gets its own cancellation back; a later

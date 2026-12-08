@@ -12,8 +12,8 @@ import (
 )
 
 // detachContextEntry reports the first wait (Done) or flush (Deadline) a Detach
-// reaches. Its context already has a deadline, so flushWithin needs no child
-// context whose own setup could call Done before the flush starts.
+// reaches. flushWithin's child context (context.WithDeadline) reads the parent's
+// Deadline before its Done, so a Detach that begins its flush reports Deadline.
 type detachContextEntry struct {
 	context.Context
 	once    sync.Once
