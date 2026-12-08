@@ -34,6 +34,7 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     'packages/envoy/deploy/**',
     'packages/envoy/dispatchblocks/**',
     'packages/envoy/dispatchbody/**',
+    'packages/envoy/dispatchwire/**',
     'packages/envoy/docker/**',
     'packages/envoy/docs/**',
     'packages/envoy/going/**',
