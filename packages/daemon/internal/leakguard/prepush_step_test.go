@@ -2930,8 +2930,13 @@ func (r *prepushRig) handRun(t *testing.T, kit *prepushKit, repo, commit string)
 // worktree's .git file and then stalls (NOGITFILE and STALL), as a removal the bound's kill
 // stopped part way leaves the worktree, which git worktree remove refuses, beside two worktrees
 // the test added to the same repository for other runs: one intact and one also missing its .git
-// file. Within 240 s the push's worktree and its registration are both gone and no process of the
-// push is left, while the intact worktree's files and both other runs' registrations are unchanged.
+// file. The push's TMPDIR is reached through a symbolic link, so git records a different, physical
+// path. Within 240 s the push's directory and registration are gone and no process of the push is
+// left, while the intact worktree's files and both other runs' registrations are unchanged. Two
+// reruns keep those registrations unchanged too: an rm first on the cleanup's path sleeps 60 s
+// when removing the push's directory, yet the step ends within 240 s and names the directory it
+// left; a date first on the path answers the exit trap with 239 s after the start, and an rm
+// records each start, so the trap must start no rm and print the same left-directory line.
 func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 	t.Parallel()
 	stubborn := map[string]string{"STUBBORN": "x\n", "STALL": "x\n"}
@@ -3009,7 +3014,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			}
 		})
 	})
-	t.Run("with a half-removed worktree beside a concurrent worktree", func(t *testing.T) {
+	halfRemovedCase := func(t *testing.T, cleanup string) {
 		t.Parallel()
 		kit := harnessKit(t)
 		eachClient(t, func(t *testing.T, client prepushClient) {
@@ -3069,17 +3074,97 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			}
 			p := g.pushing(client.push("r13"))
 			p.others = state
+			// The link is outside the push's directory and names its real TMPDIR, which push makes.
+			tmp := filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes+1), "tmp")
+			link := filepath.Join(r.root, "push-tmp")
+			if err := os.Symlink(tmp, link); err != nil {
+				t.Fatal(err)
+			}
+			p.env = append(p.env, "TMPDIR="+link)
+			calls := filepath.Join(r.root, "rm-calls")
+			if cleanup != "" {
+				bin := filepath.Join(r.root, "cleanup-bin")
+				if err := os.Mkdir(bin, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				realRM, err := exec.LookPath("rm")
+				if err != nil {
+					t.Fatal(err)
+				}
+				rm := "#!/bin/sh\n" +
+					"if [ -n \"${PREPUSH_DIR:-}\" ]; then\n"
+				switch cleanup {
+				case "slow rm":
+					rm += "  for last; do :; done\n" +
+						"  if [ \"$last\" = \"$PREPUSH_DIR\" ]; then sleep 60; fi\n"
+				case "no second left":
+					rm += "  printf '%s\\n' \"$@\" >>" + prepushQuote(calls) + "\n"
+					realDate, err := exec.LookPath("date")
+					if err != nil {
+						t.Fatal(err)
+					}
+					clock := prepushQuote(filepath.Join(r.root, "start"))
+					date := "#!/bin/sh\n" +
+						"case \"$(tr '\\0' '\\n' </proc/$PPID/cmdline)\" in\n" +
+						"  *" + prepushQuote(filepath.Join(kit.hooks, "prepush-check")) + "*)\n" +
+						"    if [ \"$*\" = +%s ]; then\n" +
+						"      if [ -n \"${PREPUSH_DIR:-}\" ]; then\n" +
+						"        IFS= read -r start <" + clock + " || exit 1\n" +
+						"        echo \"$((start + 239))\"\n" +
+						"      else\n" +
+						"        " + prepushQuote(realDate) + " \"$@\" | tee " + clock + "\n" +
+						"      fi\n" +
+						"      exit\n" +
+						"    fi\n" +
+						"    ;;\n" +
+						"esac\n" +
+						"exec " + prepushQuote(realDate) + " \"$@\"\n"
+					writeExecutable(t, filepath.Join(bin, "date"), []byte(date))
+				}
+				rm += "fi\nexec " + prepushQuote(realRM) + " \"$@\"\n"
+				writeExecutable(t, filepath.Join(bin, "rm"), []byte(rm))
+				p.path = append(p.path, bin)
+			}
 			res := r.push(t, repo, p)
 			r.landed(t, res, g.path, "r13", commit)
 			saysLine(t, res, prepushBoundLine(commit))
 			if len(res.runs) != 1 {
 				t.Fatalf("the stand-in ran %d times, want once", len(res.runs))
 			}
-			if _, err := os.Stat(res.runs[0].pwd); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("the push's own --at worktree directory %s is there after the push (%v), want it gone", res.runs[0].pwd, err)
+			given := strings.TrimSuffix(res.runs[0].env["MISE_STATE_DIR"], "/state")
+			physicalTMP, err := filepath.EvalSymlinks(res.tmp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			physical := filepath.Join(physicalTMP, filepath.Base(given))
+			if res.env["TMPDIR"] != link || !strings.HasPrefix(given, link+"/") ||
+				given == physical || !strings.HasPrefix(res.runs[0].pwd, physical+"/state/run-at/") {
+				t.Fatalf("the push used TMPDIR %q, directory %q and worktree %q, want the symbolic link %s distinct from the physical path %s", res.env["TMPDIR"], given, res.runs[0].pwd, link, physical)
+			}
+			if cleanup == "" {
+				if entries, err := os.ReadDir(res.tmp); err != nil || len(entries) != 0 {
+					t.Errorf("the push's real TMPDIR %s holds %v (%v) after the push, want no directory the step made", res.tmp, entries, err)
+				}
+				if strings.Contains(res.out, " is left, the bound came first") {
+					t.Error("the push printed a left-directory line, want its directory gone")
+				}
+				if _, err := os.Stat(res.runs[0].pwd); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the push's own --at worktree directory %s is there after the push (%v), want it gone", res.runs[0].pwd, err)
+				}
+			} else {
+				saysLine(t, res, "prepush: "+given+" is left, the bound came first")
+			}
+			if cleanup == "no second left" {
+				read, err := os.ReadFile(calls)
+				if err != nil {
+					t.Fatalf("the cleanup recorded no rm calls: %v", err)
+				}
+				if slices.Contains(strings.Split(string(read), "\n"), given) {
+					t.Errorf("the exit trap started rm on %s with no second left", given)
+				}
 			}
 			for _, worktree := range r.worktrees(t, repo) {
-				if strings.HasPrefix(worktree, res.dir+"/") {
+				if strings.HasPrefix(worktree, physical+"/") || strings.HasPrefix(worktree, given+"/") {
 					t.Errorf("git worktree list names %s, the push's own --at worktree, after the push, want its registration gone", worktree)
 				}
 			}
@@ -3097,7 +3182,16 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			}
 			endedWithin(t, res, 240*time.Second)
 		})
-	})
+	}
+	for _, tc := range []struct{ suffix, cleanup string }{
+		{},
+		{" with a 60-second rm", "slow rm"},
+		{" with no cleanup second left", "no second left"},
+	} {
+		t.Run("with a half-removed worktree beside a concurrent worktree"+tc.suffix, func(t *testing.T) {
+			halfRemovedCase(t, tc.cleanup)
+		})
+	}
 }
 
 // workShell is the pid of the step's work, the script run again under timeout in a session of its
