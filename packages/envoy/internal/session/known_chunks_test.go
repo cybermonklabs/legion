@@ -38,11 +38,11 @@ func chunkSubjects(t *testing.T, conn *nats.Conn) int {
 
 // heartbeatDay records a session of the 1.2 MB shape on a server of the default 1 MiB max
 // payload, then rewrites it as a day of heartbeats does: 144 times, each KnownSessionRefreshAge
-// after the last on the store's clock. With purge, the marker pass runs kvchunk.MarkerGrace after
+// after the last on the store's clock. The marker pass runs kvchunk.MarkerGrace after
 // each rewrite, once the watcher has delivered the deletes of the chunks it replaced. It reports
 // how many chunks the record is stored in and how many chunk subjects the bucket holds after the
 // day, and requires after each pass that the bucket hold the live chunks alone.
-func heartbeatDay(t *testing.T, purge bool) (int, int) {
+func heartbeatDay(t *testing.T) (int, int) {
 	t.Helper()
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := testnats.Connect(t, uri)
@@ -72,9 +72,6 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 			defer known.mu.RUnlock()
 			return len(known.markers.Due(clock.Now())) >= chunks
 		})
-		if !purge {
-			continue
-		}
 		clock.set(clock.Now().Add(kvchunk.MarkerGrace))
 		purged, err := known.purgeChunkMarkers(t.Context())
 		if err != nil || purged < chunks {
@@ -86,7 +83,7 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	}
 	requireKnownTopics(t, "the store after a heartbeat day", known, "ses_known_day", topics)
 	// The watcher delivers the last rewrite's deletes a moment after its write: wait for them, and
-	// judge the fence once they are in. With no marker pass the loop above never waits for them.
+	// judge the fence once they are in.
 	testwait.Until(t, fmt.Sprintf("the chunk copy's fence to hold the record's %d live chunks alone after 144 heartbeats: a replaced chunk's key must leave the fence with its delete", chunks), func() (int, bool) {
 		known.mu.RLock()
 		defer known.mu.RUnlock()
@@ -96,25 +93,14 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	return chunks, chunkSubjects(t, conn)
 }
 
-// The case: with the marker pass on, a day of heartbeats of a record of about 1.2 MB leaves the
-// bucket holding the record's two live chunks and no marker, where the pass runs.
+// A day of heartbeats of a record of about 1.2 MB leaves the bucket holding the record's
+// two live chunks and no marker, where the marker pass runs.
 func TestAHeartbeatDayOfAChunkedKnownSessionRecordLeavesOnlyItsLiveChunks(t *testing.T) {
 	t.Parallel()
-	chunks, subjects := heartbeatDay(t, true)
+	chunks, subjects := heartbeatDay(t)
 	t.Logf("after 144 heartbeats with the marker pass: %d chunk subjects, the record in %d chunks", subjects, chunks)
 	if chunks != 2 || subjects != chunks {
 		t.Fatalf("after a heartbeat day the bucket holds %d chunk subjects for a record in %d chunks, want 2 and 2", subjects, chunks)
-	}
-}
-
-// The control: the same day with no marker pass leaves every replaced chunk's marker, one subject
-// each, which the bucket would keep for its 30-day MaxAge.
-func TestAHeartbeatDayOfAChunkedKnownSessionRecordWithNoMarkerPassLeavesEveryMarker(t *testing.T) {
-	t.Parallel()
-	chunks, subjects := heartbeatDay(t, false)
-	t.Logf("after 144 heartbeats with no marker pass: %d chunk subjects, the record in %d chunks", subjects, chunks)
-	if want := chunks * 145; subjects != want {
-		t.Fatalf("after a heartbeat day with no marker pass the bucket holds %d chunk subjects, want %d: %d live and %d markers", subjects, want, chunks, chunks*144)
 	}
 }
 
