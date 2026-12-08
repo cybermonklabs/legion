@@ -2666,9 +2666,14 @@ A process that finds it held tries again
   Both run before the pass reads the settings and outside the deploy repository's permission check (`Reconcile.runOnce`), the head pass since every deployment compares a recorded result with those heads;
   the optional [close step](#closing-stale-pull-requests) runs next under the same lease, also outside the settings and deploy repository's permission check.
   Every other step of the pass needs delivery settings and that check, so without the settings only the head refresh, the prune and the close step, if enabled, run.
-  The two workflow steps read the jobs of each completed run they list, except a run whose jobs GitHub answered gone (`jobs_unfetchable_at`) or whose stored row, of the listed attempt, holds jobs a listing made after that attempt ended (`jobs_complete`), the rule of `delivery.ListRunIDsSkippingJobs`, read in one query for each window of runs: so a completed run's jobs are read once, not on each pass of the hour each step looks back over.
+  The two workflow steps read the jobs of each completed run they list, except a run whose jobs GitHub answered gone (`jobs_unfetchable_at`) or whose stored row is of the listed attempt and has a final-listing proof for it (`jobs_final_attempt`, with a stored job row).
+  The proof records the attempt whose jobs a listing made after it ended stored, with every listed job finished.
+  `delivery.ListRunIDsSkippingJobs` reads the skip in one query for each window of runs, so a completed run's jobs are read once, not on each pass of the hour each step looks back over.
+  `jobs_complete` cannot prove a final listing because the previous release writes it from a listing made while the run ran.
   A run whose stored jobs the job intake listed while it ran is read again once it ends, since GitHub creates a job's dependants a moment after that job ends.
-  So is a re-run, which keeps its run's id: a run row of another attempt clears `jobs_complete` (`delivery.UpsertRun`), and a run listed of another attempt than its stored row is read in that pass.
+  So is a re-run, which keeps its run's id.
+  `jobs_final_attempt` needs no clearing when `delivery.UpsertRun` stores another attempt, since the skip compares it with the listed attempt.
+  A run listed of another attempt than its stored row is read in that pass.
   After them the pass logs one INFO `msg="dispatch delivery: reconcile workflow run jobs"` line with `jobs_read` (the completed runs whose jobs it read from GitHub) and `jobs_skipped` (the completed runs it read none of).
   After the runs and the attribution of stored pull requests to issues, the pass records the production deploys of the runs it reached (`delivery.RecordProductionDeploys`), then attributes the merged pull requests to deploys (`Reconcile.reconcileDeployAttribution`), then appends the `issue.deployed` of each pull request whose deploy is now attributed (`delivery.RecordDeployedEvents`).
 
