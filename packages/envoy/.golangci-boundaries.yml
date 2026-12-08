@@ -1283,6 +1283,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest$
@@ -1344,6 +1345,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/processes/processestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/startup$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/files$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/files/filestest$
@@ -1362,6 +1364,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/tables$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-modules$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-grant$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
