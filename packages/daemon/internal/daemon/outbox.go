@@ -6410,18 +6410,19 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 // workflow.NoRoleDiskHold's answer). For a read that found work, or for a last read that failed
 // (workflow.IdleHoldUnownedWorkspaceUnread), it says what the read found and what ends the wait.
 // For a pod no path can read (workflow.IdleHoldUnownedWorkspaceNoReader), it gives the read's
-// facts and links to the controller's and operator's steps (noReaderSteps), as the notice of that
-// pod does (record.WorkspaceNoReaderNotice). The words are for a wait of an issue whose claims
-// record no process in the pod and none waits on it, so no update round opens, and the idle
-// release, which reads the same decline by the same rule, holds the pod. The controller agent
-// reads it in its session and people read it in its history, so it follows ASD-STE100.
+// facts and points to the steps that the controller's copy of the notice of that pod gives
+// (record.WorkspaceNoReaderNotice, noReaderControllerSteps) and to the full rules
+// (noReaderRules). The words are for a wait of an issue whose claims record no process in the pod
+// and none waits on it, so no update round opens, and the idle release, which reads the same
+// decline by the same rule, holds the pod. The controller agent reads it in its session and people
+// read it in its history, so it follows ASD-STE100.
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold) string {
 	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
 		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
 			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
 			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
-			"The workspace-no-reader notice of this pod says what the read found. %s",
-			role, issue, pod, issue, made, noReaderSteps(false))
+			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
+			role, issue, pod, issue, made, noReaderRules)
 	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)

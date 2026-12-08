@@ -4671,9 +4671,10 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // reader, before an idle release, a left pod's close or a nonbreaking update round. Its Reason
 // names the issue, pod, act, each reader's quoted evidence and whether a role shim refused or
 // none was asked. It includes work an earlier read found and an update round's reason and waiting
-// launches, where present, followed by links to the controller's and operator's procedures
-// (internal/daemon's noReaderSteps). No earlier release decodes it, so the way back of migration
-// 20261207034849 deletes its unsent rows.
+// launches, where present. Then it gives the steps of its reader for what the read shows, so the
+// architect's copy (Notice) and the controller's copy (ControllerNotice) end in different words
+// (internal/daemon's noReaderArchitectSteps and noReaderControllerSteps). No earlier release
+// decodes it, so the way back of migration 20261207034849 deletes its unsent rows.
 //
 // `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
 // that role handed it: the role's claim failed or was retired, or no session of it held the role
@@ -4748,8 +4749,8 @@ var validNoticeKinds = []NoticeKind{
 // (validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
-// WorkspaceNoReaderNotice carries no-reader facts in Notice.Reason or ControllerNotice.Reason.
-// See validNoticeKinds for the payload.
+// WorkspaceNoReaderNotice carries the facts of a read that found no reader and the steps of its
+// reader in Notice.Reason or ControllerNotice.Reason. See validNoticeKinds for the payload.
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),

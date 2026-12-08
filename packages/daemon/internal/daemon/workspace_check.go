@@ -544,7 +544,8 @@ func quotedEvidence(evidence []string) string {
 // path of the pod that can read the workspace (noReader): reason pods.DeclineWorkspaceNoReader, the
 // pod the error names, no work and no message of its own, and the record of that read with its two
 // notices (store.WorkspaceNoReader), one to the issue's owning architect and one to the project's
-// controller, both of kind record.WorkspaceNoReaderNotice and both in noReaderNotice's words.
+// controller, both of kind record.WorkspaceNoReaderNotice: the same facts of the read, each followed
+// by the steps of its own reader (noReaderNotice).
 // kept is the work the decline on record holds for that pod (store.Store.DeclinedWorkOf), which
 // the store keeps on the row (store's recordDecline) and the notices name. It is read before the
 // decline's own transaction, so a decline written or deleted between the two can make the notices'
@@ -558,12 +559,12 @@ func quotedEvidence(evidence []string) string {
 // role read through, else the issue's architect.
 func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, readAt time.Time, noReader *runtime.NoWorkspaceReaderError,
 	kept store.DeclinedWork, facts ...string) (store.IdleReleaseDecline, error) {
-	reason := noReaderNotice(issue, act, noReader, kept, facts...)
-	architect, err := record.NewOutboxRow(issue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}, readAt)
+	toArchitect, toController := noReaderNotice(issue, act, noReader, kept, facts...)
+	architect, err := record.NewOutboxRow(issue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: toArchitect}, readAt)
 	if err != nil {
 		return store.IdleReleaseDecline{}, fmt.Errorf("encode the architect's notice of %s's pod that no path can read: %w", issue, err)
 	}
-	controller, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, readAt)
+	controller, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: toController}, readAt)
 	if err != nil {
 		return store.IdleReleaseDecline{}, fmt.Errorf("encode the controller's notice of %s's pod that no path can read: %w", issue, err)
 	}
@@ -577,10 +578,14 @@ func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, rea
 			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}, nil
 }
 
-// noReaderNotice gives both recipients the facts of this read, including kept work and any
-// act-specific facts. Instructions live in the homes named by noReaderSteps, not in the notice.
-// The architect and controller read this text and tell a person, so it follows ASD-STE100.
-func noReaderNotice(issue string, act store.PodReleaseAct, noReader *runtime.NoWorkspaceReaderError, kept store.DeclinedWork, facts ...string) string {
+// noReaderNotice is the reason of each notice of this read: the architect's copy and the
+// controller's copy. Both give the same facts of the read, then the work the decline keeps (kept)
+// and the facts of the act (facts). Each then gives the steps of its own reader for what the read
+// shows (noReaderCaseOf): the architect's (noReaderArchitectSteps) and the controller's
+// (noReaderControllerSteps). The architect and the controller act on this text and tell a person,
+// so it follows ASD-STE100.
+func noReaderNotice(issue string, act store.PodReleaseAct, noReader *runtime.NoWorkspaceReaderError, kept store.DeclinedWork,
+	facts ...string) (architect, controller string) {
 	parts := []string{
 		fmt.Sprintf("The daemon did not delete pod %s of %s. The workspace check for %s found no reader.",
 			noReader.PodUID, issue, podReleaseActWords(act)),
@@ -592,7 +597,9 @@ func noReaderNotice(issue string, act store.PodReleaseAct, noReader *runtime.NoW
 	if kept.Holds() {
 		parts = append(parts, keptWorkWords(kept))
 	}
-	return strings.Join(append(parts, noReaderSteps(kept.Holds())), " ")
+	read, shows := strings.Join(parts, " "), noReaderCaseOf(noReader, kept)
+	return read + " " + noReaderArchitectSteps(issue, noReader.PodUID, shows),
+		read + " " + noReaderControllerSteps(issue, noReader.PodUID, shows)
 }
 
 // noReaderFinding is what the evidence of a read that found no reader shows, in the sentence of
@@ -622,18 +629,152 @@ func keptWorkWords(kept store.DeclinedWork) string {
 		kept.Head, strings.Join(found, ", and "))
 }
 
-// noReaderControllerSteps is the controller's home for no-reader rules and procedures.
-const noReaderControllerSteps = "skill://legion-controller/references/workspace-notices.md#workspace-no-reader"
+// noReaderCase is what a read that found no reader shows, which picks the steps of each notice of
+// that read (noReaderCaseOf).
+type noReaderCase int
 
-// noReaderSteps points to the controller and operator procedures without copying their rules.
-// A notice that names kept work also points to the procedure that carries it out of the pod.
-func noReaderSteps(kept bool) string {
-	steps := "The rules for this pod and the steps of the project's controller are in " + noReaderControllerSteps + ". " +
-		"The steps of an operator are in “A pod no reader can read” in docs/kubernetes.md."
-	if kept {
-		steps += " The steps to carry the work out of the pod are in “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md."
+const (
+	// noReaderKeptWork is a read of a pod whose decline keeps work that an earlier read found
+	// (store.DeclinedWork.Holds): a role pushes that work, and nobody asks a person.
+	noReaderKeptWork noReaderCase = iota
+	// noReaderRefused is a read that a role's shim refused (runtime.NoWorkspaceReaderError.ShimRefused),
+	// of a pod whose decline keeps no work: a person decides whether the pod may go.
+	noReaderRefused
+	// noReaderUnasked is a read that asked no role's shim, of a pod whose decline keeps no work: a
+	// role started in the pod has its shim read the workspace before anyone asks a person.
+	noReaderUnasked
+)
+
+// noReaderCaseOf is what the read noReader shows of a pod whose decline on record keeps kept.
+func noReaderCaseOf(noReader *runtime.NoWorkspaceReaderError, kept store.DeclinedWork) noReaderCase {
+	switch {
+	case kept.Holds():
+		return noReaderKeptWork
+	case noReader.ShimRefused:
+		return noReaderRefused
 	}
-	return steps
+	return noReaderUnasked
+}
+
+// noReaderRules is the last sentence of each notice of a pod no path can read, and of the
+// controller's pod-wait-held notice of such a pod (podWaitDeclinedWords): where the operator's
+// full rules of such a pod are.
+const noReaderRules = "The full rules are in “A pod no reader can read” in docs/kubernetes.md."
+
+// noReaderCarryWork names the runbook that carries the work a decline keeps out of the pod by hand.
+const noReaderCarryWork = "The steps that carry that work out of the pod by hand are in “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md."
+
+// noReaderArchitectSteps is what the architect's copy of the notice of issue's pod pod tells the
+// issue's owning architect to do for what the read shows. The architect asks a person only where
+// a role's shim refused the read and the decline keeps no work, and it tells the controller of the
+// person's Done. It never confirms the release: the controller does that on the person's word, so
+// this copy names no operation that confirms.
+func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
+	var steps []string
+	switch shows {
+	case noReaderKeptWork:
+		steps = []string{
+			"Ask no person whether the pod may go.",
+			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
+			"If no such role runs, ask the project's controller to resume one.",
+			fmt.Sprintf("Ask it in a Dispatch comment on %s that mentions the controller's role.", issue),
+			"Ask a person only after a later read finds that work gone.",
+			noReaderCarryWork,
+		}
+	case noReaderUnasked:
+		steps = []string{
+			"Ask no person whether the pod may go.",
+			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask the project's controller to resume one.", issue),
+			fmt.Sprintf("Ask it in a Dispatch comment on %s that mentions the controller's role.", issue),
+			"The shim of that role then reads the workspace.",
+		}
+	default:
+		steps = append([]string{"Ask a person whether the pod may go, in one dispatch ask on the root issue of the tree."},
+			noReaderAsk(issue, pod, "the failed read from this notice")...)
+		steps = append(steps,
+			"If an architect is above you in the tree, open no ask.",
+			"Send the question to that architect.",
+			fmt.Sprintf("On `Done`, post a Dispatch comment on %s that mentions the controller's role.", issue),
+			"Make `Pod release answered` its first line.",
+			fmt.Sprintf("Put the reference of the ask and pod %s on its next lines.", pod),
+			"On `Can't`, tell nobody.")
+	}
+	return strings.Join(append(steps, "Do not confirm the release yourself.", "Do not delete the pod or its Sandbox.", noReaderRules), " ")
+}
+
+// noReaderControllerSteps is what the controller's copy of the notice of issue's pod pod tells the
+// project's controller to do for what the read shows. Where the decline keeps work, a role pushes
+// it, and the store refuses a confirmation. Where no role's shim was asked, the controller starts a
+// role first. The read that start causes sends no notice, so the controller reads its evidence in
+// the records, and asks the person itself where the started role's shim refused. Where a shim
+// refused, the architect asks the person, and the controller asks only where the architect's copy
+// was not delivered. The controller confirms only on a person's Done (noReaderConfirm).
+func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
+	observation := fmt.Sprintf("the observation of pod %s in issues.%s.podReleaseRecords of read_state", pod, issue)
+	var steps []string
+	switch shows {
+	case noReaderKeptWork:
+		steps = []string{
+			"Ask nobody for a confirmation.",
+			"The operation confirm_pod_release refuses this pod while the decline keeps that work.",
+			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
+			"If no such role runs, start one with resume_agent first.",
+			noReaderCarryWork,
+		}
+	case noReaderUnasked:
+		steps = append([]string{
+			"Ask no person yet.",
+			fmt.Sprintf("Start one suspended role of %s, other than the reviewer, with resume_agent.", issue),
+			"The read that the start causes sends no notice.",
+			"Once the turn of that role ends and the pod is idle, read " + observation + ".",
+			"If the pod went, or a later read found work, ask nobody.",
+			"Wait until its lastEvidence records a refusal of a role shim.",
+			"Then ask the person yourself, in one dispatch ask on the root issue of the tree.",
+		}, noReaderAsk(issue, pod, "that lastEvidence")...)
+		steps = append(steps, "If no such role can start in this pod, ask the person in the same way now, but quote the failed read from this notice.")
+		steps = append(steps, noReaderConfirm(issue, pod)...)
+	default:
+		steps = append([]string{
+			fmt.Sprintf("The architect of %s asks a person whether the pod may go.", issue),
+			"Read " + observation + ".",
+			"If its architectNotice.outcome starts with `not delivered`, ask the person yourself, in one dispatch ask on the root issue of the tree.",
+		}, noReaderAsk(issue, pod, "the failed read from this notice")...)
+		steps = append(steps, fmt.Sprintf("Otherwise, after a `Done`, the architect posts a `Pod release answered` comment on %s that names its ask.", issue))
+		steps = append(steps, noReaderConfirm(issue, pod)...)
+	}
+	return strings.Join(append(steps, "Do not delete the pod or its Sandbox.", noReaderRules), " ")
+}
+
+// noReaderAsk is what the ask of a person whether issue's pod pod may go carries, the same where the
+// architect opens it and where the controller opens it in the architect's place: the first words of
+// its question, the pod, the failed read it quotes (quote), what a deletion can lose, the runbook
+// that keeps that work first, and its two options.
+func noReaderAsk(issue, pod, quote string) []string {
+	return []string{
+		fmt.Sprintf("Start its question with `Pod release of %s`.", issue),
+		fmt.Sprintf("Name pod %s in the question.", pod),
+		fmt.Sprintf("Quote %s in the question.", quote),
+		"Say that a deletion of the disk can lose work that nobody can trace.",
+		"Say that “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md keeps that work first.",
+		"Give it the option `Done: the workspace of the pod may go, with the work that roles write in it until the daemon releases it`.",
+		"Give it the option `Can't: the pod stays`.",
+	}
+}
+
+// noReaderConfirm is when and how the controller confirms the release of issue's pod pod on a
+// person's word (confirm_pod_release), and what ends that confirmation: a later start or turn of a
+// role of the issue (pods.ReleaseConfirmation.Holds), since that work can write to the disk.
+func noReaderConfirm(issue, pod string) []string {
+	return []string{
+		fmt.Sprintf("Confirm only after a person answers `Done` on an ask that names pod %s.", pod),
+		fmt.Sprintf("Confirm only while no role of %s is in a turn.", issue),
+		fmt.Sprintf("To confirm, call confirm_pod_release with issue %s, pod_uid %s, reason, confirmed_by and source.", issue, pod),
+		"Set confirmed_by to the person that the By: line of the answer names.",
+		"Set source to the reference of the ask.",
+		"`Can't`, or a request to keep the pod, is no confirmation.",
+		fmt.Sprintf("A later start or turn of a role of %s ends a confirmation.", issue),
+		"After that, confirm again only on a `Done` that covers the work written since.",
+	}
 }
 
 // podReleaseActWords is act as noReaderNotice's first sentence names what deletes the disk.
