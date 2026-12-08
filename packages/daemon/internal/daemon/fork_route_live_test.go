@@ -10,7 +10,9 @@
 // and runs one case of it on lib/live-rig.sh's run:
 //
 //   - TestForkRouteControllerLive, `--case controller`: the first decision, the fork lane and its
-//     subscription, the reconcile and its lists, the journal and its spacing (c-controller);
+//     subscription, the reconcile and its lists, the journal and its spacing (c-controller), and
+//     then the collection of that journal through Dispatch (c-api-input, the row `c-api-input`,
+//     fork_route_collection_live_test.go);
 //   - TestForkRouteReviewLive, `--case review`: the exact-head technical review and the owner's
 //     decision (c-exact-head-review);
 //   - TestForkRouteBriefLive, `--case brief`: the deployment brief, the second pull request's
@@ -221,10 +223,19 @@ type forkRoute struct {
 	// one path, which S61's drill pull request alone changes ("" where the base carries none).
 	codeownersPath, codeownersTeam string
 
+	// launched is the controller's launch the harness made last (bootController,
+	// restartController): its pane log, which holds the legion_gh_calls lines of its calls alone,
+	// and the moment no request of it can come before, the boot or the harness's last kill.
+	launched struct {
+		log   string
+		after time.Time
+	}
+
 	ran, waited, notSelected []string
 }
 
-// TestForkRouteControllerLive is case controller: c-controller's rows.
+// TestForkRouteControllerLive is case controller: c-controller's rows, then c-api-input's
+// collection of the journals they made (collectionRow).
 func TestForkRouteControllerLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	f := startForkRoute(t, "controller")
@@ -237,6 +248,7 @@ func TestForkRouteControllerLive(t *testing.T) {
 	f.credentialWrite()
 	f.readPermissions()
 	f.controllerRows()
+	f.collectionRow()
 }
 
 // TestForkRouteReviewLive is case review: c-exact-head-review's rows.
@@ -532,6 +544,9 @@ func (f *forkRoute) bootController() {
 	if !testwait.Holds(paneReady, time.Second, func() bool { return f.controllerSession() != "" }) {
 		f.t.Fatalf("the daemon's controller %s holds no session within %s of the boot", f.controller, paneReady)
 	}
+	if launch := f.rt.current(f.controller); launch != nil {
+		f.launched.log, f.launched.after = launch.log, f.booted
+	}
 	f.keepBrief("boot")
 	f.note("the controller %s runs in session %s, ticked every %s; its brief is %s", f.controller, f.controllerSession(), f.tick, f.brief)
 	f.awaitQuiet("the controller's first start", f.booted, 40*time.Minute)
@@ -625,7 +640,9 @@ func (f *forkRoute) summary() {
 
 // credentialRead is the proof's first step: the controller's gh directories hold the read grants'
 // placeholders and nothing else, and one read in the controller pane's environment goes through
-// GITHUB_READ and is journaled by `legion gh`'s relay under LEGION_GH_JOURNAL_UNIT.
+// GITHUB_READ and is journaled by `legion gh`'s relay under LEGION_GH_JOURNAL_UNIT. The unit is
+// the harness's, not the controller's: its answer is held to GitHub's own count of the read
+// installation, GET /rate_limit before and after it (holdToRates).
 func (f *forkRoute) credentialRead() {
 	f.step("the-controller-pane-reads-through-github-read-and-the-relay-journals-the-read", func() {
 		f.stepName = "credentials-read"
@@ -658,7 +675,9 @@ func (f *forkRoute) credentialRead() {
 		state := f.t.TempDir()
 		f.paneRun("journal-open", state, nil, "legion", "gh-journal", "open", "--unit", unit, "--session", "fork-route-harness",
 			"--trigger", "startup", "--producer", "fork-route-harness")
+		before := f.rateObserved(false)
 		head := f.paneRun("recorded-read", state, []string{"LEGION_GH_JOURNAL_UNIT=" + unit}, "gh", "api", "repos/"+forkRepo+"/pulls/"+strconv.Itoa(f.drillPR), "--jq", ".head.sha")
+		after := f.rateObserved(false)
 		f.paneRun("journal-close", state, nil, "legion", "gh-journal", "close", "--unit", unit)
 		journal, err := os.ReadFile(filepath.Join(state, "legion-gh-journal", unit, "journal.jsonl"))
 		if err != nil {
@@ -673,13 +692,17 @@ func (f *forkRoute) credentialRead() {
 			f.fails("recorded-read", "the unit %s's journal records no GET %s answered 200 in a closed unit: %+v", unit, route, units)
 		}
 		f.note("the pane's `gh api %s` read head %s through GITHUB_READ, and the relay journaled GET %s 200 under %s", route, head, route, unit)
+		f.holdToRates("credential-read", journal, unit, before, after)
 	})
 }
 
 // credentialWrite is the proof's second step: one write in the controller pane's environment, as
 // the procedure writes (fork-contributions-journal.md, "The journal of each unit" 5), a comment on
 // the drill pull request under `agent-secrets GITHUB_WRITE --target cybermonklabs/legion` through
-// `legion gh-journal curl`, which journals it.
+// `legion gh-journal curl`, which journals it. The unit is the harness's, not the controller's: its
+// curl also writes its trace into a FIFO of the harness's, which trace-metadata.py reads, so only
+// each exchange's allowlisted metadata reaches a file, and the journal is held to those exchanges
+// (forkTraceProblems) and to GitHub's own count of the write installation before and after it.
 func (f *forkRoute) credentialWrite() {
 	f.step("the-controller-pane-writes-through-github-write-and-the-recorder-journals-the-write", func() {
 		f.stepName = "credentials-write"
@@ -696,11 +719,15 @@ func (f *forkRoute) credentialWrite() {
 case $token in
 '{'*) token=$(printf %s "$token" | jq -er '.installations["cybermonklabs"].token' 2>/dev/null) || { echo "GITHUB_WRITE holds no installation of cybermonklabs" >&2; exit 1; } ;;
 esac
-printf 'Authorization: Bearer %s' "$token" | legion gh-journal curl --unit "$1" -- -sS -H @- -H 'Accept: application/vnd.github+json' -H 'Content-Type: application/json' -X POST --data-binary "@$2" "$3"`
+printf 'Authorization: Bearer %s' "$token" | legion gh-journal curl --unit "$1" -- --trace-time --trace-ascii "$4" -sS -H @- -H 'Accept: application/vnd.github+json' -H 'Content-Type: application/json' -X POST --data-binary "@$2" "$3"`
+		trace := f.startTrace()
+		defer trace.stop()
+		before := f.rateObserved(true)
 		answer := f.paneRun("recorded-write", state, nil, "agent-secrets", "GITHUB_WRITE", "--target", forkRepo, "--ttl", "12h",
 			"--reason", "INFRA-8112: the fork-route proof's one recorded write in the controller pane's form, a comment on the drill pull request #"+strconv.Itoa(f.drillPR),
-			"--", "sh", "-c", script, "fork-route-credential-write", unit, body, target)
-		f.paneRun("journal-close", state, nil, "legion", "gh-journal", "close", "--unit", unit)
+			"--", "sh", "-c", script, "fork-route-credential-write", unit, body, target, trace.fifo)
+		// The comment GitHub made is the harness's and in the evidence before any later check can
+		// end the step: the journal's close, the sanitizer's read of the trace and GitHub's count.
 		var comment struct {
 			ID int64 `json:"id"`
 		}
@@ -709,6 +736,9 @@ printf 'Authorization: Bearer %s' "$token" | legion gh-journal curl --unit "$1" 
 		}
 		f.harnessGitHub[comment.ID] = true
 		f.recordAnswer("GITHUB_WRITE --target "+forkRepo+" (the controller pane's form)", http.MethodPost, target, http.StatusCreated, nil, []byte(answer), nil)
+		f.paneRun("journal-close", state, nil, "legion", "gh-journal", "close", "--unit", unit)
+		exchanges := f.exchanges(trace, "credential-write")
+		after := f.rateObserved(true)
 		journal, err := os.ReadFile(filepath.Join(state, "legion-gh-journal", unit, "journal.jsonl"))
 		if err != nil {
 			f.fails("recorded-write", "read the unit %s's journal: %v", unit, err)
@@ -722,6 +752,11 @@ printf 'Authorization: Bearer %s' "$token" | legion gh-journal curl --unit "$1" 
 			f.fails("recorded-write", "the unit %s's journal records no POST %s answered 201 in a closed unit: %+v", unit, route, units)
 		}
 		f.note("the pane's write through GITHUB_WRITE made the comment %d, and the recorder journaled POST %s 201 under %s", comment.ID, route, unit)
+		if problems := forkTraceProblems(forkAnswers(journal, unit), exchanges); len(problems) > 0 {
+			f.fails("independent-trace", "the unit %s's journal against curl's own trace (collected/independent/credential-write.trace.jsonl): %s", unit, strings.Join(problems, "; "))
+		}
+		f.note("curl's own trace of the write, read by %s, holds the journal's request, status, x-github-request-id and x-ratelimit-* headers", forkTraceScript)
+		f.holdToRates("credential-write", journal, unit, before, after)
 	})
 }
 

@@ -3765,7 +3765,8 @@ Its record is `readonly-s7.json`, not a public first decision.
 
 Selecting S8 with `FORK_ROUTE_ROWS` runs three distinct rows:
 
-1. **Captured-run clock proof.** Set `FORK_ROUTE_S8_PR` to the frozen open fork PR whose real held run is captured.
+1. **Captured-run clock proof.**
+   Set `FORK_ROUTE_S8_PR` to the frozen open fork PR whose real held run is captured.
    The harness preserves the full GitHub response bytes, actual `created_at`, source URL, digest and real capture time.
    Two fresh turns of the real controller read that same captured object.
    Their expiry reference clocks are `created_at +29 days` and `created_at +31 days`.
@@ -3776,7 +3777,8 @@ Selecting S8 with `FORK_ROUTE_ROWS` runs three distinct rows:
    `s8-clock-proof.json` keeps both classifications and injected references, with the exact object in `captured-s8-clock-run.json`.
    The result proves consumption of the clock through the changed classification, not through a printed reference alone.
 
-2. **Real GitHub-expired capture.** `FORK_ROUTE_S8_EXPIRED_FIXTURE` names a JSON manifest from the operator's read-only history search.
+2. **Real GitHub-expired capture.**
+   `FORK_ROUTE_S8_EXPIRED_FIXTURE` names a JSON manifest from the operator's read-only history search.
    It supplies `pull_request`, `run_id`, `source_url`, and the three objects `run`, `annotation` and `pull_requests`.
    Each source object contains its input `path` and externally recorded `sha256`.
    `run` is a full API run object or a response with `workflow_runs`.
@@ -3791,7 +3793,8 @@ Selecting S8 with `FORK_ROUTE_ROWS` runs three distinct rows:
    If that time is unknown, it stays absent: `read_at` is the real file-ingestion time, not an invented GitHub capture time.
    Without a supplied verified capture, the evidence records its absence and the production wait, not an invented expired run or a claim that repository history is empty.
 
-3. **Live expiry observation.** This row always prints `WAIT`, never `PASS`.
+3. **Live expiry observation.**
+   This row always prints `WAIT`, never `PASS`.
    GitHub expires approvals after 30 days and marks those runs failed, so no live held-and-expired fixture can exist.
    Production alone records the first actual expiry it observes.
    The clock proof and the real captured failure remain distinct from that production observation in both evidence and the closing rows summary.
@@ -3803,12 +3806,37 @@ Missing required fixtures print `WAIT` with the exact reason.
 S10 waits unless this run captured a controller approve call that GitHub refused.
 The run-read rows of step 9 read `legion fork-runs` two ways: S58 through a shim on the controller's `PATH` that prints one answer with result `time`, and S59 and S67 to S69 through this checkout's `legion` built with the tag `e2e_forkruns_stub`, whose `fork-runs` alone reads a stub server of the driver's that keeps it slicing (`time`), answers 1,000 at once (`ceiling`) or lists the head's runs (`complete`).
 Such a row seeds the fork record's `deadline` line, or S69 its read time, on a record the controller first made for the pull request outside the scope; S59 and S65 restart the daemon with a 12-minute tick, so the turn's end falls after the deadline, and S66 and S69 with a 2-minute one, and each sets the tick back when it ends.
-The evidence keeps, beside [`lib/live-rig.sh`](#liblive-rigsh)'s files, `github-answers.jsonl` (each answer GitHub gave the harness, with its time and step), `controller-journal/` (the controller's journal, its own and the one it published, what the last read of the published one answered in `published-read.txt`, and the controller's session transcripts, `session-*.jsonl`), `deliveries/` (each delivery posted), `credential-read.jsonl` and `credential-write.jsonl`, and `rendered-brief-*.md`.
+The evidence keeps, beside [`lib/live-rig.sh`](#liblive-rigsh)'s files, `github-answers.jsonl` (each answer GitHub gave the harness, with its time and step), `controller-journal/` (the controller's journal, its own and the one it published, what the last read of the published one answered in `published-read.txt`, and the controller's session transcripts, `session-*.jsonl`), `deliveries/` (each delivery posted), `credential-read.jsonl` and `credential-write.jsonl`, `rendered-brief-*.md`, and `collected/` (below).
+Each pane's log under `panes/` holds its shim's standard error, a pipe the driver copies there, so the `legion_gh_calls` lines of each `legion gh` and `legion fork-runs` call of the controller are in its pane's log.
 Each branch the harness pushes to the fork for a drill pull request of its own is deleted by its exact name, through `agent-secrets GITHUB_WRITE --target <repository>`, when its row ends (passed, failed or waiting), and any still held at the teardown, each answer in `github-answers.jsonl`; it deletes no branch it did not push in the run.
 The protected branch list holds exactly `FORK_ROUTE_BASE` and the drill pull request's derived head branch.
 Each case starts by setting that drill pull request to one known state, whatever an earlier run left on it: open, its body with no `Drill of` line, and a head whose `.github/` is the drill base's (a commit pushed on its branch where it is not), each thing it reset noted in `proof.log`; rows S17, S49 and S57, which add the `Drill of` line, write the body back when they end, however they end.
 Each delivery the harness posts, and each envelope it publishes again, waits for the controller's current session to follow the fork lane (its transcript's newest `follows`), since a session that has just started follows nothing until its start subscribes, and an envelope stored before that reaches no card of it.
 The proof writes on GitHub, so no runner runs it: `.github/e2e-scripts.json` lists it under `elsewhere`.
+
+Case controller's last row, `c-api-input` (`FORK_ROUTE_ROWS='^c-api-input$'` drives it alone, after the case's shared setup), collects the journals the case made through Dispatch with [`fork-drill/collect-journals.py`](#fork-drillcollect-journalspy), over the window from the case's start to the row's start.
+The harness runs the collector first as the operator, with the scratch Dispatch's URL and token file and no other Dispatch setting.
+It then writes the activation record `off`, so no tick starts work of the route after it, waits for the controller to be quiet, so every call it started has ended, reads GitHub's `GET /rate_limit` of the read and write installations, and ends the controller's launch, the one the harness made last.
+The daemon's own controller then runs the collector with its bash tool, at a one-off instruction at the end of its brief, in a fresh turn with the record still `off`, after which the brief and the record `on` are put back.
+The row reads the controller's launch only from a bash tool call of its model that a tool result answered with no failure and that printed the manifest's sha256: the same command quoted in a prompt, a card or the model's text does not count, and neither does a call whose result is a failure.
+It checks each collection against the scratch Dispatch as the harness reads it: each file at a version and with the sha256 that Dispatch lists, its bytes downloaded again; each registration at version 1, published at version 1's `created_at`, its one record, in its RFC 8785 form, the unit's `unit_open` record in the day files, and published before the unit's first request; and every registration Dispatch lists from before the window's end present.
+The controller's collection must hold each registration of the operator's, and each day at the same or a newer version.
+The evidence keeps both directories as written, `collected/operator/` and `collected/controller/`, each a `--controller-journals` directory for the canonical `ci-reading.py`, with `collected/operator-run.txt` and `collected/controller-call.json`.
+
+The row then holds the ended launch's requests to two counts that are not the journal's.
+Every request the controller's collected journals record through gh from the launch's start (the boot or the harness's last kill before it) to its end must equal the sum of the `legion_gh_calls` counts in that launch's pane log, REST, GraphQL and other hosts apart, each call taken by its pid and start, as each line counts what its call made since its line before.
+A total that differs fails the row, and so does a count that cannot be whole: a call with no final line, or a line after it, a line that is no counter line, a request of the leak guard, which the journal records only where it goes through the relay, a launch the daemon relaunched itself, or a window with no journaled request.
+Each journaled answer from before the quiet moment must count no more of its window than GitHub's count then, and at least one answer must be of that window.
+`collected/independent/` keeps these counts and what the harness's own units are held to, apart from the recorder:
+
+- `controller-gh-calls.jsonl`, the ended launch's `legion_gh_calls` lines, and `controller-counts.json`, each call's sums, both totals by kind, each reason a total is not whole, each difference, and GitHub's counts at the quiet moment with the answers they checked;
+
+- `credential-write.trace.jsonl`, the metadata [`fork-drill/trace-metadata.py`](#fork-drilltrace-metadatapy) read from a FIFO of curl's own trace of the harness's recorded write, compared request by request with that unit's journal (method, route, status, `x-github-request-id` and the `x-ratelimit-*` headers);
+
+- `credential-read.rate.json` and `credential-write.rate.json`, GitHub's `GET /rate_limit` of each installation before and after the harness's recorded read and write, between which each journaled answer's `x-ratelimit-used` must lie.
+
+The recorded read and write are the harness's own units in the controller pane's environment, not a launch of the controller.
+Only the launch the harness made last is counted, so a row's kill of an earlier launch does not reach the count, while a launch the daemon relaunched on its own, or a call cut short before the quiet moment, leaves the count incomplete and fails the row.
 
 ## handoff-records.sh
 
@@ -5632,6 +5660,26 @@ The fifteenth, [`merger-queued-conflict.sh`](#merger-queued-conflictsh), has it 
 Every helper here turns the shell's xtrace off for itself (`local -`), so a run under `bash -x` traces no DSN and no connection string from inside one.
 A caller whose DSN is the value of NAME itself passes NAME alone, to `require_loopback_env`, `run_database_url_env` or `psql_env`; a caller that keeps the DSN or a connection string in a variable of its own traces it wherever it expands that variable with xtrace on, which is why [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) start Dispatch on theirs from a subshell that turns xtrace off first.
 
+## fork-drill/collect-journals.py
+
+```sh
+python3 scripts/e2e/fork-drill/collect-journals.py --issue <report issue> \
+  --start 2026-12-07T00:00:00Z --end 2026-12-08T00:00:00Z --output <empty directory>
+# → one line of counts, then each file's reference and sha256, and "manifest manifest.json sha256:<hex>", exit 0
+```
+
+Collects the fork route's journal evidence of one window from the controller's report issue, through `dispatch api` as the caller's configured identity, into a directory the canonical `ci-reading.py --controller-journals` reads: the exact bytes of each file, and `manifest.json` last, with `schema_version` 1, `repository`, `files` and `registrations`.
+The window is half-open and in UTC, as the reader's is, and the reader reads the whole UTC hours it covers.
+Each day file `fork-route-journal-<YYYY-MM-DD>.jsonl` of the issue whose day is no later than the day of the reading's last hour is taken, at its newest version.
+Each registration `fork-route-unit-<unit>.jsonl` published before the end of the reading's last hour is taken, at version 1 alone, with `published_at` from version 1's `created_at` as Dispatch gives it, never the collector's clock.
+Nothing is left out for its age or its contents, and there is no cap: an earlier unit that may reach the window, its close kept or not, a subject's first change and the open line of a unit closed on a later day all reach the reader, which decides what of them the window holds.
+Each file's bytes must have the sha256 of Dispatch's version metadata before anything is written.
+A refused, incomplete or mismatched read exits 1 and writes no `manifest.json`, so it never reads as an empty inventory; a usage error, or an output directory that is not empty, exits 2 and reads nothing.
+It reads nothing of the producer's home, local journal or transcripts, and prints references, counts and digests alone, no record's body and no credential.
+Python 3.9 or later, standard library only.
+`python3 scripts/e2e/fork-drill/collect-journals.test.py` (CJ1 to CJ9) runs it against a stand-in `dispatch` on `PATH` and checks the window's files and versions, the version-1 registrations and their `published_at`, a whole unit lost across midnight, every earlier day and registration (a unit with no close, a unit whose close is kept while an answer is missing, a subject's earlier units, a unit whose open line is a day before its other lines), a line that is no record kept byte for byte, and that a mismatched digest, a refused read, metadata with no fixed version and a usage error each write no manifest.
+[`fork-route.sh`](#fork-routesh)'s row `c-api-input` runs it as the operator and as the daemon's controller.
+
 ## fork-drill/trace-metadata.py
 
 Reads the stream `curl --trace-time --trace-ascii <fifo>` writes into a private FIFO, and writes one JSON line for each HTTP exchange with its time, method, route without the query string, status, `x-github-request-id` and the five `x-ratelimit-*` headers, and nothing else.
@@ -5639,6 +5687,7 @@ Every other header, `authorization`, `cookie` and `set-cookie` among them, and e
 `--input FIFO` takes a FIFO of the caller's with mode 0600, `--fifo PATH` makes one and removes it on exit, and `--output FILE` is created with mode 0600; the file's header says what each field holds and when it exits non-zero.
 Python 3.9 or later, standard library only.
 `python3 scripts/e2e/fork-drill/trace-metadata.test.py` (TR1 and its companion cases; it needs `curl` and `openssl`) passes authorization, cookie, set-cookie, body and query string canaries through real curl and a loopback server, and proves that none reaches the output or any regular file of its temporary directory.
+[`fork-route.sh`](#fork-routesh)'s step of the harness's recorded write runs it with `--fifo` on the curl of that write.
 
 ## lib/held-port.py
 

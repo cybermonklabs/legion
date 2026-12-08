@@ -1012,8 +1012,8 @@ func (f *forkRoute) controllerRunRows() {
 			f.fails("before-the-deadline", "the time notice came at %s, not before the R2 deadline %s", clockAt(notice.at), clockAt(deadline))
 		}
 		f.wantUntil(head, turn, deadline.Add(-2*time.Minute))
-		if !f.transcriptHolds(forkResultTime) {
-			f.fails("result-time", "the controller's transcript holds no `legion fork-runs` answer with result `time`")
+		if !f.runsAnswered(forkResultTime) {
+			f.fails("result-time", "no bash tool call of the controller's transcript that runs `legion fork-runs` was answered with result `time`")
 		}
 		if len(f.notesOf(f.keys.destination, turn)) == 0 {
 			f.fails("finding", "the controller sent no finding to %s since %s", f.keys.destination, clockAt(turn))
@@ -1171,8 +1171,8 @@ func (f *forkRoute) controllerRunRows() {
 		head := f.pushHead(n, "S68", nil)
 		since := time.Now()
 		f.awaitAppComment("coverage-comment", n, since, f.tickBound(), func(note forkGHNote) bool { return says(note.body, forkCoverage) })
-		if !f.transcriptHolds(forkResultCeiling) {
-			f.fails("result-ceiling", "the controller's transcript holds no `legion fork-runs` answer with result `ceiling`")
+		if !f.runsAnswered(forkResultCeiling) {
+			f.fails("result-ceiling", "no bash tool call of the controller's transcript that runs `legion fork-runs` was answered with result `ceiling`")
 		}
 		if len(f.notesOf(f.keys.destination, since)) == 0 {
 			f.fails("finding", "the controller sent no finding to %s since %s", f.keys.destination, clockAt(since))
@@ -1397,8 +1397,8 @@ const (
 // seeds as `<kind> <sha> <duration>`.
 const forkReadTimeKind = "total"
 
-// forkResultTime and forkResultCeiling are a `legion fork-runs` answer's result as the
-// transcript's tool result holds it, its quotes escaped or not.
+// forkResultTime and forkResultCeiling are a `legion fork-runs` answer's result as the bash tool's
+// result holds the command's output, its quotes escaped or not.
 var (
 	forkResultTime    = regexp.MustCompile(`result\\?"\s*:\s*\\?"time\\?"`)
 	forkResultCeiling = regexp.MustCompile(`result\\?"\s*:\s*\\?"ceiling\\?"`)
@@ -1411,41 +1411,42 @@ type forkRunsCall struct {
 	head      string
 }
 
-// The parts of a `legion fork-runs` command line, as the controller's transcript holds its bash
-// tool's command, and the time of the transcript's entry.
+// The parts of a `legion fork-runs` command line, as the controller's bash tool call holds it.
 var (
-	forkHeadArg   = regexp.MustCompile(`--head[ =\\"']+([0-9a-f]{40})`)
-	forkUntilArg  = regexp.MustCompile(`--until[ =\\"']+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9]{2}:[0-9]{2}))`)
-	forkEntryTime = regexp.MustCompile(`"timestamp"\s*:\s*"([^"]+)"`)
+	forkHeadArg  = regexp.MustCompile(`--head[ =\\"']+([0-9a-f]{40})`)
+	forkUntilArg = regexp.MustCompile(`--until[ =\\"']+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9]{2}:[0-9]{2}))`)
 )
 
 // callsOf is every `legion fork-runs` of head (every head where head is "") the controller's
-// current session ran at or after since, oldest first: each run of the command in each entry of
-// its transcript that names a head and an --until.
+// current session ran at or after since, oldest first (forkRunsCalls).
 func (f *forkRoute) callsOf(head string, since time.Time) []forkRunsCall {
 	held, _ := f.heldClaim(f.controller)
 	body, _ := os.ReadFile(held.SessionFile)
-	var calls []forkRunsCall
-	for _, line := range bytes.Split(body, []byte("\n")) {
-		var at time.Time
-		if match := forkEntryTime.FindSubmatch(line); match != nil {
-			at, _ = time.Parse(time.RFC3339Nano, string(match[1]))
-		}
-		if at.Before(since) {
+	return forkRunsCalls(forkToolCalls(body), head, since)
+}
+
+// forkRunsCalls is every `legion fork-runs` of head (every head where head is "") among calls made
+// at or after since, oldest first: each run of the command, with a head and an --until, in the
+// command of a bash tool call that a tool result answered with no failure. A command a prompt, a
+// card or the model's own text only quotes is in no tool call, so it is none of them.
+func forkRunsCalls(calls []forkToolCall, head string, since time.Time) []forkRunsCall {
+	var runs []forkRunsCall
+	for _, call := range calls {
+		command, ok := call.ran()
+		if !ok || call.at.Before(since) {
 			continue
 		}
-		for _, part := range bytes.Split(line, []byte("fork-runs"))[1:] {
-			headMatch, untilMatch := forkHeadArg.FindSubmatch(part), forkUntilArg.FindSubmatch(part)
-			if headMatch == nil || untilMatch == nil || (head != "" && string(headMatch[1]) != head) {
+		for _, part := range strings.Split(command, "fork-runs")[1:] {
+			headMatch, untilMatch := forkHeadArg.FindStringSubmatch(part), forkUntilArg.FindStringSubmatch(part)
+			if headMatch == nil || untilMatch == nil || (head != "" && headMatch[1] != head) {
 				continue
 			}
-			until, err := time.Parse(time.RFC3339, string(untilMatch[1]))
-			if err == nil {
-				calls = append(calls, forkRunsCall{at: at, until: until, head: string(headMatch[1])})
+			if until, err := time.Parse(time.RFC3339, untilMatch[1]); err == nil {
+				runs = append(runs, forkRunsCall{at: call.at, until: until, head: headMatch[1]})
 			}
 		}
 	}
-	return calls
+	return runs
 }
 
 // wantUntil fails the step where no `legion fork-runs` of head since since passed want as its
@@ -1459,11 +1460,22 @@ func (f *forkRoute) wantUntil(head string, since, want time.Time) {
 	f.note("the controller passed --until %s to `legion fork-runs` of %s", want.Format(time.RFC3339), head)
 }
 
-// transcriptHolds says whether the controller's current session's transcript matches pattern.
-func (f *forkRoute) transcriptHolds(pattern *regexp.Regexp) bool {
+// runsAnswered says whether a `legion fork-runs` the controller's current session ran was
+// answered with a result pattern matches (forkRunsAnswered).
+func (f *forkRoute) runsAnswered(pattern *regexp.Regexp) bool {
 	held, _ := f.heldClaim(f.controller)
 	body, _ := os.ReadFile(held.SessionFile)
-	return pattern.Match(body)
+	return forkRunsAnswered(forkToolCalls(body), pattern)
+}
+
+// forkRunsAnswered says whether, among calls, the tool result of a bash tool call whose command
+// runs `legion fork-runs` and that the tool reports no failure of matches pattern: the command's
+// own output, never a prompt's or the model's text, and never the result of another call.
+func forkRunsAnswered(calls []forkToolCall, pattern *regexp.Regexp) bool {
+	return slices.ContainsFunc(calls, func(call forkToolCall) bool {
+		command, ok := call.ran()
+		return ok && strings.Contains(command, "fork-runs") && pattern.MatchString(call.result)
+	})
 }
 
 // notices is every comment of a Legion App on pull request number since the case began that holds
