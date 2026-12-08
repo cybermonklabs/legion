@@ -1318,6 +1318,60 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				h.wantPrompts(sent)
 			},
 		},
+		{
+			name: "R15 ready claim keeps unsent unconfirmed L1 during a message mark and reads no fence",
+			run: func(t *testing.T) {
+				h, fence := newLookHarness(t, queuedClaim())
+				fence.open(look1, look1ID)
+				h.reach(StateReady)
+				for _, r := range both(h) {
+					if p := r.c.Pending; p != nil {
+						t.Fatalf("fixture: %s holds %+v before L1 is queued, want no pending task", r.where, p)
+					}
+				}
+				h.conns.Remove(h.token)
+				h.must(reqL1)
+
+				wantReadyUnsent := func(after string) {
+					t.Helper()
+					wantKeptUnconfirmed(h, reqL1.ID, after)
+					for _, r := range both(h) {
+						if r.c.State != StateReady {
+							t.Fatalf("after %s, %s is %s, want %s", after, r.where, r.c.State, StateReady)
+						}
+						p := r.c.Pending
+						if p.Phase != "" {
+							t.Fatalf("after %s, %s holds L1 in phase %q, want no phase", after, r.where, p.Phase)
+						}
+						if p.CheckLook != look1 || p.LookID != look1ID {
+							t.Fatalf("after %s, %s holds the task %+v, want L1 of look %+v (%s)", after, r.where, p, look1, look1ID)
+						}
+						if !p.DeliveredAt.IsZero() {
+							t.Fatalf("after %s, %s holds the delivered task %+v, want L1 never sent", after, r.where, p)
+						}
+					}
+					h.m.mu.Lock()
+					sending := h.m.send != nil
+					h.m.mu.Unlock()
+					if sending {
+						t.Fatalf("after %s, a send is in flight, want L1 never sent", after)
+					}
+					h.wantPrompts(0)
+				}
+				wantReadyUnsent("L1 is queued while its look holds")
+
+				reads, _ := countReads(h, fence)
+				before := reads()
+				// Ending the fence posts no event; the message mark is the next decision.
+				fence.end()
+				h.must(MessageMarked{Claim: h.token, At: h.clock.Now()})
+
+				wantReadyUnsent("the message mark while look 1 has ended")
+				if got := reads(); got != before {
+					t.Fatalf("the ready message-mark decision read the look fence %d times, want none", got-before)
+				}
+			},
+		},
 	}
 
 	for _, row := range rows {
