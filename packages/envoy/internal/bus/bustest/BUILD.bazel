@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "bustest",
+    srcs = [
+        "bustest.go",
+        "narrow.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/bus/bustest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

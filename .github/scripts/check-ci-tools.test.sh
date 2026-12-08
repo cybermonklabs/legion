@@ -447,6 +447,44 @@ check "fails" "$(is "$status" 1)"
 check "names the row and the base row it lacks" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-aarch64 row is the arm64 build of a orphan row this file does not hold")"
 
+echo "case: rule 2 — the bazel rows at the version .bazelversion pins"
+root=$(fixture pin-bazel-agrees bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '1.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and counts both bazel rows with the rest" \
+  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
+
+echo "case: rule 2 — the bazel row and .bazelversion disagree"
+root=$(fixture pin-bazel-version bazel)
+arm64_row "$root" bazel-aarch64 1.0.0
+printf '2.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row's version is 1.0.0 and .bazelversion pins 2.0.0")"
+
+echo "case: rule 2 — a bazel row and no .bazelversion"
+root=$(fixture pin-bazel-no-file bazel)
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file and the row that carries its version" \
+  "$(contains "$out" "^.bazelversion${colon}1: this file is missing or is not readable as text, and the bazel row of .github/ci-tools.yaml carries the version it pins")"
+
+echo "case: rule 2 — a bazel row and an empty .bazelversion"
+root=$(fixture pin-bazel-empty-file bazel)
+: > "$root/.bazelversion"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the pin file" "$(contains "$out" "^.bazelversion${colon}1:")"
+
+echo "case: rule 2 — a .bazelversion and no bazel row"
+root=$(fixture pin-bazel-no-row)
+printf '1.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+
 echo "case: rule 2 — the bun aarch64 row answers to .bun-version, not to a base row"
 # bun-linux-aarch64 has no bun-linux row beside it, by the naming Bun's own assets use, and the
 # clause above leaves it to the .bun-version one: a bun row at the pinned version is no orphan.
