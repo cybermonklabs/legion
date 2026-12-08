@@ -25,6 +25,10 @@ type seedRun struct {
 
 	plan   *seedPlan
 	random *rand.Rand
+	// The expert-press profile plans deliveries before asks (startDraw): their actual count
+	// decides how many filler events precede the ask openings. The legacy profile plans at write
+	// time. Either way the run's deliveries are taken once (takeDeliveries).
+	expertPressDeliveries []delivery
 
 	// progressAt is when the last progress line was written, so a phase reports often enough to
 	// be watched and seldom enough to be read.
@@ -84,11 +88,20 @@ const (
 	batchItems     = 250
 )
 
-// startDraw initializes the same row layout and text stream for a write and a search plan.
+// startDraw initializes the same row layout and text stream for a write and a search plan, and
+// for the expert-press profile its deliveries, which it plans before the asks from a random
+// source of their own (planDeliveries): their count decides how many filler events precede the
+// ask openings, so the events' budget is set from it here.
 func (r *seedRun) startDraw() {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
 	r.plan = newPlan(r.sizes)
+	if r.sizes.expertPress {
+		r.expertPressDeliveries = r.planDeliveries()
+		required := len(r.plan.asks) + len(r.expertPressDeliveries)
+		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
+		r.sizes.Events = r.sizes.TotalEvents - required
+	}
 }
 
 // do writes the whole data set and reports it. The order is the order the foreign keys demand:
@@ -139,6 +152,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"events", r.writeEvents},
 		{"deliveries", r.writeDeliveries},
 		{"event counters", r.settleEventCounters},
+		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},
 		{"embeddings", r.writeEmbeddings},
 		{"next set", nextSet},

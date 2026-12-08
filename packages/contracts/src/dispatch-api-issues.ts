@@ -231,6 +231,12 @@ export const issueEventChangesFields = {
     .optional(),
   /** Present when the write used the registered controller's authority to make work P0. */
   p0_role: z.literal("controller").optional(),
+  /** Present only on the `issue.updated` or `issue.closed` of a marked status write
+   *  (`POST /api/v2/issues/{key}/status-writes`): the UUID its caller sent, which names the one
+   *  write that made the event. No other event of that write carries it, and no event of any
+   *  other write does. A Dispatch older than the route sends no member, and the bus's reading
+   *  (`IssueEventPayloadSchema`) drops it. */
+  write_id: z.uuid().optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -310,12 +316,12 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
 
 /**
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
- * (`PUT /api/v1/issues/{key}/role-holders`) changed the set. `holders` is the set it stored and
- * `previous_holders` the set it replaced, each in the route's order (Legion's six in workflow
- * order, then each role the deployment defines by name); the event's actor is the
- * daemon's session and its `created_at` the time of the write, so the issue's log says which
- * session held each role at a past time. A publication that stores the set already stored appends
- * none, and the log holds no change made before the release that writes the event. Quiet: it
+ * (`PUT /api/v1/issues/{key}/role-holders`) changed the fold, one session per role. `holders` is
+ * the fold it stored and `previous_holders` the fold it replaced, each in the route's order
+ * (Legion's six in workflow order, then each role the deployment defines by name); the event's
+ * actor is the daemon's session and its `created_at` the time of the write, so the issue's log says
+ * which session held each role at a past time. A publication that leaves the fold as it stands
+ * appends none, and the log holds no change made before the release that writes the event. Quiet: it
  * wakes nobody. Strict: the Go writer (`issueRoleHoldersChange` in
  * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits exactly these three fields.
  */

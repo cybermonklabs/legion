@@ -102,15 +102,18 @@ select kind, id, r::float8, updated_at, coalesce(owner, ''), coalesce(block_id, 
 //
 // For the embeddings store's set the arms are main's own. For a set of the new store they are
 // main's with the three changes the head renders such a set by (api's meaningSetFrom,
-// meaningSetMatch and meaningSetDistance), at every read of the set's vectors: the set's rows, of
-// embedding_set_rows under its id; the bound identity compared with the set's in place of a model
-// column; and the distance by the expression the set's index holds (vectorsets.OrderExpression).
-// Each arm reads the vectors once, but for the issue arm, which reads its candidates twice, once
-// with no filter and once under the filters (api's searchMeaningIssueArm), so the arms read them
-// one time more than there are kinds. api exports no statement, so the head's own text for such a
-// set is not this package's to read; TestHarnessFusionIsTheHeadsFusion holds this rendering to it,
-// since a list of this statement fused with the head's keyword-only answers must be the head's own
-// full search of that set.
+// meaningSetMatch and meaningSetDistance), wherever main's arms name what each replaces: the
+// set's rows, of embedding_set_rows under its id, at every read of the vectors; the bound identity
+// compared with the set's in place of a model column; and the distance by the expression the set's
+// index holds (vectorsets.OrderExpression), wherever an arm computes or orders by it. How many of
+// each there are is main's shape, not this rendering's: the issue, ask and message arms read their
+// candidates through a short walk of the kind's index and again through an exact sort that runs
+// only where that walk came up short (api's searchMeaningCandidates), the issue arm both with no
+// filter and under the filters (api's searchMeaningIssueArm), and an arm names the distance more
+// often than it reads the rows. So every occurrence of each is replaced, and none is counted. api
+// exports no statement, so the head's own text for such a set is not this package's to read;
+// TestHarnessFusionIsTheHeadsFusion holds this rendering to it, since a list of this statement
+// fused with the head's keyword-only answers must be the head's own full search of that set.
 func meaningOnlyStatement(t testing.TB, set vectorsets.Set, scoped bool) string {
 	t.Helper()
 	form := "kinds-00-meaningEvery.sql"
@@ -128,19 +131,13 @@ func meaningOnlyStatement(t testing.TB, set vectorsets.Set, scoped bool) string 
 	}
 	arms := statement[:strings.Index(statement, keywordArms)+1]
 	if set.Store == vectorsets.SetRowsStore {
-		const read = "from embeddings e"
-		reads := strings.Count(arms, read)
-		if reads != len(Kinds)+1 {
-			t.Fatalf("main's meaning statement %s holds %q %d times, want %d: once in each of the %d arms, and twice in the issue arm's",
-				form, read, reads, len(Kinds)+1, len(Kinds))
-		}
 		for _, change := range [][2]string{
-			{read, "from embedding_set_rows e"},
+			{"from embeddings e", "from embedding_set_rows e"},
 			{"e.model = $11", "e.set_id = " + strconv.FormatInt(set.ID, 10) + " and e.embedded_hash is not null and $11::text = " + store.QuoteLiteral(set.Identity)},
 			{"e.embedding <=> $9::vector", vectorsets.OrderExpression(set, "e.embedding", "$9::vector")},
 		} {
-			if count := strings.Count(arms, change[0]); count != reads {
-				t.Fatalf("main's meaning statement %s holds %q %d times, want once at each of its %d reads of the vectors", form, change[0], count, reads)
+			if !strings.Contains(arms, change[0]) {
+				t.Fatalf("main's meaning statement %s holds no %q: its shape moved, and the rendering of a set of the new store with it", form, change[0])
 			}
 			arms = strings.ReplaceAll(arms, change[0], change[1])
 		}

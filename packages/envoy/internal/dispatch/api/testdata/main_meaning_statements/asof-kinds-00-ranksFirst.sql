@@ -7,13 +7,22 @@ with q as (select
          $4::text as term, $14::text[] as own_keys,
          $15::text as status_filter, $16::text as author_filter, $17::timestamptz as updated_since),
 text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
-        v.spec_artifact_id, v.spec_version, v.search,
+        v.spec_artifact_id, v.spec_version,
+        case when v.kind = 'issue'
+                  and (select s.spec_vector from public.search_text_versions_spec s
+                        where s.id = v.id and s.event_seq = v.event_seq
+                          and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) = 'version'
+             then coalesce(ts_filter(v.search, '{a}') || setweight((select a.search from public.artifact_versions a
+                                            where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version), 'C'), v.search)
+             else v.search
+        end as search,
         case v.kind
           when 'comment' then (select c.deleted_at from public.comments c
                                 where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
           when 'message' then (select m.deleted_at from public.messages m
                                 where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
-        end as deleted_at
+        end as deleted_at,
+        v.search as match_search
    from public.search_text_versions v
   where v.started_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
     and not exists (select from public.search_text_versions l
@@ -22,13 +31,15 @@ text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_k
 text_matched as materialized (
   select v.kind, v.id, v.project_key, ts_rank_cd(v.search, q.tsq, 32) as r
     from (select v.kind, v.id, v.project_key, v.search from text_versions v, q
-           where (select querytree(q.tsq) from q) <> 'T' and v.search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery
+           where (select querytree(q.tsq) from q) <> 'T' and v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery
           offset 0) v, q
    where v.search @@ q.tsq
   union all
   select v.kind, v.id, v.project_key, ts_rank_cd(v.search, q.tsq, 32) as r
-    from text_versions v, q
-   where (select querytree(q.tsq) from q) = 'T' and v.search @@ q.tsq
+    from (select v.kind, v.id, v.project_key, v.search from text_versions v, q
+           where (select querytree(q.tsq) from q) = 'T'
+          offset 0) v, q
+   where v.search @@ q.tsq
 ),
 text_standing as materialized (
   select v.kind, v.id, v.r
@@ -49,52 +60,52 @@ text_bounds as materialized (
   select 'comment' as kind, (
            select min(top.r) from (
              select s.r from (select w.id, w.r from text_standing w where w.kind = 'comment' order by w.r desc offset 0) s
-              where /* visibility predicate: comment */coalesce((select visible_node.visibility <> 'author' or coalesce(case
+              where /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
 		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = s.id), true)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
   union all
   select 'ask' as kind, (
            select min(top.r) from (
              select s.r from (select w.id, w.r from text_standing w where w.kind = 'ask' order by w.r desc offset 0) s
-              where /* visibility predicate: ask */coalesce((select visible_node.visibility <> 'author' or coalesce(case
+              where /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
 		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = s.id), true)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
   union all
   select 'message' as kind, (
            select min(top.r) from (
              select s.r from (select w.id, w.r from text_standing w where w.kind = 'message' order by w.r desc offset 0) s
-              where /* visibility predicate: message */coalesce((select visible_node.visibility <> 'author' or coalesce(case
+              where /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
 		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = s.id), true)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
 ),
 text_candidates as materialized (
@@ -130,35 +141,46 @@ meaning_issue_candidates as (
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, e.id as item, e.distance,
-                 (select jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)
-                from public.issues present_issue
+                 case when e.id not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'issue' and /* visibility predicate: issue */item_node.visibility <> 'project'
+                      and not /* visibility predicate: issue */((item_node.visibility <> 'author' or coalesce(case
+		when coalesce(item_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'owner') else item_node.made_by->>'owner' end)
+		when item_node.made_by->>'kind' = 'user' and coalesce(item_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'id', '') <> ''
+		     and (coalesce(item_node.made_by->>'kind', '') <> 'session' or item_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) then (select jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)
+                from (
+                  with issue_row as materialized (
+                    select i.key, i.title, i.status, i.updated_at, present_issue.title as present_title
+                      from public.issues present_issue
                 cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
                 cross join lateral (
                   select present_issue.key, present_issue.project_key, present_issue.title, present_issue.status, present_issue.created_by, present_issue.updated_at where i_unchanged.unchanged
                   union all
                   select x.key, x.project_key, x.title, x.status, x.created_by, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
-                ) i
-                join text_versions v on v.kind = 'issue' and v.id = i.key
-                left join public.artifacts present_spec on present_spec.issue_key = present_issue.key and present_spec.is_primary, q
-               where present_issue.key = e.id
-                 and v.body = present_issue.title and v.spec_artifact_id is not distinct from present_spec.id
-                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)
-                 and /* visibility predicate: issue */coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'issue' and visible_node.id = i.key), true) and ($2 = '' or i.project_key = $2)
+                ) i, q
+                     where present_issue.key = e.id and ($2 = '' or i.project_key = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or i.updated_at >= q.updated_since)
-                   limit 1) as kept
+                  )
+                  select * from issue_row
+                ) i
+                join lateral (
+                  select n.body, n.spec_artifact_id, n.spec_version from public.search_text_versions n
+                   where n.kind = 'issue' and n.id = i.key and n.started_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+                   order by n.event_seq desc limit 1
+                ) v on v.body = i.present_title
+                left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
+               where v.spec_artifact_id is not distinct from present_spec.id
+                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)
+                   limit 1) end as kept
             from (
               select x.id, x.covers, x.embedding <=> $9::vector as distance
                 from embeddings x
@@ -186,32 +208,52 @@ meaning_document_candidates as (
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) as item, e.distance,
-                 (select jsonb_build_object('issue_key', a.issue_key, 'owner_project', p.key, 'owner_slug', a.slug, 'owner_name', a.name,
-                   'created_at', v.created_at, 'present_title', present_issue.title, 'present_status', present_issue.status,
-                   'present_updated_at', present_issue.updated_at)
-                from artifacts a
-                left join public.issues present_issue on present_issue.key = a.issue_key
-                join meaning_projects p on p.key = a.project_key
-                join lateral (select v.number, v.created_at from public.artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
-               where a.id = (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) and a.kind = 'doc'
-                 and v.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
-                 and /* visibility predicate: artifact */coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = a.ref_key), true) and ($2 = '' or p.key = $2)
-     and (q.status_filter = '' or (case when (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) then present_issue.status
-                   else (select x.status from issues x where x.key = present_issue.key) end) = q.status_filter)
+                 case when (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) not in (
+                   select hidden_document.id from public.artifacts hidden_document
+                     join graph_nodes item_node on item_node.id = hidden_document.ref_key
+                    where item_node.kind = 'artifact' and /* visibility predicate: artifact */item_node.visibility <> 'project'
+                      and not /* visibility predicate: artifact */((item_node.visibility <> 'author' or coalesce(case
+		when coalesce(item_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'owner') else item_node.made_by->>'owner' end)
+		when item_node.made_by->>'kind' = 'user' and coalesce(item_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'id', '') <> ''
+		     and (coalesce(item_node.made_by->>'kind', '') <> 'session' or item_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) then (select jsonb_build_object('issue_key', a.issue_key, 'owner_project', a.owner_project, 'owner_slug', a.slug, 'owner_name', a.name,
+                   'created_at', v.created_at)
+                from (
+                  with document_row as materialized (
+                    select a.id, a.issue_key, a.slug, a.name, p.key as owner_project
+                      from artifacts a
+                      join meaning_projects p on p.key = a.project_key, q
+                     where a.id = (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) and a.kind = 'doc'
+                       and a.ref_key not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'artifact' and /* visibility predicate: artifact */item_node.visibility <> 'project'
+                      and not /* visibility predicate: artifact */((item_node.visibility <> 'author' or coalesce(case
+		when coalesce(item_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'owner') else item_node.made_by->>'owner' end)
+		when item_node.made_by->>'kind' = 'user' and coalesce(item_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'id', '') <> ''
+		     and (coalesce(item_node.made_by->>'kind', '') <> 'session' or item_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) and ($2 = '' or p.key = $2)
+     and (q.status_filter = '' or (select (case when (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) then present_issue.status
+                   else (select x.status from issues x where x.key = present_issue.key) end) from public.issues present_issue where present_issue.key = a.issue_key) = q.status_filter)
      and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
+                  )
+                  select * from document_row
+                ) a
+                join lateral (select v.number, v.created_at from public.artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
+               where v.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
      and (q.updated_since is null or v.created_at >= q.updated_since)
-                   limit 1) as kept
+                   limit 1) end as kept
             from (
               select x.id, x.covers, x.embedding <=> $9::vector as distance
                 from embeddings x
@@ -227,9 +269,12 @@ meaning_document_candidates as (
   ),
   meaning_document_issues as materialized (
     select i.key, i.title, i.status, i.updated_at
-      from (select distinct w.kept->>'issue_key' as key, w.kept->>'present_title' as title, w.kept->>'present_status' as status,
-                   (w.kept->>'present_updated_at')::timestamptz as updated_at
-              from meaning_document_walk w) present_issue
+      from (
+        select present_issue.*
+          from (select distinct w.kept->>'issue_key' as key from meaning_document_walk w) keys
+          join public.issues present_issue on present_issue.key = keys.key
+        offset 0
+      ) present_issue
                 cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
                 cross join lateral (
                   select present_issue.key, present_issue.title, present_issue.status, present_issue.updated_at where i_unchanged.unchanged
@@ -258,45 +303,59 @@ meaning_comment_candidates as (
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
-                 (select jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', p.key,
-                   'owner_slug', a.slug, 'owner_name', a.name, 'created_at', c.created_at, 'present_title', present_issue.title, 'present_status', present_issue.status,
-                   'present_updated_at', present_issue.updated_at)
-                from public.comments present_comment
-                cross join lateral (select coalesce((select bool_and(e.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) and bool_or(e.type in ('comment.created', 'comment.answered'))
-		from public.events e
-		where e.payload->>'id' = present_comment.id::text and e.type in ('comment.created', 'comment.answered', 'comment.edited', 'comment.deleted', 'comment.resolved', 'comment.reopened', 'comment.anchor_refreshed', 'suggestion.accepted', 'suggestion.rejected')), false) as unchanged offset 0) c_unchanged
-                cross join lateral (
-                  select present_comment.id, present_comment.issue_key, present_comment.artifact_id, present_comment.author, present_comment.anchor, present_comment.edited_at, present_comment.created_at where c_unchanged.unchanged
-                  union all
-                  select x.id, x.issue_key, x.artifact_id, x.author, x.anchor, x.edited_at, x.created_at from comments x where x.id = present_comment.id and not c_unchanged.unchanged
+                 case when (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)::text not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'comment' and /* visibility predicate: comment */item_node.visibility <> 'project'
+                      and not /* visibility predicate: comment */((item_node.visibility <> 'author' or coalesce(case
+		when coalesce(item_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'owner') else item_node.made_by->>'owner' end)
+		when item_node.made_by->>'kind' = 'user' and coalesce(item_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'id', '') <> ''
+		     and (coalesce(item_node.made_by->>'kind', '') <> 'session' or item_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) then (select jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', c.owner_project,
+                   'owner_slug', c.owner_slug, 'owner_name', c.owner_name, 'created_at', c.created_at)
+                from (
+                  with comment_row as materialized (
+                    select c.id, c.body, c.issue_key, c.artifact_id, c.anchor, c.created_at
+                      from public.comments c
+                      cross join lateral (select coalesce(bool_or(r.type in ('comment.created', 'comment.answered') and r.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz), false) as created,
+                         coalesce(bool_and(r.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) and bool_or(r.type in ('comment.created', 'comment.answered')), false) as unchanged
+                    from (select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
+			where e.payload->>'id' = c.id::text and e.type in ('comment.created', 'comment.answered', 'comment.edited', 'comment.deleted', 'comment.resolved', 'comment.reopened', 'comment.anchor_refreshed', 'suggestion.accepted', 'suggestion.rejected')
+			offset 0) r) s, q
+                     where c.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) and c.deleted_at is null and s.created
+     and (q.author_filter = '' or c.author->>'id' = q.author_filter)
+     and (case when q.updated_since is null or c.created_at >= q.updated_since then true
+               else coalesce((case when s.unchanged then c.edited_at else (select x.edited_at from comments x where x.id = c.id) end), c.created_at) >= q.updated_since end)
+                  ),
+                  comment_owner as materialized (
+                    select c.*,
+                           p.key as owner_project, a.slug as owner_slug, a.name as owner_name
+                      from comment_row c
+                      left join lateral (
+                        select present_issue.key, present_issue.project_key, present_issue.status, present_issue.updated_at
+                          from public.issues present_issue
+                         where present_issue.key = c.issue_key and ($2 <> '' or (select q.status_filter from q) <> '')
+                        offset 0
+                      ) present_issue on true
+                      left join artifacts a on a.id = c.artifact_id
+                      left join meaning_projects p on p.key = a.project_key, q
+                     where true and ($2 = '' or coalesce(present_issue.project_key, p.key) = $2)
+     and (q.status_filter = '' or (case when (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) then present_issue.status
+                   else (select x.status from issues x where x.key = present_issue.key) end) = q.status_filter)
+                  )
+                  select * from comment_owner
                 ) c
                 join lateral (
                   select n.body from public.search_text_versions n
                    where n.kind = 'comment' and n.id = c.id::text and n.started_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
                    order by n.event_seq desc limit 1
-                ) v on true
-                left join public.issues present_issue on present_issue.key = c.issue_key
-                left join artifacts a on a.id = c.artifact_id
-                left join meaning_projects p on p.key = a.project_key, q
-               where present_comment.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-                 and present_comment.deleted_at is null and v.body = present_comment.body
-                 and /* visibility predicate: comment */coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and ($2 = '' or coalesce(present_issue.project_key, p.key) = $2)
-     and (q.status_filter = '' or (case when (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) then present_issue.status
-                   else (select x.status from issues x where x.key = present_issue.key) end) = q.status_filter)
-     and (q.author_filter = '' or c.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(c.edited_at, c.created_at) >= q.updated_since)
-                   limit 1) as kept
+                ) v on v.body = c.body
+                   limit 1) end as kept
             from (
               select x.id, x.covers, x.embedding <=> $9::vector as distance
                 from embeddings x
@@ -312,9 +371,12 @@ meaning_comment_candidates as (
   ),
   meaning_comment_issues as materialized (
     select i.key, i.title, i.status, i.updated_at
-      from (select distinct w.kept->>'issue_key' as key, w.kept->>'present_title' as title, w.kept->>'present_status' as status,
-                   (w.kept->>'present_updated_at')::timestamptz as updated_at
-              from meaning_comment_walk w) present_issue
+      from (
+        select present_issue.*
+          from (select distinct w.kept->>'issue_key' as key from meaning_comment_walk w) keys
+          join public.issues present_issue on present_issue.key = keys.key
+        offset 0
+      ) present_issue
                 cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
                 cross join lateral (
                   select present_issue.key, present_issue.title, present_issue.status, present_issue.updated_at where i_unchanged.unchanged
@@ -338,63 +400,75 @@ meaning_comment as (
    order by meaning_comment_candidates.id, r desc, window_id
 ),
 meaning_ask_candidates as (
-  select w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
-         (w.kept->>'block_artifact_id')::uuid as block_artifact_id, w.kept->'anchor' as anchor, w.item as id,
-         w.kept->>'block_id' as block_id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
-         w.kept->>'issue_status' as issue_status, w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug,
-         w.kept->>'owner_name' as owner_name, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from (
-      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
-        from (
-          select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
-                 (select jsonb_build_object('issue_key', k.issue_key, 'artifact_id', k.artifact_id, 'block_artifact_id', k.block_artifact_id,
-                   'anchor', k.anchor, 'block_id', case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end, 'issue_title', i.title, 'issue_status', i.status,
-                   'owner_project', p.key, 'owner_slug', a.slug, 'owner_name', a.name, 'updated_at', coalesce(i.updated_at, k.created_at))
-                from public.asks present_ask
-                cross join lateral (select coalesce((select bool_and(e.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz)
-		from public.events e
-		where e.payload->>'id' = present_ask.id::text and e.type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed') and e.created_at > '-infinity'), false) as unchanged offset 0) k_unchanged
-                cross join lateral (
-                  select present_ask.id, present_ask.issue_key, present_ask.artifact_id, present_ask.block_artifact_id, present_ask.block_id, present_ask.author, present_ask.anchor, present_ask.edited_at, present_ask.created_at where k_unchanged.unchanged
-                  union all
-                  select x.id, x.issue_key, x.artifact_id, x.block_artifact_id, x.block_id, x.author, x.anchor, x.edited_at, x.created_at from asks x where x.id = present_ask.id and not k_unchanged.unchanged
-                ) k
+  with meaning_ask_walk as materialized (
+    select w.window_id, w.covers, w.item, w.distance, w.kept
+      from (
+      with item_tests as materialized (
+        select jsonb_object_agg(k.id::text, jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)) as kept
+                from public.asks k
                 join lateral (
                   select n.body from public.search_text_versions n
                    where n.kind = 'ask' and n.id = k.id::text and n.started_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
                    order by n.event_seq desc limit 1
-                ) v on true
-                left join public.issues present_issue on present_issue.key = k.issue_key
-                cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
-                left join lateral (
-                  select present_issue.key, present_issue.project_key, present_issue.title, present_issue.status, present_issue.created_by, present_issue.updated_at where i_unchanged.unchanged
-                  union all
-                  select x.key, x.project_key, x.title, x.status, x.created_by, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
-                ) i on true
-                left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-                left join projects p on p.key = a.project_key, q
-               where present_ask.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-                 and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, present_ask.answer)
-                 and /* visibility predicate: ask */coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = k.id::text), true) and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
+                ) v
+                  on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
+               where k.id::text not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'ask' and /* visibility predicate: ask */item_node.visibility <> 'project'
+                      and not /* visibility predicate: ask */((item_node.visibility <> 'author' or coalesce(case
+		when coalesce(item_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'owner') else item_node.made_by->>'owner' end)
+		when item_node.made_by->>'kind' = 'user' and coalesce(item_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'id', '') <> ''
+		     and (coalesce(item_node.made_by->>'kind', '') <> 'session' or item_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) and ($2 = '' or coalesce((select present_issue.project_key from public.issues present_issue where present_issue.key = k.issue_key), (
+           select p.key from artifacts a join projects p on p.key = a.project_key
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) = $2
+                   or case when k.issue_key is not null then (select present_block.project_key from public.artifacts present_block where present_block.id = k.block_artifact_id) = $2 end)
      and (q.author_filter = '' or k.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
-                   limit 1) as kept
+      )
+      select w.window_id, w.covers, w.item, w.distance, w.kept
+        from (
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
+        from (
+          select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
+                 case when true then (select entry.kept
+                  from (select (select t.kept from item_tests t) -> ((case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end))::text as kept offset 0) entry, q
+                 where case when entry.kept is null then false else (case when (entry.kept->>'issue_key') is null or $2 = '' then true
+                       when (exists (select 1 from events state_event
+                            where state_event.issue_key = (entry.kept->>'issue_key') and state_event.type in ('issue.created', 'issue.updated', 'issue.closed'))
+                    or exists (select 1 from public.issues present_issue
+                                where present_issue.key = (entry.kept->>'issue_key') and (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz))) then (select present_issue.project_key from public.issues present_issue where present_issue.key = (entry.kept->>'issue_key')) = $2
+                       else (select (
+           select p.key from artifacts a join projects p on p.key = a.project_key
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))) = $2 from public.asks k where k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end))
+                  end)
+     and (q.status_filter = '' or (select (case when (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) then present_issue.status
+                   else (select x.status from issues x where x.key = present_issue.key) end) from public.issues present_issue where present_issue.key = (entry.kept->>'issue_key')) = q.status_filter)
+     and (case when q.updated_since is null or (entry.kept->>'created_at')::timestamptz >= q.updated_since then true
+               else coalesce((select x.edited_at from asks x where x.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)), (entry.kept->>'created_at')::timestamptz) >= q.updated_since end) end
+                   limit 1) end as kept
             from (
               select x.id, x.covers, x.embedding <=> $9::vector as distance
                 from embeddings x
-               where x.kind = 'ask_part' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+               where x.kind = 'ask_part' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz and (case when split_part(split_part(x.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(x.id, '#', 1), '/', 2))::uuid end)::text not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'ask' and /* visibility predicate: ask */item_node.visibility <> 'project'
+                      and not /* visibility predicate: ask */((item_node.visibility <> 'author' or coalesce(case
+		when coalesce(item_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'owner') else item_node.made_by->>'owner' end)
+		when item_node.made_by->>'kind' = 'user' and coalesce(item_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'id', '') <> ''
+		     and (coalesce(item_node.made_by->>'kind', '') <> 'session' or item_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true))
                order by x.embedding <=> $9::vector
               offset 0
             ) e
@@ -403,6 +477,29 @@ meaning_ask_candidates as (
        where tested.kept is not null
        limit 1000
     ) w
+    ) w
+  ),
+  meaning_ask_issues as materialized (
+    select i.key, i.title, i.status, i.updated_at
+      from (
+        select present_issue.*
+          from (select distinct w.kept->>'issue_key' as key from meaning_ask_walk w) keys
+          join public.issues present_issue on present_issue.key = keys.key
+        offset 0
+      ) present_issue
+                cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.title, present_issue.status, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.title, x.status, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i
+  )
+  select w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
+         null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
+         null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.title as issue_title, i.status as issue_status,
+         coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
+    from meaning_ask_walk w
+    left join meaning_ask_issues i on i.key = w.kept->>'issue_key'
 ),
 meaning_ask as (
   select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
@@ -414,56 +511,67 @@ meaning_ask as (
    order by meaning_ask_candidates.id, r desc, window_id
 ),
 meaning_message_candidates as (
-  select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
-         w.kept->>'issue_status' as issue_status, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from (
-      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
-        from (
-          select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
-                 (select jsonb_build_object('issue_key', m.issue_key, 'issue_title', i.title, 'issue_status', i.status, 'updated_at', i.updated_at)
-                from public.messages present_message
-                cross join lateral (select (present_message.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz and coalesce((select bool_and(e.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz)
-		from public.events e
-		where e.payload->>'id' = present_message.id::text and e.type in ('message.created', 'message.answered', 'message.edited', 'message.deleted')), true)) as unchanged offset 0) m_unchanged
-                cross join lateral (
-                  select present_message.id, present_message.issue_key, present_message.author, present_message.edited_at, present_message.created_at where m_unchanged.unchanged
-                  union all
-                  select x.id, x.issue_key, x.author, x.edited_at, x.created_at from messages x where x.id = present_message.id and not m_unchanged.unchanged
-                ) m
+  with meaning_message_walk as materialized (
+    select w.window_id, w.covers, w.item, w.distance, w.kept
+      from (
+      with item_tests as materialized (
+        select jsonb_object_agg(m.id::text, jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)) as kept
+                from public.messages m
                 join lateral (
                   select n.body from public.search_text_versions n
                    where n.kind = 'message' and n.id = m.id::text and n.started_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
                    order by n.event_seq desc limit 1
-                ) v on true
-                join public.issues present_issue on present_issue.key = m.issue_key
-                cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
-                cross join lateral (
-                  select present_issue.key, present_issue.project_key, present_issue.title, present_issue.status, present_issue.created_by, present_issue.updated_at where i_unchanged.unchanged
-                  union all
-                  select x.key, x.project_key, x.title, x.status, x.created_by, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
-                ) i, q
-               where present_message.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-                 and present_message.deleted_at is null and v.body = present_message.body
-                 and /* visibility predicate: message */coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = m.id::text), true) and ($2 = '' or i.project_key = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
+                ) v on v.body = m.body, q
+               where m.deleted_at is null and m.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+                 and m.id::text not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'message' and /* visibility predicate: message */item_node.visibility <> 'project'
+                      and not /* visibility predicate: message */((item_node.visibility <> 'author' or coalesce(case
+		when coalesce(item_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'owner') else item_node.made_by->>'owner' end)
+		when item_node.made_by->>'kind' = 'user' and coalesce(item_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'id', '') <> ''
+		     and (coalesce(item_node.made_by->>'kind', '') <> 'session' or item_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) and ($2 = '' or (select present_issue.project_key from public.issues present_issue where present_issue.key = m.issue_key) = $2)
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)
-                   limit 1) as kept
+      )
+      select w.window_id, w.covers, w.item, w.distance, w.kept
+        from (
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
+        from (
+          select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
+                 case when true then (select entry.kept
+                  from (select (select t.kept from item_tests t) -> ((case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end))::text as kept offset 0) entry, q
+                 where case when entry.kept is null then false else (exists (select 1 from events state_event
+                            where state_event.issue_key = (entry.kept->>'issue_key') and state_event.type in ('issue.created', 'issue.updated', 'issue.closed'))
+                    or exists (select 1 from public.issues present_issue
+                                where present_issue.key = (entry.kept->>'issue_key') and (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz)))
+     and (q.status_filter = '' or (select (case when (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) then present_issue.status
+                   else (select x.status from issues x where x.key = present_issue.key) end) from public.issues present_issue where present_issue.key = (entry.kept->>'issue_key')) = q.status_filter)
+     and (case when q.updated_since is null or (entry.kept->>'created_at')::timestamptz >= q.updated_since then true
+               else coalesce((select x.edited_at from messages x where x.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)), (entry.kept->>'created_at')::timestamptz) >= q.updated_since end) end
+                   limit 1) end as kept
             from (
               select x.id, x.covers, x.embedding <=> $9::vector as distance
                 from embeddings x
-               where x.kind = 'message_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+               where x.kind = 'message_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz and (case when split_part(split_part(x.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(x.id, '#', 1), '/', 2))::uuid end)::text not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'message' and /* visibility predicate: message */item_node.visibility <> 'project'
+                      and not /* visibility predicate: message */((item_node.visibility <> 'author' or coalesce(case
+		when coalesce(item_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'owner') else item_node.made_by->>'owner' end)
+		when item_node.made_by->>'kind' = 'user' and coalesce(item_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'id', '') <> ''
+		     and (coalesce(item_node.made_by->>'kind', '') <> 'session' or item_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true))
                order by x.embedding <=> $9::vector
               offset 0
             ) e
@@ -472,6 +580,27 @@ meaning_message_candidates as (
        where tested.kept is not null
        limit 1000
     ) w
+    ) w
+  ),
+  meaning_message_issues as materialized (
+    select i.key, i.title, i.status, i.updated_at
+      from (
+        select present_issue.*
+          from (select distinct w.kept->>'issue_key' as key from meaning_message_walk w) keys
+          join public.issues present_issue on present_issue.key = keys.key
+        offset 0
+      ) present_issue
+                cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.title, present_issue.status, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.title, x.status, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i
+  )
+  select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status,
+         coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
+    from meaning_message_walk w
+    left join meaning_message_issues i on i.key = w.kept->>'issue_key'
 ),
 meaning_message as (
   select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
@@ -568,18 +697,18 @@ kinds as (select * from (select * from (
   union all select * from meaning_comment
   union all select * from meaning_ask
   union all select * from meaning_message
-) arms where /* visibility predicate: every kind */coalesce((select visible_node.visibility <> 'author' or coalesce(case
+) arms where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($18::jsonb - 'author'::text), false) else coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
 		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = case arms.kind when 'document' then 'artifact' else arms.kind end and visible_node.id = case case arms.kind when 'document' then 'artifact' else arms.kind end when 'artifact' then (select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = arms.id::text) else arms.id::text end), true)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false) end)
+		from graph_nodes visible_node where visible_node.kind = (case case arms.kind when 'document' then 'artifact' else arms.kind end when 'lens_block' then 'block' else case arms.kind when 'document' then 'artifact' else arms.kind end end) and visible_node.id = case case arms.kind when 'document' then 'artifact' else arms.kind end when 'artifact' then (select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = arms.id::text) else arms.id::text end), true))
 ),
 ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
@@ -643,7 +772,9 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ts_headline('english', src.text, q.tsq, $5) as headline, src.text
+       ts_headline('english', src.text, q.tsq,
+         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
@@ -684,6 +815,16 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
+  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
+  left join lateral (
+    select p.start_sel, p.stop_sel,
+           coalesce(strpos(src.text, p.start_sel) = 0 and strpos(src.text, p.stop_sel) = 0, false) as is_free
+      from (values (1, U&'\E000', U&'\E001'), (2, U&'\E002', U&'\E003'), (3, U&'\E004', U&'\E005'),
+                   (4, U&'\E006', U&'\E007'), (5, U&'\E008', U&'\E009'), (6, U&'\E00A', U&'\E00B'),
+                   (7, U&'\E00C', U&'\E00D'), (8, U&'\E00E', U&'\E00F')) as p(ord, start_sel, stop_sel)
+     order by is_free desc, p.ord
+     limit 1
+  ) sel on true
   -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
@@ -708,18 +849,18 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
                                  where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
-     where /* visibility predicate: every kind */coalesce((select visible_node.visibility <> 'author' or coalesce(case
+     where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($18::jsonb - 'author'::text), false) else coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
 		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or coalesce((visible_node.made_by->>'proven')::boolean, false))
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = case r.kind when 'document' then 'block' else r.kind || '_block' end and visible_node.id = case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id), true)
+	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false) end)
+		from graph_nodes visible_node where visible_node.kind = (case case r.kind when 'document' then 'block' else r.kind || '_block' end when 'lens_block' then 'block' else case r.kind when 'document' then 'block' else r.kind || '_block' end end) and visible_node.id = case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id), true))
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true

@@ -25,7 +25,7 @@ func TestSeedWritesANextSetAtItsSizePartFilledWithAMove(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := seed(ctx, database, testScale, NextSet{Size: 1024, Filled: 0.5, Moved: true}, io.Discard); err != nil {
+	if _, err := seed(ctx, database, newSizes(testScale), NextSet{Size: 1024, Filled: 0.5, Moved: true}, io.Discard); err != nil {
 		t.Fatalf("seed at scale %v with a next set: %v", testScale, err)
 	}
 

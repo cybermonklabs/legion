@@ -199,7 +199,7 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	for _, variable := range readAzureSignIn(envGetter(nil)).missing {
 		cases = append(cases,
 			refusal{variable + " with neither place azure", signInEnvironment(map[string]string{variable: "x"}),
-				[]string{variable + " set, but none of DISPATCH_EMBEDDER, DISPATCH_NEXT_EMBEDDER and DISPATCH_ANSWERER is azure: the shared Azure sign-in is read by whichever of them is azure"}},
+				[]string{variable + " set, but none of DISPATCH_EMBEDDER, DISPATCH_NEXT_EMBEDDER and DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by each embedder and the answerer that is azure, and by each azure model group"}},
 			refusal{variable + " under bedrock", signInEnvironment(map[string]string{"DISPATCH_EMBEDDER": "bedrock", variable: "x"}),
 				[]string{variable + " set, but none of DISPATCH_EMBEDDER, DISPATCH_NEXT_EMBEDDER and DISPATCH_ANSWERER is azure"}},
 		)
@@ -340,9 +340,9 @@ func TestTheDevEmbedderNeedsDevSignIn(t *testing.T) {
 }
 
 // everyEmbedderRow sets every row of the spec's table of settings that is always there (RC5 of
-// dispatch://INFRA-5538, specEmbedderSettings in settings_test.go), each to a value none of their
-// defaults is: a current Azure embedder signing in with the keyless form, and a next Azure
-// embedder beside it, which signs in with the same rows.
+// dispatch://INFRA-5538, specEmbedderSettings in settings_embedder_test.go), each to a value none
+// of their defaults is: a current Azure embedder signing in with the keyless form, and a next
+// Azure embedder beside it, which signs in with the same rows.
 var everyEmbedderRow = withOverrides(azureKeyless, map[string]string{
 	"DISPATCH_EMBEDDER":                          "azure",
 	"DISPATCH_AZURE_EMBED_ENDPOINT":              "https://embed.example/models",

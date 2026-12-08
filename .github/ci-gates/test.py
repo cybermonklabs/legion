@@ -57,7 +57,9 @@ GATE = gate("test", "test", runs=[
      "copy_run_test.py checks command refusals, Job manifests and scoring; copy_run_job_test.py checks Job "
      "probes, build order, scripts and restore; copy_rates_test.py checks rate records and admission "
      "estimates; copy_token_test.py checks token refresh and failure; copy_cache_test.py checks query cache "
-     "keys and call counts; copy_coverage_test.py checks coverage polling and its deadline"),
+     "keys and call counts; copy_coverage_test.py checks coverage polling and its deadline; "
+     "dispatch_read_test.py runs dispatch_read.py's reads through a stand-in dispatch proxy socket with "
+     "no bearer and against a stand-in Dispatch with a bearer"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", f"{at('test', 'Test the search-measure helpers')}: `scripts/search-measure/pg_test.py#CORPUS` reads it"),
     ("skills/approval-review/references/never-decide.md",
      f"{at('test', 'Test the approval-eval statistics')}: `scripts/approval-eval/never-decide.ts#neverDecideDefinition` reads "

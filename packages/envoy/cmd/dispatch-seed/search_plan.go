@@ -16,16 +16,20 @@ type searchPlan struct {
 	Total int            `json:"total"`
 }
 
-// planSearch replays the draws in seedRun.do's order. Projects and the other omitted steps
-// consume no draws from the text stream. The plan keeps no document history or database rows.
-func planSearch(ctx context.Context, scale float64) (searchPlan, error) {
-	r := seedRun{sizes: newSizes(scale)}
+// planSearch replays the draws of a seed of sizes, the default corpus's or the expert-press
+// profile's (profileSizes), in seedRun.do's order: startDraw, which also plans the expert-press
+// profile's deliveries, then each step that draws from the text stream. Projects and the other
+// omitted steps consume no draws from it. The deliveries are taken as writeDeliveries takes them
+// (takeDeliveries), so the expert-press profile's are the ones startDraw planned. The plan keeps
+// no document history or database rows.
+func planSearch(ctx context.Context, sizes sizes) (searchPlan, error) {
+	r := seedRun{sizes: sizes}
 	r.startDraw()
 	documentKind := refs.DocumentWindowKind
 	askKind := refs.ItemAsk.WindowKind()
 	commentKind := refs.ItemComment.WindowKind()
 	messageKind := refs.ItemMessage.WindowKind()
-	counts := searchPlan{Scale: scale, Kinds: map[string]int{
+	counts := searchPlan{Scale: sizes.Scale, Kinds: map[string]int{
 		"issue": 0, documentKind: 0, askKind: 0, commentKind: 0, messageKind: 0,
 	}}
 
@@ -58,16 +62,19 @@ func planSearch(ctx context.Context, scale float64) (searchPlan, error) {
 	}
 
 	// Hold open asks until deliveries can add their answers. A decline adds no part.
-	openAsks := make(map[int]askText)
+	openAsks := make(map[int]askRow)
 	for index, ask := range r.plan.asks {
 		if err := ctx.Err(); err != nil {
 			return searchPlan{}, err
 		}
-		drawn := r.drawAsk(index)
+		drawn, err := r.drawAsk(index)
+		if err != nil {
+			return searchPlan{}, err
+		}
 		if ask.State == "open" && ask.BlockDoc < 0 {
-			openAsks[index] = drawn.askText
+			openAsks[index] = drawn
 		} else {
-			counts.Kinds[askKind] += askWindowCount(drawn.askText)
+			counts.Kinds[askKind] += askWindowCount(drawn)
 		}
 	}
 
@@ -90,7 +97,7 @@ func planSearch(ctx context.Context, scale float64) (searchPlan, error) {
 		counts.Kinds[messageKind] += itemWindowCount(issueTitles[message.Issue], itemblocks.Split(body))
 	}
 
-	for _, delivery := range r.planDeliveries() {
+	for _, delivery := range r.takeDeliveries() {
 		if delivery.eventType == "ask.answered" {
 			ask := openAsks[delivery.item]
 			answer := seedAskAnswer(ask.options, delivery.words, delivery.at)
@@ -111,7 +118,7 @@ func documentWindowCount(document drawnDocument) int {
 	return countEmbeddingWindows(refs.DocumentWindows(document.title, document.latest, document.blocks))
 }
 
-func askWindowCount(ask askText) int {
+func askWindowCount(ask askRow) int {
 	parts := refs.AskParts(model.Ask{Question: ask.question, Options: ask.options, Answer: ask.answer})
 	return itemWindowCount(ask.question, parts)
 }

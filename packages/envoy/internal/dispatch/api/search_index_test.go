@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -30,7 +31,7 @@ import (
 // message arms) rather than a sequential scan sorted in memory. It explains searchQueryMeaning,
 // the shape a search that names no project runs (meaningProjectScope), every parameter bound as
 // runMeaningSearch binds it for one ($2 empty, $11 the fake embedder's identity), and reads each
-// meaning_<kind>_candidates subtree of the plan, so the statements under test are the ones search
+// candidate walk's subtree of the plan, so the statements under test are the ones search
 // runs, not a copy of them. The scoped shape's own plan is
 // TestTheScopedMeaningStatementReadsTheProjectIndex below. meaningQueryPlan forces
 // enable_seqscan and enable_sort off for this EXPLAIN only: a handful of test rows is too small
@@ -57,7 +58,12 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 	for kind, index := range searchMeaningArmIndexes {
 		t.Run(kind, func(t *testing.T) {
 			alias := "meaning_" + kind + "_candidates"
-			leg := root.find(func(node planNode) bool { return node.Alias == alias })
+			if kind == "issue" || kind == "ask" || kind == "message" {
+				alias = "meaning_" + kind + "_walk"
+			}
+			leg := root.find(func(node planNode) bool {
+				return node.SubplanName == "CTE "+alias || node.Alias == alias
+			})
 			if leg == nil {
 				t.Fatalf("the plan has no node for %s:\n%s", alias, planString(t, planJSON))
 			}
@@ -106,10 +112,9 @@ func meaningQueryPlan(t *testing.T, database *store.Store, embedder embed.Embedd
 		"set local enable_seqscan = off", "set local enable_sort = off")
 }
 
-// meaningPlanOf is the plan Postgres builds for one of the two meaning statements with project
-// bound as $2, under settings. It binds the seventeen parameters of a search as runMeaningSearch
-// binds them, and answers the plan's root node and the EXPLAIN output itself, which a failing
-// test prints.
+// meaningPlanOf is the plan Postgres builds for a meaning statement with project bound as $2,
+// under settings. It binds the parameters as runMeaningSearch does and returns the plan's root
+// and the EXPLAIN output itself, which a failing test prints.
 func meaningPlanOf(
 	t *testing.T, database *store.Store, embedder embed.Embedder, statement, project string, settings ...string,
 ) (planNode, []byte) {
@@ -236,9 +241,9 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 // dimensions, whose rows the corpus holds too. The test logs the index each arm walks.
 //
 // Each meaning arm of the as-of statement, in both of its readings (ranksFirst), walks the same
-// index as the arm of search's statement does. That goes beyond main's tests, which hold no as-of
-// arm to an index: a set of the new store must read as main's set does once search moves to it,
-// and the plans show that the planner takes each arm's own index for the as-of walk too. Each
+// index as the arm of search's statement does, as TestASearchAtACutWalksEachArmThroughTheHNSWIndex
+// holds the embeddings store's arms to: a set of the new store must read as main's set does once
+// search moves to it. Each
 // meaning arm of the scoped as-of statement (searchAsOfMeaningScopedQuery), in both readings,
 // bound with $2 the corpus's project, whose rows the set holds, walks the set through one of the
 // set's own indexes (vectorsets.IndexNames): an HNSW index, or the B-tree on kind and project that
@@ -312,7 +317,12 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 		t.Helper()
 		for _, kind := range []string{"issue", "document", "comment", "ask", "message"} {
 			alias := "meaning_" + kind + "_candidates"
-			leg := root.find(func(node planNode) bool { return node.Alias == alias })
+			if kind == "issue" || kind == "ask" || kind == "message" {
+				alias = "meaning_" + kind + "_walk"
+			}
+			leg := root.find(func(node planNode) bool {
+				return node.SubplanName == "CTE "+alias || node.Alias == alias
+			})
 			if leg == nil {
 				t.Errorf("%s has no node for %s:\n%s", name, alias, planString(t, planJSON))
 				continue
@@ -410,8 +420,8 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 // through embeddings_kind_project (migration 20261110155257) and a sort of them, not a walk of
 // embeddings_cosine filtered down to them: on the load-test deployment that is 800 of 800
 // windows in 13.7 ms against 2 of 800 in 225 ms (INFRA-988). The unscoped statement's own plan
-// is the test above, which reads embeddings_cosine for all five arms; one "$2 is empty, or it
-// matches" predicate would have to be planned once for all of them and can lose any.
+// is the test above, which reads each arm's HNSW index (searchMeaningArmIndexes); one "$2 is
+// empty, or it matches" predicate would have to be planned once for all of them and can lose any.
 //
 // It is also the switch's other side. The statement explained is the one the read path itself
 // picks for this project (meaningStatementFor) over the flag it itself reads
@@ -619,6 +629,110 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 	}
 }
 
+// The fixture's few vectors need forced index settings to test the query's shape. The large
+// corpus check uses requireCutWalkPlan with the planner's normal settings as well. The statement
+// is explained with ANALYZE under the meaning scan's settings (explainSearch), so the single-read
+// check reads how often each arm's scan of embeddings ran.
+func TestASearchAtACutWalksEachArmThroughTheHNSWIndex(t *testing.T) {
+	t.Parallel()
+	const title, spec = "A title to embed for the cut's plan", "Body text."
+	embedder := &fakeEmbedder{vectors: map[string][]float32{issueEmbeddingText(title, spec): angledVector(0.9, 2)}}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	createInteractionIssue(t, handler, "WALK", title, spec)
+	processAllPending(t, database, embedder)
+	cut := asof.CutAt(time.Now())
+	bound, err := asof.Bind(searchAsOfMeaningQuery(searchEmbeddingsStore, store.TextVersions{Cut: cut.Time()}, true, 0), cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(
+		searchParameters{text: "index test", limit: searchDefaultLimit}, queryVector(), searchMeaningFloor, embedder.Identity())}
+	plan := explainSearch(t, database, statement,
+		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
+	requireCutWalkPlan(t, database, plan, true)
+}
+
+// The corpus at this scale once let a joined test read every window again for each item. Send
+// the actual search as well as explaining it: a valid one-read plan must still answer normally.
+func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	database.TextVersionsReachMargin = asOfReachMargin
+	buildAsOfSyntheticCorpus(t, database, asOfProductionCounts.scaled(0.01), "128MB", 0)
+	var newest time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select max(created_at) from public.events`).Scan(&newest); err != nil {
+		t.Fatal(err)
+	}
+	cut := asof.CutAt(newest)
+	var literal string
+	if err := database.Pool.QueryRow(t.Context(), `select embedding::text from public.embeddings
+		where kind = 'comment_block' and embedded_at <= $1 order by id limit 1`, cut.Time()).Scan(&literal); err != nil {
+		t.Fatal(err)
+	}
+	var vector []float32
+	if err := json.Unmarshal([]byte(literal), &vector); err != nil {
+		t.Fatal(err)
+	}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: vector}}
+	statements := &statementCounter{}
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
+	statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?q="+searchAtCutQuery, cut)
+	plan := explainSearch(t, database, statement, searchMeaningScan, "analyze", "scale-0.01 search", 1)
+	requireCutWalkPlan(t, database, plan, false)
+}
+
+// requireCutWalkPlan counts physical reads rather than a bitmap scan and its index child as
+// two reads. For the large kinds, only streaming nodes may separate the ordered scan from its
+// LIMIT; a sort or join there makes the planner retrieve the whole walk instead. plan is an
+// analyzed plan: the single-read check reads how often each scan ran, which a plan explained
+// without ANALYZE gives as 0 (explaintest.Scan).
+func requireCutWalkPlan(t *testing.T, database *store.Store, plan json.RawMessage, ordered bool) {
+	t.Helper()
+	tree := newSearchPlanTree(t, plan)
+	catalog := newPlanIndexCatalog(database)
+	arms, found := tree.meaningArms(t, catalog)
+	if !found {
+		t.Fatalf("the cut's plan holds no meaning arms:\n%s", explaintest.Outline(t, plan))
+	}
+	for _, kind := range searchIndexedKinds {
+		var scans []int
+		for _, at := range arms[searchMeaningArmKinds[kind]] {
+			if tree.physicalScanOf(t, at, "embeddings", catalog) {
+				scans = append(scans, at)
+			}
+		}
+		if len(scans) != 1 {
+			t.Errorf("SINGLE READ: the %s arm reads embeddings in %d scans, want one", kind, len(scans))
+			continue
+		}
+		scan := tree.nodes[scans[0]]
+		if scan.Loops > 1 {
+			t.Errorf("SINGLE READ: the %s arm's %s runs %.0f times, want at most once", kind, scan, scan.Loops)
+		}
+		if !ordered || (kind != "comment" && kind != "document") {
+			continue
+		}
+		if want := searchMeaningArmIndexes[kind]; scan.Type != "Index Scan" || scan.Index != want {
+			t.Errorf("ORDERED WALK: the %s arm reads embeddings by %s, want %s", kind, scan, want)
+		}
+		limited := false
+		for above := scan.Parent; above >= 0; above = tree.nodes[above].Parent {
+			node := tree.nodes[above]
+			if !slices.Contains([]string{"Subquery Scan", "Limit", "Result"}, node.Type) {
+				t.Errorf("ORDERED WALK: a %s stands between the %s arm's ordered scan and its LIMIT; keep the test a scalar subquery", node.Type, kind)
+				break
+			}
+			if node.Type == "Limit" {
+				limited = true
+				break
+			}
+		}
+		if !limited {
+			t.Errorf("ORDERED WALK: the %s arm has no streaming path from its ordered scan to its LIMIT", kind)
+		}
+	}
+}
+
 // seesEveryRow answers whether a node standing between a window arm's index scan and its LIMIT
 // would have to read every row that scan hands up: a join brings the item's tables in below the
 // limit, and a sort re-orders what the index already ordered. Either is the shape INFRA-988
@@ -643,6 +757,7 @@ type planNode struct {
 	RecheckCond string     `json:"Recheck Cond,omitempty"`
 	Filter      string     `json:"Filter,omitempty"`
 	JoinFilter  string     `json:"Join Filter,omitempty"`
+	SubplanName string     `json:"Subplan Name,omitempty"`
 	Plans       []planNode `json:"Plans,omitempty"`
 }
 
@@ -917,6 +1032,31 @@ func (tree searchPlanTree) relationOf(t *testing.T, at int, catalog *planIndexCa
 func (tree searchPlanTree) reads(t *testing.T, nodes []int, relation string, catalog *planIndexCatalog) bool {
 	t.Helper()
 	return slices.ContainsFunc(nodes, func(at int) bool { return tree.relationOf(t, at, catalog) == relation })
+}
+
+// underRelation reports whether a node above at already accounts for a read of relation.
+func (tree searchPlanTree) underRelation(t *testing.T, at int, relation string, catalog *planIndexCatalog) bool {
+	t.Helper()
+	return tree.above(at, func(above int) bool { return tree.relationOf(t, above, catalog) == relation })
+}
+
+// above reports whether holds is true of a node above at: its parent, or a parent of that node, up
+// to the plan's root.
+func (tree searchPlanTree) above(at int, holds func(above int) bool) bool {
+	for above := tree.nodes[at].Parent; above >= 0; above = tree.nodes[above].Parent {
+		if holds(above) {
+			return true
+		}
+	}
+	return false
+}
+
+// physicalScanOf counts a bitmap heap scan and its index children as one read. A correlated
+// SubPlan below another scan is still a separate read, not part of that bitmap scan.
+func (tree searchPlanTree) physicalScanOf(t *testing.T, at int, relation string, catalog *planIndexCatalog) bool {
+	t.Helper()
+	return tree.relationOf(t, at, catalog) == relation &&
+		(tree.nodes[at].Type != "Bitmap Index Scan" || !tree.underRelation(t, at, relation, catalog))
 }
 
 // kindsArms is the arms of a meaning statement's kinds CTE: the children of the first Append

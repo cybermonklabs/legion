@@ -1,28 +1,34 @@
-// Command dispatch-seed fills an empty, migrated Dispatch database with the large, deterministic
-// data set INFRA-325's measurements are taken on: ten times production's row counts at --scale 1,
-// and that shape times --scale at any other. Every key, uuid and timestamp comes from one fixed
-// base time and one fixed random seed, and the block ids from a counter each version's render
-// holds (renderVersion), so two runs at one scale write the same rows: a measurement taken
-// before a change and one taken after it read the same data.
+// Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
+// By default it writes ten times production's row counts at --scale 1, and that shape times
+// --scale at any other. The expert-press profile uses a recent production census for six route
+// traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
+// base time and one fixed random seed. The block ids come from a counter each version's render
+// holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue)
-// and the document_search fill's record (store.FillDocumentSearch, the server's own pass). A
-// Dispatch server started on the seeded database rewrites none of those; a server that rewrote
-// them would make the two sides of a before-and-after measurement two different data sets. A
-// server's first boot still runs, from their start, the boot passes the seed does not settle -
-// among them the session_titles fill, the decisions step's first phase, the embeddings
-// project_key fill, the keyword fill, the text tree fill, the refs forms index and the coverage
-// counts fill - and none of them writes a document_search or search table row.
+// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
+// the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the
+// keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
+// no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
+// server started on the seeded database rewrites none of those; a server that rewrote them would
+// make the two sides of a before-and-after measurement two different data sets. Each asks and
+// ask_followers row names its ask's node, and no issue holds an ask api.RepairIssueAsks would
+// withdraw or restore, so a server's boot runs neither the decisions step's first phase
+// (graphcensus.BackfillAsks) nor that repair over a seeded row. No block ask names its issue's
+// spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
+// and /healthz answers decisions_step_owed 0. A server's first boot still runs, from their start,
+// the boot passes the seed does not settle - among them the session_titles fill, the embeddings
+// project_key fill, the text tree fill, the refs forms index and the coverage counts fill - and
+// none of them writes a document_search or search table row.
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
 //	    [--next-set-size <n> [--next-set-filled <share>] [--next-set-moved]]
-//	go run ./cmd/dispatch-seed --plan [--scale <f>]
+//	go run ./cmd/dispatch-seed --plan [--profile expert-press] [--scale <f>]
 //
 // --plan prints the counts of searchable items as JSON without reading or writing a database.
 // --next-set-size adds the step next-set (writeNextSet): a next vector set of the new store at
@@ -64,7 +70,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
-	scale := flags.Float64("scale", 1, "multiplier on every row count; 1 is ten times production, 0.01 is about 200 issues")
+	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
+	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
 	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
 	nextSize := flags.Int("next-set-size", 0, "the size of a next vector set of the new store to write beside the embeddings store's, 1 to 2000; 0 writes none")
@@ -115,8 +122,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
 		return 2
 	}
+	corpus, err := profileSizes(*profile, *scale)
+	if err != nil {
+		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
+		return 2
+	}
 	if *plan {
-		counts, err := planSearch(ctx, *scale)
+		counts, err := planSearch(ctx, corpus)
 		if err == nil {
 			err = json.NewEncoder(stdout).Encode(counts)
 		}
@@ -126,7 +138,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Scale: *scale, Migrate: !*noMigrate, Out: stdout,
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate, Out: stdout,
 		NextSet: NextSet{Size: *nextSize, Filled: *nextFilled, Moved: *nextMoved}}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
@@ -134,11 +146,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, where it reports, and
-// the step next-set (NextSet), whose Size is 0 for none.
+// Options are one run of the seed: the database it fills, the corpus it writes (Profile, empty
+// for the default one or expert-press), how much of that corpus it writes (Scale), whether it
+// brings the database to the current schema itself, where it reports, and the step next-set
+// (NextSet), whose Size is 0 for none.
 type Options struct {
 	DatabaseURL string
+	Profile     string
 	Scale       float64
 	Migrate     bool
 	Out         io.Writer
@@ -158,6 +172,10 @@ type Options struct {
 // which no release has run yet - to somebody else's database, and a refusal afterwards does not
 // take that back.
 func Seed(ctx context.Context, options Options) error {
+	s, err := profileSizes(options.Profile, options.Scale)
+	if err != nil {
+		return err
+	}
 	out := options.Out
 	if out == nil {
 		out = io.Discard
@@ -175,15 +193,17 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("migrate database: %w", err)
 		}
 	}
-	_, err = seed(ctx, database, options.Scale, options.NextSet, out)
+	_, err = seed(ctx, database, s, options.NextSet, out)
 	return err
 }
 
 // seed fills an open, migrated, empty database and answers the run, which holds the subjects the
 // report printed. The tests seed the database storetest gave them through it, which is the same
 // path Seed takes once it has opened and migrated one.
-func seed(ctx context.Context, database *store.Store, scale float64, next NextSet, out io.Writer) (*seedRun, error) {
-	sizes := newSizes(scale)
+func seed(ctx context.Context, database *store.Store, sizes sizes, next NextSet, out io.Writer) (*seedRun, error) {
+	if sizes.expertPress {
+		fmt.Fprintln(out, "dispatch-seed: profile", expertPressProfile)
+	}
 	fmt.Fprintf(out, "dispatch-seed: scale %g, random seed %d, base time %s, server URL %s\n",
 		sizes.Scale, randomSeed, baseTime.Format(time.RFC3339), serverURL)
 	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now(), nextSet: next}
