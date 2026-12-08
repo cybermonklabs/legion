@@ -934,9 +934,6 @@ async function theConstruction(
     (sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)({
       ...brokenAskInputGuards,
       handleKeyDown(view, event) {
-        // Native selection keys move the DOM range before selectionchange reaches the editor.
-        // Read it before the menus, ask guard and preset keymaps act, but not during composition.
-        if (!view.composing && !event.isComposing && event.keyCode !== 229) readThePage(view);
         if (menuKeyDown(view, event)) return true;
         return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
       },

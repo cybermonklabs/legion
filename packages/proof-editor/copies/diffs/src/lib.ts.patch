@@ -952,7 +952,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -330,23 +910,49 @@ export async function createProofEditor(
+@@ -330,23 +910,46 @@ export async function createProofEditor(
            proofMark: proofMarkHandler,
            dispatchMark: dispatchMarkHandler,
          },
@@ -985,9 +985,6 @@
 +    (sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)({
 +      ...brokenAskInputGuards,
 +      handleKeyDown(view, event) {
-+        // Native selection keys move the DOM range before selectionchange reaches the editor.
-+        // Read it before the menus, ask guard and preset keymaps act, but not during composition.
-+        if (!view.composing && !event.isComposing && event.keyCode !== 229) readThePage(view);
 +        if (menuKeyDown(view, event)) return true;
 +        return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
 +      },
@@ -1007,7 +1004,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +960,211 @@ export async function createProofEditor(
+@@ -354,91 +957,211 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1262,7 +1259,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1174,147 @@ export async function createProofEditor(
+@@ -448,16 +1171,147 @@ export async function createProofEditor(
        }
        return null;
      },

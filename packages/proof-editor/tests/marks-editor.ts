@@ -40,10 +40,10 @@ const KEYS = {
  * local undo's among them, and where none takes it or prevents it and the view is editable, to
  * every plugin's `handleKeyDown` in order (the editor's tableKeyboardPlugin takes Backspace there
  * first: on a row selection it deletes the selected rows). A key a keymap takes is prevented.
- * happy-dom does not deliver a synthetic keydown to that listener, so the harness makes the calls
- * itself. The task checkboxes' and the link card's keydown handlers ask whether the event is a
- * `KeyboardEvent`, a global a browser has and Bun does not, so for the press that global is the
- * window's. True where a handler or a keymap took the key.
+ * It calls them itself rather than through that listener, so it skips the listener's read of the
+ * page's selection. The task checkboxes' and the link card's keydown handlers ask whether the
+ * event is a `KeyboardEvent`, a global a browser has and Bun does not, so for the press that global
+ * is the window's. True where a handler or a keymap took the key.
  */
 export function press(view: EditorView, key: string, held: KeyboardEventInit): boolean {
   const event = new window.KeyboardEvent("keydown", {
