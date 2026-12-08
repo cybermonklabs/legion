@@ -108,9 +108,9 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 		if state.walked {
 			state.walk(next)
 		}
-		var members []QueueEntry
-		for _, group := range next.Groups {
-			members = append(members, group.Entries...)
+		cumulative := CumulativeMembers(next.Groups)
+		for i, group := range next.Groups {
+			members := cumulative[i]
 			if group.GroupSHA != "" {
 				watched := state.groups[group.GroupSHA]
 				if len(members) > len(watched.members) {
@@ -189,14 +189,10 @@ func (s *outcomeState) walk(next QueueRead) {
 		}
 	}
 	s.ended = slices.DeleteFunc(s.ended, func(h endedHead) bool { return held[headKey{h.entry.Number, h.entry.Head}] })
-	var members []QueueEntry
-	for _, g := range s.read.Groups {
-		for _, e := range g.Entries {
-			if e.Number != 0 && e.Head != "" {
-				members = append(members, e)
-			}
-		}
-		ahead := slices.Clone(members)
+	cumulative := CumulativeMembers(s.read.Groups)
+	for i, g := range s.read.Groups {
+		ahead := slices.Clone(cumulative[i])
+		ahead = slices.DeleteFunc(ahead, func(entry QueueEntry) bool { return entry.Number == 0 || entry.Head == "" })
 		for _, e := range g.Entries {
 			key := headKey{e.Number, e.Head}
 			if e.Number == 0 || e.Head == "" || held[key] {
