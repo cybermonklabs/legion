@@ -219,16 +219,16 @@ type member struct {
 // HoldProjectDefault), which a move of the default takes exclusive before it moves who takes part;
 // and for a reply in a thread on no issue, which no owner lock orders, the thread's root
 // (threadHeld). So nothing that moves the thread's rows, their markers or its participation moves
-// them between this read and the write phase; the rows themselves are taken `for no key update` by
-// the write phase's first statement of the step (queueThreadLock), before the deliveries this read
-// decides are appended, and the dismissals the write ends are read again where they are ended
-// (graphstore.QueueMarksEnded), since the dismiss route takes no owner lock. The read takes every
-// row of the thread, which holds the row of each person the write's catch-up delivers to (owedBy)
-// as well as every participant's, since each of those is a row of the thread. A session or nobody
-// keys no row, and neither does a thread whose owner resolves to no project, so such a thread holds
-// no row and still answers its participants. A row's marker is read to tell a marked row from one
-// the marker test passes, and no other column of a marked row is read. A write whose read phase
-// reads its thread already may read its members in that statement instead (MembersColumn,
+// them between this read and the write phase; a reply with any owed, planned or starter-only
+// delivery takes the rows `for no key update` in one pass (queueThreadLock) before appending those
+// deliveries. With no delivery it moves no other person's row and skips that pass. The dismissals
+// the write ends are read again where they are ended (graphstore.QueueMarksEnded). The read takes
+// every row of the thread, which holds the row of each person the write's catch-up delivers to
+// (owedBy) as well as every participant's, since each of those is a row of the thread. A session
+// or nobody keys no row, and neither does a thread whose owner resolves to no project, so such a
+// thread holds no row and still answers its participants. A row's marker is read to tell a marked
+// row from one the marker test passes, and no other column of a marked row is read. A write whose
+// read phase reads its thread already may read its members in that statement instead (MembersColumn,
 // Write.Members), and a message's reply on an issue reads them with its walk (threadAndMembers).
 func readMembers(ctx context.Context, tx pgx.Tx, thread thread) ([]member, error) {
 	var column []byte
@@ -311,10 +311,11 @@ func decodeMembers(column []byte) ([]member, error) {
 
 // queueThreadLock is the write phase's lock of step 2: every user_threads row of the thread,
 // `for no key update` in ascending login order in one pass, the one order every writer of a
-// thread's rows and the backfill take them in, queued before the deliveries to the people holding
-// them, so the backfill, which marks a row under the same lock, marks it above each of them (the
-// lock rule Record's steps 2 to 4 hold), and the dismiss route, which takes the caller's rows
-// first, ends no dismissal this write does not see.
+// thread's rows and the backfill take them in. A stored reply queues it for any owed, planned or
+// starter-only delivery, before those deliveries, so the backfill marks a row above each of them
+// (the lock rule Record's steps 2 to 4 hold), and the dismiss route, which takes the caller's rows
+// first, ends no dismissal this write does not see. A fresh root or a reply with no delivery skips
+// it; an Unstored write keeps it because it moves every other person's row.
 func queueThreadLock(b *store.WriteBatch, thread thread) {
 	b.Queue(fmt.Sprintf("lock the rows of thread %s/%s", thread.kind, thread.id), `
 		select 1 from user_threads u

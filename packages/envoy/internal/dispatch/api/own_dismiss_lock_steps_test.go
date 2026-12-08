@@ -89,13 +89,14 @@ func holdOwnMarkUnderTheNextEvents(login *string, kind, toKind string, toID *str
 // TestOwnAgentDismissalTakesTheStoreLockOrder follows a person's reply to a block of a message
 // below their one-off Agent root. There is no issue or document owner: the person's shared marks
 // lock comes before the block parent's and root's row locks, and both row locks come before the
-// message's node, row, body blocks, event, tuples and thread pass. The root is held here for key
-// share, so a weaker root lock cannot pass. The row locks share the messages table lock, so this
-// harness does not distinguish their order; TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot
+// message's node, row, body blocks, event and tuples. No other person receives the reply, so it
+// skips the thread-row pass. The root is held here for key share, so a weaker root lock cannot
+// pass. The row locks share the messages table lock, so this harness does not distinguish their
+// order; TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot
 // proves the parent precedes the root. The dismissal and reply-read rows are one statement, held
-// once at each table, before the new message's delivery attempt. Each run must commit both marks
-// and their standing tuples; requireEachStepIsWaitedAtInTurn also checks every earlier table lock
-// and RequireNoMarkedCause after each release.
+// once at each table, after the pending delivery attempt, event and tuples. Each run must commit
+// both marks and their standing tuples; requireEachStepIsWaitedAtInTurn also checks every earlier
+// table lock and RequireNoMarkedCause after each release.
 func TestOwnAgentDismissalTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -143,7 +144,6 @@ func (r *storeWriterRig) ownAgentReply() storeWriter {
 		takes: []tableLock{{"message_deliveries", rowExclusiveMode}},
 	})
 	steps = append(steps, replySteps[len(replySteps)-3:]...)
-	steps = append(steps, threadRowsStep())
 	// Both tables are written by the same statement. Separate holds exercise each table, not
 	// an execution order between that statement's data-modifying CTEs. Its short head fits in
 	// pg_stat_activity even when track_activity_query_size truncates the rest of myAgentMarks.

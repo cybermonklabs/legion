@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestTheOneWriterRecordsParticipationAndDelivery holds the one writer of the threads a person
@@ -172,7 +173,7 @@ func TestTheOneWriterRecordsParticipationAndDelivery(t *testing.T) {
 	})
 
 	t.Run("an answer to an ask an older build created first appends what its create owes", func(t *testing.T) {
-		older, openedEvent, createdAt := insertOlderAsk(t, database, issue.Key, "alice", "dana", "Ship the older build's way?")
+		older, openedEvent, createdAt := insertOlderAsk(t, database, issue.Key, model.Actor{Kind: "user", ID: "alice"}, "dana", "Ship the older build's way?")
 		thread := "ask:" + older
 		// The old trigger gave the asker an unmarked row (0096), and nothing reached the store.
 		if row := readThreadRow(t, database, "alice", older); row.marked {
@@ -359,6 +360,140 @@ func TestTheOneWriterRecordsParticipationAndDelivery(t *testing.T) {
 	})
 }
 
+// An own reply with nobody to deliver to skips the all-row pass even on a stored project-owned
+// thread. Its writer's row keeps its version and census marker under the existing owner lock.
+func TestAReplyWithNoDeliverySkipsTheThreadRows(t *testing.T) {
+	t.Parallel()
+	f := newXidFixture(t, testServerOptions{}, "")
+	root := createThreadComment(t, f.handler, f.issueKey, map[string]any{"body": "A thread for my own notes."}, "alice")
+	before := readThreadRow(t, f.database, "alice", root.ID)
+	if !before.marked || !before.markedVersionSet {
+		t.Fatalf("the stored thread has no marked writer's row: %+v", before)
+	}
+	rootEvent := writeEventOf(t, f.database, "comment.created", root.ID)
+	requireRelationTuples(t, f.database, graphstore.TupleParticipatesIn, "comment:"+root.ID,
+		fmt.Sprintf("person:alice > comment:%s @%d", root.ID, rootEvent))
+	requireStoreCensusZero(t, f.database, "before the empty-delivery reply")
+	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+	})
+	var reply model.Comment
+	transactions := f.tracer.Record(t, func() {
+		reply = createThreadComment(t, marked, f.issueKey,
+			map[string]any{"body": "One more note.", "reply_to": root.ID}, "alice")
+	})
+	requireOneWriteBatch(t, transactions, "insert into comments", "insert into events")
+	requireThreadRowsPass(t, transactions, false)
+	requireRelationTuples(t, f.database, graphstore.TupleDeliveredTo, "comment:"+reply.ID)
+	if after := readThreadRow(t, f.database, "alice", root.ID); after != before {
+		t.Errorf("the empty-delivery reply changed the writer's version or marker: before=%+v after=%+v", before, after)
+	}
+	requireVersionCountsReplies(t, f.database, "alice", graphstore.KindComment, root.ID)
+	requireStoreCensusZero(t, f.database, "after the empty-delivery reply")
+}
+
+// Only the complete delivery set decides whether a stored reply needs the ordered thread-row
+// pass: a catch-up delivery still needs it when the reply itself reaches nobody.
+func TestAnOwedOnlyReplyLocksTheThreadRows(t *testing.T) {
+	t.Parallel()
+	f := newXidFixture(t, testServerOptions{}, "")
+	// Reuse the session whose seeded comments and asks already established its node. The older
+	// ask's only person is alice, whom its create was meant to reach. Her own answer adds no
+	// delivery, but catches up that create's delivery under its original event.
+	asker := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}
+	older, openedEvent, _ := insertOlderAsk(t, f.database, f.issueKey,
+		asker, "alice", "Is the older build ready?")
+	if logins := threadRowLogins(t, f.database, older); len(logins) != 0 {
+		t.Fatalf("the session's older ask has rows %v, want none before alice answers", logins)
+	}
+	requireRelationTuples(t, f.database, graphstore.TupleParticipatesIn, "ask:"+older)
+	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+	})
+	var answer model.Ask
+	transactions := f.tracer.Record(t, func() {
+		answer = answerAskForChange(t, marked, older, "alice", "Ship", nil)
+	})
+	requireOneWriteBatch(t, transactions, "update asks", "insert into events", "select 1 from user_threads u")
+	requireThreadRowsPass(t, transactions, true)
+	answeredEvent := writeEventOf(t, f.database, "ask.answered", older)
+	requireRelationTuples(t, f.database, graphstore.TupleDeliveredTo, "ask:"+older,
+		fmt.Sprintf("ask:%s > person:alice @%d", older, openedEvent))
+	requireRelationTuples(t, f.database, graphstore.TupleParticipatesIn, "ask:"+older,
+		fmt.Sprintf("session:%s > ask:%s @%d", asker.ID, older, openedEvent),
+		fmt.Sprintf("person:alice > ask:%s @%d", older, openedEvent),
+		fmt.Sprintf("person:alice > ask:%s @%d", older, answeredEvent))
+	requireTuplesStoredAt(t, f.database, older, answer.Answer.At)
+	if row := readThreadRow(t, f.database, "alice", older); !row.marked || row.version != 0 || row.markedVersion != 0 {
+		t.Errorf("alice's row = %+v, want her own answer's marked row at version 0", row)
+	}
+	requireVersionCountsReplies(t, f.database, "alice", graphstore.KindAsk, older)
+	requireStoreCensusZero(t, f.database, "after the owed-only delivery")
+}
+
+// A session still reaches the starter of a direct conversation after that person's
+// participation ends. That starter-only delivery needs the thread-row pass even with no rows.
+func TestAStarterOnlyReplyLocksTheThreadRows(t *testing.T) {
+	t.Parallel()
+	live := true
+	sent := []map[string]any{}
+	listener := sessionListener(t, &live, &sent)
+	t.Cleanup(listener.Close)
+	f := newXidFixture(t, testServerOptions{envoyURL: listener.URL}, "")
+	response := postAgentMessage(t, f.handler, "s1",
+		map[string]any{"body": "Can you check the build?", "delivery": "steer"}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("start the direct conversation: status=%d body=%s", response.Code, response.Body.String())
+	}
+	root := decodeBody[model.Message](t, response)
+	writeInTx(t, f.database, func(tx pgx.Tx) error {
+		return graphstore.ToPerson(context.Background(), tx, []graphstore.Tuple{{
+			FromKind: graphstore.KindPerson, FromID: "alice", Kind: graphstore.TupleParticipatesIn,
+			ToKind: graphstore.KindMessage, ToID: root.ID,
+			At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: false,
+		}})
+	})
+	if logins := threadRowLogins(t, f.database, root.ID); len(logins) != 0 {
+		t.Fatalf("the direct conversation has rows %v, want none", logins)
+	}
+	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+	})
+	var reply model.Message
+	transactions := f.tracer.Record(t, func() {
+		response := replyTo(t, marked, root.ID, "The build is green.")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("reply to the starter alone: status=%d body=%s", response.Code, response.Body.String())
+		}
+		reply = decodeBody[model.Message](t, response)
+	})
+	requireThreadRowsPass(t, transactions, true)
+	event := writeEventOf(t, f.database, "message.answered", reply.ID)
+	requireRelationTuples(t, f.database, graphstore.TupleDeliveredTo, "message:"+reply.ID,
+		fmt.Sprintf("message:%s > person:alice @%d", reply.ID, event))
+	requireStoreCensusZero(t, f.database, "after the starter-only delivery")
+}
+
+// requireThreadRowsPass reads the actual statements, including those in the write batch, for the
+// ordered all-row lock. A recipient without a stored row still needs the pass.
+func requireThreadRowsPass(t *testing.T, transactions []storetest.XidTransaction, want bool) {
+	t.Helper()
+	lock := normalizedStatement(threadRowsStatement + " order by u.login for no key update")
+	passes := 0
+	for _, transaction := range transactions {
+		for _, statement := range transaction.Statements {
+			passes += strings.Count(normalizedStatement(statement.SQL), lock)
+		}
+	}
+	expected := 0
+	if want {
+		expected = 1
+	}
+	if passes != expected {
+		t.Errorf("the request emitted %d ordered thread-row lock passes, want %d", passes, expected)
+	}
+}
+
 // writeEventOf is the newest event of eventType whose payload names id, the event a write of that
 // item appended.
 func writeEventOf(t *testing.T, database *store.Store, eventType, id string) int64 {
@@ -411,7 +546,7 @@ func requireRelationTuples(t *testing.T, database *store.Store, kind, node strin
 
 // oneWriterRow is what a user_threads row says of its writes and its marker.
 type oneWriterRow struct {
-	version, markedVersion int64
+	version, markedVersion, markedSeq int64
 	// marked is whether the row's marked_seq is set, and markedVersionSet whether its
 	// marked_version is.
 	marked, markedVersionSet bool
@@ -430,6 +565,9 @@ func readThreadRow(t *testing.T, database *store.Store, login, threadID string) 
 	row.marked, row.markedVersionSet = markedSeq != nil, markedVersion != nil
 	if markedVersion != nil {
 		row.markedVersion = *markedVersion
+	}
+	if markedSeq != nil {
+		row.markedSeq = *markedSeq
 	}
 	return row
 }
@@ -506,10 +644,13 @@ func createPersonAsk(t *testing.T, handler http.Handler, issueKey, login, questi
 // insertOlderAsk writes an ask as a build of the release before writes one: its row, with no
 // marker and no node, asked of askedOf, and its ask.opened event, numbered under its issue as that
 // build's broker numbers it. It answers the ask's id, the event's id and the ask's created_at.
-func insertOlderAsk(t *testing.T, database *store.Store, issueKey, author, askedOf, question string) (string, int64, time.Time) {
+func insertOlderAsk(t *testing.T, database *store.Store, issueKey string, author model.Actor, askedOf, question string) (string, int64, time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	actor := fmt.Sprintf(`{"kind":"user","id":%q}`, author)
+	actor, err := json.Marshal(author)
+	if err != nil {
+		t.Fatalf("encode the older ask's author: %v", err)
+	}
 	var id string
 	var createdAt time.Time
 	if err := database.Pool.QueryRow(ctx, `
@@ -521,7 +662,7 @@ func insertOlderAsk(t *testing.T, database *store.Store, issueKey, author, asked
 	}
 	payload, err := json.Marshal(map[string]any{
 		"id": id, "issue_key": issueKey, "question": question, "state": "open",
-		"author": map[string]string{"kind": "user", "id": author}, "created_at": createdAt,
+		"author": author, "created_at": createdAt,
 	})
 	if err != nil {
 		t.Fatalf("encode the older ask's ask.opened: %v", err)

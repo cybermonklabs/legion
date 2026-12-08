@@ -554,13 +554,15 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 // of this release plans in its read phase and queues right after its event, under the owner lock
 // it took first, and for a write an older build makes by the triggers of 0095-0097. The record
 // takes them in this order: the participates_in tuples of the write, and of what an answer's ask
-// still owes the store; then every user_threads row of the thread, `for no key update`, in
-// ascending login order, in one pass (queueThreadLock), which holds the row of every person the
-// write is about to deliver to; only then the delivered_to tuple of each of those people, through
-// graphstore.QueueToPerson; then the move of their rows; and last the writer's own row. The
-// backfill marks a row under that same lock, so no delivery falls on both sides of a row's mark
-// (D4). Two writes into one thread queue at their owner lock before either reaches this pass, so
-// the pass orders nothing between writers; it is what holds a mark to the deliveries around it.
+// still owes the store; then, for a reply with any owed, planned or starter-only delivery, every
+// user_threads row of the thread, `for no key update`, in ascending login order, in one pass
+// (queueThreadLock), except a fresh root, which has no stored row; only then the delivered_to
+// tuples, through graphstore.QueueToPerson; then the move of the reached rows; and last the writer's
+// own row. A reply with no delivery moves no other person's row and skips the pass; an Unstored
+// write keeps it because it moves every other person's row. The backfill marks a row under that
+// same lock, so no delivery falls on both sides of a row's mark (D4). Two writes into one thread
+// queue at their owner lock before either reaches this pass, so the pass orders nothing between
+// writers; it is what holds a mark to the deliveries around it.
 // The delivered_to an ask's create appends to the person the ask waits on, with its
 // participation, and the ones a move of that person appends (inboxwrite.QueueMoveWaiting) take
 // no user_threads row first: neither moves a row, and the mark counts only the deliveries a reply

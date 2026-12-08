@@ -681,7 +681,8 @@ var (
 
 // requireEveryWriteIntoAThreadIsListed is the source anchor: look for each comment or message
 // insert and ask answer write, not only for calls to the code that will implement dismissal.
-// Include the shared paths that otherwise hide a system writer behind the same SQL as a person.
+// Include callers of the shared queue methods that otherwise hide a system writer behind the
+// same SQL as a person; queueCommentRow plans and queues the row through its server receiver.
 func requireEveryWriteIntoAThreadIsListed(t *testing.T, rows []ownDismissRow) {
 	t.Helper()
 	found := map[string][]string{}
@@ -761,19 +762,16 @@ func threadWritesAt(node ast.Node) []string {
 		}
 		return writes
 	case *ast.CallExpr:
-		switch called := value.Fun.(type) {
-		case *ast.Ident:
-			if called.Name == "queueCommentRow" {
-				return []string{called.Name}
-			}
-		case *ast.SelectorExpr:
-			switch called.Sel.Name {
-			case "closeAskTx", "createStoredMessage":
-				return []string{called.Sel.Name}
-			case "Answered", "Restored", "Recorded", "Resolved", "Reopened", "AnswerFacts":
-				if pkg, ok := called.X.(*ast.Ident); ok && pkg.Name == "asks" {
-					return []string{"asks." + called.Sel.Name}
-				}
+		called, ok := value.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return nil
+		}
+		switch called.Sel.Name {
+		case "queueCommentRow", "closeAskTx", "createStoredMessage":
+			return []string{called.Sel.Name}
+		case "Answered", "Restored", "Recorded", "Resolved", "Reopened", "AnswerFacts":
+			if pkg, ok := called.X.(*ast.Ident); ok && pkg.Name == "asks" {
+				return []string{"asks." + called.Sel.Name}
 			}
 		}
 	}

@@ -100,8 +100,8 @@ const storeStepWait = 20 * time.Second
 //
 // The comment path and the reply then run the one writer of a thread (inboxwrite.PlanRecord and
 // Recording.Queue, a site of graphstore.QueueToPerson) right after their event, whose user_threads
-// steps each lists after it: every row of the thread in one pass, before the delivered_to of
-// anybody holding one, then the rows of the people the write reached, then the writer's own row.
+// steps each lists after it: for a stored reply with any delivery, every row of the thread in one
+// pass before those delivered_to tuples, then the reached rows, then the writer's own row.
 // The ask's create here is a session's, which keeps no row, and lists no such step; a person's
 // ask, which keeps its asker's row, is objectCreate's (object_node_lock_steps_test.go). A
 // correction writes no user_threads row: the person an edit names takes part in the thread through
@@ -172,8 +172,8 @@ const (
 	eventStep
 	tupleStep
 	// threadStep is a user_threads row of the thread the write is in, which the one writer of a
-	// thread (inboxwrite.Recording.Queue) takes after the write's event: every row of the thread
-	// in one pass, then the rows of the people the write reached, then the writer's own.
+	// thread (inboxwrite.Recording.Queue) takes after the write's event: for a stored reply with
+	// any delivery, every row in one pass, then the reached rows, then the writer's own.
 	threadStep
 	// projectStep is the owner lock of the project whose default assignee a write reads to deliver
 	// an ask, taken shared (inboxwrite.HoldProjectDefault): after the owner's lock, before every
@@ -1609,10 +1609,10 @@ func authorNodeStep() storeStep {
 
 // threadRowsStep is the one writer of a thread's pass over every user_threads row of the write's
 // thread, `for no key update` in ascending login order (inboxwrite's queueThreadLock), after the
-// write's event and before the delivered_to of anybody holding one of those rows. Even a stored
-// thread can have no rows; fresh roots skip this pass. The table is held
-// against row locks (holdTableRowLocks), which stops the write at its locking read whatever rows
-// it reaches.
+// write's event and before any owed, planned or starter-only delivery. A delivery still needs
+// the pass when the thread has no rows; fresh roots and replies with no delivery skip it. The
+// table is held against row locks (holdTableRowLocks), which stops the write at its locking read
+// whatever rows it reaches.
 func threadRowsStep() storeStep {
 	return storeStep{
 		name: "the thread's user_threads rows", order: threadStep,

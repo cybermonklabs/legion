@@ -354,14 +354,14 @@ func deliveredTo(fromKind, fromID, login string, at time.Time, who model.Actor, 
 //     from the person the ask waits on - as the create read them (Write.WaitingOn), else read
 //     here (waitingOn) - to it and delivered_to from it to them (waitingOnTuples), which raises
 //     no version;
-//  2. for a reply, every user_threads row of T, `for no key update` in ascending login order, in
-//     one pass (queueThreadLock) - which takes the rows of the catch-up's persons with them, since
-//     each is a row of T - and the live participant set, read in the plan (readMembers): the
-//     current participates_in tuples into T, the persons step 0 states take part in it, whom the
-//     plan's read is made too early to see (withOwedParticipants), and the login of each row of T
-//     the marker test passes. Such a row is the old arm's record that its person took part
-//     through an older build, during a roll and before the backfill gives them their tuple, and
-//     reading it is the marker test passing; no column of a marked row is read to decide anything;
+//  2. for a reply with any delivery in step 3, every user_threads row of T, `for no key update`
+//     in ascending login order, in one pass (queueThreadLock), except a fresh root, which has no
+//     stored row. The participant set is read in the plan (readMembers): the current
+//     participates_in tuples into T, the persons step 0 states take part in it, whom the plan's
+//     read is made too early to see (withOwedParticipants), and the login of each row of T the
+//     marker test passes. Such a row is the old arm's record that its person took part through an
+//     older build, during a roll and before the backfill gives them their tuple, and reading it
+//     is the marker test passing; no column of a marked row is read to decide participation;
 //  3. for a reply, through graphstore.ToPerson, one delivered_to from the write's node to each
 //     person in that set but A, so a person never draws their own write (outbox's
 //     recipientFilter.keep), and to each person but A its text newly mentions
@@ -691,14 +691,8 @@ func (r Recording) queue(b *store.WriteBatch, event int64, afterParticipation fu
 			queueAgentDismissalsClear(b, thread.id, r.failClear, w, event)
 		}
 
-		// 2. Every stored row of T, locked in one pass. A caller-drawn root has no row
-		// before this transaction; step 5 writes its first one.
-		if !w.root {
-			queueThreadLock(b, thread)
-		}
-
-		// 3. Deliver after the ordered pass: a census may mark a row under that same lock.
-		// These facts must precede the dismissal/row moves that project the delivered version.
+		// Include the catch-up and starter-only deliveries before deciding whether step 2
+		// needs its lock, not just the participants this write reaches.
 		deliveries := r.owed.deliveries
 		delivered := func(login string) {
 			deliveries = append(deliveries, deliveredTo(w.NodeKind, w.NodeID, login, w.At, w.Who, event))
@@ -711,6 +705,15 @@ func (r Recording) queue(b *store.WriteBatch, event int64, afterParticipation fu
 		if r.starter != "" && r.starter != r.person && !starterDelivered {
 			delivered(r.starter)
 		}
+
+		// 2. Every stored row of T, locked in one pass before any delivery. An empty
+		// delivery set moves no other person's row; a fresh root has no stored row.
+		if !w.root && len(deliveries) > 0 {
+			queueThreadLock(b, thread)
+		}
+
+		// 3. Deliver after the ordered pass: a census may mark a row under that same lock.
+		// These facts must precede the dismissal/row moves that project the delivered version.
 		graphstore.QueueToPerson(b, deliveries)
 		failpoint.Queue(b, r.failThreads)
 

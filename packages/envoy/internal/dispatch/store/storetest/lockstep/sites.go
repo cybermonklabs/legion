@@ -408,12 +408,13 @@ var storeWriteCallSites = map[string]string{
 	"api/message_corrections.go#editMessageAs":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The one writer of the threads a person takes part in (inboxwrite.Recording.Queue), which every
 	// comment, message, ask and answer write queues after its event: what an answer's ask still owes
-	// the store, its writer's participates_in, every user_threads row of the thread in one pass,
-	// then the delivered_to of each other participant through QueueToPerson and the move of their
-	// rows, its writer's own row (queueKeepRow), and last, for a comment or a message, the
-	// participation of each person its text newly mentions (R4's mention arm), through
-	// QueueToPerson. It takes the owner lock its caller took first and no other node row than the
-	// person nodes QueueToPerson upserts `do nothing`. api's
+	// the store, its writer's participates_in, then, for a stored reply with any owed, planned or
+	// starter-only delivery, every user_threads row of the thread in one pass before those
+	// delivered_to tuples through QueueToPerson and the move of the reached rows. Fresh roots
+	// and replies with no delivery skip the pass. The writer's own row (queueKeepRow) follows,
+	// and last, for a comment or a message, the participation of each person its text newly
+	// mentions (R4's mention arm), through QueueToPerson. It takes the owner lock its caller took
+	// first and no other node row than the person nodes QueueToPerson upserts `do nothing`. api's
 	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds the comment and reply paths to its
 	// user_threads steps.
 	"inboxwrite/record.go#queue":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
@@ -424,8 +425,9 @@ var storeWriteCallSites = map[string]string{
 	// its body blocks, event and tuples, then the thread's rows, the reached rows and its own
 	// read mark before the dismissal. The Agent writer has no owner: the person's shared marks
 	// lock, a distinct block parent for no key update, the root for update, then the message's
-	// node, row, body blocks, event, tuples and thread pass before the dismissal and reply-read
-	// rows, whose returning arms state the marks in that same statement (graphstore.MarkArm).
+	// node, row, body blocks, event and tuples before the dismissal and reply-read rows, whose
+	// returning arms state the marks in that same statement (graphstore.MarkArm). Its own reply
+	// reaches no other person, so it skips the thread-row pass.
 	// own_dismiss_test.go also checks eligible writes, unread races and atomic commit;
 	// agent_dismissed_root_race_test.go checks the root's lock strength, fresh snapshot and
 	// block-parent order; inbox_dismiss_race_test.go checks dismissals against concurrent replies.
