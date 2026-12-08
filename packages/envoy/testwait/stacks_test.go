@@ -130,8 +130,9 @@ func holdsTheSpentFactBack(started chan<- struct{}, release <-chan struct{}) {
 	<-release
 }
 
-// A traceback at GOTRACEBACK=system or crash names gp and m before its state. The parser keeps the
-// goroutine id and removes the machine-specific arguments and frame fields from its grouping key.
+// A traceback at GOTRACEBACK=system or crash names gp and m before its state. readTrace keeps the
+// goroutine id, and stackKey removes the machine-specific arguments and frame fields from the
+// grouping key.
 func TestReadTraceParsesSystemHeader(t *testing.T) {
 	trace := "goroutine 7 gp=0x123 m=0 [select, 2 minutes]:\n" +
 		"example.wait(0x1)\n\t/src/example.go:12 +0x5 fp=0x1 sp=0x2 pc=0x3\n" +
@@ -140,8 +141,8 @@ func TestReadTraceParsesSystemHeader(t *testing.T) {
 	if got.id != 7 || got.creator != 1 {
 		t.Fatalf("the system traceback read id %d and creator %d, want 7 and 1", got.id, got.creator)
 	}
-	if strings.Contains(got.key, "0x1") || strings.Contains(got.key, "fp=") || strings.Contains(got.key, "2 minutes") {
-		t.Errorf("the stack key keeps machine-specific text:\n%s", got.key)
+	if key := got.stackKey(); strings.Contains(key, "0x1") || strings.Contains(key, "fp=") || strings.Contains(key, "2 minutes") {
+		t.Errorf("the stack key keeps machine-specific text:\n%s", key)
 	}
 }
 

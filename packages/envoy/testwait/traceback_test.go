@@ -49,9 +49,9 @@ const (
 // file behind.
 var stackLevels = []string{"single", "all", "system", "crash"}
 
-// tracebackRole is a goroutine a capture's child parks or runs, as readTrace must read it: the
-// state its key opens with, a frame the key holds, and the function that started it, where that is
-// not the child's own (dumpTheShapes, or crashWithTheStacks for a crash dump).
+// tracebackRole is a goroutine a capture's child parks or runs, as readTrace and stackKey must read
+// it: the state its key opens with, a frame the key holds, and the function that started it, where
+// that is not the child's own (dumpTheShapes, or crashWithTheStacks for a crash dump).
 type tracebackRole struct {
 	state, frame, starter string
 }
@@ -122,11 +122,11 @@ var tracebackShapes = []tracebackShape{
 // frames, the header that names gp and m, and one with the goroutine's labels after its state (one
 // pair, several pairs, and a quoted value that holds ] and }). Each fixture holds, for each
 // GOTRACEBACK level it was captured under, the trace of a goroutine whose id, creator, state and
-// frames the capture knew; readTrace must read each the same, with the frames keyed free of
-// arguments, offsets and frame pointers. With -update, the test first captures the fixtures again:
-// it runs a child under each level but none, which parks a goroutine in each shape and dumps them
-// all with runtime.Stack, and one under GOTRACEBACK=system that ends in a panic, whose dump names
-// gp and m.
+// frames the capture knew; readTrace and stackKey must read each the same, with the frames keyed
+// free of arguments, offsets and frame pointers. With -update, the test first captures the
+// fixtures again: it runs a child under each level but none, which parks a goroutine in each shape
+// and dumps them all with runtime.Stack, and one under GOTRACEBACK=system that ends in a panic,
+// whose dump names gp and m.
 func TestTracebackFixtures(t *testing.T) {
 	if *update {
 		captureTracebacks(t)
@@ -167,8 +167,8 @@ func TestTracebackFixtures(t *testing.T) {
 }
 
 // checkTrace fails t unless trace, the trace of the goroutine role under GOTRACEBACK=level, shows
-// shape's form, and readTrace reads its id, its creator, its role's state and frames from it, with
-// no argument, offset or frame pointer left in its key.
+// shape's form, readTrace reads its id and its creator from it, and stackKey its role's state and
+// frames, with no argument, offset or frame pointer left in the key.
 func checkTrace(t *testing.T, shape tracebackShape, level, role string, id, creator int, trace string) {
 	t.Helper()
 	want, ok := tracebackRoles[role]
@@ -180,7 +180,8 @@ func checkTrace(t *testing.T, shape tracebackShape, level, role string, id, crea
 		t.Errorf("GOTRACEBACK=%s %s: the trace shows no %s:\n%s", level, role, shape.shows, trace)
 	}
 	g := readTrace(trace)
-	key := strings.Split(g.key, "\n")
+	stack := g.stackKey()
+	key := strings.Split(stack, "\n")
 	if g.id != id || g.creator != creator || key[0] != want.state {
 		t.Errorf("GOTRACEBACK=%s %s: readTrace read id %d, creator %d and state %q, want %d, %d and %q:\n%s",
 			level, role, g.id, g.creator, key[0], id, creator, want.state, trace)
@@ -195,7 +196,7 @@ func checkTrace(t *testing.T, shape tracebackShape, level, role string, id, crea
 	}
 	createdBy := "created by " + thisPackage + starter
 	if !slices.Contains(key[1:], want.frame) || !slices.Contains(key[1:], createdBy) {
-		t.Errorf("GOTRACEBACK=%s %s: readTrace's frames hold no %q or no %q:\n%s", level, role, want.frame, createdBy, g.key)
+		t.Errorf("GOTRACEBACK=%s %s: readTrace's frames hold no %q or no %q:\n%s", level, role, want.frame, createdBy, stack)
 	}
 	for _, frame := range key[1:] {
 		if strings.Contains(frame, "(0x") || strings.Contains(frame, " +0x") || strings.Contains(frame, " fp=") {

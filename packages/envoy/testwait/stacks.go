@@ -218,7 +218,6 @@ type goroutine struct {
 	id      int
 	creator int
 	trace   string
-	key     string
 	test    bool
 	runner  bool
 	owner   owner
@@ -232,13 +231,14 @@ var (
 	frameOffset  = regexp.MustCompile(` \+0x[0-9a-f]+( fp=.*)?$`)
 )
 
+// readTrace reads a goroutine's id from its trace's header, its creator's id from the first creator
+// line, and whether it runs a test (a testing.tRunner frame) or the test binary's runner (a
+// testing.runTests frame). Only a goroutine that dumpStacks groups needs its stackKey.
 func readTrace(trace string) *goroutine {
 	g := &goroutine{trace: strings.TrimRight(trace, "\n")}
 	lines := strings.Split(g.trace, "\n")
-	key := make([]string, 0, len(lines))
 	if header := traceHeader.FindStringSubmatch(lines[0]); header != nil {
 		g.id, _ = strconv.Atoi(header[1])
-		key = append(key, waitedFor.ReplaceAllString(header[2], ""))
 		lines = lines[1:]
 	}
 	creatorRead := false
@@ -249,18 +249,32 @@ func readTrace(trace string) *goroutine {
 		case strings.HasPrefix(line, "testing.runTests("):
 			g.runner = true
 		}
+		if created := traceCreator.FindStringSubmatch(line); created != nil && !creatorRead {
+			g.creator, _ = strconv.Atoi(created[2])
+			creatorRead = true
+		}
+	}
+	g.test = g.test && !g.runner
+	return g
+}
+
+// stackKey is what goroutines of one stack share in g's trace: its state without the minutes it
+// has waited, its frames without their argument values, offsets and frame pointers, and its
+// creator line without the creator's id. The labels after the state are left out too.
+func (g *goroutine) stackKey() string {
+	lines := strings.Split(g.trace, "\n")
+	key := make([]string, 0, len(lines))
+	if header := traceHeader.FindStringSubmatch(lines[0]); header != nil {
+		key = append(key, waitedFor.ReplaceAllString(header[2], ""))
+		lines = lines[1:]
+	}
+	for _, line := range lines {
 		if created := traceCreator.FindStringSubmatch(line); created != nil {
-			if !creatorRead {
-				g.creator, _ = strconv.Atoi(created[2])
-				creatorRead = true
-			}
 			line = "created by " + created[1]
 		}
 		key = append(key, frameOffset.ReplaceAllString(frameArgs.ReplaceAllString(line, "()"), ""))
 	}
-	g.test = g.test && !g.runner
-	g.key = strings.Join(key, "\n")
-	return g
+	return strings.Join(key, "\n")
 }
 
 func ownTraces(traces []string) []*goroutine {
@@ -332,7 +346,7 @@ func dumpStacks(name, when string, traces []string) string {
 		if g.owner == ownedByOtherTest {
 			continue
 		}
-		key := groupKey{owner: g.owner, stack: g.key}
+		key := groupKey{owner: g.owner, stack: g.stackKey()}
 		group, ok := index[key]
 		if !ok {
 			group = &stackGroup{owner: g.owner}
