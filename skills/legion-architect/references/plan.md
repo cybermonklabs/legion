@@ -8,7 +8,7 @@ Stopping a task, a later version of a plan Legion runs, and the `task-stopped`, 
 ## The task block
 
 You choose which of Legion's steps each issue of your tree runs.
-An issue whose experiment's group runs the project's default steps is the exception ("What Legion refuses", below).
+An issue whose experiment's group runs the project's default steps is the exception (`skill://legion-architect/references/plan-changes.md`, "What Legion refuses").
 The plan is the issue's `plan.md` document (`dispatch artifact` on the issue).
 In this release it holds one `plan_task` block, the issue's one task:
 
@@ -66,20 +66,7 @@ The retro holds nothing: it runs beside the merge and reports a check with no pa
 A run that started before this release keeps the retro before the merge, and that retro moves no work back either.
 So on a task with no tester, reviewer or `acceptance:owner` step, a check with no pass standing holds the merge only where it is among the checks the base branch requires.
 
-## What Legion refuses
-
-`register_plan` answers `409 PLAN_REFUSED` with `reasons: [{task, reason}]`, a reason for each cause, its `task` empty for a cause of the whole plan.
-Past the first reasons of one kind, it counts the rest of that kind in one more reason, of the whole plan.
-Give each task block an id of lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes: Legion refuses any other id, since Dispatch records no step of such a task.
-Fix each reason and give a new version; the next refusal names what is left.
-A reason that ends `This release of Legion does not carry it out yet.` names a plan a later release takes: write it again within the table above.
-
-An issue whose experiment's group runs the project's default steps takes no plan: give it none, and it runs the default steps.
-Once the daemon records such an issue, `register_plan` on it answers `409 PLAN_NOT_TAKEN`, which is no fault of the plan.
-The one exception is a version that changes only the text of its running task `default`, which Legion takes as for any issue.
-`read_record` shows such an issue: one of its `assignments` has `plan` `default`.
-
-The reasons a version gets for where its task stands are in `skill://legion-architect/references/plan-changes.md`.
+Read `skill://legion-architect/references/plan-changes.md`, "What Legion refuses", when `register_plan` refuses a plan, and for an issue whose experiment's group runs the project's default steps.
 
 ## When to give it
 
