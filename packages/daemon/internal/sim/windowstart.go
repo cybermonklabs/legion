@@ -134,6 +134,11 @@ func (r *run) enterStage(iss *issueRun) {
 	stage := iss.current()
 	last := 0
 	for place, each := range stage.pieces {
+		// Moves before the window are already part of the entered state, not
+		// pending decisions that can hold the next piece.
+		if !each.backAt.IsZero() && each.backAt.Before(r.now) {
+			stage.pieces[place].backAt = time.Time{}
+		}
 		if each.recStart.Before(r.now) {
 			last = place
 		}
@@ -169,6 +174,9 @@ func (r *run) enterStage(iss *issueRun) {
 		iss.gen++
 	default:
 		iss.piece, iss.ran, iss.ended = last+1, 0, started.recEnd
+		if !started.backAt.Before(r.now) {
+			r.placeSendBack(iss, started, started.recEnd)
+		}
 		if r.lengths != nil {
 			iss.ended = r.now
 		}
@@ -181,6 +189,14 @@ func (r *run) enterStage(iss *issueRun) {
 		r.placeMarks(iss, r.now, until, r.now, 0, false, pace{})
 	}
 	r.bindEntered(iss, stage.pieces[:iss.piece])
+	// A course already open in the record needs no new opening in this phase: in
+	// particular, accepting keeps a link wait that began before reviewing ended.
+	for _, wait := range iss.in.Timeline.Waits {
+		if wait.Kind == WaitLink && wait.Start.Before(r.now) && standing(wait.Start, wait.End, r.now) {
+			iss.linkWait.begin(iss, r.now, r.waitVisit(iss), "")
+			break
+		}
+	}
 	r.enterSlot(iss)
 	r.enterIdle(iss)
 	r.touch(iss)

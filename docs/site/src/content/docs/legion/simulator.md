@@ -499,7 +499,8 @@ A notice proves the tree's gate open at its moment, and each later line that clo
 The tree named by a children-wait or person-wait notice also moves the entry's ownership from that moment, without rewriting its earlier tree or letting an old-generation children notice rename a later generation.
 An earlier daemon leave proves a child's record even where its admission entry is outside the reach: a parked backlog or triage child holds nothing, but a Dispatch-only child at those statuses still holds its parent.
 An open visit alone does not keep a tree live after its root's authoritative exit.
-Daemon leaves, moves to `done` and lingers supply that exit within each generation; only where none exists does Dispatch's first out-of-workflow status supply it.
+Daemon leaves, moves to `done` and lingers supply that exit within each generation; only where none exists does an unreversed Dispatch out-of-workflow status supply it.
+Returning to active work within the same generation cancels a Dispatch-only exit; returning to `todo` alone waits for readmission.
 A root that enters the workflow again ends its tree's linger there, since the recorded releases clear a linger at such a readmission and write no line of it.
 Link waits start with the issue's first work segment, including an architect at work without a slot.
 Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
@@ -587,7 +588,7 @@ Its work that is under way goes on.
 The tree comes back when its root enters the workflow again.
 Where the run runs no work of the root's generation, the record gives these moments.
 The root leaves where a daemon line shows it leave, reach done or linger.
-Only where no such line stands does its first Dispatch status outside the workflow decide the exit.
+Only where no such line stands does a Dispatch status outside the workflow decide the exit, unless active work reverses it within the same generation.
 It comes back at its next daemon entry.
 
 ### The merge rules
@@ -710,6 +711,7 @@ These are the measures of the spec's R4, each over the window, in a run's output
   The output gives it beside `waitOnlyForSlot`: the two are the two readings of started work that waits for a slot.
 
 - **`pastReview`**: the issues past their review, counted apart: those that hold a slot (`pastReview.holding`) and those that hold none (`pastReview.notHolding`), each as an average, a maximum and total hours.
+  The first work segment after a reopen resets the recorded phase, even when no new phase-change line was logged.
 
 - **`lineWait`**: the time an issue waits in the admission line, before its first start (`lineWait.firstStart`) and before a return (`lineWait.return`), as a median and a 90th percentile in minutes.
   The `cut` beside each is how many of those waits the window's end cut short.
@@ -721,15 +723,19 @@ These are the measures of the spec's R4, each over the window, in a run's output
   A release for another reason sets no such return mark.
 
 - **`loops`**: the rounds and the hours of each send-back loop, by its cause: `review_changes`, `send_back`, `conflict`, `test_failed`, `queue_drop`, `red_checks_or_conflict` for a release whose lines told red checks and a conflicting head no better apart, and `other_backward` for a backward move of another kind.
+  A read at a conflict send-back decides that move even when the phase it leaves has no worker segment.
+  The move and its read keep their recorded offset after the preceding work, rather than occurring at that work's earlier end.
 
 - **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, `left_workflow`, `moved_on`, and `window_end` for a wait still standing at the window's end.
   Link waits and children waits count independently, even when they overlap.
   A design-gate wait, a hold and a wait on a person count in neither.
   A link wait opens only in flight before the end of reviewing or in `awaiting_children`; once open, it lasts until the last unfinished blocker completes, its link is removed or the issue leaves flight.
+  A course already standing at the window's start continues there, including in accepting; this opens no new accepting-only wait.
   A children wait follows the chosen release's eligibility, including an admitted parent before its first worker starts or before any work is recorded.
   It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow or its tree stops (`left_workflow`) or when its phase visit advances (`moved_on`).
   A root's Dispatch-only exit stops the tree even when an earlier admitted visit remains open.
   An authoritative daemon exit in the same generation takes precedence over an earlier Dispatch status, and an earlier generation's exit stops no reopened tree.
+  A Dispatch-only exit reversed by active work in the same generation stops neither the stage nor its tree.
   The gate closes as admission reads it, by a close of its row or by a registration of the row closed.
   A gate-ended wait can reopen when the gate opens again, and a wait its tree's stop ended when the tree comes back; each new course starts at that moment, never at an earlier link's start.
   At a tie, leaving flight ends a link wait before removal or completion, and removal wins over completion.
@@ -743,6 +749,7 @@ These are the measures of the spec's R4, each over the window, in a run's output
   A slot still counts when no work segment overlaps the window.
 
 - **`urgent`**: the wait of urgent work, `P0` and `P1` apart: the number of issues, and the median and the 90th percentile of the time from the first `todo` to the first slot (`urgent.P0.firstSlot`) and to `done` (`urgent.P0.done`).
+  Reparenting an issue that already reached the line does not change that first arrival or add it to a new urgent-arrival cohort.
 
 - **`queue`**: for each repository, the wait from a pull request's entry into its merge queue to its merge (`toMerge`) or to its removal (`toRemoval`), as a median and a 90th percentile in minutes, the groups the queue built again (`rebuiltGroups`), and the removals by cause: `failed-checks`, `conflict`, `head-pushed`, `dequeued` for a removal by a person or an App, and `unknown` for one the window's facts fit no class of.
 
@@ -841,6 +848,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 
 - **14.** A child's filing moves with its parent's start.
   Evidence: A planner files its children inside its own work segment, which the reader holds as a mark of that segment (`mark.child`), so a rule that moves the parent's start moves the filing.
+  Moving an existing historical issue under a parent changes its parent link, not its first arrival or its generations.
   If it is wrong, every measure: Children filed at their recorded times instead would favour a rule that starts parents later.
   If it is wrong, `done`: The issues done move with each child's own arrival in the line.
   The reading that would test it: Read the offset of each child's filing from its parent's start, over a window with many trees.

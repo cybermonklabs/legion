@@ -24,6 +24,10 @@ body: |-
     recognize a parked child's daemon leave without an admission entry, follow explicit tree
     ownership in wait notices, and end at the root's authoritative exit even if its admitted
     visit remains open.
+    Runs carry pre-window link waits through accepting, keep historical arrivals when an issue is
+    reparented, and ignore a Dispatch-only park reversed by active work in the same generation.
+    Recorded occupancy resets its phase at reopened work. A conflict send-back's read decides its
+    own move even without a worker segment in the phase it leaves, at the move's recorded offset.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

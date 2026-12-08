@@ -152,10 +152,10 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 	}
 }
 
-// leftAt follows sim.leftByRecord for a recorded generation: daemon leaves, done moves and
-// lingers are authoritative even where Dispatch moved out of the workflow earlier. Only a
-// generation with no such exit uses Dispatch's first out-of-workflow status. The next entry
-// fences the reading, so an old exit cannot stop a reopened tree.
+// leftAt follows sim.leftByRecord (sim.exitBetween): daemon leaves, done moves and lingers
+// are authoritative. With none, a Dispatch exit reversed by active work in the same generation
+// is no exit, and returning to todo alone waits for readmission. Nothing at the entry's own
+// instant is an exit or a reversal, and the next entry fences the reading.
 func (iss *issueTrace) leftAt(at time.Time) bool {
 	entry := iss.entryAt(at)
 	if entry == nil {
@@ -187,8 +187,13 @@ func (iss *issueTrace) leftAt(at time.Time) bool {
 	}
 	if exit.IsZero() {
 		for _, ev := range iss.dispatch {
-			if ev.Issue != nil && OutOfWorkflow(ev.Issue.Status) {
+			if ev.Issue == nil || !ev.At.After(entry.At) || !until.IsZero() && !ev.At.Before(until) {
+				continue
+			}
+			if OutOfWorkflow(ev.Issue.Status) {
 				first(ev.At)
+			} else if ev.Issue.Status != "todo" {
+				exit = time.Time{}
 			}
 		}
 	}

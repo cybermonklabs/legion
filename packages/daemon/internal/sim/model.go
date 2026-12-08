@@ -68,6 +68,9 @@ type piece struct {
 	back     string
 	backFrom phase.Phase
 	backTo   phase.Phase
+	// backAt is a send-back after recEnd, from a phase visit with no worker segment.
+	// It keeps that move's offset from the preceding work, and is cleared once decided.
+	backAt time.Time
 	// approved says the piece is a review the record shows ending in the reviewer's approval
 	// of the head, the move the daemon binds the issue's slot at (workflow's oweSlot), and
 	// merged that it is a stretch in merging the record shows ending in the merge, the move out
@@ -110,12 +113,18 @@ type mark struct {
 	// tells the pull requests a stretch of the work opened on the moments the work runs at
 	// (run.dropLoopFacts).
 	pull *window.PullRequest
-	// ends says the fact is a read at the recorded end of a piece of the stage's work, inside the
-	// window: the read the move that ended that piece answered, as the daemon reads a head and
-	// moves its issue in one instant and the window's reader builds a read at the move that ended
-	// a stretch (raw's buildStretchReads). It is that piece's, which decides it as it ends
-	// (run.decideEndReads), and no other piece places it.
+	// ends says the fact is a read at a piece's recorded end or at its delayed send-back
+	// (piece.backAt). The corresponding end decides it before opening the round, and no
+	// other piece places it.
 	ends bool
+}
+
+// sendBackRead binds reads of a no-worker phase visit to its move and the piece
+// before it. The phase and moment survive a decision that removes that loop.
+type sendBackRead struct {
+	piece int
+	phase phase.Phase
+	at    time.Time
 }
 
 // disposition says what ends a stage, independently of the amount of work observed in it.
@@ -489,12 +498,27 @@ func (s *stage) entering() bool {
 }
 
 // stageExit reads the first workflow exit of a stage, before the next arrival. A daemon
-// leave or move is authoritative; Dispatch supplies the exit where the daemon shows none.
-// A Dispatch close after a park is not that stage's exit (run.timeline keeps it separately).
+// leave, done move or linger is authoritative; Dispatch supplies the exit where the daemon
+// shows none. A status returned to active work in this generation is no permanent exit.
+// Returning to todo alone does not continue work: it waits for the next daemon entry.
+// An exit at the stage's own start counts.
 func stageExit(in *window.Issue, from, until time.Time) (disposition, time.Time) {
+	return exitBetween(in, from, until, true)
+}
+
+// exitBetween is stageExit's reading over [from, until), or over (from, until) where atFrom
+// is false: a generation is not left at the instant of its own entry (leftByRecord), so a
+// Dispatch status written at that instant opens no exit and reverses none.
+func exitBetween(in *window.Issue, from, until time.Time, atFrom bool) (disposition, time.Time) {
 	kind, exit := unfinished, time.Time{}
+	inside := func(at time.Time) bool {
+		if at.Before(from) || !atFrom && at.Equal(from) {
+			return false
+		}
+		return until.IsZero() || at.Before(until)
+	}
 	consider := func(at time.Time, terminal disposition) {
-		if at.Before(from) || (!until.IsZero() && !at.Before(until)) {
+		if !inside(at) {
 			return
 		}
 		if exit.IsZero() || at.Before(exit) {
@@ -508,6 +532,9 @@ func stageExit(in *window.Issue, from, until time.Time) (disposition, time.Time)
 		}
 		consider(leave.At, terminal)
 	}
+	for _, linger := range in.Timeline.Lingers {
+		consider(linger.At, completed)
+	}
 	for _, move := range in.Timeline.Moves {
 		if move.To == string(phase.Done) {
 			consider(move.At, completed)
@@ -515,12 +542,17 @@ func stageExit(in *window.Issue, from, until time.Time) (disposition, time.Time)
 	}
 	if exit.IsZero() {
 		for _, status := range in.Status {
+			if !inside(status.At) {
+				continue
+			}
 			if raw.OutOfWorkflow(status.Status) {
 				terminal := parked
 				if status.Status == "done" {
 					terminal = completed
 				}
 				consider(status.At, terminal)
+			} else if status.Status != candidateStatus {
+				kind, exit = unfinished, time.Time{}
 			}
 		}
 	}
@@ -547,6 +579,10 @@ func readSendBacks(in *window.Issue, stages []*stage) {
 		}
 		if sent != nil {
 			sent.back, sent.backFrom, sent.backTo = move.Cause, from, to
+			sent.backAt = time.Time{}
+			if move.At.After(sent.recEnd) {
+				sent.backAt = move.At
+			}
 		}
 	}
 }
@@ -968,10 +1004,10 @@ func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) 
 // leftByRecord says whether the record shows in out of the workflow at at, or its tree lingering
 // after its close, in the generation that stands then: the stretch after its last entry at or
 // before at, or after its arrival where it shows no entry (arrivalOf), and before its next entry.
-// The generation's exit is read as stageExit reads a stage's: a daemon line in the generation
-// that shows the issue leaving, moving to done or its tree lingering is the exit, and only where
-// the daemon's lines show none is it the first move of Dispatch's status out of the workflow
-// (raw.OutOfWorkflow). An issue the record never shows arriving has left nothing. A tree root
+// The generation's exit is read as stageExit reads a stage's (exitBetween): daemon leaves,
+// done moves and lingers are authoritative, and an unreversed Dispatch exit supplies one only
+// where the daemon shows none, never at the entry's own instant. An issue the record never
+// shows arriving has left nothing. A tree root
 // whose generation the run runs no work of stops its tree and brings it back at these moments
 // (run.treeStopped), which no work of the run moves (leaveFacts, entryFacts).
 func leftByRecord(in *window.Issue, at time.Time) bool {
@@ -991,30 +1027,7 @@ func leftByRecord(in *window.Issue, at time.Time) bool {
 			return false
 		}
 	}
-	var exit time.Time
-	first := func(moment time.Time) {
-		if moment.After(from) && (until.IsZero() || moment.Before(until)) && (exit.IsZero() || moment.Before(exit)) {
-			exit = moment
-		}
-	}
-	for _, leave := range in.Timeline.Leaves {
-		first(leave.At)
-	}
-	for _, linger := range in.Timeline.Lingers {
-		first(linger.At)
-	}
-	for _, move := range in.Timeline.Moves {
-		if move.To == string(phase.Done) {
-			first(move.At)
-		}
-	}
-	if exit.IsZero() {
-		for _, status := range in.Status {
-			if raw.OutOfWorkflow(status.Status) {
-				first(status.At)
-			}
-		}
-	}
+	_, exit := exitBetween(in, from, until, false)
 	return !exit.IsZero() && !exit.After(at)
 }
 

@@ -886,9 +886,9 @@ func unreadableKeys(decision ConflictDecision) []string {
 //
 // It then acts on the issue's work where the answer differs from the work the issue stands to
 // run (conflictWork), and answers whether that work moved, which asks for a pass. ending says
-// the read is the one at the end of the piece under way, which the piece decides as it ends
-// (run.decideEndReads).
-func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead, ending bool) bool {
+// the read is the one at the end of the piece under way (run.decideEndReads).
+// back instead binds it to a send-back from a visit with no worker segment.
+func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead, ending bool, back *sendBackRead) bool {
 	name := cmp.Or(read.Repo, iss.in.Repo)
 	repo := r.w.Repositories[name]
 	pull := r.pullOf(name, read.PullRequest)
@@ -901,6 +901,9 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead, ending bool
 	decision := ConflictDecision{
 		At: r.now, Recorded: read.At, Issue: iss.key, Repo: name, Built: read.Built,
 		PullRequest: read.PullRequest, Head: head, Base: repo.BaseSHA(base), Phase: iss.standsAt(),
+	}
+	if back != nil {
+		decision.Phase = back.phase
 	}
 	recordedBase := cmp.Or(read.BaseSHA, repo.BaseSHA(bases.at(read.At)))
 	recorded, known := recordedOutcome(*read)
@@ -923,7 +926,7 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead, ending bool
 		r.drawnConflict(iss, &decision, bases, pull)
 	}
 	r.conflicts.add(decision)
-	return r.conflictWork(iss, decision.Conflict, ending)
+	return r.conflictWork(iss, decision.Conflict, ending, back)
 }
 
 // drawnConflict answers the decision from the run's conflict model, read over the stretch of
@@ -939,13 +942,16 @@ func (r *run) drawnConflict(iss *issueRun, decision *ConflictDecision, bases *ba
 // loop — its send-back and the rework it caused — is dropped; where the run answers a conflict
 // and the work holds no answer to it, a loop drawn from the fitted conflict loops is added,
 // shaped by the rule's conflict path. An answer the work already agrees with moves nothing.
-// ending says the read is the one at the end of the piece under way. It answers whether the work
-// moved.
-func (r *run) conflictWork(iss *issueRun, conflict, ending bool) bool {
+// ending says the read is at the piece's end; back binds a no-worker visit's read
+// to its send-back. It answers whether the work moved.
+func (r *run) conflictWork(iss *issueRun, conflict, ending bool, back *sendBackRead) bool {
 	if conflict {
+		if back != nil {
+			return false // The read agrees with the send-back it belongs to.
+		}
 		return r.addConflictLoop(iss, ending)
 	}
-	return r.dropConflictLoop(iss)
+	return r.dropConflictLoop(iss, back)
 }
 
 // recordedOutcome is the answer GitHub gave the record's own read: a head it could not merge,

@@ -146,6 +146,7 @@ func drawnWork(donor *issueRun, arrive time.Time) []*stage {
 	}
 	for at := range drawn.pieces {
 		drawn.pieces[at].back, drawn.pieces[at].backFrom, drawn.pieces[at].backTo = "", "", ""
+		drawn.pieces[at].backAt = time.Time{}
 	}
 	return []*stage{drawn}
 }

@@ -174,6 +174,10 @@ type event struct {
 	// recorded read of a pull request's merge state the fact is of, nil for a fact of none.
 	enter *queueEntry
 	read  *window.MergeStateRead
+	// back and backAt identify a send-back after a piece's end, where a phase visit
+	// with no worker segment made the move (run.endSendBack).
+	back   *stage
+	backAt time.Time
 	// arrives is the time from a filing to the arrival in the line of the child it brings into
 	// being, for the fact of a filing (passFiling).
 	arrives time.Duration
@@ -205,15 +209,19 @@ const passMeasure PassKind = "measure"
 // arrival.
 const passFiling PassKind = "filing"
 
+// passSendBack reaches a recorded send-back after the worker segment before it ended.
+const passSendBack PassKind = "send-back"
+
 // kindOrder is the place of each kind of pass in the order the loop takes two facts of one
-// instant in (PassKinds): passLeave takes PassSegment's place and passFiling PassArrival's,
-// followed by passTurn after them all, then passMeasure and passPod.
+// instant in (PassKinds): leaves and delayed send-backs take PassSegment's place,
+// filings take PassArrival's, then turns, measurements and pod-idle ends follow.
 var kindOrder = func() map[PassKind]int {
-	order := make(map[PassKind]int, len(PassKinds)+5)
+	order := make(map[PassKind]int, len(PassKinds)+6)
 	for place, kind := range PassKinds {
 		order[kind] = place
 	}
 	order[passLeave] = order[PassSegment]
+	order[passSendBack] = order[PassSegment]
 	order[passFiling] = order[PassArrival]
 	order[passTurn] = len(PassKinds)
 	order[passMeasure] = len(PassKinds) + 1
@@ -838,7 +846,12 @@ func (r *run) readReads() {
 			if ended >= 0 {
 				stage.pieces[ended].readAtEnd = true
 			}
-			stage.marks = append(stage.marks, mark{rec: read.At, read: read, ends: ended >= 0})
+			// A no-worker visit can send the work back after the preceding segment
+			// ended. Its own read belongs to that move, not to an unrelated gap.
+			back := r.lengths == nil && slices.ContainsFunc(stage.pieces, func(each piece) bool {
+				return each.backAt.Equal(read.At)
+			})
+			stage.marks = append(stage.marks, mark{rec: read.At, read: read, ends: ended >= 0 || back})
 		}
 	}
 }
@@ -856,6 +869,11 @@ func (r *run) readFilings() {
 			child, runs := r.issues[filing.Child]
 			stage := markStage(parent, filing.At)
 			if !runs || stage == nil || filing.At.Before(stage.recBase) || filing.At.Before(r.w.From) {
+				continue
+			}
+			// Reparenting an issue that already reached the line changes its parent
+			// link, not its birth or any generation's arrival.
+			if filing.Moved && !child.recArrival.IsZero() && child.recArrival.Before(filing.At) {
 				continue
 			}
 			stage.marks = append(stage.marks, mark{rec: filing.At, child: filing.Child})
@@ -1031,7 +1049,7 @@ func (r *run) loop() {
 			r.stopWork()
 		}
 		switch ev.kind {
-		case passLeave:
+		case passLeave, passSendBack:
 			ev.kind = PassSegment
 		case passFiling:
 			ev.kind = PassArrival
@@ -1078,6 +1096,12 @@ func (r *run) apply(ev event) bool {
 			return false
 		}
 		r.endPiece(iss)
+	case passSendBack:
+		iss := r.issues[ev.issue]
+		if iss == nil || iss.current() != ev.back {
+			return false
+		}
+		return r.endSendBack(iss, ev.backAt)
 	case passFiling:
 		if !r.placed(ev) {
 			return false
@@ -1115,7 +1139,7 @@ func (r *run) apply(ev event) bool {
 		}
 		// The answer moves nothing an admission rule reads, so a pass follows it only where
 		// the answer moved the issue's work (R2).
-		return r.decideRead(iss, ev.read, false)
+		return r.decideRead(iss, ev.read, false, nil)
 	case PassTree:
 		// The re-admission of a tree's root while the project is paused gives back the slots of
 		// its tree under a rule whose daemon does so (run.releaseReadmittedTree).
@@ -1359,6 +1383,10 @@ func (r *run) due(iss *issueRun) bool {
 	case iss.running || stage == nil || iss.piece >= len(stage.pieces):
 		return false
 	case stage.arrive.IsZero() || r.now.Before(stage.arrive):
+		return false
+	case r.lengths == nil && iss.piece > 0 && !stage.pieces[iss.piece-1].backAt.IsZero():
+		// The move must decide its rework before that rework can start, including
+		// where another fact wakes admission at the move's own instant.
 		return false
 	}
 	return !iss.dueAt.IsZero() && !r.now.Before(iss.dueAt)
@@ -1833,7 +1861,7 @@ func (r *run) decideEndReads(iss *issueRun) bool {
 		}
 	}
 	for _, read := range reads {
-		r.decideRead(iss, read, true)
+		r.decideRead(iss, read, true, nil)
 	}
 	return !iss.running
 }
@@ -1857,7 +1885,7 @@ func (r *run) decideGapReads(iss *issueRun) bool {
 			iss.gapReads = append(iss.gapReads, each)
 			continue
 		}
-		if r.decideRead(iss, each.read, false) {
+		if r.decideRead(iss, each.read, false, nil) {
 			moved = true
 		}
 	}
@@ -1875,7 +1903,7 @@ func (r *run) finishPiece(iss *issueRun) {
 	iss.running, iss.ended = false, r.now
 	iss.piece++
 	iss.ran = 0
-	r.openRound(iss, current)
+	r.placeSendBack(iss, current, r.now)
 	r.bindAt(iss, current)
 	if !current.quiet {
 		var until time.Time
@@ -1889,6 +1917,55 @@ func (r *run) finishPiece(iss *issueRun) {
 		return
 	}
 	r.nextPiece(iss)
+}
+
+// placeSendBack keeps a no-worker visit's send-back at its recorded offset after
+// the preceding work. Ordinary send-backs still open at the piece's own end.
+func (r *run) placeSendBack(iss *issueRun, sent piece, ended time.Time) {
+	if r.lengths == nil && !sent.backAt.IsZero() {
+		r.schedule(event{at: ended.Add(sent.backAt.Sub(sent.recEnd)), kind: passSendBack,
+			issue: iss.key, back: iss.current(), backAt: sent.backAt})
+		return
+	}
+	r.openRound(iss, sent)
+}
+
+// endSendBack decides the reads of a delayed send-back before opening its round.
+// The preceding piece has ended, but this move still owns the answer and rework.
+func (r *run) endSendBack(iss *issueRun, at time.Time) bool {
+	stage := iss.current()
+	place := slices.IndexFunc(stage.pieces, func(each piece) bool { return each.backAt.Equal(at) })
+	if place < 0 {
+		return false
+	}
+	back := sendBackRead{piece: place, phase: stage.pieces[place].backFrom, at: at}
+	stage.pieces[place].backAt = time.Time{}
+	var held [2]*window.MergeStateRead
+	reads := held[:0]
+	for _, fact := range stage.marks {
+		if fact.ends && fact.rec.Equal(at) {
+			reads = append(reads, fact.read)
+		}
+	}
+	moved := false
+	for _, read := range reads {
+		moved = r.decideRead(iss, read, true, &back) || moved
+	}
+	r.placeSendBack(iss, stage.pieces[place], r.now)
+	if moved {
+		r.bindAt(iss, stage.pieces[place])
+	}
+	if moved && !iss.running {
+		iss.ended = r.now
+		if iss.piece < len(stage.pieces) {
+			r.nextPiece(iss)
+		} else {
+			iss.left = 0
+		}
+	}
+	r.leaveIfOver(iss)
+	r.touch(iss)
+	return true
 }
 
 // nextPiece puts the piece the issue stands at next before the loop: it falls due at its own
@@ -2469,6 +2546,9 @@ func (r *run) leaveIfOver(iss *issueRun) {
 		return
 	}
 	stage := iss.current()
+	if r.lengths == nil && slices.ContainsFunc(stage.pieces, func(each piece) bool { return !each.backAt.IsZero() }) {
+		return
+	}
 	switch stage.terminal {
 	case unfinished:
 		return

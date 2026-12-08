@@ -595,17 +595,38 @@ func (p phases) in(moment time.Time) phase.Phase {
 	return stood
 }
 
-// phaseCourse is the phase in's record shows it in over time: the phase of its first work
-// segment, and then the phase each of its moves took it to.
+// phaseCourse is the phase in's record shows it in over time: the first work of each
+// generation resets the phase, and moves then change it at their own moments.
 func phaseCourse(in *window.Issue) phases {
-	var course phases
-	if segments := in.Timeline.Segments; len(segments) > 0 {
-		course.from = append(course.from, segments[0].Start)
-		course.what = append(course.what, phase.Phase(segments[0].Phase))
+	capacity := len(in.Timeline.Moves) + len(in.Timeline.Entries) + 1
+	course := phases{from: make([]time.Time, 0, capacity), what: make([]phase.Phase, 0, capacity)}
+	add := func(at time.Time, in phase.Phase) {
+		if last := len(course.from) - 1; last >= 0 && course.from[last].Equal(at) {
+			course.what[last] = in
+			return
+		}
+		course.from = append(course.from, at)
+		course.what = append(course.what, in)
 	}
-	for _, move := range in.Timeline.Moves {
-		course.from = append(course.from, move.At)
-		course.what = append(course.what, phase.Phase(move.To))
+	segments, moves, entries := in.Timeline.Segments, in.Timeline.Moves, in.Timeline.Entries
+	segment, move, entry := 0, 0, 0
+	for segment < len(segments) || move < len(moves) {
+		// A move at a segment's start wins the tie, as it did for the first segment.
+		if segment < len(segments) && (move == len(moves) || !segments[segment].Start.After(moves[move].At)) {
+			work := segments[segment]
+			reset := segment == 0
+			for entry < len(entries) && !entries[entry].At.After(work.Start) {
+				reset = reset || entries[entry].Reopen
+				entry++
+			}
+			if reset {
+				add(work.Start, phase.Phase(work.Phase))
+			}
+			segment++
+		} else {
+			add(moves[move].At, phase.Phase(moves[move].To))
+			move++
+		}
 	}
 	return course
 }

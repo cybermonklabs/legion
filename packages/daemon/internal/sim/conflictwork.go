@@ -178,6 +178,9 @@ func relayStage(stage *stage, was []piece, first int) {
 				shifts[place] = moment.Add(each.length).Sub(each.recEnd)
 			}
 		}
+		if !each.backAt.IsZero() {
+			each.backAt = moment.Add(each.length).Add(each.backAt.Sub(each.recEnd))
+		}
 		each.recStart, each.recEnd, each.due = moment, moment.Add(each.length), due
 		moment, due = each.recEnd, due+each.length
 	}
@@ -192,7 +195,7 @@ func relayStage(stage *stage, was []piece, first int) {
 // its end for a read that ended the piece (mark.ends), which no other fact at that moment is of.
 func (p piece) holds(fact mark) bool {
 	if fact.ends {
-		return p.spans() && fact.rec.Equal(p.recEnd)
+		return p.spans() && fact.rec.Equal(p.recEnd) || !p.backAt.IsZero() && fact.rec.Equal(p.backAt)
 	}
 	return !fact.rec.Before(p.recStart) && fact.rec.Before(p.recEnd)
 }
@@ -347,6 +350,7 @@ func (r *run) placeConflictLoop(iss *issueRun, at time.Time) bool {
 		ended, returned := &stage.pieces[place], &added[len(added)-1]
 		returned.approved, returned.merged = ended.approved, ended.merged
 		returned.back, returned.backFrom, returned.backTo = ended.back, ended.backFrom, ended.backTo
+		returned.backAt, ended.backAt = ended.backAt, time.Time{}
 		ended.approved, ended.merged = false, false
 		ended.back, ended.backFrom, ended.backTo = "", "", ""
 	} else {
@@ -419,22 +423,32 @@ func (r *run) conflictPath(in phase.Phase) (phase.Phase, string) {
 // which the read is of, whether it falls inside the piece or at its end, with the rework that
 // send-back caused and the segment the issue returned in. The piece is the forward visit again
 // and ends in what that return ended in: its approval, its merge, or a send-back of its own,
-// whose round so stands. A read the issue runs nothing at follows the end of the piece before it,
-// and takes back no send-back that end already made.
+// whose round so stands. An ordinary gap read takes back no earlier send-back;
+// back explicitly binds a no-worker visit's read to the move it decides.
 //
 // The facts the record shows in the work taken out are facts of no work the issue runs, and go
 // with it (dropLoopFacts).
-func (r *run) dropConflictLoop(iss *issueRun) bool {
+func (r *run) dropConflictLoop(iss *issueRun, back *sendBackRead) bool {
 	stage := iss.current()
-	if stage == nil || !iss.running {
+	if stage == nil {
 		return false
 	}
-	sent := &stage.pieces[iss.piece]
+	place := iss.piece
+	if back != nil {
+		place = back.piece
+	} else if !iss.running {
+		return false
+	}
+	if place < 0 || place >= len(stage.pieces) {
+		return false
+	}
+	sent := &stage.pieces[place]
 	if !raw.IsConflict(sent.back) {
 		return false
 	}
-	place, in := iss.piece, sent.backFrom
+	in := sent.backFrom
 	sent.back, sent.backFrom, sent.backTo = "", "", ""
+	sent.backAt = time.Time{}
 	last := place + 1
 	for last < len(stage.pieces) && stage.pieces[last].phase != in {
 		last++
@@ -449,8 +463,15 @@ func (r *run) dropConflictLoop(iss *issueRun) bool {
 	if returned.phase == in {
 		sent.approved, sent.merged = returned.approved, returned.merged
 		sent.back, sent.backFrom, sent.backTo = returned.back, returned.backFrom, returned.backTo
+		if !returned.backAt.IsZero() {
+			sent.backAt = sent.recEnd.Add(returned.backAt.Sub(returned.recEnd))
+		}
 	}
-	r.dropLoopFacts(iss, stage, sent.recEnd, returned.recEnd)
+	from := sent.recEnd
+	if back != nil {
+		from = back.at
+	}
+	r.dropLoopFacts(iss, stage, from, returned.recEnd)
 	stage.pieces = slices.Delete(stage.pieces, place+1, last)
 	r.touch(iss)
 	return true
