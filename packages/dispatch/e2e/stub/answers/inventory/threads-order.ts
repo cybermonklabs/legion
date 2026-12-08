@@ -23,7 +23,7 @@ const alice = { kind: "user", id: "alice", proven: true } as const;
 const PLACES = [1, 2, 3, 4, 5, 6] as const;
 type Place = (typeof PLACES)[number];
 
-/** One answered ask's thread as its recording held it: the ids and times of its six replies. */
+/** One answered ask's thread: the fixed ids and times of its six replies, oldest first. */
 interface AskTimes {
   readonly created: string;
   readonly answered: string;

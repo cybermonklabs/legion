@@ -11,7 +11,7 @@
  *
  *  The page's hidden live editor opens `/ws/doc/<spec>` behind the version view, and no row reads
  *  what it draws. So the row is served no document entry, and the fixture routes no `/ws/doc` for
- *  it, as the recording it replaced held no socket. */
+ *  it. */
 import { artifact, artifactText, artifactVersion } from "../builders/artifacts";
 import { issueCoverage, issueDetail } from "../builders/issues";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
@@ -27,11 +27,13 @@ export function pastVersionEntries(
     readonly title: string;
     /** The agent session that wrote the issue and its spec. */
     readonly session: string;
-    /** When the issue and the spec's first version were written, as the recording read it. */
+    /** When the issue and the spec's first version were written: a fixed time, which no entry
+     *  compares with the server's, since the server mints its own. */
     readonly created: string;
-    /** When the spec was made, as the recording read it. */
+    /** When the spec was made: a fixed time, which no entry compares with the server's. */
     readonly specCreated: string;
-    /** The first version's size, its hash and the text's token, as the recording read them. */
+    /** The first version's size, its hash and the text's token: fixed values, which no entry
+     *  compares with the server's (the token is `minted`). */
     readonly size: number;
     readonly sha256: string;
     readonly token: string;

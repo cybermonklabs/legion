@@ -4,8 +4,7 @@
  *  nothing the mark changes afterwards, so its list takes its other entries from `spec-primary`
  *  and from the smoke family's reads, which name no id of any state. The phone draws no sidebar,
  *  so its row reads neither the pinned issues nor the priorities. Neither row reads what the
- *  page's hidden live editor draws, so neither is served a document entry, as the recordings they
- *  replaced held no socket. */
+ *  page's hidden live editor draws, so neither is served a document entry. */
 import type { RowSpec } from "../types";
 
 const FILE = "spec-primary.stub.e2e.ts";

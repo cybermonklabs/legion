@@ -3,9 +3,15 @@
  *  Takes a document's markdown and the ordered block ids of its `GET /api/v1/artifacts/{id}/blocks`
  *  entry, parses the markdown with `@legion/proof-editor/headless` using the shipped `blocks.json`,
  *  stamps each listed block node's `blockId` in pre-order (matching Go's `RenderWithBlockOffsets`),
- *  encodes the Yjs document update, and answers the page's Hocuspocus frames in the order the
- *  base recordings show (`Auth -> SyncStep1 + Authenticated`, `SyncStep1 -> SyncStep2`,
- *  `Awareness -> Awareness`, `SyncStep2 / Update -> SyncStatus`). */
+ *  encodes the Yjs document update, and answers the page's Hocuspocus frames as Dispatch's
+ *  document server answers a read-write page's. That server is ygo's `provider/websocket`
+ *  (`peer.go#handleMessage` in the fork `packages/envoy/go.mod` pins), which
+ *  `packages/envoy/internal/dispatch/docs/service.go` runs with Hocuspocus framing:
+ *  `Auth -> SyncStep1 + Authenticated`, `SyncStep1 -> SyncStep2` (the server sends a state past
+ *  64 KiB as Update frames before it), `Awareness -> Awareness` and
+ *  `SyncStep2 / Update -> SyncStatus`. The server sends its own SyncStep1 as the socket opens;
+ *  the fixture sends a frame only in answer to one the page sends, so it sends that SyncStep1
+ *  with Authenticated. */
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/document-json";
@@ -387,9 +393,10 @@ export function applyDocSyncFrame(ydoc: Y.Doc, frame: DecodedHocuspocusFrame): v
   }
 }
 
-/** Answers one Hocuspocus frame sent by the page against `docState`, matching the server's frame
- *  order in the base recordings (`Auth -> SyncStep1 + Authenticated`, `SyncStep1 -> SyncStep2`,
- *  `Awareness -> Awareness`, `SyncStep2 / Update -> SyncStatus(applied=true)`). */
+/** Answers one Hocuspocus frame sent by the page against `docState`, as the module header says
+ *  the document server answers a read-write page's frame (`Auth -> SyncStep1 + Authenticated`,
+ *  `SyncStep1 -> SyncStep2`, `Awareness -> Awareness`,
+ *  `SyncStep2 / Update -> SyncStatus(applied=true)`). */
 export function answerHocuspocusFrame(
   docState: BuiltDocState,
   pageFrame: Uint8Array

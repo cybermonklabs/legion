@@ -565,8 +565,8 @@ export const keyboardInboxPaneCardSubscribers = noSubscribers(
 );
 
 /** The handover's spec as the pane reads it once its selection settles on the approval request:
- *  one version, awaiting its first approval. No recording held this read, which the pane makes
- *  only after its 200 ms settle (`PaneDocument.tsx#DOCUMENT_SETTLE_MS`). */
+ *  one version, awaiting its first approval, read only after the pane's 200 ms settle
+ *  (`PaneDocument.tsx#DOCUMENT_SETTLE_MS`). */
 export const keyboardInboxPaneSpec = defineGetEntry(keyboardInboxPaneState, {
   id: "keyboard-inbox-pane-spec",
   answer: (ids) =>
@@ -605,8 +605,7 @@ export const keyboardInboxPaneSpec = defineGetEntry(keyboardInboxPaneState, {
   path: (ids) => `/api/v1/artifacts/${ids.specId}`,
 });
 
-/** The version the request names, the 80 paragraphs that run past the pane's foot. No recording
- *  held this read either. */
+/** The version the request names, the 80 paragraphs that run past the pane's foot. */
 export const keyboardInboxPaneSpecVersion1 = defineGetEntry(keyboardInboxPaneState, {
   id: "keyboard-inbox-pane-spec-version-1",
   answer: () =>

@@ -3,7 +3,7 @@
  *  No row sends a write. Each row over the eight pages is served every page's reads, whichever of
  *  them it opens: the pages a narrowing, a selection or a pointer reaches read at times of their
  *  own (the search bar's full tier after its keyword tier, an artifact's text under the pointer),
- *  so the rows share one list rather than each the reads its recording caught. An entry that names
+ *  so the rows share one list, which holds every read any of them may make. An entry that names
  *  no query answers its route with any query, so each entry that names one comes before it: the
  *  Inbox narrowed to CORE before the Inbox, the priorities' summary before the priorities table.
  *  The shell's reads are the smoke family's, and the empty architecture sources and the empty

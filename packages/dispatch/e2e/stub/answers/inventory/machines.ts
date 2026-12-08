@@ -12,9 +12,9 @@ import {
 } from "../states/machines";
 import type { AnswerComparison, InventoryEntry } from "../types";
 
-/** The moment the browser's sessions were heard from, less each session's age: the moment the
- *  recordings these entries replaced were made. No row reads a session's age, which the page
- *  takes from the clock. */
+/** The fixed base time for `agentList`'s `last_seen` values. Subtracting each session's age keeps
+ *  the heartbeat order. The value test compares session fields but not the server-minted
+ *  `last_seen`. */
 const SEEN_AT = 1796407748497;
 
 /** The list as Dispatch answers it: newest heartbeat first, then by session id

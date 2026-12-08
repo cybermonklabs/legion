@@ -5,8 +5,7 @@
  *  strikethrough ones). The page does not read the mark again: after the write it stays in the
  *  app, then reloads on the Children tab, which shows no spec. The row also opens the
  *  Conversation tab, whose dwell may send the issue's read mark; the row claims nothing of that
- *  mark, so it leaves it unanswered, as the recording it replaced did by holding no answer
- *  for it. */
+ *  mark, so it leaves it unanswered: the fixture aborts it and fails nothing (`unanswered`). */
 import type { RowSpec } from "../types";
 
 const FILE = "nav.stub.e2e.ts";

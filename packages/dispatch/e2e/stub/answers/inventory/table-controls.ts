@@ -62,7 +62,7 @@ const SESSION = sessionAuthor("e2e-table-controls");
 /** The session that answers each seeded thread (`inbox-threads.ts#THREAD_SESSION`). */
 const THREAD_SESSION = sessionAuthor(sessionIds.planner);
 
-/** The times the seed's writes took, as the recording read them; the server mints each. */
+/** The times the seed's writes took, fixed here; the server mints each. */
 const AT = {
   core: "2026-12-04T18:09:44.943438Z",
   books: "2026-12-04T18:09:45.125624Z",
@@ -1091,8 +1091,10 @@ function rolloutSearch(
         query: { operators: [], broadened: false },
         filters,
         search_id: "bd8dbd39-7956-4f2d-885e-72123bc03441",
-        // The full tier, as each recording read it, says its embedder is unavailable, and the
-        // bar draws that; the keyword tier asks no embedder.
+        // The full tier says its embedder is unavailable: the server runs it on keywords alone
+        // when it has no embedding of the query (`runKeywordOnlyDegraded`, `api/search.go`), and
+        // the entry compares that (`/degraded`). The bar draws it; the keyword tier asks no
+        // embedder.
         ...(keywords ? {} : { degraded: "embedder_unavailable" as const }),
       }),
     compare: [

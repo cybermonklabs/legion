@@ -6,8 +6,7 @@
  *  nothing the mark changes afterwards, so its list takes its other entries from its own state
  *  and from entries that name no id of any state. The shell's reads, the project list and the
  *  empty lists of `CORE-1` are the smoke, layout, theme, polish and strikethrough families'. No
- *  row reads what the page's hidden live editor draws, so none is served a document entry, as
- *  the recordings they replaced held no socket. */
+ *  row reads what the page's hidden live editor draws, so none is served a document entry. */
 import type { RowSpec } from "../types";
 
 const FILE = "block-references.stub.e2e.ts";

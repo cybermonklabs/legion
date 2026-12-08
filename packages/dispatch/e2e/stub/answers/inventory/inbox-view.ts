@@ -507,8 +507,8 @@ export const inboxViewDecisionIssue = defineGetEntry(inboxViewState, {
 });
 
 /** The decision block's spec, which the column reads once the selection has stood still on the
- *  block (`PaneDocument.tsx#DOCUMENT_SETTLE_MS`): no recording held this read, since each row
- *  moved on or ended first. */
+ *  block (`PaneDocument.tsx#DOCUMENT_SETTLE_MS`): the band row, whose reload opens on the block,
+ *  is served it (`rows/inbox-view.ts`). */
 export const inboxViewDecisionSpec = defineGetEntry(inboxViewState, {
   id: "inbox-view-decision-spec",
   answer: (ids) => artifact(decisionSpecArtifact(ids)),
@@ -522,7 +522,7 @@ export const inboxViewDecisionSpec = defineGetEntry(inboxViewState, {
 });
 
 /** The spec's text, read with the decision block's ask, as the column reads it beside the
- *  artifact. No recording held this read either. */
+ *  artifact. */
 export const inboxViewDecisionSpecText = defineGetEntry(inboxViewState, {
   id: "inbox-view-decision-spec-text",
   answer: () =>
@@ -547,7 +547,7 @@ export const inboxViewDecisionSpecText = defineGetEntry(inboxViewState, {
 /** The spec's blocks as the server reads them out of its markdown: the heading, the paragraph,
  *  the decision block and the block's own question, list and options. Each id but the block's is
  *  the server's to mint, and each token and embedding the server's own, so the entry compares how
- *  many there are and the decision block. No recording held this read. */
+ *  many there are and the decision block. */
 const DECISION_BLOCKS: readonly (readonly [string, string, number, number, string])[] = [
   ["3c0f6a2e-8d41-4b7a-9e15-2f6d8c4b1a07", "heading", 0, 15, "pending"],
   ["7b9e1d34-5a2c-4f86-b0d7-6e3a9c2f5b18", "paragraph", 17, 74, "pending"],

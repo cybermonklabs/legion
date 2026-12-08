@@ -89,8 +89,9 @@ export const navProjects = defineGetEntry(navState, {
 });
 
 /** The project's open issues, as the create dialog's project page asks for them: the parent and its
- *  child, whose `parent` the page draws. The query is named because the order of an unfiltered
- *  list is not what the recording showed. */
+ *  child, whose `parent` the page draws. The query is named as the page sends it, so the value
+ *  test reads the server's list for that query, in which the entry compares each issue by its
+ *  place. */
 export const navProjectIssues = defineGetEntry(navState, {
   id: "nav-project-issues",
   answer: (ids) =>

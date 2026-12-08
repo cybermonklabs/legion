@@ -5,9 +5,10 @@
  *  the rule that waited for `requestfinished` or `requestfailed` alone (CI run 45987603643,
  *  `issue-page-g.e2e.ts:120`, part L's read-mark `PUT`). The rows need a real network and no
  *  Dispatch: their own server holds the write, answers a read late and answers a navigation 204,
- *  which the stub layer, answering each request from a recording through `page.route`, cannot
- *  do. A load goes quiet only once the old document's write stops counting and the live
- *  document's read is answered. */
+ *  which the stub layer cannot do: it answers each API request from the row's typed builder
+ *  entries through a route (`e2e/stub/stub-test.ts`), so none goes over the network, and it
+ *  serves each document from the build (`e2e/stub/static-server.ts`). A load goes quiet only once
+ *  the old document's write stops counting and the live document's read is answered. */
 
 import { createServer } from "node:http";
 import type { AddressInfo, Socket } from "node:net";

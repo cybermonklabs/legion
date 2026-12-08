@@ -4,13 +4,12 @@
  *  question's subscribers. A row that stands on a question with the reading column beside the
  *  list may stand there past the column's settle delay, so each row is served what the column
  *  reads for any question it selects: the decision block's issue, spec, blocks, text and ask, and
- *  each approval request's document and versions, whether or not its recording held them (the
- *  recordings show the column settling only where the row lingered). The drawer row also opens
- *  the decision block's issue on its Spec tab, whose reads are its own; that tab sends the spec's
- *  read mark, which the row claims nothing of, so it leaves the mark unanswered, as threads-order
- *  leaves its thread's mark, and no row sends a write the fixture answers. No row reads what the
- *  live editor draws, so none is served a document entry, as the recordings held no socket. The
- *  shell's reads are the smoke family's, which name no id of a state. */
+ *  each approval request's document and versions. The drawer row also opens the decision block's
+ *  issue on its Spec tab, whose reads are its own; that tab sends the spec's read mark, which the
+ *  row claims nothing of, so it leaves the mark unanswered, as threads-order leaves its thread's
+ *  mark, and no row sends a write the fixture answers. No row reads what the live editor draws,
+ *  so none is served a document entry. The shell's reads are the smoke family's, which name no id
+ *  of a state. */
 import type { RowSpec } from "../types";
 
 const FILE = "inbox-reading-pane.stub.e2e.ts";

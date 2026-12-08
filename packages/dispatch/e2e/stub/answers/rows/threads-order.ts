@@ -2,13 +2,13 @@
  *
  *  Both rows open the Inbox, whose reading pane draws the decision block's thread first, and then
  *  the ask's own thread on `CORE-2`. Neither claims anything of a read mark, so the thread read
- *  mark a dwell on a newest reply may send is left unanswered, as the recordings they replaced
- *  aborted it. The second row's claim is that a reply stays unread while no read mark is taken, so
- *  it leaves the agent read mark unanswered too, in place of the hand-written 503 that
- *  `inbox-read-marks.ts#holdReadMarks` answers both with. The second row is of
- *  the unread state and takes from it the two reads its read mark changes; every other entry is
- *  the read state's, at the same fixed ids, or names no id of a state (the smoke and layout
- *  families' shell reads and project). */
+ *  mark a dwell on a newest reply may send is left unanswered: the fixture aborts it and fails
+ *  nothing (`unanswered`). The second row's claim is that a reply stays unread while no read mark
+ *  is taken, so it leaves the agent read mark unanswered too, in place of the hand-written 503
+ *  that `inbox-read-marks.ts#holdReadMarks` answers both with. The second row is of the unread
+ *  state and takes from it the two reads its read mark changes; every other entry is the read
+ *  state's, at the same fixed ids, or names no id of a state (the smoke and layout families'
+ *  shell reads and project). */
 import type { RowSpec } from "../types";
 
 const FILE = "threads-order.stub.e2e.ts";

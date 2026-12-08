@@ -4,11 +4,11 @@
  *  The two that settle the dwell's read mark before reading the card are served it, answered as
  *  the server answers it, and read nothing that mark changes afterwards: the page puts the mark's
  *  answer in place of the issue state it holds and reads only the events after the new mark. The
- *  first row claims nothing of that mark, so it leaves it unanswered, as the recording it replaced
- *  aborted it. The board row reads the project's board and the target's card, and ends on the
- *  target's page. The shell's reads, the one project and the target's empty asks and comments
- *  are the smoke, layout, theme, polish and strikethrough families', which name no id of a
- *  state. */
+ *  first row claims nothing of that mark, so it leaves it unanswered: the fixture aborts it and
+ *  fails nothing (`unanswered`). The board row reads the project's board and the target's card,
+ *  and ends on the target's page. The shell's reads, the one project and the target's empty asks
+ *  and comments are the smoke, layout, theme, polish and strikethrough families', which name no
+ *  id of a state. */
 import type { RowSpec } from "../types";
 
 const FILE = "hover-preview.stub.e2e.ts";

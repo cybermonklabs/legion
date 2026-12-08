@@ -4,10 +4,10 @@
  *  Envoy's session list): two issues of `AGT` claimed by a running and a stopped session, three
  *  messages and two asks from three sessions on the running one's issue, and two margin comments
  *  on its spec, after which the stopped and the untitled session leave the session list. Its
- *  writes go one after another, in the order the recordings they replaced show them, so every
- *  list the rows read comes back in that order (the seed sends them together). The reader already
- *  holds the spec's read mark at the version the Spec tab shows: the List and Board row opens that
- *  spec twice, and its page then sends no mark and reads nothing back.
+ *  writes run one after another so the server's list order and event sequence numbers are stable
+ *  for the entries' comparisons. The shared seed sends independent writes together. The reader
+ *  already holds the spec's read mark at the version the Spec tab shows: the List and Board row
+ *  opens that spec twice, and its page then sends no mark and reads nothing back.
  *
  *  `agent-name-long` is one session whose title has no space in it, on an issue of two turns. */
 import { defineState } from "../types";

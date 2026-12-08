@@ -926,8 +926,8 @@ export const inboxThreadsTwelveAskUnread = defineGetEntry(inboxThreadsTwelveStat
 });
 
 /** An issue's spec awaiting its first approval, at version 1, as the column reads it once the
- *  approval request it opens on has stood still. No recording held this read: the column reads
- *  it only after its settle delay (`PaneDocument.tsx#DOCUMENT_SETTLE_MS`). */
+ *  approval request it opens on has stood still for its settle delay
+ *  (`PaneDocument.tsx#DOCUMENT_SETTLE_MS`). */
 function awaitingSpec(o: {
   readonly id: string;
   readonly issueKey: string;
@@ -971,7 +971,7 @@ const AWAITING_SPEC_COMPARE = [
 ] as const;
 
 /** Version 1 of an approval request's spec, which the column draws with no approval to mark it
- *  against. No recording held this read, for the reason `awaitingSpec` gives. */
+ *  against. */
 function firstVersion(markdown: StubTreeName, created: string, size: number) {
   return () =>
     artifactVersion({

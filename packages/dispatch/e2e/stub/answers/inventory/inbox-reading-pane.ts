@@ -7,8 +7,7 @@
  *  reads the decision block's spec and issue for the decision, and the document, its approved and
  *  latest versions for an approval request; the drawer's approval card reads the two versions it
  *  marks. A row that walks the list with the keys may stand on any question that long, so each of
- *  these reads has an entry, whether or not a recording held it: the two approval documents and
- *  the first request's version are the ones no recording held.
+ *  these reads has an entry, whichever question the row stops on.
  *
  *  The shell's reads are the smoke family's, which name no id of a state (`rows/inbox-reading-pane.ts`). */
 
@@ -1065,8 +1064,8 @@ export const inboxReadingPaneApprovalVersion4 = defineGetEntry(inboxReadingPaneS
 });
 
 /** `PANE-2`'s spec as the column reads it once it settles on the approval request: four versions,
- *  the last approval at version 3 and the request open at 4 (`api/reviews.go#applyApprovals`). No
- *  recording held this read; the entry compares what the column needs to open the request. */
+ *  the last approval at version 3 and the request open at 4 (`api/reviews.go#applyApprovals`). The
+ *  entry compares what the column needs to open the request. */
 export const inboxReadingPaneApprovalSpec = defineGetEntry(inboxReadingPaneState, {
   id: "inbox-reading-pane-approval-spec",
   answer: (ids) =>
@@ -1138,7 +1137,7 @@ export const inboxReadingPaneApprovalSpec = defineGetEntry(inboxReadingPaneState
 });
 
 /** `PANE-3`'s spec as the column reads it once it settles on the first request: one version,
- *  awaiting its first approval. No recording held this read. */
+ *  awaiting its first approval. */
 export const inboxReadingPaneLeaseSpec = defineGetEntry(inboxReadingPaneState, {
   id: "inbox-reading-pane-lease-spec",
   answer: (ids) =>
@@ -1178,7 +1177,7 @@ export const inboxReadingPaneLeaseSpec = defineGetEntry(inboxReadingPaneState, {
 });
 
 /** The version the first request names, which the column draws with no approval to mark it
- *  against. No recording held this read. */
+ *  against. */
 export const inboxReadingPaneLeaseVersion1 = defineGetEntry(inboxReadingPaneState, {
   id: "inbox-reading-pane-lease-version-1",
   answer: () =>

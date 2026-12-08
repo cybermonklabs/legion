@@ -4,7 +4,7 @@
  *  draws no issue read mark (`slots/foot.tsx`), and no spec is open to mark read. The shell's
  *  reads are the smoke family's, which name no id of a state; the rest are the family's own. The
  *  page's hidden live editor opens the plan's `/ws/doc` room, and no row reads what it draws, so
- *  the row is served no document entry, as the recording it replaced held no socket. */
+ *  the row is served no document entry. */
 import type { RowSpec } from "../types";
 
 export const planTabRows: readonly RowSpec[] = [
