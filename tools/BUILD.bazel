@@ -6,6 +6,8 @@ load("//bazel/fetch:defs.bzl", "fetch_marker")
 # and the declared Go SDK in the execution configuration, so release GOOS/GOARCH cannot select
 # the checker's host. The private HOME/build cache affects no output key; the SDK, module files,
 # helper and fetch marker are all inputs. Cold compilation belongs to the complete notices path.
+# Reuse an inherited module cache without owning it; otherwise keep writable module extractions
+# under scratch, including in an exec action where target action_env settings do not apply.
 genrule(
     name = "go_licenses",
     srcs = [
@@ -19,7 +21,9 @@ genrule(
         trap 'rm -rf "$$scratch"' EXIT
         export PATH="$$PWD/$$(dirname "$(location //bazel/tools:go)")":$$PATH
         export HOME="$$scratch" GOCACHE="$$scratch/go-build" TMPDIR="$$scratch"
-        export GOENV=off GOTOOLCHAIN=local GOFLAGS=-trimpath
+        export GOMODCACHE="$${GOMODCACHE:-$$scratch/go-mod}"
+        export GOPROXY="$${GOPROXY:-https://proxy.golang.org}"
+        export GOENV=off GOTOOLCHAIN=local GOFLAGS="-trimpath -modcacherw"
         export GO_LICENSES_MODULE="$$PWD/$$(dirname "$(location go.mod)")"
         export GO_LICENSES_BIN="$$PWD/$@"
         sh "$(location //scripts:go-third-party-notices.sh)" --install

@@ -41,7 +41,7 @@ bun_test(
 # Job docs: the site's build and its screenshots, out of the sandbox (docs-site.yaml's job
 # build, unit docs/site): the build of the Dispatch dashboard the screenshots show (`bun run
 # build:web` in packages/dispatch), the screenshots (`bun run docs:media`, which boots Dispatch on
-# the e2e harness against the job's Postgres, DATABASE_URL) and the site's build (`bun run
+# the e2e harness against fresh databases on DATABASE_URL's server) and the site's build (`bun run
 # docs:build`, whose generator builds six Go commands with the go of the Go SDK it holds, then the
 # listing of the notices it writes), in that order, from the checkout, outside the sandbox, then
 # the public-only private-name check of the built site, as docs-site.yaml's build job runs it
