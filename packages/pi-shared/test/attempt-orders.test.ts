@@ -13,6 +13,7 @@ import {
   type AttemptState,
   advanceOrderState,
   beginOrderSettlement,
+  cellBefore,
   expectedOutcome,
   formatOrderStep,
   handoffModesFor,
@@ -687,6 +688,190 @@ test("a Claude Code restart answers a command whose result it never saved as int
         replyPosts: 2,
         commandRuns: 1,
       });
+    }
+  }
+});
+
+test("Dispatch's record of the Stop's answer is no host knowledge: the restarted host's frame or pass, and the live host's next frame, ask Dispatch what it holds", () => {
+  const stopped = ["frame@0.1", "stop@0.1", "stop-answer@0.1"];
+  const restarted = ["0/accept/1", "0/stop-answer/1", "1/recover/1"];
+  for (const host of ["claude", "pi"] as const) {
+    for (const kind of ATTEMPT_KINDS) {
+      for (const mode of handoffModesFor(host)) {
+        const variant = { host, kind, mode };
+        const cases: [readonly string[], readonly string[]][] = [
+          [[...stopped, "restart@0.1", "redeliver@1.1"], restarted],
+          [[...stopped, "restart@0.1", "pass@1.1"], restarted],
+          // The accept's answer was computed before the Stop's answer was recorded, so the live
+          // host learns of that record only from the recovery its redelivered frame asks for.
+          [
+            [
+              "frame@0.1",
+              "accept(0/accept/1)",
+              "stop@0.1",
+              "stop-answer@0.1",
+              "answer(0/accept/1)",
+              "redeliver@0.1",
+            ],
+            ["0/accept/1", "0/recover/1", "0/stop-answer/1"],
+          ],
+        ];
+        for (const [labels, arrivals] of cases) {
+          const steps = labelled(variant, labels);
+          const order = `${host}/${kind}/${mode} ${formatOrder(steps)}`;
+          expect({ order, arrivals: referenceArrivals(steps, variant) }).toEqual({
+            order,
+            arrivals: [...arrivals],
+          });
+          expect(expectedOutcome(steps, host, kind, mode).key).toBe(
+            `${host}/${kind}/${mode}/withdrawn/0`
+          );
+        }
+      }
+    }
+  }
+});
+
+test("a Stop withdraws no prompt the Claude mod holds, from the router's handoff after the accept's answer on, but withdraws a Send the router or the bridge still holds", () => {
+  const handed = ["frame@0.1", "accept(0/accept/1)", "answer(0/accept/1)"];
+  const cases: [AttemptHandoffMode, readonly string[], "none" | "withdrawn"][] = [
+    ["mod-prompt", [...handed, "stop@0.1", "stop-answer@0.1", "handoff-complete@0.1"], "none"],
+    [
+      "mod-prompt",
+      [...handed, "redeliver@0.1", "pass@0.1", "stop@0.1", "handoff-complete@0.1"],
+      "none",
+    ],
+    [
+      "mod-prompt",
+      ["frame@0.1", "accept(0/accept/1)", "stop@0.1", "stop-answer@0.1", "answer(0/accept/1)"],
+      "withdrawn",
+    ],
+    ["bridge", [...handed, "stop@0.1", "stop-answer@0.1", "handoff-complete@0.1"], "withdrawn"],
+  ];
+  for (const [mode, labels, stored] of cases) {
+    const steps = labelled({ host: "claude", kind: "plain", mode }, labels);
+    const order = `${mode} ${formatOrder(steps)}`;
+    const afterStop = modelAfter(
+      steps.slice(0, labels.indexOf("stop@0.1") + 1),
+      "claude",
+      "plain",
+      mode
+    );
+    expect({
+      order,
+      withdrawn: afterStop.withdrawn,
+      key: expectedOutcome(steps, "claude", "plain", mode).key,
+    }).toEqual({
+      order,
+      withdrawn: stored === "withdrawn",
+      key: `claude/plain/${mode}/${stored}/0`,
+    });
+  }
+  // The table's cell for the Stop's answer of a prompt the Stop left to the mod is Claude's.
+  const prefix = labelled({ host: "claude", kind: "plain", mode: "mod-prompt" }, [
+    ...handed,
+    "stop@0.1",
+  ]);
+  const cell = cellBefore(
+    prefix,
+    { event: "stop-answer", generation: 0, occurrence: 1 },
+    "claude",
+    "plain",
+    "mod-prompt"
+  );
+  expect({ key: cell.key, hosts: cell.hosts }).toEqual({
+    key: "accepted/stop-answer/order",
+    hosts: ["claude"],
+  });
+});
+
+test("a recovering frame posts its own confirmation of a saved write before it releases the attempt, so a pass queued behind it asks nothing", () => {
+  const saved = [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "write@0.1",
+    "restart@0.1",
+    "redeliver@1.1",
+    "pass@1.1",
+  ];
+  for (const host of ATTEMPT_HOSTS) {
+    for (const mode of handoffModesFor(host)) {
+      const variant = { host, kind: "plain", mode } as const;
+      const cases: [readonly string[], readonly string[]][] = [
+        [
+          [...saved, "recover(1/recover/1)"],
+          ["0/accept/1", "0/written/1", "1/recover/1", "1/written/1"],
+        ],
+      ];
+      // The Claude Code report's witness: the dead process's /written commits meanwhile.
+      if (host !== "codex")
+        cases.push([
+          [
+            ...saved,
+            "stop@1.1",
+            "stop-answer@1.1",
+            "reply(0/written/1)",
+            "reply-answer(0/written/1)",
+            "recover(1/recover/1)",
+          ],
+          ["0/accept/1", "0/written/1", "1/recover/1", "1/stop-answer/1", "1/written/1"],
+        ]);
+      for (const [labels, arrivals] of cases) {
+        const answered = labelled(variant, labels);
+        const order = `${host}/plain/${mode} ${formatOrder(answered)}`;
+        expect({ order, arrivals: referenceArrivals(answered, variant) }).toEqual({
+          order,
+          arrivals: [...arrivals],
+        });
+        // Once the frame's confirmation is answered, the queued pass finds it and asks nothing.
+        const steps = labelled(variant, [
+          ...labels,
+          "reply(1/written/1)",
+          "reply-answer(1/written/1)",
+        ]);
+        expect({
+          order,
+          arrivals: referenceArrivals(steps, variant),
+          key: expectedOutcome(steps, host, "plain", mode).key,
+        }).toEqual({ order, arrivals: [...arrivals], key: `${host}/plain/${mode}/none/0` });
+      }
+    }
+  }
+});
+
+test("a recovery pass confirms a saved write inside its own step before it releases the attempt, so a frame queued behind it asks nothing", () => {
+  const labels = [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "write@0.1",
+    "restart@0.1",
+    "pass@1.1",
+    "redeliver@1.1",
+    "recover(1/recover/1)",
+  ];
+  const arrivals = ["0/accept/1", "0/written/1", "1/recover/1", "1/written/1"];
+  for (const host of ATTEMPT_HOSTS) {
+    for (const mode of handoffModesFor(host)) {
+      const variant = { host, kind: "plain", mode } as const;
+      const answered = labelled(variant, labels);
+      const order = `${host}/plain/${mode} ${formatOrder(answered)}`;
+      expect({ order, arrivals: referenceArrivals(answered, variant) }).toEqual({
+        order,
+        arrivals,
+      });
+      // Once the pass's confirmation is answered, the queued frame finds it and asks nothing.
+      const steps = labelled(variant, [
+        ...labels,
+        "reply(1/written/1)",
+        "reply-answer(1/written/1)",
+      ]);
+      expect({
+        order,
+        arrivals: referenceArrivals(steps, variant),
+        key: expectedOutcome(steps, host, "plain", mode).key,
+      }).toEqual({ order, arrivals, key: `${host}/plain/${mode}/none/0` });
     }
   }
 });

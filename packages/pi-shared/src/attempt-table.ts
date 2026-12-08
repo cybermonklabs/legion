@@ -796,7 +796,7 @@ const sourceRows = [
     "withdrawn-stop-answer-recorded",
     "frame-or-recovery-after-restart",
     ["claude", "pi"],
-    "nothing posted, nothing written; the row keeps Not run",
+    "no reply, nothing written: the frame or pass asks /recover, whose answer shows the recorded withdrawal; the row keeps Not run",
     ["finishWithdrawal (Dispatch's answer settled or withdrawn)"],
     [
       `a Send a Stop withdrew whose answer reached Dispatch before the process died gets no reply from \${…} after a restart, and is never written`,
@@ -1195,6 +1195,8 @@ export interface OrderModelState {
   restoredCommand: boolean;
   commandAnswered: boolean;
   commandRuns: 0 | 1;
+  /** What Dispatch stored as the attempt's outcome, the Stop's answer's withdrawal among them: a
+   *  server fact the host learns only from an answer (`confirmed`). */
   stored: StoredOutcome;
   replyPosts: number;
   owner: boolean;
@@ -1272,8 +1274,8 @@ function pump(state: OrderModelState, variant: OrderVariant): void {
   while (!state.owner && state.queue.length > 0) {
     const entry = state.queue.shift();
     if (entry === undefined) break;
-    // Another queued action takes the owner, so the pass that held it has ended; a native
-    // receipt can be that pass's own confirmation of a saved write.
+    // Another queued action takes the owner, so the pass that held it has ended. A native
+    // receipt a write queued leaves the flag: a pass coalesced meanwhile would find it confirmed.
     if (entry !== "written") state.passHolds = false;
     if (entry === "written") {
       // The host's own knowledge decides, never Dispatch's commit of a dead process's request.
@@ -1293,6 +1295,9 @@ function pump(state: OrderModelState, variant: OrderVariant): void {
       addRequest(state, "reply", "command", state.command as StoredOutcome);
       return;
     }
+    // Only an answer tells the host what Dispatch holds (`confirmed`): its record of a Stop's
+    // answer, which went out on the agent stream, is not host knowledge, so a frame or pass of a
+    // withdrawn attempt asks Dispatch.
     if (state.frameHolds || state.commandAnswered || state.confirmed) continue;
     if (
       variant.kind === "command" &&
@@ -1301,10 +1306,6 @@ function pump(state: OrderModelState, variant: OrderVariant): void {
       !state.withdrawn
     )
       continue;
-    if (state.withdrawn && state.stored !== "none") {
-      state.hostHandoffComplete = true;
-      continue;
-    }
     if (state.unacceptedPathTaken) {
       if (entry === "frame" || (state.withdrawn && state.stopDue))
         addRequest(state, "accept", entry, "none", true);
@@ -1335,8 +1336,9 @@ function acceptAnswer(state: OrderModelState, request: ModelRequest, variant: Or
   if (state.written) {
     // The answer's snapshot shows the receipt pending, so the host confirms its saved write,
     // even where a dead process's `/written` has committed since: no answer told this one.
-    // Recovery recreates that confirmation rather than wait for a second native row.
-    if (!state.queue.includes("written")) state.queue.push("written");
+    // Recovery recreates that confirmation rather than wait for a second native row. The
+    // recovering frame or pass posts it inside its own owned action, ahead of anything queued.
+    addRequest(state, "written", "receipt", "written");
     return;
   }
   if (state.ready && state.hostHandoffComplete) return;
@@ -1600,10 +1602,12 @@ export function advanceOrderState(
     case "stop": {
       state.used |= gateBits.stop;
       state.stopGeneration = state.generation;
+      // The router hands a plain Send to the Claude mod as a prompt right after the frame's
+      // accept answer, and the mod's Stop withdraws no prompt in flight.
       const livePrompt =
         variant.host === "claude" &&
         variant.mode === "mod-prompt" &&
-        state.hostHandoffComplete &&
+        variant.kind === "plain" &&
         state.ready;
       const unstarted = state.command === "none" || state.command === "queued";
       if (!state.written && unstarted && state.stored === "none" && !livePrompt) {
