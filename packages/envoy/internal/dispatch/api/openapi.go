@@ -46,9 +46,9 @@ const (
 // its TypeScript export carries.
 const openAPISchemaPrefix = "#/components/schemas/"
 
-// openAPISessionParameter is the one query parameter every operation carries. It is read by
-// actingPerson (server.go) on every route that resolves a person rather than by any one handler,
-// so it belongs to the whole API and no route's Shape names it.
+// openAPISessionParameter is the query parameter every operation carries unless its own session
+// list is a delivery facet (deliveryWindowQuery). It is read by actingPerson (server.go) on every
+// route that resolves a person rather than by any one handler.
 const openAPISessionParameter = "the session the caller's credential acts for, where that " +
 	"credential proved none; a credential that proved a session is refused a parameter naming " +
 	"another (403 ACTOR_SESSION_MISMATCH)"
@@ -1132,10 +1132,10 @@ func openAPICamel(segment string) string {
 	return word.String()
 }
 
-// parameters are the row's path parameters, in the pattern's own order, then the keys the shape's
-// query struct declares, in the struct's own order, then the `session` parameter every operation
-// carries. The keys of a route the decoder reads, at /api/v2 or at a both-version row's /api/v1
-// path, are its row's Query type's as the decoder reads them (v2QueryParameters).
+// parameters emits path parameters in pattern order, then the published query declaration.
+// Decoded routes use Query as v2QueryParameters reads it. The global scalar session follows
+// unless the declaration already names session, as the delivery facet does.
+// AcceptedParams is internal and never changes the published parameter set.
 func (e *openAPIEmitter) parameters(
 	route apiRoute,
 	shape routeShape,
@@ -1162,6 +1162,11 @@ func (e *openAPIEmitter) parameters(
 		return nil, err
 	}
 	parameters = append(parameters, query...)
+	if slices.ContainsFunc(query, func(parameter openapi31.ParameterOrReference) bool {
+		return parameter.Parameter != nil && parameter.Parameter.Name == "session"
+	}) {
+		return parameters, nil
+	}
 	session := openapi31.Parameter{
 		Name:   "session",
 		In:     openapi31.ParameterInQuery,

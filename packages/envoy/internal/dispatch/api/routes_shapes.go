@@ -3,10 +3,9 @@
 // own shape in its own file (routeDecl.Shape): what it takes, what it answers, and with which
 // status. Paths, auth and prose alone would describe no body, so the shapes are the data the
 // OpenAPI documents are reflected out of (INFRA-1406), and a routeRow carries the same in its own
-// Query, Body and Shape columns (routes_versions.go). Nothing here changes behaviour: no handler
-// reads a type declared below, and the query structs are declarations alone -
-// `r.URL.Query().Get` and `.Has` differ on an absent key, so moving forty handlers' reads onto a
-// struct would be a behaviour change, and is not this file's business.
+// Query, Body and Shape columns (routes_versions.go). The legacy query structs declare rather
+// than decode parameters: their slice fields tell refuseRepeatedQueryKeys which keys may repeat.
+// Handlers keep their own reads because `r.URL.Query().Get` and `.Has` differ on an absent key.
 package api
 
 import (
@@ -76,10 +75,14 @@ type routeShape struct {
 	OptionalRequest bool
 	// Multipart is a route that takes multipart/form-data as well as JSON.
 	Multipart bool
-	// Params is a zero value of the route's query-parameter struct, each field tagged
-	// `query:"<key>"`; nil for a route that reads none. Path parameters are not here: they are
-	// read off the pattern.
+	// Params is the published query-parameter struct, each field tagged `query:"<key>"`;
+	// nil for a route that advertises none. Path parameters are read off the pattern.
 	Params any
+	// AcceptedParams is an internal declaration of the query parameters a legacy handler
+	// accepts when that differs from Params; nil uses Params. It is not emitted in OpenAPI.
+	// The legacy search route accepts the extended search parameters for compatibility while
+	// publishing only the four parameters every old build serves. Decoded routes use Query.
+	AcceptedParams any
 	// Advice is a zero value of the advice shape the success answer carries beside its payload
 	// (withAdvice, withRawAdvice and withSuggestions merge an `advice` sibling into the payload
 	// object rather than nesting it: withAdvice and withRawAdvice in write_advice.go,
@@ -114,13 +117,11 @@ type routeShape struct {
 // --- the query-parameter structs -------------------------------------------------------------
 //
 // One struct per route, or per set of routes reading the same keys, each field carrying the key
-// it is read from. They are declarations: the handlers keep their own reads. Two keys of the API
-// are named by no struct here. `session` is read by actingPerson (server.go) on every route that
-// resolves a person, so it belongs to the whole API rather than to any one operation and the
-// emitter adds it everywhere; the delivery facet of the same name is left out with it. `cursor`
-// on GET /api/v1/issues is read only to refuse it (400 INVALID_QUERY, issue_page.go), and naming
-// it would offer a client a parameter that cannot work. No struct here is ever a request body,
-// and the emitter reads only each field's `query` and `enum` tags and the Go type it carries.
+// it is read from. The legacy handlers keep their own reads. `session` is read by actingPerson
+// (server.go) on every route that resolves a person, so the emitter adds it as one value unless
+// the route declares its own list facet, as the delivery reads do. `cursor` on GET /api/v1/issues
+// is read only to refuse it (400 INVALID_QUERY, issue_page.go), and naming it would offer a client
+// a parameter that cannot work. No struct here is ever a request body.
 
 // asOfQuery is the query of a route that answers as_of (asOfAnswers, read_classes.go) and reads no
 // other key. Each query struct of a route that answers as_of declares the same AsOf field, but
@@ -181,8 +182,7 @@ type projectPlansQuery struct {
 
 // deliveryWindowQuery is the query GET /delivery/timeline and GET /delivery/measures share, at
 // /api/v1 and /api/v2 alike (OfINFRA979): the window, the search and the repeatable facets.
-// The `session` facet is read by the same code (deliveryFacets) and named here by no field, since
-// `session` is the whole API's parameter.
+// Its session list replaces the whole API's one-value session parameter in these operations.
 type deliveryWindowQuery struct {
 	// From is the window's start, RFC3339; absent it is seven days before To.
 	From string `query:"from"`
@@ -195,6 +195,8 @@ type deliveryWindowQuery struct {
 	// ParentAgent selects pull requests whose first session belongs to these parents;
 	// __no_session__ selects those whose commits name no session.
 	ParentAgent []string `query:"parent_agent"`
+	// Session selects pull requests whose commits name any of these sessions.
+	Session []string `query:"session"`
 	// Issue selects pull requests of these issues; __no_issue__ selects those naming none.
 	Issue []string `query:"issue"`
 	// Priority selects P0-P3, matched against the priority the pull request's issue resolves to:
@@ -452,13 +454,12 @@ type myRepliesQuery struct {
 	Artifact string `query:"artifact"`
 }
 
-// searchRouteQuery is GET /api/v1/search's query. The name carries `route` because search.go
-// already has a searchQuery of its own, the parsed query a search runs on. It names the four
-// members every build of the server has served. The handler still reads the other five on this
-// route, for a page served by a release before this one, and those five are declared on
-// GET /api/v1/search/results (searchResultsRouteQuery), the path a caller asks them of. It does
-// not name as_of, for the same reason: the handler reads a cut on this route too (asOfGate), and
-// a caller sends a search at a cut to GET /api/v1/search/results.
+// searchRouteQuery is GET /api/v1/search's published query. The name carries `route` because
+// search.go already has a searchQuery of its own, the parsed query a search runs on. Only these
+// four parameters are advertised because every old build serves them. The handler still accepts
+// the extended parameters, including the kind list and as_of; its internal AcceptedParams names
+// searchResultsRouteQuery so query validation preserves that compatibility without advertising
+// the extension here. A client sends those parameters to GET /api/v1/search/results.
 type searchRouteQuery struct {
 	// Q is the text searched for, at least 2 characters and at most contracts.SearchQueryMax.
 	Q string `query:"q"`

@@ -1184,6 +1184,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
 		handler = s.readV2Query(decoder, handler)
 	}
+	// Outside the query decoder and the parameter check, so a repeated one-value or
+	// undeclared key is refused before either reads its first value. asOfGate further
+	// out keeps its own refusal of as_of.
+	handler = s.refuseRepeatedQueryKeys(route, decoder, handler)
 	if len(route.OAuthScopes) > 0 {
 		// Ahead of the keyed layer and the project and session checks, so the row's own
 		// scopes are the first thing a request is held to once the limited-token gate outside it
@@ -1274,6 +1278,53 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		served = linkSuccessor(route, served)
 	}
 	return withMountedRoute(route, served)
+}
+
+// refuseRepeatedQueryKeys allows repeats only for this route's accepted list parameters.
+// The list is read once at mount, from the authoritative decoder query for decoded routes, or
+// from the legacy shape's AcceptedParams override or Params. Every other key is single-valued.
+func (s *server) refuseRepeatedQueryKeys(route apiRoute, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
+	var lists []string
+	if decoder != nil {
+		for _, field := range decoder.query.fields {
+			if field.kind == queryList {
+				lists = append(lists, field.key)
+			}
+		}
+	} else {
+		shape := route.shape()
+		params := shape.Params
+		if shape.AcceptedParams != nil {
+			params = shape.AcceptedParams
+		}
+		if params != nil {
+			oneValue := oneValueQueryKeys(params)
+			for _, key := range queryKeysOf(params) {
+				if !slices.Contains(oneValue, key) {
+					lists = append(lists, key)
+				}
+			}
+		}
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !strings.ContainsRune(r.URL.RawQuery, '&') {
+			handler(w, r)
+			return
+		}
+		query := r.URL.Query()
+		var keys []string
+		for key, values := range query {
+			if len(values) > 1 && !slices.Contains(lists, key) {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys)
+		if err := repeatedQueryKey(query, keys); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		handler(w, r)
+	}
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the
@@ -1460,10 +1511,9 @@ func errorf(code apicode.Code, format string, args ...any) *apiError {
 }
 
 // parseQueryInt reads one query parameter as an integer within [min, max]. present is false
-// when the caller did not supply the parameter at all; a parameter repeated, not an integer, or
-// outside the bound is present with valid false. issue_page.go's parseIssuePage and search.go's
-// handler each format their own code and message around a false valid, since the two routes
-// disagree on them.
+// when the parameter is absent; a repeat, non-integer or out-of-range value is present with
+// valid false. Routed repeats are refused before this parser runs; the multiplicity check
+// remains as defensive validation. Each caller formats its own code for an unreadable single value.
 func parseQueryInt(query url.Values, field string, min, max int) (value int, present, valid bool) {
 	values, ok := query[field]
 	if !ok {
@@ -1476,17 +1526,11 @@ func parseQueryInt(query url.Values, field string, min, max int) (value int, pre
 	return parsed, true, true
 }
 
-// parseQueryBool reads one query parameter as true or false, as parseQueryInt reads one as an
-// integer: present is false when the request carried no value the route reads, and a value that
-// is neither "true" nor "false" is present with valid false, so each route writes its own code
-// and message around it. Three handlers read such a parameter, in two ways: search's
-// ?keywords_only= (GET /api/v1/search and GET /api/v1/search/results), the ?keywords_only= of GET
-// /api/v1/projects/{key}/related, and the ?planned_or_rated= of GET /api/v1/projects/{key}/plans.
-// Both readings are carried here rather than either being changed: trim cuts the value's
-// surrounding whitespace before it is read, which search does and the related and plans routes do
-// not, and readFirst reads the parameter as url.Values.Get does - the first value, however many
-// were sent, and a blank one as no value at all - which the related and plans routes do where
-// search refuses a repeated or a blank one.
+// parseQueryBool reads one query parameter as true or false. The route layer refuses repeated
+// scalar keys before it runs. trim preserves search's whitespace handling; related and plans
+// read an untrimmed value. readFirst retains their Get-style handling of a blank value as absent,
+// while strict mode refuses a blank value and keeps its defensive multiplicity check.
+// Single-value refusals keep each route's own code and message.
 func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
 	values, ok := query[field]
 	if !ok {

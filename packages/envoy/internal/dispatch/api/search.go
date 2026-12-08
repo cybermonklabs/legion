@@ -753,11 +753,11 @@ type searchKinds uint8
 
 const searchNoKind = searchKinds(1<<len(searchIndexedKinds) - 1)
 
-// parseSearchKinds reads the route's repeated kind parameter as the handler hands it over,
-// r.URL.Query()["kind"]: no value at all leaves out nothing, a value outside searchIndexedKinds
-// is refused (the handler's 400 INVALID_QUERY), and a kind named twice leaves out what a kind
-// named once does. The values are read here rather than through parseQueryInt, whose rule for a
-// repeated parameter is a refusal.
+// parseSearchKinds reads the accepted kind list as the handler hands it over, r.URL.Query()["kind"].
+// No values leave out nothing; a value outside searchIndexedKinds is the handler's 400
+// INVALID_QUERY, and naming a kind twice selects the same set as naming it once.
+// kind is a declared accepted list on both legacy search routes, unlike the scalar parameters
+// whose repeats the common route layer refuses before their parsers run.
 func parseSearchKinds(values []string) (searchKinds, bool) {
 	if len(values) == 0 {
 		return 0, true
@@ -1927,10 +1927,9 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	// keywords_only is the bar's keystroke request: the search runs the keyword statement alone
 	// and makes no embedding call, so a deployment whose embedder is live pays nothing for a
-	// query a person is still typing. The route spells it as GET /api/v1/projects/{key}/related
-	// does, true or false and nothing else (parseQueryBool), and refuses anything else - a blank
-	// value, or the parameter repeated - under a code of its own, as every other parameter here
-	// is refused. A request that leaves it out searches exactly as it always did.
+	// query a person is still typing. Its single value is true or false (parseQueryBool);
+	// a blank or unreadable one receives this route's own code. Repeats are refused by the
+	// common layer before the handler runs. An absent value keeps the usual search behavior.
 	keywordsOnly := false
 	if parsed, present, valid := parseQueryBool(query, "keywords_only", true, false); present {
 		if !valid {

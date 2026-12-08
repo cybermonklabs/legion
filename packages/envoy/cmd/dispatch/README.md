@@ -7836,8 +7836,9 @@ and `packages/contracts/schemas/dispatch-openapi-v2.json` for `/api/v2`, from ea
 `--check` writes nothing: it compares both committed documents with a fresh render, printing a unified diff for each that differs and exiting 1.
 `--version 1` or `--version 2` takes that version's document alone, and `--out <path>`, which needs `--version`, writes it to that file instead (`-` for standard output), or with `--check` compares that file.
 The `/api/v2` document lists, for the operation of a `/api/v2` row, the refusal codes it can answer with their statuses (`x-refusal-codes`), but those that no layer of the mount writes, and every code `/api/v2` can answer, once, under `components.x-refusal-codes`; the operations of the test hooks (`/api/v2/_test/…`) list none.
-The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their `/api/v1` shape, so their operations list no refusal codes, a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
-The test hooks keep their `/api/v1` rules the same way: a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
+The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their `/api/v1` shape, so their operations list no refusal codes, an undeclared query key named once is ignored, and their `PUT` and `DELETE` take no `Idempotency-Key`.
+The test hooks keep their `/api/v1` rules the same way: an undeclared query key named once is ignored, and their `PUT` and `DELETE` take no `Idempotency-Key`.
+Both still refuse a repeated non-list key through the common `400 INVALID_QUERY` layer.
 The clients' TypeScript types are rendered from the committed documents (`@legion/contracts` from the `/api/v1` one, `@legion/contracts/dispatch-api-v2` from the `/api/v2` one), so a route added to the table reaches them with no type hand-written for it.
 Each route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go` (`internal/dispatch/routefile` names it): each `/api/v1` route but the INFRA-979 tree's holds one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `routes_table.go`), the `/api/v2` route that answers it among them (`Successor`), and each `/api/v2` route but a test hook's holds one `declareRow(func(s *server) routeRow { ... })`, whose named columns state every fact of it (`routes_versions.go`).
 A row of the INFRA-979 tree serves both versions from the one `declareRow` of its `route_api_v2_<path>+<method>.go` file, and a test hook's `/api/v2/_test` route comes from its `/api/v1` declaration, which names no `Successor`: `testHookRoutes` makes that route the successor of the hook's `/api/v1` path.
@@ -7905,7 +7906,7 @@ Each item below names a rule, then what a caller meets.
 - The query and the body
 
   A decoder reads a route's query and body from the types its row declares.
-  A query key the route does not declare is `400 QUERY_KEY_UNKNOWN` with the `key` and the keys the route `declared`, before any lookup or write; a body member it does not declare is ignored, but for a member a `replace` operation does not take, which `POST /api/v2/artifacts/{id}/edits` refuses `400 REPLACE_FIELDS`.
+  A query key the route does not declare, named once, is `400 QUERY_KEY_UNKNOWN` with the `key` and the keys the route `declared`, before any lookup or write; a body member it does not declare is ignored, but for a member a `replace` operation does not take, which `POST /api/v2/artifacts/{id}/edits` refuses `400 REPLACE_FIELDS`.
 
 - Writes
 
@@ -8828,7 +8829,8 @@ Each item below names a path with its method and identity, then its purpose.
   Keyword-only searches use no slot, and related-item checks can use only three of the four slots.
   This route declares `q`, `project`, `limit` and `offset` alone.
   `number_project`, `status`, `author`, `updated_since`, `keywords_only` and `kind` are declared on `GET /api/v1/search/results` below, and a client sends a search carrying one of them there.
-  It still reads all ten, refusing each of those six under its own code (`400 INVALID_NUMBER_PROJECT`, `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`, `INVALID_QUERY`), so a page served by an earlier release that sends one here is still answered narrowed ([Search](#search)).
+  It still accepts all ten, including repeated `kind`, for earlier releases ([Search](#search)).
+  An unreadable single scalar keeps its handler code (`INVALID_NUMBER_PROJECT`, `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE` or `INVALID_KEYWORDS_ONLY`); an unindexed `kind` is `400 INVALID_QUERY`.
   Keyword search finds a text whose search vector would pass Postgres's limit on one vector by the words in its opening part only ([Search](#search)).
 
 - `/api/v1/search/results?q=&project=&number_project=&status=&author=&updated_since=&keywords_only=&kind=&limit=&offset=` (GET; cookie, trusted header, or bearer)
@@ -9288,7 +9290,7 @@ Each item below names a path with its method and identity, then its purpose.
   `remaining` counts under it.
   The route takes no `person`.
   Without `order` the route answers its list.
-  Each refusal is `400 INVALID_QUERY`, names the parameter and the values it takes, and answers no thread:
+  Each refusal is `400 INVALID_QUERY`, names the parameter, and answers no thread:
   `limit`, `before`, `author` or `person` without `order=activity`, an `order` other than `activity`, a `limit` that is not an integer from 1 to 100, a `before` that is not a position this API wrote, an empty `author`, a `person` value the route does not take, and any of `order`, `limit`, `before`, `author` and `person` given twice.
 
 - `/api/v1/asks/{id}` (GET; cookie, trusted header, or bearer)
@@ -9413,7 +9415,7 @@ Each item below names a path with its method and identity, then its purpose.
   the route takes no other `person` value.
   With `order=activity`, `artifact` keeps each thread whose first comment is anchored in that document, with all its replies, and the page's ETag hashes every parameter of the request, `If-None-Match` answering `304` as for the list.
   Without `order` the route answers its list.
-  Each refusal is `400 INVALID_QUERY`, names the parameter and the values it takes, and answers no thread:
+  Each refusal is `400 INVALID_QUERY`, names the parameter, and answers no thread:
   `limit`, `before`, `author` or `person` without `order=activity`, an `order` other than `activity`, a `limit` that is not an integer from 1 to 100, a `before` that is not a position this API wrote, an empty `author`, a `person` value the route does not take, and any of `order`, `limit`, `before`, `author` and `person` given twice.
 
 - `/api/v1/issues/{key}/comments` (POST; cookie, trusted header, or bearer)
@@ -9542,7 +9544,7 @@ Each item below names a path with its method and identity, then its purpose.
   `person=none` keeps each thread whose root targets an agent, as `role:<name>` or `session:<id>`, and that holds no entry a person wrote.
   Neither value holds a thread whose root the Legion daemon of the issue's project wrote, the session `legion-daemon:<PROJECT>` (`legion-daemon:ACME` on an `ACME` issue), whoever wrote its other entries, so each other thread is on the pages of exactly one of the two.
   Without `order` the route answers its list.
-  Each refusal is `400 INVALID_QUERY`, names the parameter and the values it takes, and answers no thread:
+  Each refusal is `400 INVALID_QUERY`, names the parameter, and answers no thread:
   `limit`, `before`, `author` or `person` without `order=activity`, an `order` other than `activity`, a `limit` that is not an integer from 1 to 100, a `before` that is not a position this API wrote, an empty `author`, a `person` value the route does not take, and any of `order`, `limit`, `before`, `author` and `person` given twice.
 
 - `/api/v1/messages/{id}/blocks` (GET; cookie, trusted header, or bearer)
@@ -10953,14 +10955,17 @@ Each item below names a status and code, then its meaning.
 
 - `400 QUERY_KEY_UNKNOWN`
 
-  On `/api/v2` but the rows of the INFRA-979 tree and the test hooks (`/api/v2/_test/…`), and on the `/api/v1` path of a decoded row served in both versions: the query names a key the route does not declare, a misspelt filter among them.
+  On `/api/v2` but the rows of the INFRA-979 tree and the test hooks (`/api/v2/_test/…`), and on the `/api/v1` path of a decoded row served in both versions: the query names once a key the route does not declare, a misspelt filter among them.
   The body is `{code, error, key, declared}`, `key` the key and `declared` every key the route declares, sorted, `session` among them; nothing is read or written.
 
 - `400 INVALID_QUERY`, `400 INVALID_LIMIT`, `400 INVALID_OFFSET`
 
-  On `/api/v2` but the rows of the INFRA-979 tree and the test hooks, and on the `/api/v1` path of a decoded row served in both versions, a query value outside what its key takes, named with the key and what it takes: a value no `enum` lists, a boolean that is not `true` or `false`, a time that is not RFC 3339, an integer outside its bounds, a `sort` field the route does not sort by, a key given twice that takes one value;
-  a `limit` outside the route's bounds (`INVALID_LIMIT`, naming the bound), or an `offset` that is no integer of 0 or more (`INVALID_OFFSET`).
-  A delivery read of the INFRA-979 tree answers `400 INVALID_QUERY` at both versions only for a time its own handler cannot take: a `from`, `to` or `at` that is not RFC 3339, or a window that is empty or longer than 84 days.
+  Every row of the route table refuses a repeated query key with `400 INVALID_QUERY` naming the key unless its accepted query declaration makes that key a list.
+  This includes undeclared keys named twice; declared lists retain every value.
+  The outer as-of gate keeps its existing precedence, including `400 INVALID_AS_OF` for a repeated `as_of` where that gate reads it.
+  Legacy `GET /api/v1/search` still accepts repeated `kind` for compatibility, while its published query remains the four parameters every old build serves.
+  On decoded routes, an invalid single value keeps its decoder's refusal: a value no enum lists, an unreadable boolean or time, an out-of-bounds integer, or an unsupported sort field is `400 INVALID_QUERY`; a single invalid limit is `400 INVALID_LIMIT`, and a single invalid offset is `400 INVALID_OFFSET`.
+  A delivery read of the INFRA-979 tree also answers `400 INVALID_QUERY` for a time its handler cannot take: a `from`, `to` or `at` that is not RFC 3339, or a window that is empty or longer than 84 days.
 
 - `400 POSITION_INVALID`
 

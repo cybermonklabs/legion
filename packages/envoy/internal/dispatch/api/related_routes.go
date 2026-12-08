@@ -49,9 +49,8 @@ func (s *server) getRelated(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	// keywords_only is read as search's own ?keywords_only= is (parseQueryBool), in the reading
-	// this route has always given it: the first value as it stands, untrimmed, and no value or a
-	// blank one asks for the check both legs make.
+	// The route layer has refused repeated keywords_only. This single value is untrimmed
+	// (parseQueryBool); absent or blank asks for the check both search legs make.
 	keywordsOnly, present, valid := parseQueryBool(query, "keywords_only", false, true)
 	if present && !valid {
 		writeError(w, r, apicode.InvalidQuery, "keywords_only must be true or false")

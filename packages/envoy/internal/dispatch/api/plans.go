@@ -269,12 +269,11 @@ func parsePlansWindow(query url.Values) (workflowstore.Window, error) {
 	return workflowstore.Window{Since: since, Until: until}, err
 }
 
-// parsePlansFilter is the plans read's ?planned_or_rated= and ?limit=. planned_or_rated=true keeps
-// only an issue with a plan or a rating, as ?open=true keeps the open issues of GET /api/v1/issues,
-// and false, or an absent or blank one, keeps every issue; it is read as url.Values.Get reads it,
-// the first value as it stands (parseQueryBool), and any other value is 400 INVALID_QUERY, as the
-// /api/v2 read refuses it. A limit is 1 to projectPlansLimitMax (parseEventLimit's 400
-// INVALID_QUERY otherwise), and an absent or blank one bounds nothing.
+// parsePlansFilter reads ?planned_or_rated= and ?limit= after the route layer has refused repeats.
+// planned_or_rated=true keeps only an issue with a plan or rating; false, absent or blank keeps
+// every issue. The single value is untrimmed, and any other value is 400 INVALID_QUERY.
+// A limit is 1 to projectPlansLimitMax (parseEventLimit's 400 INVALID_QUERY otherwise);
+// an absent or blank limit bounds nothing.
 func parsePlansFilter(query url.Values) (workflowstore.PlansFilter, error) {
 	plannedOrRated, present, valid := parseQueryBool(query, "planned_or_rated", false, true)
 	if present && !valid {

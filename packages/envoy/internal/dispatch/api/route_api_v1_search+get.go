@@ -14,5 +14,8 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).search,
 	Successor:   deletedFor(http.MethodGet, "/search-results"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
-	Shape:       routeShape{Status: http.StatusOK, Response: model.SearchResponse{}, Params: searchRouteQuery{}},
+	Shape: routeShape{
+		Status: http.StatusOK, Response: model.SearchResponse{},
+		Params: searchRouteQuery{}, AcceptedParams: searchResultsRouteQuery{},
+	},
 })

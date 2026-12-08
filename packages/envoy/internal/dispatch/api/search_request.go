@@ -443,11 +443,10 @@ func searchAppliedFilters(parameters searchParameters) model.SearchFilters {
 	return filters
 }
 
-// parseSearchFilters reads the three filters a request may narrow every leg by - the issue status
-// a row belongs to, who wrote the item it names, and when that item was last written - and writes
-// the refusal itself when one of them is repeated, blank or unreadable, each under a code of its
-// own, exactly as the project and the page parameters beside them are refused. A filter the
-// request leaves out narrows nothing.
+// parseSearchFilters reads the issue status, author and update time that narrow each search
+// leg. Blank or unreadable single values receive their route-specific refusal codes.
+// The route layer refuses repeats before this parser runs; its length checks remain defensive.
+// A filter the request leaves out narrows nothing.
 func parseSearchFilters(w http.ResponseWriter, r *http.Request, query url.Values) (status, author string, since *time.Time, ok bool) {
 	if values, present := query["status"]; present {
 		status = strings.TrimSpace(values[0])
