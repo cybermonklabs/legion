@@ -20,8 +20,13 @@ The tree keeps all other changes.
 
 `ctl-main-texts`, `ctl-forward-only`, `ctl-owner`, `ctl-stacked` and `ctl-word-tests` apply committed `unpatch` manifests instead (below).
 `ctl-lane` applies a committed manifest of `drop` lines (below): `main` wrote the implementer's lane text in its own words, so no commit of #6110 holds it alone, and the manifest drops each such sentence whoever wrote it.
-Each patch is the diff from the label's control tree to #6110's commit `a91e82f0f401`, so its `unpatch` gives that commit's files with the label's text set back to the lines of `main` `60db419008bc`, and keeps every other line.
+Except for the two context updates below, each patch is the diff from the label's control tree to #6110's commit `a91e82f0f401`.
+Its `unpatch` restores that label's text to `main` `60db419008bc` and keeps every other line.
 `ctl-main-texts` takes out the texts of `ctl-forward-only`, `ctl-thread` and `ctl-stacked` together; its tree keeps the architect's text changes.
+
+`forward-forward-only.patch` and `forward-main-texts.patch` have `retro.go` hunk context updated against #6110's merged head `200d994019b10ff97b74d2f69afb99db380c8daf`.
+The context keeps `main`'s `Claim: agent` and `Agent: stepAgent(rs.walk, stood)` fields unchanged in both control trees.
+The control changes are unchanged.
 
 The label directory records the manifest, its checksum, the label commit and `diff.numstat`.
 If a named subject is missing or duplicated, or a revert or another manifest line fails, the job prints `UNKNOWN` and exits 3 before starting a run.
@@ -83,7 +88,8 @@ done >forward-stacked.patch
 ```
 
 `forward-forward-only.patch` and `forward-main-texts.patch` write `packages/daemon/internal/daemon/retro_after_close_live_test.go` with `-U1`, so that no context line names a deployment key; every other file has git's three context lines.
-`git apply -R` of a patch in a worktree of `a91e82f0f401` gives its control tree.
+For `forward-forward-only.patch` and `forward-main-texts.patch`, `git apply -R` at `200d994019b10ff97b74d2f69afb99db380c8daf` gives the control tree.
+For each other patch, the reference commit remains `a91e82f0f401`.
 
 A control tree sets back the label's text alone:
 

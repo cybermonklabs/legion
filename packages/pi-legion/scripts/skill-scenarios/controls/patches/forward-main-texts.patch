@@ -266,7 +266,7 @@ index d9130423f..b7ef232e4 100644
  	case record.MergedIntoIssueBranch(pr):
  		topic, err := rootArchitectTopic(issue)
  		if err != nil {
-@@ -330,11 +326,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
+@@ -330,12 +326,8 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
  		}
  		text = retroStackedMergeTask(stood, at, pr, topic)
  	default:
@@ -277,7 +277,8 @@ index d9130423f..b7ef232e4 100644
 -		text = retroBesideMergeTask(stood, at, pr, topic)
 +		text = retroBesideMergeTask(stood, at, pr)
  	}
- 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation, RetroRun: plan.run, Task: text}
+ 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: agent, Generation: issue.Generation, RetroRun: plan.run,
+ 		Task: text, Agent: stepAgent(rs.walk, stood)}
  	if plan.besideMerge && rs.walk.Stored {
 @@ -480,8 +472,8 @@ func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest
  // which the pass of its task's last step gives beside the merger's start: the issue is not
