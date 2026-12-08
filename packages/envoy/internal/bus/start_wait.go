@@ -463,19 +463,23 @@ func (r *readLimit) answered(took time.Duration) {
 // limitedRead is one send of read, a read of a stream's state, waited for up to limit's limit on
 // limit's clock and then abandoned, its answer dropped (Bounded), and it sets limit for the next
 // read of the run from what this one came to: a read the server left unanswered (lost) or one it
-// answered (answered), an error of the server's included, its time read on the same clock. answered
-// is false when the limit or ctx passed first, and wait is the limit the read had, so a caller's
-// error names it. Its callers are the reads a start makes of one request, sent again while
-// unanswered (readAgain), and the reads of a wait on a stream (awaitStream).
+// answered (answered), an error of the server's included, its time read on the same clock. A read
+// lost with its connection or refused while it reconnects leaves the limit as it was: neither says
+// how long the server takes to answer. answered is false when the limit or ctx passed first, and
+// wait is the limit the read had, so a caller's error names it. Its callers are the reads a start
+// makes of one request, sent again while unanswered (readAgain), and the reads of a wait on a
+// stream (awaitStream).
 func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, error)) (value T, wait time.Duration, answered bool, err error) {
 	wait = limit.limit
 	readCtx, cancel := limit.clock.WithTimeout(ctx, wait)
 	defer cancel()
 	sent := limit.clock.Now()
 	value, answered, err = Bounded(readCtx, nil, read)
-	if !answered || unanswered(err) {
+	switch {
+	case answered && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)):
+	case !answered || unanswered(err):
 		limit.lost()
-	} else {
+	default:
 		limit.answered(limit.clock.Now().Sub(sent))
 	}
 	return value, wait, answered, err
