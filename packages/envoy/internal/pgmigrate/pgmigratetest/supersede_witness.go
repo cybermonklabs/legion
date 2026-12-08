@@ -342,16 +342,16 @@ func supersedeDatabase(ctx context.Context, db pgmigrate.Querier) (string, uint3
 	return name, oid, nil
 }
 
-// supersedePrefixRecorded holds the base's runner, run through version, to the prefix it leaves:
-// the version before L recorded, and neither L nor N.
+// supersedePrefixRecorded holds the prefix program's runner, run through version, to the prefix
+// it leaves: the version before L recorded, and neither L nor N.
 func supersedePrefixRecorded(ctx context.Context, db SupersedeDB, f SupersedeFixture, version int) error {
 	var recorded []int64
 	if err := db.QueryRow(ctx, `select coalesce(array_agg(version order by version), '{}') from schema_migrations where version = any($1)`,
 		[]int64{int64(version), int64(f.Landed.Version), int64(f.Superseding.Version)}).Scan(&recorded); err != nil {
-		return fmt.Errorf("read what the base's runner recorded: %w", err)
+		return fmt.Errorf("read what the prefix program's runner recorded: %w", err)
 	}
 	if !slices.Equal(recorded, []int64{int64(version)}) {
-		return fmt.Errorf("after the base's runner migrated through %d, schema_migrations records %v of %d, L %d and N %d; want %d alone",
+		return fmt.Errorf("after the prefix program's runner migrated through %d, schema_migrations records %v of %d, L %d and N %d; want %d alone",
 			version, recorded, version, f.Landed.Version, f.Superseding.Version, version)
 	}
 	return nil

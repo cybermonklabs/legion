@@ -32,11 +32,11 @@ import (
 // releases, then the head again (supersedeBootOrder).
 //
 // In an ordinary run the previous release also migrates the empty database first, the skip then
-// runs over that, and the previous release and the head boot again. The base's migration-only
-// program migrates that database through the version before L, but where the previous release is
-// this tree's own commit, as in dispatch-two-builds-same, this tree's own program does, with its
-// own reader and real migrations: that database records this tree's text of each migration, which
-// the base's reader may refuse after an edit or a rename the statement rule allows. If a shared
+// runs over that, and the previous release and the head boot again. This extra row always
+// migrates the prefix through the version before L with the candidate's own program, reader and
+// real migrations. The recorded migration texts are the previous release's, which the base's
+// reader may refuse after an edit or a rename the statement rule allows. The fixture histories
+// keep the base's program. If a shared
 // real migration version has different forward text in the two trees, even after a rename, an
 // ordinary run skips history (c) alone, naming the candidate's files: the base's reader may refuse
 // the head's text for a cause no supersede has. An explicit run fails that history instead
@@ -93,10 +93,12 @@ func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
 			binary: previous.path("envoy-dispatch"), webDist: previous.path("web"), commit: previous.commit,
 		}
 		supersedeRowsBoot(t, kind, url, nats, release, nil)
-		// A previous release of this tree's own commit recorded this tree's texts, which the base's
-		// reader may refuse: this tree's own program migrates the prefix over them.
+		// The candidate's own program, reader and real migrations always prepare this row's prefix:
+		// the previous release migrated the empty database, so its recorded texts are that release's,
+		// which the base's reader may refuse after a permitted edit or rename. The fixture histories
+		// keep the base's program.
 		drivers := scenario.drivers
-		drivers.candidatePrefix = previous.commit == f.Candidate.Commit
+		drivers.candidatePrefix = true
 		run, err := prepareSupersedeRun(t, f, pgmigratetest.SupersedeBeforeL, kind, drivers, url, conn)
 		if err != nil {
 			t.Fatal(err)

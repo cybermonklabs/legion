@@ -224,10 +224,11 @@ func (s *supersedeSelection) key() string {
 // old, the base's, which migrates through a version, and head, the candidate's, which migrates
 // with every migration the head holds, or, given a version, through that version alone. Neither
 // starts a server. candidatePrefix has head migrate through the version before L in old's place,
-// with the candidate's own reader and real migrations: the previous-release row
-// (twobuild_supersede_test.go) sets it where the previous release is the candidate's own build,
-// whose database records the candidate's text of each migration. Every fixture history leaves it
-// unset, so the base's program migrates the prefix there.
+// with the candidate's own reader and real migrations. The extra previous-release row
+// (twobuild_supersede_test.go) sets it in every ordinary run: the previous release migrated the
+// empty database, so its recorded texts are the previous release's, which the base's reader may
+// refuse after a permitted edit or rename. Every fixture history leaves it unset, so the base's
+// program migrates the prefix there.
 type supersedeDrivers struct {
 	old, head       string
 	candidatePrefix bool
@@ -271,6 +272,11 @@ type supersedeRun struct {
 // side and commit whose program it ran. It answers an error only where the database cannot be
 // prepared, since then N is not installed and no release may boot on it; a check that failed is
 // logged and kept for the verdict.
+//
+// The extra previous-release row sets drivers.candidatePrefix in every ordinary run, using the
+// candidate's own reader and real migrations for the prefix. The previous release migrated the
+// empty database, so its recorded texts are the previous release's, which the base's reader may
+// refuse after a permitted edit or rename. The fixture histories keep the base's program.
 func prepareSupersedeRun(t *testing.T, f pgmigratetest.SupersedeFixture, history, name string, drivers supersedeDrivers, url string, conn *pgx.Conn) (*supersedeRun, error) {
 	t.Helper()
 	prefix, prefixSource := drivers.old, "the base "+f.Base.Commit

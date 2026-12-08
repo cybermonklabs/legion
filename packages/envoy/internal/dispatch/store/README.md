@@ -132,7 +132,8 @@ Consumer setup must create no object and repair no missing migrated row.
 
 For a read effect, a temporary N that omits it must fail its probe.
 For an unread effect, a temporary N that drops a column the probe reads must fail that probe.
-In each proof, prepare the pending-L prefix with the base's migration-only driver.
+In each fixture proof, prepare the pending-L prefix with the base's migration-only driver.
+In an ordinary run, the extra previous-release row always migrates its prefix with the candidate's own driver, since the previous release, not the base, migrated that database first.
 Do not start a proof application until the head's migration-only driver has installed N.
 
 The pull request that adds N dispatches both real-pair histories, `before-l` and `from-empty`, at its head.
