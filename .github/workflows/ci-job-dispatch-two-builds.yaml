@@ -397,9 +397,11 @@ jobs:
   #
   # It runs the whole suite unchanged. Each row that depends on the two builds' numbers decides
   # from what the live fleet registers, not from which commit the previous build is, so a
-  # same-build pairing is a case the suite already states. The one row that needs the first-rollout
-  # build reads DISPATCH_FIRST_ROLLOUT_BUILD, which this job leaves unset, so that row skips here and
-  # runs in the job above. The two owner lock gate rows (twobuild_owner_lock_test.go) skip here too,
+  # same-build pairing is a case the suite already states. The first-rollout page-admission row
+  # (twobuild_transition_test.go) and the first-rollout subtest in twobuild_force_start_test.go read
+  # DISPATCH_FIRST_ROLLOUT_BUILD. This job leaves it unset because it pairs this tree with itself,
+  # so those cases skip here and run in the job above. The two owner lock gate rows
+  # (twobuild_owner_lock_test.go) skip here too,
   # by the owner lock protocol the previous build registers: a build at this tree's protocol never
   # takes the gate they test, and TestTwoBuildsSerialiseOneOwnersWritersBothWays covers this pairing.
   # A row that fails only in this job holds a version assumption it never stated: that is a finding
