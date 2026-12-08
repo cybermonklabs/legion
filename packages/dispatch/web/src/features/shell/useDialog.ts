@@ -126,9 +126,9 @@ interface FocusRecord {
 // functions below, each in one phase: `takeOverTargetOfInner` (layout) and `giveBackToField`
 // (frame) point another dialog's `giveBackTo` at the caller's element or field,
 // `giveBackToEnclosing` (layout) sets the `madeFocusable` of the dialog around the caller as it
-// makes that dialog's element focusable, and `handOverFocus` (passive cleanup) gives the closing
-// dialog's target to the dialogs that hold the focus. A dialog's own frame clears its
-// `firstFramePending`. `ownField` and `dialogOpenWithin` read the map.
+// makes that dialog's element focusable (`makeFocusableFor`), and `handOverFocus` (passive
+// cleanup) gives the closing dialog's target to the dialogs that hold the focus. A dialog's own
+// frame clears its `firstFramePending`. `ownField` and `dialogOpenWithin` read the map.
 const focusRecords = new Map<HTMLElement, FocusRecord>();
 
 /** Whether an open dialog's element stands inside one of `layers`: a dialog opened from a panel
@@ -175,6 +175,16 @@ function takeOverTargetOfInner(
   return false;
 }
 
+/** Makes `element` focusable (`tabindex="-1"`, out of the Tab order) for the dialog of `record`,
+ *  and marks `record` (`madeFocusable`), unless the element already has a `tabindex`: the dialog's
+ *  frame and cleanup read that mark to take off only an attribute the hook added, so an existing
+ *  one, whether the page set it or the hook did earlier, and its record are left as they are. */
+function makeFocusableFor(element: HTMLElement, record: FocusRecord): void {
+  if (element.hasAttribute("tabindex")) return;
+  element.tabIndex = -1;
+  record.madeFocusable = true;
+}
+
 /** Layout phase, by a dialog (`container`, its `record`) opening with the focus in a panel of its
  *  own portalled outside its element, when no dialog inside it held that focus
  *  (`takeOverTargetOfInner`): a dialog whose layout effect runs after that of an open dialog
@@ -182,15 +192,15 @@ function takeOverTargetOfInner(
  *  outer dialog found the focus its own too, with no record inside it to take over, so it keeps
  *  the focused control as its target, and the control goes with this dialog's panel. So `record`
  *  gives the focus back to the nearest open dialog around `container` instead, whose element is
- *  made focusable for it unless it already is, on that dialog's own record, so that its frame or
- *  its cleanup takes the `tabindex` off again. Only while that dialog's first frame is still to
- *  run: that frame points `record` at the dialog's field (`giveBackToField`) and stops its element
- *  being focusable. After that frame nothing would point `record` at the field, and the element
- *  would take the focus only through a `tabindex` that nothing takes off again, so nothing changes
- *  then, and no dialog farther out is tried. A dialog around `container` that opened in an earlier
- *  commit and whose first frame is still to run is chained to in the same way: `container` then
- *  gives the focus back to that dialog, and after its frame to its field, rather than to the
- *  focused control, which goes with the panel. */
+ *  made focusable for it unless it already is, on that dialog's own record (`makeFocusableFor`),
+ *  so that its frame or its cleanup takes the `tabindex` off again. Only while that dialog's first
+ *  frame is still to run: that frame points `record` at the dialog's field (`giveBackToField`)
+ *  and stops its element being focusable. After that frame nothing would point `record` at the
+ *  field, and the element would take the focus only through a `tabindex` that nothing takes off
+ *  again, so nothing changes then, and no dialog farther out is tried. A dialog around
+ *  `container` that opened in an earlier commit and whose first frame is still to run is chained
+ *  to in the same way: `container` then gives the focus back to that dialog, and after its frame
+ *  to its field, rather than to the focused control, which goes with the panel. */
 function giveBackToEnclosing(container: HTMLElement, record: FocusRecord): void {
   let nearest: HTMLElement | undefined;
   for (const outer of focusRecords.keys()) {
@@ -201,10 +211,7 @@ function giveBackToEnclosing(container: HTMLElement, record: FocusRecord): void 
   const outerRecord = focusRecords.get(nearest);
   if (outerRecord?.firstFramePending !== true) return;
   record.giveBackTo = nearest;
-  if (!nearest.hasAttribute("tabindex")) {
-    nearest.tabIndex = -1;
-    outerRecord.madeFocusable = true;
-  }
+  makeFocusableFor(nearest, outerRecord);
 }
 
 /** The first control of an open dialog's element that no other open dialog inside it holds: the
@@ -365,8 +372,8 @@ export function useDialog<T extends HTMLElement>({
   // that dialog's first frame is still to run (`giveBackToEnclosing`). The element is made
   // focusable (`tabindex="-1"`, out of the Tab order) when it takes the focus here, or when a
   // dialog inside it is to give the focus back to it (`takeOverTargetOfInner`,
-  // `giveBackToEnclosing`), unless it already is. A layout effect, so this holds whatever update
-  // opened the dialog.
+  // `giveBackToEnclosing`), unless it already is (`makeFocusableFor`). A layout effect, so this
+  // holds whatever update opened the dialog.
   useLayoutEffect(() => {
     if (!open) {
       return;
@@ -398,20 +405,14 @@ export function useDialog<T extends HTMLElement>({
     if (container === null) {
       return;
     }
-    const makeFocusable = () => {
-      record.madeFocusable = !container.hasAttribute("tabindex");
-      if (record.madeFocusable) {
-        container.tabIndex = -1;
-      }
-    };
     if (!dialogOwnsFocus(container, active)) {
-      makeFocusable();
+      makeFocusableFor(container, record);
       container.focus({ preventScroll: true });
     } else if (takeOverTargetOfInner(container, active, record)) {
       // The dialog inside now gives the focus back to this element until this dialog's frame
       // points it at this dialog's field, so the element must take the focus until then: a
       // dialog inside that closes before that frame gives the focus to this element.
-      makeFocusable();
+      makeFocusableFor(container, record);
     } else if (!container.contains(active)) {
       giveBackToEnclosing(container, record);
     }

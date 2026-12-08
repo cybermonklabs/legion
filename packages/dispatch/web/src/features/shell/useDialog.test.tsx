@@ -458,9 +458,11 @@ function NestedInAChild({
  *  theirs, so the three run their layout effects outermost first. */
 function NestedInOneComponent({
   children,
+  outerTabIndex,
   withMiddle = false,
 }: {
   children?: ReactNode;
+  outerTabIndex?: number;
   withMiddle?: boolean;
 }) {
   const [outer, setOuter] = useState(false);
@@ -495,7 +497,12 @@ function NestedInOneComponent({
         Opener
       </button>
       {outer ? (
-        <div aria-label="Outer" ref={outerDialog.containerRef} role="dialog">
+        <div
+          aria-label="Outer"
+          ref={outerDialog.containerRef}
+          role="dialog"
+          tabIndex={outerTabIndex}
+        >
           <p>Words of Outer</p>
           <button type="button">First control of Outer</button>
           {middle ? (
@@ -736,65 +743,31 @@ test("a pair of one component opened as another closes gives the focus back in t
   }
 });
 
-/** A sheet and a thread inside it that one press opens, as a mark opens the margin sheet and its
- *  thread on a phone (`MarginSheet`: two dialogs of one component, the sheet's first). */
-function SheetWithThread() {
-  const [open, setOpen] = useState(false);
-  const [thread, setThread] = useState(false);
-  const sheet = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
-  const threadDialog = useDialog<HTMLDivElement>({
-    onClose: () => setThread(false),
-    open: open && thread,
-  });
-  return (
-    <>
-      <button
-        onClick={() => {
-          setOpen(true);
-          setThread(true);
-        }}
-        type="button"
-      >
-        Mark
-      </button>
-      {open ? (
-        <div aria-label="Sheet" ref={sheet.containerRef} role="dialog">
-          <button type="button">First control of the sheet</button>
-          {thread ? (
-            <div aria-label="Thread" ref={threadDialog.containerRef} role="dialog">
-              <button type="button">First control of the thread</button>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-    </>
-  );
-}
-
 // A dialog opened inside another in the same commit gives the focus back, when it closes, to the
 // other one's first control: that one is still open, so the focus stays in it.
 test("a dialog opened inside another in one commit gives the focus back into the other", async () => {
   const user = userEvent.setup();
   const view = render(
     <KeymapProvider>
-      <SheetWithThread />
+      <NestedInOneComponent />
     </KeymapProvider>
   );
   const frames = holdFrames();
   try {
-    await user.click(view.getByRole("button", { name: "Mark" }));
-    expect(document.activeElement, "the thread took no focus as it opened").toBe(
-      view.getByRole("dialog", { name: "Thread" })
+    await user.click(view.getByRole("button", { name: "Opener" }));
+    expect(document.activeElement, "the inner dialog took no focus as it opened").toBe(
+      view.getByRole("dialog", { name: "Inner" })
     );
     frames.run();
     await user.keyboard("{Escape}");
     expect(
-      view.queryByRole("dialog", { name: "Thread" }),
-      "Escape left the thread open"
+      view.queryByRole("dialog", { name: "Inner" }),
+      "Escape left the inner dialog open"
     ).toBeNull();
-    expect(document.activeElement, "the thread gave the focus to no control of the sheet").toBe(
-      view.getByRole("button", { name: "First control of the sheet" })
-    );
+    expect(
+      document.activeElement,
+      "the inner dialog gave the focus to no control of the outer dialog"
+    ).toBe(view.getByRole("button", { name: "First control of Outer" }));
   } finally {
     frames.restore();
     view.unmount();
@@ -1483,6 +1456,88 @@ test("a dialog that stays mounted as it closes, the focus in its own panel, give
       document.activeElement,
       "the closing thread left the focus in its own list, not on its opener"
     ).toBe(view.getByRole("button", { name: "Open the thread" }));
+  } finally {
+    view.unmount();
+    frames.restore();
+  }
+});
+
+// A tabindex the page set on a dialog's element is the page's: the fallback that chains a nested
+// dialog to it (`giveBackToEnclosing`) adds none and takes none away, before or after its frames.
+test("tester: a nested dialog of one component keeps the tabindex its page set on the outer element", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <NestedInOneComponent outerTabIndex={0}>
+        <AutofocusedStatusList />
+      </NestedInOneComponent>
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    await user.click(view.getByRole("button", { name: "Opener" }));
+    const outer = view.getByRole("dialog", { name: "Outer" });
+    const box = view.getByRole("textbox", { name: "Status words" });
+    expect(document.activeElement, "a dialog took the focus from the list's box as it opened").toBe(
+      box
+    );
+    expect(
+      outer.getAttribute("tabindex"),
+      "the inner dialog changed the tabindex the page set on the outer dialog as it opened"
+    ).toBe("0");
+    frames.run();
+    expect(
+      outer.getAttribute("tabindex"),
+      "the outer dialog's frame took off the tabindex the page set on it"
+    ).toBe("0");
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "the second Escape left the inner dialog open"
+    ).toBeNull();
+    frames.run();
+    expect(
+      outer.getAttribute("tabindex"),
+      "the tabindex the page set on the outer dialog was gone after the inner dialog closed"
+    ).toBe("0");
+  } finally {
+    view.unmount();
+    frames.restore();
+  }
+});
+
+// Unlike a tabindex the page set, one the hook added remains its responsibility when another
+// dialog opens before its frame: making it focusable again must keep the flag that removes it.
+test("a dialog whose first frame is pending keeps ownership of its temporary tabindex when a child opens with its own autofocused panel", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <ChildDialog label="Sheet" opener="Open the sheet">
+        <ChildDialog label="Inner" opener="Open the inner">
+          <AutofocusedStatusList />
+        </ChildDialog>
+      </ChildDialog>
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    await user.click(view.getByRole("button", { name: "Open the sheet" }));
+    const sheet = view.getByRole("dialog", { name: "Sheet" });
+    expect(
+      sheet.getAttribute("tabindex"),
+      "the sheet took no temporary tabindex as it opened"
+    ).toBe("-1");
+    expect(frames.pending(), "the sheet asked for no frame").toBeGreaterThan(0);
+    await user.click(view.getByRole("button", { name: "Open the inner" }));
+    const box = view.getByRole("textbox", { name: "Status words" });
+    expect(document.activeElement, "the inner dialog took the focus from its list's box").toBe(box);
+    frames.run();
+    expect(document.activeElement, "a dialog's frame took the focus from the list's box").toBe(box);
+    expect(
+      sheet.getAttribute("tabindex"),
+      "the sheet kept its temporary tabindex after its initial frame"
+    ).toBeNull();
   } finally {
     view.unmount();
     frames.restore();
