@@ -1,8 +1,7 @@
 package legionfacts
 
-// This file holds main's pass under test (dispatch://INFRA-7766, the plan's "Main's statements and
-// main's pass under test"). testdata/main-6fe28d84-pass.json is what main's own code, commit
-// 6fe28d84 of cybermonklabs/legion, wrote and sent over legiontest.SeedOneTree's history and
+// This file holds main's pass under test. testdata/main-6fe28d84-pass.json is what main's own code,
+// commit 6fe28d84 of cybermonklabs/legion, wrote and sent over legiontest.SeedOneTree's history and
 // legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after its whole read
 // and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and the statements of its narrow
 // pass but its four reads that this change rewrites (TestAPassKeepsMainsOtherStatements). It was
@@ -25,9 +24,8 @@ package legionfacts
 //
 // Two statements of the file are not 6fe28d84's, each put in the place of 6fe28d84's text when the
 // change that rewrote it met this file: legionProjects' read (scope.go's legionProjectsQuery), which
-// main rewrote after 6fe28d84 in #7062 (dispatch://INFRA-7788), and the server registry's read
-// (processes.Live), which reads the columns keyword_spec_vectors and excerpts_owed_by_document
-// beside 6fe28d84's.
+// main rewrote after 6fe28d84, and the server registry's read (processes.Live), which reads the
+// columns keyword_spec_vectors and excerpts_owed_by_document beside 6fe28d84's.
 
 import (
 	"bytes"
