@@ -234,8 +234,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it, except before inline HTML in a heading, where both handlers write as the defaults do.
 
 73. The scalar `issue` attribute.
-    `src/block-schema.ts`'s `parseAttribute` and `src/typed-block-commands.ts`'s `validateValue` use `scalarReferenceProblem` from legion's own `./block-pointers` for both `ask` and `issue`.
-    The helper selects `askReferenceProblem` or `issueReferenceProblem` and keeps the command's non-string refusal.
+    `src/block-schema.ts`'s `parseAttribute` and `src/typed-block-commands.ts`'s `validateValue` call `assertScalarReference` from legion's own `./block-pointers` for both `ask` and `issue`, which throws the attribute's refusal with the reason `scalarReferenceProblem` gives for an invalid value.
+    `scalarReferenceProblem` selects `askReferenceProblem` or `issueReferenceProblem` and keeps the command's non-string refusal.
     Issue scalars accept exactly one canonical `dispatch://<KEY>`, including a different child issue.
     They refuse a path, pin, query, fragment or non-string value.
     The existing staged-attribute default remains `null`, and the scalar markdown and DOM serializers keep the reference whole.

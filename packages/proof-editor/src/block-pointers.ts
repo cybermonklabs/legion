@@ -95,9 +95,24 @@ export function issueReferenceProblem(value: string): string | undefined {
 }
 
 /** Why an ask or issue scalar is invalid, including a command's non-string value. */
-export function scalarReferenceProblem(kind: "ask" | "issue", value: unknown): string | undefined {
+function scalarReferenceProblem(kind: "ask" | "issue", value: unknown): string | undefined {
   if (typeof value !== "string") return `must be an ${kind} reference`;
   return kind === "issue" ? issueReferenceProblem(value) : askReferenceProblem(value);
+}
+
+/** Throws when the typed block `typeName`'s ask or issue attribute `name` may not hold `value`. */
+export function assertScalarReference(
+  typeName: string,
+  name: string,
+  kind: "ask" | "issue",
+  value: unknown
+): void {
+  const problem = scalarReferenceProblem(kind, value);
+  if (problem !== undefined) {
+    throw new Error(
+      `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
+    );
+  }
 }
 
 /**

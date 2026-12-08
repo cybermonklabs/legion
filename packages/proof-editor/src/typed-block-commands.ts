@@ -4,10 +4,10 @@ import type { NodeType, Node as ProseMirrorNode } from "@milkdown/kit/prose/mode
 import type { EditorState, Transaction } from "@milkdown/kit/prose/state";
 
 import {
+  assertScalarReference,
   blockPointerRefusal,
   findBlock,
   otherIssueRefusal,
-  scalarReferenceProblem,
 } from "./block-pointers.js";
 import {
   type BlockAttributeSchema,
@@ -87,14 +87,9 @@ function validateValue(
         );
       return;
     case "ask":
-    case "issue": {
-      const problem = scalarReferenceProblem(attribute.kind, value);
-      if (problem !== undefined)
-        throw new Error(
-          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
-        );
+    case "issue":
+      assertScalarReference(typeName, name, attribute.kind, value);
       return;
-    }
     case "bool":
       if (typeof value !== "boolean")
         throw new Error(
