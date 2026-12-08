@@ -2817,9 +2817,13 @@ tells nothing: that completion decides the issue.
   `retry`, or `commit_unknown`.
   An unknown commit remains unknown even if the store confirms it later.
 
+  The six durations and `total` measure only the sampled `handleMessage` call.
+  Work before that call is not timed: decoding, and the transaction that notes a repeated delivery.
+  Work after it is not timed either: the acknowledgement, nak or termination,
+  and any write or deletion of the message's failure record.
   All six duration fields are present, in this order:
 
-  - `prepare`: the work before asking for the pool's turn, including preparation and handler reads.
+  - `prepare`: the call's work before it asks for the pool's turn, including preparation and handler reads.
   - `turn_wait`: waiting for the in-process fact turn.
   - `lock_wait`: acquiring a connection, beginning the transaction and taking the advisory lock.
   - `handler`: the transaction body after the lock, including deduplication, handlers and settlers.

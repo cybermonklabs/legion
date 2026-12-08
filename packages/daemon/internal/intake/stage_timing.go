@@ -132,7 +132,7 @@ func (t *factTiming) appendAttributes(attributes []any) []any {
 }
 
 // stageSample is one intake run's bounded diagnostic, shared by its three consumers. It keeps
-// three counters, not event identities. Coverage counts only decoded facts that enter
+// counters, not event identities. Coverage counts only decoded facts that enter
 // handleMessage during the window. No-fact messages, replays and other ApplyFact callers are
 // outside this sample. A closing window waits for sampled handlings to return before its end
 // lines, so their sampled counts equal the number of timing lines actually written.
