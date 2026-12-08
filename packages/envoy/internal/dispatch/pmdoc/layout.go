@@ -306,6 +306,9 @@ func (l *Layout) start(index int) int {
 //   - bareEmptyCode and wroteBlankEmptyCode: false in an incremental render (finish) and in block k
 //     (G7).
 //   - blockOffsets do not shape the markdown; Splice answers none.
+//   - codeBreaks starts again at each inline run, which decides its code's line endings from its
+//     own bytes, its prefix and its containers alone (codeLinesWritten); tree, codeRuns and
+//     codeJoins do not shape the markdown, and Splice answers no tree.
 func (l *Layout) Splice(markdown string, touched []int, read func(index int) (*Node, error)) (string, *Layout, bool) {
 	if len(touched) == 0 && l != nil {
 		return markdown, l, true

@@ -1,5 +1,6 @@
 /** @stack real a priority's description editor and a spec's live document, against a local
  *  Dispatch and PostgreSQL */
+import { readFileSync } from "node:fs";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createPriority, createProject, listPriorities } from "./api";
 import { cursorLabel, documentEditor, openSpec, placeCaret, placeCaretIn } from "./editor";
@@ -8,16 +9,20 @@ import { engineTables, goReadBack } from "./read-back";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// Go's Markdown parse pads a short row, so a corpus document cannot supply the unrepaired table.
-// A priority description loads through `setMarkdown`, which keeps the row short until an edit.
-// Each paste uses a fresh description and the same clipboard, with literal expected cell grids.
-const SHORT_TABLE = "| h1 | h2 | h3 |\n| --- | --- | --- |\n| a | b | c |\n| x |\n| d | e | f |\n";
-const REPAIRED_TABLE =
-  "| h1 | h2 | h3 |\n| --- | --- | --- |\n| a | b | c |\n| x |  |  |\n| d | e | f |\n";
-
-/** The full table the six cells `1` to `6` are copied from, the second table of each
- *  description, which no paste changes. */
-const FULL_TABLE = "| p | q |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n";
+// A priority description loads through `setMarkdown`, which keeps a short row as written until an
+// edit of its table. Each paste uses a fresh description and the same clipboard, with literal
+// expected cell grids. Each description holds the table and, after it, the full table the six cells
+// `1` to `6` are copied from, which no paste changes. Go's parse pads a short row, so the fixture
+// table, whose documents Go and the browser must read alike, holds none: the short table is a
+// document of `testdata/corpus-display`, which holds the shapes no writer stores.
+const SHORT = readFileSync(
+  new URL(
+    "../../envoy/internal/dispatch/pmdoc/testdata/corpus-display/table-short-row-then-full-table.md",
+    import.meta.url
+  ),
+  "utf8"
+);
+const REPAIRED = fixture("table-padded-row-then-full-table").markdown;
 const FULL_ROWS = [
   ["p", "q"],
   ["1", "2"],
@@ -115,12 +120,12 @@ for (const { first, name, target } of [
     await createProject({ key: "CORE", name: "Core" });
     const [unrepaired, repaired] = await Promise.all([
       createPriority({
-        description: `${SHORT_TABLE}\n${FULL_TABLE}`,
+        description: SHORT,
         owner: "alice",
         title: `Short row paste in ${name}`,
       }),
       createPriority({
-        description: `${REPAIRED_TABLE}\n${FULL_TABLE}`,
+        description: REPAIRED,
         owner: "alice",
         title: `Repaired table paste in ${name}`,
       }),

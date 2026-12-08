@@ -1,19 +1,20 @@
 diff --git a/lib/handle/inline-code.js b/lib/handle/inline-code.js
-index f2e99d5106908e80831febb6493327942ca416cd..e1765870813caa291f041aee78cc76f6e115c4d7 100644
+index f2e99d5106908e80831febb6493327942ca416cd..3c5c571101898b244df5496c0da80f223b612e3e 100644
 --- a/lib/handle/inline-code.js
 +++ b/lib/handle/inline-code.js
-@@ -39,6 +39,21 @@ export function inlineCode(node, _, state) {
+@@ -39,6 +39,22 @@ export function inlineCode(node, _, state) {
    // We can’t escape characters in `inlineCode`, but because eols are
    // transformed to spaces when going from markdown to HTML anyway, we can swap
    // them out.
 +  //
 +  // legion: a value that holds a line ending and no blank line is written by
 +  // `joinUnsafeLines`, which decides each line ending once, from the last
-+  // back, and reads the closing fence after a last line of spaces and tabs.
-+  // The scan below skips a line whose line ending a match took as the
-+  // character after its marker, and a line right after a CRLF it made one
-+  // space, and never sees the fence. A value holding a blank line is scanned
-+  // below as it always was.
++  // back, reads the closing fence after a last line of spaces and tabs, and
++  // also joins a line that opens a directive Go's reader refuses. The scan
++  // below skips a line whose line ending a match took as the character after
++  // its marker, and a line right after a CRLF it made one space, and never
++  // sees the fence. A value holding a blank line is scanned below as it
++  // always was.
 +  if (
 +    /[\r\n]/.test(value) &&
 +    !/\n[\t ]*[\r\n]|\r(?:[\t ]+[\r\n]|\r)/.test(value)
@@ -24,7 +25,7 @@ index f2e99d5106908e80831febb6493327942ca416cd..e1765870813caa291f041aee78cc76f6
    while (++index < state.unsafe.length) {
      const pattern = state.unsafe[index]
      const expression = state.compilePattern(pattern)
-@@ -74,3 +89,85 @@ export function inlineCode(node, _, state) {
+@@ -74,3 +90,150 @@ export function inlineCode(node, _, state) {
  function inlineCodePeek() {
    return '`'
  }
@@ -45,6 +46,10 @@ index f2e99d5106908e80831febb6493327942ca416cd..e1765870813caa291f041aee78cc76f6
 + * stop before the next line ending, so a pattern reads no more than the line
 + * after it and the first character after that: of the line ending after it,
 + * or of the closing fence.
++ * A line ending no pattern matches at is made a space too where the line
++ * after it, as written, opens a directive Go's reader refuses there
++ * (`refusesDirective`), outside a quote, whose marker keeps the line text to
++ * that reader.
 + *
 + * @param {string} value
 + * @param {State} state
@@ -63,11 +68,19 @@ index f2e99d5106908e80831febb6493327942ca416cd..e1765870813caa291f041aee78cc76f6
 +    }
 +  }
 +
++  const quoted = state.stack.includes('blockquote')
 +  /** @type {Array<string>} */
 +  const parts = []
 +  let end = value.length
 +  let following = value.length
 +  let followingJoined = false
++  // The line after the line ending at `following` as it is written, to the
++  // next line ending written as one, the fence after the last line: its first
++  // three characters after `trimStart`, whether it holds a `{`, and the whole
++  // of it, which only a line of three colons reads.
++  let followingLead = ''
++  let followingBrace = false
++  let followingLine = ''
 +  let position = value.length
 +
 +  while (position--) {
@@ -89,6 +102,22 @@ index f2e99d5106908e80831febb6493327942ca416cd..e1765870813caa291f041aee78cc76f6
 +        : /^[\t ]*$/.test(value.slice(position + 1))
 +          ? '`'
 +          : '')
++    const text = value.slice(position + 1, following)
++    const after =
++      following === value.length ? '`' : followingJoined ? ' ' : ''
++    const trimmed = text.trimStart()
++    const lead =
++      trimmed.length >= 3
++        ? trimmed.slice(0, 3)
++        : (
++            trimmed + (after === ' ' ? after + followingLead : after)
++          )
++            .trimStart()
++            .slice(0, 3)
++    const brace =
++      text.includes('{') || (followingJoined && followingBrace)
++    const whole =
++      text + (after === ' ' ? after + followingLine : after)
 +    let joined = false
 +    index = -1
 +
@@ -97,11 +126,18 @@ index f2e99d5106908e80831febb6493327942ca416cd..e1765870813caa291f041aee78cc76f6
 +      joined = atBreaks[index].test(line)
 +    }
 +
++    if (!joined && !quoted) {
++      joined = refusesDirective(lead, brace, whole)
++    }
++
 +    if (joined) {
 +      parts.push(value.slice(position + 1, end), ' ')
 +      end = start
 +    }
 +
++    followingLead = lead
++    followingBrace = brace
++    followingLine = whole
 +    followingJoined = joined
 +    following = start
 +    position = start
@@ -109,4 +145,34 @@ index f2e99d5106908e80831febb6493327942ca416cd..e1765870813caa291f041aee78cc76f6
 +
 +  parts.push(value.slice(0, end))
 +  return parts.reverse().join('')
++}
++
++/**
++ * legion: whether Go's reader refuses a paragraph's later line that, after
++ * the whitespace `trimStart` takes off, opens with `lead`, its first three
++ * characters: a leaf directive (`::` and a name's character), a line of three
++ * colons or more that is neither `:::` alone nor a typed block's opening, or a
++ * text directive (`:` and a name's character) on a line holding a `{`
++ * (`brace`). `whole` is the line, which a line of three colons is read as
++ * (`paragraphDirectiveReason` and `unsupportedDirectiveReason` in
++ * packages/envoy/internal/dispatch/pmdoc/directive.go). A typed block's
++ * opening after spaces and tabs alone is refused too, and the `atBreak` scan
++ * joins that line before this is asked.
++ *
++ * @param {string} lead
++ * @param {boolean} brace
++ * @param {string} whole
++ * @returns {boolean}
++ */
++function refusesDirective(lead, brace, whole) {
++  if (lead === ':::') {
++    const read = whole.trimStart()
++    return (
++      read !== ':::' &&
++      !/^:::[A-Za-z\d_-]+\{[^\u2028\u2029]*\}$/.test(read)
++    )
++  }
++
++  if (/^::[A-Za-z\d_-]/.test(lead)) return true
++  return brace && /^:[A-Za-z\d_-]/.test(lead)
 +}

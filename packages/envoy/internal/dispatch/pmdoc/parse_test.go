@@ -38,7 +38,7 @@ func TestRenderParseRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			md, err := Render(doc)
+			md, want, err := renderedTree(doc)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -46,7 +46,6 @@ func TestRenderParseRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("re-parse canonical markdown: %v\n%s", err, md)
 			}
-			want := asWritten(doc)
 			if !want.Equal(back) {
 				g, _ := back.JSON()
 				w, _ := want.JSON()

@@ -25,14 +25,10 @@ import (
 // written (inlineWithEscapes), so a parser change that moves what a run reads back as moves what
 // the renderer writes of it, and raises this number too.
 //
-// Version 5 writes a code span's line ending as a space where one of the browser editor's writer's
-// `atBreak` patterns matches the line after it (codeSpanAsWritten), as that writer does, the span's
-// closing fence counting as text of a last line of spaces and tabs; version 4
-// wrote each such line ending as it was, and a line holding one HTML tag behind its containers'
-// prefix. Since version 4, each blank line between two items of a list is written once; versions 1
-// and 3 wrote two lines for each blank line they counted there, the first carrying its containers'
-// prefix with the space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 5
+// Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
+// lines for each blank line they counted there, the first carrying its containers' prefix with the
+// space after it. Version 2 was that change alone, on a build without version 3's.
+const RendererVersion = 4
 
 type renderer struct {
 	b                bytes.Buffer
@@ -75,6 +71,13 @@ type renderer struct {
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
 	layout *Layout
+	// tree is the document this renderer writes, as asWritten gives it; codeBreaks, codeRuns and
+	// codeJoins are what it records of the line endings in its code spans' text (inline,
+	// code_span_lines.go), from which writtenTree gives the tree it wrote.
+	tree       *Node
+	codeBreaks []codeBreak
+	codeRuns   int
+	codeJoins  []codeJoin
 }
 
 // BlockOffset identifies one rendered block in byte offsets of the markdown, with the
@@ -179,7 +182,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
 	doc = asWritten(doc)
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		r = &renderer{spanBudget: spanCells, tree: doc}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
@@ -205,7 +208,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 }
 
 func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, tree: doc}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -1060,9 +1063,9 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // outside code it draws as a line break (white-space: break-spaces), and a hard break is written,
 // which both parsers read back as the editor draws it, except where nothing but whitespace follows
 // it in its textblock: a hard break there reads back as a backslash, and a line feed as nothing,
-// as trailing whitespace does. A line ending in code before a line that one of the browser
-// editor's writer's `atBreak` patterns matches is written as a space (codeSpanAsWritten), which
-// both parsers read a code span's line ending as.
+// as trailing whitespace does. A code span's text is written as it is here: the renderer decides
+// where it writes a line ending of it as a space (code_span_lines.go), and writtenTree is the tree
+// it wrote.
 //
 // It never writes doc, and shares doc's nodes, their attributes and their marks wherever they are
 // written as they are: only a node written otherwise, and the nodes above it, is a copy, so a
@@ -1169,14 +1172,8 @@ func holdsLineBreakToWrite(nodes []*Node) bool {
 				return true
 			}
 		case "text":
-			if node.Text == "" || node.Attrs.BlockID.Present() || len(node.Attrs.carried) > 0 || len(node.Children) > 0 {
-				return true
-			}
-			if HasMark(node, "inlineCode") {
-				if codeSpanJoinsALine(node.Text) {
-					return true
-				}
-			} else if strings.IndexByte(node.Text, '\n') >= 0 {
+			if node.Text == "" || node.Attrs.BlockID.Present() || len(node.Attrs.carried) > 0 || len(node.Children) > 0 ||
+				strings.IndexByte(node.Text, '\n') >= 0 && !HasMark(node, "inlineCode") {
 				return true
 			}
 		}
@@ -1278,8 +1275,7 @@ func withNulsWritten(node *Node, children []*Node) *Node {
 
 // writtenLineBreaks is a textblock's inline nodes with each soft break a space and each line feed
 // in text outside code followed by more than whitespace a hard break (asWritten), adjacent text
-// with the same marks merged, as the parser reads it, and then each code span's text as it is
-// written (codeSpanAsWritten). Whether only whitespace follows a node is
+// with the same marks merged, as the parser reads it. Whether only whitespace follows a node is
 // read once for the textblock, walking back from its end (onlyWhitespaceAfter), so a textblock of
 // many lines costs one walk of its nodes, not a walk of the rest of them at each line.
 func writtenLineBreaks(nodes []*Node) []*Node {
@@ -1328,13 +1324,6 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 			appendText(node.Text, node.Marks)
 		default:
 			out = append(out, node)
-		}
-	}
-	// Each text node here is out's own (appendText), so its text is written in place; the runs of
-	// a code span under the same marks are one node by now.
-	for _, node := range out {
-		if node.Type == "text" && HasMark(node, "inlineCode") && codeSpanJoinsALine(node.Text) {
-			node.Text = codeSpanAsWritten(node.Text)
 		}
 	}
 	return out

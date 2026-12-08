@@ -1,14 +1,15 @@
 kind: Fixed
 body: |-
-  Both Markdown writers join code-span lines matched by the browser writer's `atBreak` patterns.
-  This keeps the code in its paragraph at the top level, in a quote, a list item or a footnote.
-  The closing backticks count as part of a last line holding only spaces and tabs, so code that
-  ends in a line ending ends in a space, and three closing backticks no longer open a fenced code
-  block that takes the blocks after the code. The browser writer also joins a matching line after
-  another match or a CRLF, rather than skipping it. Code holding a blank line is written as
-  before. Go also removes one padding space from each end of code that contains a tab, as
-  CommonMark and the browser reader do, so spaces around a tab no longer grow with each save.
-  Stored renderings are written again with renderer version 5.
+  Go's Markdown writer writes a code span's line ending as a space only where the next line, as Go
+  writes it, would change the paragraph: a heading, a list item, a footnote definition, a
+  directive Go refuses, a setext underline or a matching table delimiter row, or a closing fence of
+  three backticks or more. The code then stays in its paragraph at the top level, in a quote, a
+  list item or a footnote, and every other code span keeps the bytes it had. Code that begins or
+  ends with a carriage return is padded as both readers read it. The browser writer also joins a
+  matching line after another match or a CRLF, and a line that opens a directive Go refuses.
+  Go's reader removes one padding space from each end of code that contains a tab, as CommonMark
+  and the browser reader do, so spaces around a tab no longer grow with each save, and stored
+  display trees are read again.
 time: 2026-12-07T21:33:54Z
 custom:
   Issue: pr7795
