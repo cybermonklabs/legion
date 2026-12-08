@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Attribution-move events require a non-empty deciding reason when written. Readers preserve that explanation and still accept retained events without it.
+time: 2026-12-08T22:33:12Z
+custom:
+  Issue: INFRA-5041

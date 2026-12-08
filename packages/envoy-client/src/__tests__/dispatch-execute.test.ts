@@ -20398,6 +20398,77 @@ describe("executeDispatchTool", () => {
     });
   });
 
+  test("reads attribution moves on both issues with the full deciding reason and retained events", async () => {
+    // A long trailer must retain the deciding key, not only its prefix.
+    const reason = `the body's trailer "Dispatch: ${"x".repeat(200)} DSP-43"`;
+    const retained = {
+      repo: "acme/widgets",
+      number: 41,
+      url: "https://github.com/acme/widgets/pull/41",
+      from: "DSP-42",
+      to: "DSP-43",
+      source: "title_body",
+    };
+    for (const key of ["DSP-42", "DSP-43"]) {
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        if (target.pathname === `/api/v1/issues/${key}`) {
+          return response({
+            key,
+            title: "Attribution move",
+            status: "open",
+            route: null,
+            open_asks: [],
+            children: [],
+            last_seq: 3,
+          });
+        }
+        if (target.pathname === `/api/v1/issues/${key}/events`) {
+          return response(
+            [
+              retained,
+              {
+                ...retained,
+                number: 42,
+                url: "https://github.com/acme/widgets/pull/42",
+                reason,
+              },
+            ].map((payload, index) => ({
+              seq: index + 2,
+              type: "issue.pull_request_attribution_changed",
+              actor: { kind: "system", id: "delivery-attribution" },
+              created_at: "2026-09-09T00:02:00Z",
+              payload,
+            }))
+          );
+        }
+        throw new Error(`unexpected request: ${target.pathname}`);
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref: `dispatch://${key}/log` },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      const prefix =
+        "issue.pull_request_attribution_changed · system delivery-attribution · 2026-09-09T00:02:00Z · Pull request acme/widgets";
+      const movement = "moved from DSP-42 to DSP-43, decided by title_body";
+      expect(result).toEqual({
+        text: [
+          `Key: ${key}`,
+          "Events:",
+          `- #2 ${prefix}#41 ${movement}`,
+          `- #3 ${prefix}#42 ${movement}: ${reason}`,
+        ].join("\n"),
+        details: { issue: key },
+      });
+    }
+  });
+
   test("reads each review of a document from a Dispatch log reference, with its version, reviewer and reason", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));

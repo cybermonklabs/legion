@@ -667,6 +667,10 @@ function eventHead(event: DispatchEvent): string | undefined {
     case "issue.updated":
     case "issue.closed":
       return `status ${event.payload.status}`;
+    case "issue.pull_request_attribution_changed": {
+      const { repo, number, from, to, source, reason } = event.payload;
+      return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
+    }
     default:
       return undefined;
   }

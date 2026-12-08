@@ -432,8 +432,9 @@ export type CheckResultRetractedEventPayload = z.output<
  *  goes on the issue it left and one on the issue it reached, each carrying this payload;
  *  `from` and `to` are those two issues, either null and never both, and `source` is what
  *  decided the new one (`external_link`, `github_issue_link`, `branch`, `title_body`,
- *  `commit_message`, or `none` where the pull request is now credited to nobody). */
-export const IssuePullRequestAttributionEventPayloadSchema = z
+ *  `commit_message`, or `none` where the pull request is now credited to nobody). `reason`
+ *  names the actual deciding input, including the selected trailer where one decided it. */
+export const WrittenIssuePullRequestAttributionEventPayloadSchema = z
   .strictObject({
     repo: z.string(),
     number: z.number().int(),
@@ -441,8 +442,15 @@ export const IssuePullRequestAttributionEventPayloadSchema = z
     from: z.string().nullable(),
     to: z.string().nullable(),
     source: z.string(),
+    reason: z.string().min(1),
   })
   .readonly();
+
+/** Retained events predate `reason`; keep their existing fields and preserve new explanations. */
+export const IssuePullRequestAttributionEventPayloadSchema =
+  WrittenIssuePullRequestAttributionEventPayloadSchema.unwrap()
+    .partial({ reason: true })
+    .readonly();
 
 export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema
