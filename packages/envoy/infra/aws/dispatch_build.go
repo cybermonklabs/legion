@@ -71,7 +71,7 @@ func (b *dispatchBuild) keptPolicies() pulumi.ResourceOption {
 
 // build registers every child, in the order each needs the ones before it.
 func (b *dispatchBuild) build() error {
-	b.region = providerRegion(b.ctx, b.invoke)
+	b.region = resolveRegion(b.ctx, "", b.invoke)
 	b.account = awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke).AccountId()
 	var err error
 	if b.args.SubnetIds != nil {
@@ -85,9 +85,7 @@ func (b *dispatchBuild) build() error {
 	if err := b.newTaskGroup(); err != nil {
 		return err
 	}
-	if b.args.ClusterArn != nil {
-		b.cluster = b.args.ClusterArn.ToStringOutput()
-	} else if b.cluster, err = newCluster(b.ctx, b.s.name, b.tags(""), b.child); err != nil {
+	if b.cluster, err = resolveCluster(b.ctx, b.s.name, b.args.ClusterArn, b.tags(""), b.child); err != nil {
 		return err
 	}
 	if b.args.AlarmTopicArn != nil {

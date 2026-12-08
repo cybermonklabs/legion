@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 
@@ -175,7 +176,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	if err != nil {
 		return nil, err
 	}
-	taskGroup := pulumi.StringOutput{}
+	var taskGroup pulumi.StringOutput
 	var groupRules []pulumi.Resource
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
@@ -212,7 +213,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	}
 
 	// The API token the container reads: the consumer's, or one the component makes.
-	tokenArn, tokenVersion := pulumi.StringOutput{}, pulumi.StringOutput{}
+	var tokenArn, tokenVersion pulumi.StringOutput
 	if args.ApiTokenSecretArn != nil {
 		tokenArn, tokenVersion = args.ApiTokenSecretArn.ToStringOutput(), args.ApiTokenSecretVersionId.ToStringOutput()
 	} else {
@@ -228,7 +229,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	// image, writes the logs and reads each listed webhook's secret, since it can read nothing
 	// else. The seed's ARN is resolved once, for its policy and for the container.
 	var policies []pulumi.Resource
-	executionRole, executionRoleName := pulumi.StringOutput{}, pulumi.StringOutput{}
+	var executionRole, executionRoleName pulumi.StringOutput
 	if args.ExecutionRoleArn != nil {
 		executionRole, executionRoleName = args.ExecutionRoleArn.ToStringOutput(), args.ExecutionRoleName.ToStringOutput()
 	} else {
@@ -274,7 +275,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 
 	// The task role the component makes only opens ECS Exec's channels: the listener calls no AWS
 	// API.
-	taskRole := pulumi.StringOutput{}
+	var taskRole pulumi.StringOutput
 	if args.TaskRoleArn != nil {
 		taskRole = args.TaskRoleArn.ToStringOutput()
 	} else {
@@ -289,10 +290,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		taskRole, policies = role.Arn, append(append(policies, waits...), exec)
 	}
 
-	region := pulumi.String(args.Region).ToStringOutput()
-	if args.Region == "" {
-		region = providerRegion(ctx, invoke)
-	}
+	region := resolveRegion(ctx, args.Region, invoke)
 	definitions := pulumi.All(
 		args.NatsUrls.ToStringArrayOutput(),
 		logGroup.Name,
@@ -331,10 +329,8 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		return nil, err
 	}
 
-	cluster := pulumi.StringOutput{}
-	if args.ClusterArn != nil {
-		cluster = args.ClusterArn.ToStringOutput()
-	} else if cluster, err = newCluster(ctx, name, tags, child); err != nil {
+	cluster, err := resolveCluster(ctx, name, args.ClusterArn, tags, child)
+	if err != nil {
 		return nil, err
 	}
 
@@ -392,7 +388,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		return nil, err
 	}
 
-	alarmTopic := pulumi.StringOutput{}
+	var alarmTopic pulumi.StringOutput
 	if args.AlarmTopicArn != nil {
 		alarmTopic = args.AlarmTopicArn.ToStringOutput()
 	} else if alarmTopic, err = newAlarmTopic(ctx, name, tags, child); err != nil {
@@ -464,13 +460,13 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 		return listenerSettings{}, err
 	}
 	return listenerSettings{
-		cloudMapServiceName: or(args.CloudMapServiceName, name),
-		cloudMapLogicalName: or(args.CloudMapServiceLogicalName, name+"-cloudmap"),
-		family:              or(args.Family, name),
-		logGroupName:        or(args.LogGroupName, "/ecs/"+name),
-		cpu:                 or(args.Cpu, "256"),
-		memory:              or(args.Memory, "512"),
-		metricNamespace:     or(args.MetricNamespace, "Envoy/"+name),
+		cloudMapServiceName: cmp.Or(args.CloudMapServiceName, name),
+		cloudMapLogicalName: cmp.Or(args.CloudMapServiceLogicalName, name+"-cloudmap"),
+		family:              cmp.Or(args.Family, name),
+		logGroupName:        cmp.Or(args.LogGroupName, "/ecs/"+name),
+		cpu:                 cmp.Or(args.Cpu, "256"),
+		memory:              cmp.Or(args.Memory, "512"),
+		metricNamespace:     cmp.Or(args.MetricNamespace, "Envoy/"+name),
 		logRetentionDays:    orInt(args.LogRetentionDays, defaultLogRetentionDays),
 	}, nil
 }
@@ -551,7 +547,7 @@ func (args *WebhookListenerArgs) environment(natsUrls []string) rendering.Listen
 	return rendering.ListenerEnv{
 		MachineID:               args.MachineID,
 		NatsUrls:                natsUrls,
-		ListenHost:              or(args.ListenHost, defaultListenHost),
+		ListenHost:              cmp.Or(args.ListenHost, defaultListenHost),
 		NatsReplicas:            orInt(args.NatsReplicas, 1),
 		Webhooks:                args.Webhooks,
 		ReviewerAppId:           args.ReviewerAppId,

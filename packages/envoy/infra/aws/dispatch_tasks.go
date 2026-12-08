@@ -1,6 +1,8 @@
 package aws
 
 import (
+	"cmp"
+
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
@@ -184,7 +186,7 @@ func (b *dispatchBuild) newAssetCopy() error {
 				{Key: "essential", Value: false},
 				{Key: "user", Value: "0"},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-				{Key: "command", Value: []string{"cp -a " + or(b.args.WebDist, defaultWebDist) + "/assets/. /assets"}},
+				{Key: "command", Value: []string{"cp -a " + cmp.Or(b.args.WebDist, defaultWebDist) + "/assets/. /assets"}},
 				{Key: "mountPoints", Value: []core.Object{mountAt(volume, "/assets", false)}},
 				{Key: "logConfiguration", Value: awslogs(group, region, source)},
 			},
@@ -382,7 +384,9 @@ func (b *dispatchBuild) newBackup() error {
 
 // environment is the Environment dimension of the backup's metric and the upload's DISPATCH_ENV:
 // the input of that name, or <namePrefix><name>.
-func (s dispatchSettings) environment(args *DispatchArgs) string { return or(args.Environment, s.base) }
+func (s dispatchSettings) environment(args *DispatchArgs) string {
+	return cmp.Or(args.Environment, s.base)
+}
 
 // scratchVolumes are task volumes of names on the task's own storage.
 func scratchVolumes(names ...string) ecs.TaskDefinitionVolumeArray {

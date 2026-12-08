@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 
@@ -448,7 +449,7 @@ func (b *dispatchBuild) newPrivateDns() error {
 	if p == nil {
 		return nil
 	}
-	logical := or(p.ServiceLogicalName, b.s.logical("internal-cloudmap"))
+	logical := cmp.Or(p.ServiceLogicalName, b.s.logical("internal-cloudmap"))
 	label := firstLabel(l.Hostname)
 	service, err := servicediscovery.NewService(b.ctx, logical, &servicediscovery.ServiceArgs{
 		Name: pulumi.String(label), NamespaceId: p.NamespaceId,

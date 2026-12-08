@@ -7,8 +7,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// dnsLabelMax is the 63 characters a DNS label holds, which Cloud Map holds each label of a service's
-// name and of a namespace's name to.
+// dnsLabelMax is the 63 characters a DNS label holds. Cloud Map holds each label of a service's name
+// to it, and Route 53, which serves a private namespace, holds each label of the namespace's name.
 const dnsLabelMax = 63
 
 // checkCloudMapNames refuses a component name that makes a Cloud Map name Cloud Map refuses, which
@@ -16,12 +16,18 @@ const dnsLabelMax = 63
 // name, each one DNS label: the service's when cloudMapServiceName is unset, and the first label of
 // the namespace it makes when no namespace is named. A cloudMapServiceName you give may hold dots,
 // as an SRV-style _name._tcp does, and is yours. namePrefix shortens neither derived name, so
-// checkRoleNames's bound, which namePrefix lifts, does not hold them.
+// checkRoleNames's bound, which namePrefix lifts, does not hold them. When both derived names are
+// too long, the one refusal names both inputs, so one change settles it.
 func checkCloudMapNames(name string, namesService, makesNamespace bool) error {
-	if !namesService && len(name) > dnsLabelMax {
-		return core.InputErrorf("cloudMapServiceName", "the Cloud Map service name %q, the component's name, is longer than the %d characters a DNS label takes: set cloudMapServiceName, or shorten the component's name", name, dnsLabelMax)
+	if len(name) <= dnsLabelMax {
+		return nil
 	}
-	if makesNamespace && len(name) > dnsLabelMax {
+	switch {
+	case !namesService && makesNamespace:
+		return core.InputErrorf("cloudMapServiceName", "the component's name %q is longer than the %d characters a DNS label takes, and it names both the Cloud Map service and the namespace %q: set cloudMapServiceName and name a namespace, or shorten the component's name", name, dnsLabelMax, name+".internal")
+	case !namesService:
+		return core.InputErrorf("cloudMapServiceName", "the Cloud Map service name %q, the component's name, is longer than the %d characters a DNS label takes: set cloudMapServiceName, or shorten the component's name", name, dnsLabelMax)
+	case makesNamespace:
 		return core.InputErrorf("cloudMapNamespaceName", "the namespace %q the component makes has a first label longer than the %d characters a DNS label takes: name a namespace, or shorten the component's name", name+".internal", dnsLabelMax)
 	}
 	return nil
