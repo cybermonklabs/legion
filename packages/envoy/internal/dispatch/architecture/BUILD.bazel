@@ -1,0 +1,90 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The row whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# keep
+ALONE = ["TestSyncDeadlineIsRecordedOnTheRow"]
+
+go_library(
+    name = "architecture",
+    srcs = [
+        "flight.go",
+        "importer.go",
+        "push.go",
+        "ticker.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/texttrees",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "architecture_test",
+    srcs = [
+        "importer_record_test.go",
+        "importer_refusers_test.go",
+        "importer_supersede_test.go",
+        "importer_test.go",
+        "parallel_rule_test.go",
+        "push_test.go",
+        "ticker_lease_test.go",
+        "ticker_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    data = [
+        "//packages/envoy/scripts:fixtures/github/push.json",  # keep
+    ],
+    embed = [":architecture"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "architecture_alone_test",
+    of = "architecture_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
+)
