@@ -5,7 +5,22 @@
  * without the components of `urgency.tsx`.
  */
 import type { AskUrgency } from "../../api/types";
-import { askBlockTint, askUrgencyAccent } from "../../theme/classes";
+import {
+  askBlockTint,
+  askUrgencyAccent,
+  badgeHigh,
+  badgeLow,
+  badgeMed,
+} from "../../theme/classes";
+import { badgeBlocking } from "../../theme/shell-classes";
+
+/** The row badge's colour on the canvas; the block pill lifts the same hues one step. */
+export const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
+  blocking: badgeBlocking,
+  high: badgeHigh,
+  low: badgeLow,
+  med: badgeMed,
+};
 
 /** The human label of each ask urgency, shared by the Inbox card, the composer's urgency picker,
  * and a document's decision blocks. */

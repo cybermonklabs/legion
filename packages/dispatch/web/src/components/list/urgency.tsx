@@ -4,24 +4,13 @@ import type { Ask, AskUrgency } from "../../api/types";
 import { ReadingViewSlotsContext, StripMark } from "../../features/inbox/reading-view-slots";
 import {
   askBlockPill,
-  badgeHigh,
-  badgeLow,
-  badgeMed,
   pageFailedText,
   pagePaperBg,
   pageStateText,
 } from "../../theme/classes";
-import { badgeBlocking, pageQuietText, surfaceBg } from "../../theme/shell-classes";
+import { pageQuietText, surfaceBg } from "../../theme/shell-classes";
 import { useTooltips } from "../tooltips";
-import { askUrgency, URGENCY_LABELS } from "./urgency-words";
-
-/** The row badge's colour on the canvas; the block pill lifts the same hues one step. */
-const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
-  blocking: badgeBlocking,
-  high: badgeHigh,
-  low: badgeLow,
-  med: badgeMed,
-};
+import { askUrgency, URGENCY_BADGES, URGENCY_LABELS } from "./urgency-words";
 
 /** The notch inside `NoTooltips` stands on the page's paper, separate from `main`'s ground so
  *  the page colour-pair test reads each branch against its own background. */
