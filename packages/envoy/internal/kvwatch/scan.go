@@ -25,7 +25,7 @@ const ScanIdleTimeout = 10 * time.Second
 // markers the watch delivered. In a key scan, a key counts in both when the watch delivers a
 // marker written after the list and the leader read returns a put. A leader read that finds no
 // value adds to neither count. Do not report the counts as one total of "keys": a few claims
-// beside many subjects would read as claims left unrestored (LEGION-360).
+// beside many subjects would read as claims left unrestored.
 type KeyScan struct {
 	Puts    int
 	Markers int
@@ -73,14 +73,14 @@ func ScanMetaOnly() ScanOption {
 // (bus.KeyValue.StoredKeys), which names a key another client writes again while the scan runs. The
 // values come from one watch of the same pattern, opened after the list, that delivers the markers
 // too. The watch's nil entry ends only its first delivery, and that delivery can end before a key
-// another client writes again while it runs, whose new message then comes after the nil entry
-// (dispatch://INFRA-6356 found 1,438 such first deliveries in 14,231). So the scan ends only once it
-// has handed over each listed key the bucket still holds. After the nil entry, the scan reads a
-// listed key from the stream's leader (bus.KeyValue.GetFromLeader) if the first delivery left it
-// out or its newest entry for the key is a marker written after the list. The scan hands over a
-// value from that read and skips the key if the leader finds none. The scan hands over each put
-// the watch delivers, even for a key the list does not name or one it has already handed over.
-// visitLive never sees a marker, and an error it returns ends the scan with that error.
+// another client writes again while it runs, whose new message then comes after the nil entry. So
+// the scan ends only once it has handed over each listed key the bucket still holds. After the nil
+// entry, the scan reads a listed key from the stream's leader (bus.KeyValue.GetFromLeader) if the
+// first delivery left it out or its newest entry for the key is a marker written after the list.
+// The scan hands over a value from that read and skips the key if the leader finds none. The scan
+// hands over each put the watch delivers, even for a key the list does not name or one it has
+// already handed over. visitLive never sees a marker, and an error it returns ends the scan with
+// that error.
 //
 // Beside the watch, a scan sends one STREAM.INFO for the state, one for each page of the list, and
 // one stream message get per listed key it reads from the leader. A key whose newest message is

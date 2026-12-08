@@ -30,29 +30,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// On 2026-11-22 the webhook listener's start began the role claim scan through a Service that
-// still pointed at the VM hub. The Service's switch to the clustered hub reset the connection one
-// second in, nats.go reconnected to the clustered hub a second later, and no further entry came:
-// the scan's idle bound (kvwatch.ScanIdleTimeout) ended it after 4,577 of the bucket's 17,454
-// entries, and the listener exited. A run that spans a reconnect is not shown to have read the
-// whole bucket, complete or not: after the reconnect either the idle bound fires first, or nats.go
-// makes the ordered consumer again at the next stream sequence on whatever server the connection
-// now reaches, where that sequence need not name the same entry. So such a run is made again
-// (scanRoleClaims). The first case is that morning: the forwarder in front of the client points at
-// server A and then at server B, whose buckets differ in three claims, and the claims Open keeps
-// must be B's alone, never one only A holds that the first run read before the switch, though the
-// run that spanned the switch ends complete on what it read. The second is a reconnect to the same
-// server, the third a reconnect that has to wait for the server's port. The fourth is a reconnect
-// whose handshake the server does not answer for a while: nats.go holds the connection's lock
-// through that handshake, so every read of the connection's status or count waits for it, and the
-// scan must notice the reconnect all the same, by the connection's own notice.
+// A run of the role claim scan that spans a reconnect is not shown to have read the whole bucket,
+// complete or not: after the reconnect either the idle bound (kvwatch.ScanIdleTimeout) fires first,
+// or nats.go makes the ordered consumer again at the next stream sequence on whatever server the
+// connection now reaches, where that sequence need not name the same entry. So such a run is made
+// again (scanRoleClaims). The first case is a new server: the forwarder in front of the client
+// points at server A and then at server B, whose buckets differ in three claims, and the claims
+// Open keeps must be B's alone, never one only A holds that the first run read before the switch,
+// though the run that spanned the switch ends complete on what it read. The second is a reconnect
+// to the same server, the third a reconnect that has to wait for the server's port. The fourth is
+// a reconnect whose handshake the server does not answer for a while: nats.go holds the
+// connection's lock through that handshake, so every read of the connection's status or count waits
+// for it, and the scan must notice the reconnect all the same, by the connection's own notice.
 //
 // The scan's timers run on a clocktest fake that each case moves (roleScanSeams.clock, scanCase):
 // its deadline, its polls of the connection and each run's idle bound. A case moves the fake past
 // one only once the scan has armed it, at the point of the case where that timer comes due. What
 // the bucket's watch hands each run is a gate the case keeps (scanGate): the first run is held at an
-// entry, the case acts on the connection, and then ends the run as a run that spanned a reconnect
-// ended that morning, on its idle bound, or complete. nats.go makes each reconnect at once
+// entry, the case acts on the connection, and then ends the run on its idle bound, as a run that
+// spans a reconnect can end, or complete. nats.go makes each reconnect at once
 // (forceReconnect) rather than after its reconnect wait, which no verdict reads.
 func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 	t.Parallel()
@@ -1108,9 +1104,8 @@ func requireRevisions(t *testing.T, got, want map[string]uint64, whose string) {
 }
 
 // scanForwarder is the TCP forwarder the role claim scan's cases put between their client and its
-// NATS server, as the Service in front of the hub was on 2026-11-22. It relays each connection it
-// accepts to the server it points at. switchTo points it at another server and drops every
-// connection it relays, as the Service's switch reset them; closePort stops it listening and drops
+// NATS server. It relays each connection it accepts to the server it points at. switchTo points
+// it at another server and drops every connection it relays. closePort stops it listening and drops
 // them, so a reconnect fails at TCP, and openPort listens again. Its address is a port the kernel
 // chose at an address of its own (testport.LoopbackIP), held for the test's life by a reservation
 // that never listens (testport.Reserve): a dial while the port is closed is refused, and a program

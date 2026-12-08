@@ -1228,8 +1228,8 @@ func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.Key
 //
 // WatchKeys' error is returned unchanged. Before the nil entry, ctx ending or updates closing
 // returns complete false with no error. The caller reads its own ctx to distinguish those cases
-// and name its error. Retirement owns that incomplete watch and does not hold the caller
-// (retireRead).
+// and name its error. When ctx ends the read, retirement owns that incomplete watch and does not
+// hold the caller (retireRead).
 func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jetstream.KeyValueEntry), opts ...jetstream.WatchOpt) (complete bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
