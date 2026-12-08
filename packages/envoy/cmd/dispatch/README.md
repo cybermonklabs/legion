@@ -6051,12 +6051,14 @@ Its release follows `legion-envoy-v35.69.0` for the same reason as `202612010759
 Migration `20261205050631` requires `20261201193844` and `20261203111020` to be applied first, for the order of the versions: it moves every block type from 15 to 16, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes those two left on it but the values it moves, in the same bounded shape, so `ask` keeps the `waits_on_person: true` that `20261203111020` added.
 Version 16 makes `check`'s `ci_repo` creatable, so it leaves the `check/ci_repo` attribute node as `20261201193844` left it, read from version 14 and created from version 16, and it leaves the `decision` group at the `creatable_since` 15 that `20261201193844` left it at.
 It moves `creatable_since` from 16 to 17 on `plan_role`, and leaves its `since` as it was, so a build at version 16 does not create it, by the same rule: this change does not write it.
-It also sorts above `20261202010918_pull_request_link_reads`, whose `create sequence` takes the census's size exemptions from every later pending migration, as `20261129073743`'s does, and above `20261203165024_question_revisions_graph_nodes_triggers` and `20261203165025_question_revisions_graph_tuples_triggers`, whose triggers on `graph_nodes` and on `graph_tuples` the census reads as touching each with more than bounded writes.
-While either trigger migration is pending, the census admits no later migration for bounded writes of its table.
-This release therefore follows `legion-envoy-v35.138.2`, the first release that holds both trigger migrations, which holds `20261201081635`, `20261129073743` and `20261202010918` too.
-That release also holds `20261203165026`, `20261203165027`, `20261203183106`, `20261203200310` and `20261204124951`, which create functions and triggers.
-The census reads no function's or trigger's body, so while any of those five is pending before `20261205050631` it refuses that migration's insert into `graph_tuples` beside its question triggers.
-`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes its census with the migrations through `20261204124951` applied first.
+Some earlier pending migrations make the census refuse this migration above the table limit.
+A pending `create sequence` takes the census's size exemptions from every later pending migration.
+Pending migrations that create triggers on `graph_nodes` or `graph_tuples` prevent admission for later bounded writes of that table.
+Pending migrations that create functions or triggers prevent the proof that the question triggers cannot fire.
+Apply the prerequisite release named in the header of `20261205050631` before this release.
+That header lists the earlier migrations and their first releases.
+It also lists every lower migration missing from the prerequisite release, with the commands that give those facts.
+`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs the census after the listed deployment steps.
 The `graph_tuples` insert is admitted beside `20261203165025`'s three question-map triggers under the non-firing proof described in "Pre-deploy census": each row gives `kind` as `version` or `creatable_since` and `to_kind` as `value`, so the insert trigger cannot fire.
 
 ### The view over the store

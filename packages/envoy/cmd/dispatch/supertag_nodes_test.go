@@ -295,7 +295,12 @@ const (
 
 // TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema holds the
 // migration to bounded writes over the release before and compares the resulting block
-// schema with blocks.json. Without the migration, schemaDrift reports the difference on ask.
+// schema with blocks.json. A later type migration runs after it, as it does on a deployment:
+// 20261205050631_graph_supertags_check_ci_repo_creatable writes the whole attributes of `ask`,
+// `waits_on_person: true` among them, so without 20261203111020 the `ask` row still matches the
+// file and schemaDrift reports nothing. This test then fails in
+// requireTypeNodeValuesAreTheirTuples: the `ask` row holds `waits_on_person`
+// and no tuple states it.
 func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -541,34 +546,29 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // 20261201193844_graph_supertags_version_15 follow legion-envoy-v35.69.0 (the change entries
 // pr5542-block-schema-12, plan-role-reader, INFRA-7154-Added-20261201-081635 and
 // pr4173-decisions-are-nodes of packages/envoy say so).
-// 20261202010918_pull_request_link_reads, first in legion-envoy-v35.108.0, opens with a `create
-// sequence` too, a statement off the census's keep-on list (pgmigrate's listedKind), so it takes
-// the size exemptions from every pending migration after it, and a deployment applies it before any
-// later migration that needs them: the release that holds the type migration
+// 20261202010918_pull_request_link_reads opens with a `create sequence` too, a statement off the
+// census's keep-on list (pgmigrate's listedKind), so it takes the size exemptions from every
+// pending migration after it, and a deployment applies it before any later migration that needs
+// them: the release that holds the type migration
 // 20261203111020_graph_supertags_ask_waits_on_person follows the first release that holds it (the
 // change entry typed-document-attributes of packages/envoy says so).
 // 20261203165024_question_revisions_graph_nodes_triggers and
-// 20261203165025_question_revisions_graph_tuples_triggers, both first in legion-envoy-v35.138.2,
-// create triggers on graph_nodes and on graph_tuples, which the census reads as touching each of
-// them with more than bounded writes, and the census reads a table's keys, rules and triggers as
-// they stand before any pending migration applies, so while either is pending the census admits no
-// later pending migration for bounded writes of its table. The release that holds the type
-// migration 20261205050631_graph_supertags_check_ci_repo_creatable follows legion-envoy-v35.138.2,
-// the first release that holds both (the change entry INFRA-7087-Added-20261205-050631 of
-// packages/envoy says so). A deployment meets each migration numbered above one of these over a
-// store where it is applied already, and the census judges it there
+// 20261203165025_question_revisions_graph_tuples_triggers create triggers on graph_nodes and on
+// graph_tuples, which the census reads as touching each of them with more than bounded writes, and
+// the census reads a table's keys, rules and triggers as they stand before any pending migration
+// applies, so while either is pending the census admits no later pending migration for bounded
+// writes of its table. A deployment meets each migration numbered above one of these over a store
+// where it is applied already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
 //
-// 20261203165026_question_revisions_project_access_triggers and
-// 20261203165027_question_revisions_projects_triggers, both first in legion-envoy-v35.138.2,
-// 20261203183106_issue_role_holders_by_session and 20261203200310_pull_request_attribution_tried,
-// both first in legion-envoy-v35.138.0, and 20261204124951_events_issue_sessions, first in
-// legion-envoy-v35.123.1, create functions
-// and triggers. The census reads no function's or trigger's body, so while any of those five is
-// pending it admits no later pending migration for bounded writes of graph_tuples beside its
-// question triggers (cmd/dispatch/README.md, "Pre-deploy census"). The release that holds
-// 20261205050631_graph_supertags_check_ci_repo_creatable follows legion-envoy-v35.138.2, which holds
-// all five, so a step ends at 20261204124951, the newest of them.
+// 20261204124951_events_issue_sessions is the newest of the five migrations below
+// 20261205050631_graph_supertags_check_ci_repo_creatable that create functions and triggers. The
+// census reads no function's or trigger's body, so while any of those five is pending it admits no
+// later pending migration for bounded writes of graph_tuples beside its question triggers
+// (cmd/dispatch/README.md, "Pre-deploy census"), and a step ends at 20261204124951. The header of
+// 20261205050631 names those migrations, the release a deployment applies before 20261205050631,
+// the first release of each migration, and the migrations below 20261205050631 that release lacks,
+// each with the read that gives it.
 var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261203165024, 20261203165025, 20261204124951}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations

@@ -53,26 +53,51 @@
 -- 20261125125703_btree_gin, whose release note requires its release to be applied before any
 -- release that holds a later migration. A pending `create sequence`, a statement of a kind off the
 -- census's keep-on list, takes the same exemptions from every later pending migration, and this
--- migration sorts above two that open with one: 20261129073743_pull_request_window_facts, first in
--- legion-envoy-v35.69.0, and 20261202010918_pull_request_link_reads, first in
--- legion-envoy-v35.108.0. It also sorts above 20261203165024_question_revisions_graph_nodes_triggers
--- and 20261203165025_question_revisions_graph_tuples_triggers, both first in
--- legion-envoy-v35.138.2, which create triggers on graph_nodes and on graph_tuples: the census reads
--- each as touching its table with more than bounded writes, and reads a table's keys, rules and
--- triggers as they stand before any pending migration applies, so while either is pending the
--- census admits no later migration for bounded writes of its table. Over a store where one of the
--- four is pending, the census therefore refuses this migration where graph_nodes or graph_tuples is
--- above its limit, so this migration's release note requires legion-envoy-v35.138.2, the first
--- release that holds 20261201081635 and all four, to be applied first. That release also holds
--- 20261203165026, 20261203165027, 20261203183106, 20261203200310 and 20261204124951, which create
--- functions and triggers. The census reads no function's or trigger's body, so while any of those
--- five is pending before this migration it refuses this migration's insert into graph_tuples beside
--- its question triggers. A store that release migrated can still meet one migration pending beside
--- this one that sorts below it: 20261203111020_graph_supertags_ask_waits_on_person, first in
--- legion-envoy-v35.142.0, a type migration of bounded writes alone.
--- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema takes the census over every
--- migration pending after 20261204124951 together with this one, and fails where the census refuses
--- one. Over a store where 20261203165025 is applied, the census also
+-- migration sorts above two that open with one: 20261129073743_pull_request_window_facts and
+-- 20261202010918_pull_request_link_reads. It also sorts above
+-- 20261203165024_question_revisions_graph_nodes_triggers and
+-- 20261203165025_question_revisions_graph_tuples_triggers, which create triggers on graph_nodes and
+-- on graph_tuples: the census reads each as touching its table with more than bounded writes, and
+-- reads a table's keys, rules and triggers as they stand before any pending migration applies, so
+-- while either is pending the census admits no later migration for bounded writes of its table.
+-- And it sorts above five that create functions and triggers:
+-- 20261203165026_question_revisions_project_access_triggers,
+-- 20261203165027_question_revisions_projects_triggers,
+-- 20261203183106_issue_role_holders_by_session, 20261203200310_pull_request_attribution_tried and
+-- 20261204124951_events_issue_sessions. The census reads no function's or trigger's body, so while
+-- any of those five is pending it refuses this migration's insert into graph_tuples beside its
+-- question triggers. Over a store where one of these nine is pending, the census therefore refuses
+-- this migration where graph_nodes or graph_tuples is above its limit.
+--
+-- The release to apply first. This migration's release note requires legion-envoy-v35.142.0 to be
+-- applied before it. Each "first in" below is the lowest-numbered legion-envoy tag whose
+-- `git ls-tree --name-only refs/tags/<tag> -- packages/envoy/internal/dispatch/store/migrations/`
+-- lists the migration's file:
+--   20261129073743 is first in legion-envoy-v35.69.0;
+--   20261202010918 is first in legion-envoy-v35.108.0;
+--   20261201081635_graph_supertags_check_ci_repo, which makes `ci_repo` readable, is first in
+--   legion-envoy-v35.119.0;
+--   20261204124951 is first in legion-envoy-v35.123.1;
+--   20261203183106 and 20261203200310 are first in legion-envoy-v35.135.0;
+--   20261203165024, 20261203165025, 20261203165026 and 20261203165027 are first in
+--   legion-envoy-v35.138.2;
+--   20261203111020_graph_supertags_ask_waits_on_person, which this migration requires (above), is
+--   first in legion-envoy-v35.142.0.
+-- So legion-envoy-v35.142.0 is the first release that holds all eleven. The migrations below this
+-- one that legion-envoy-v35.142.0 lacks are the lines that
+--   M=packages/envoy/internal/dispatch/store/migrations
+--   comm -23 <(git ls-tree --name-only HEAD -- $M/ | sed 's#.*/##' | grep 'up.sql$' | \
+--     awk -F_ '$1 < 20261205050631' | sort) <(git ls-tree --name-only \
+--     refs/tags/legion-envoy-v35.142.0 -- $M/ | sed 's#.*/##' | grep 'up.sql$' | sort)
+-- prints: none, at the head that last changed this list.
+-- A deployment from that release meets each such migration pending beside this one.
+-- A change that adds one names a later prerequisite release that holds it, or has deploySteps in
+-- cmd/dispatch/supertag_nodes_test.go leave it pending in this migration's census step.
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema takes the census with every
+-- migration through 20261204124951 applied, 20261203111020 among them, over every migration pending
+-- after 20261204124951 together with this one, and fails where the census refuses one.
+--
+-- Over a store where 20261203165025 is applied, the census also
 -- reads the three triggers it creates on graph_tuples (graph_tuples_question_revisions_inserted,
 -- graph_tuples_question_revisions_changed and graph_tuples_question_revisions_deleted), which
 -- pgmigrate's reviewedTriggers does not hold. The census admits this migration's insert into

@@ -19,23 +19,15 @@ body: |-
     `20261201193844_graph_supertags_version_15`, which moves every block type to 15, and
     `20261203111020_graph_supertags_ask_waits_on_person`, which marks `ask` as waiting on a person.
 
-    Apply `legion-envoy-v35.138.2`, the first release that holds migrations
-    `20261203165024_question_revisions_graph_nodes_triggers` and
-    `20261203165025_question_revisions_graph_tuples_triggers`, and so a release that holds
-    `20261201081635_graph_supertags_check_ci_repo` and reads `ci_repo`, before this release, and
-    `legion-envoy-v35.69.0`, the first release that holds migration
-    `20261129073743_pull_request_window_facts`, before that. A build of the release before must
-    read a `ci_repo` this release writes, and while `20261129073743_pull_request_window_facts`,
-    `20261202010918_pull_request_link_reads`, `20261203165024` or `20261203165025` is pending, the
-    pre-deploy census refuses this release's type migration
-    `20261205050631_graph_supertags_check_ci_repo_creatable` where `graph_nodes` or `graph_tuples`
-    is above 1 GiB; `legion-envoy-v35.138.2` holds all four. It also holds `20261203165026`,
-    `20261203165027`, `20261203183106`, `20261203200310` and `20261204124951`, which create
-    functions and triggers. The census reads no function's or trigger's body, so while any of those
-    five is pending before `20261205050631` it refuses that migration's insert into `graph_tuples`
-    beside its question triggers. Over a store where `20261203165025` is applied, the census admits
-    that migration's insert into `graph_tuples` above 1 GiB by proving
-    that its literal rows cannot fire the three `graph_tuples_question_revisions_*` triggers.
+    Before this release, apply the prerequisite release named in the header of
+    `20261205050631_graph_supertags_check_ci_repo_creatable.up.sql`.
+    Follow that release's prerequisites too.
+    Pending migrations can make the pre-deploy census refuse this type migration above its
+    table limit. The header lists those migrations, their first releases, and every lower
+    migration missing from the prerequisite release, with the commands that give those facts.
+    A build of that prerequisite release reads a `ci_repo` this release writes.
+    The census admits this migration's literal tuples above 1 GiB by proving that they cannot
+    fire the installed question-map triggers.
 time: 2026-12-05T05:06:31Z
 custom:
     Issue: INFRA-7087

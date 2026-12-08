@@ -75,12 +75,14 @@ The previous build ignores the new JSON field and still treats only `ask` as wai
 To roll back this release, roll back the image and leave the node and tuple in the store.
 A migration that makes another type wait on a person must also replace `search_document_text`, which strips fenced `:::ask{…}` blocks from search text by name.
 
-Migration `20261205050631_graph_supertags_check_ci_repo_creatable` requires `20261201193844_graph_supertags_version_15` and `20261203111020_graph_supertags_ask_waits_on_person` first, and its release follows `legion-envoy-v35.138.2`, the first release that holds `20261203165024_question_revisions_graph_nodes_triggers` and `20261203165025_question_revisions_graph_tuples_triggers`.
+Migration `20261205050631_graph_supertags_check_ci_repo_creatable` requires `20261201193844_graph_supertags_version_15` and `20261203111020_graph_supertags_ask_waits_on_person` first.
+Apply the prerequisite release named in its header before this release.
+That header lists the migrations whose pending state makes the pre-deploy census refuse it, and their first releases.
 It moves all eight block types to version 16 over what those two migrations left, with a `version` tuple each, and keeps `waits_on_person: true` on `ask`.
 It leaves the attribute node `check/ci_repo` as `20261201193844` left it: version 16 creates `ci_repo`.
 It moves the `creatable_since` of the `plan_role` type node from 16 to 17, with a `creatable_since` tuple, and leaves its `since` as it was, by the same rule.
 It leaves the `decision` and `reading` type nodes, `decision`'s attribute nodes and `ask/shaped` at the `creatable_since` 15 that `20261201193844` left them at.
-`legion-envoy-v35.138.2` also holds `20261203165026`, `20261203165027`, `20261203183106`, `20261203200310` and `20261204124951`, which create functions and triggers; while any of them is pending before `20261205050631`, the census refuses its insert into `graph_tuples` beside the question triggers.
+While a migration below it that creates functions or triggers is pending, the census refuses its insert into `graph_tuples` beside the question triggers.
 
 It holds the keyword table of each past version of the searchable text, in three tables with no foreign key (`20261120021308_search_text_versions`, `20261202072449_search_text_versions_spec`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
