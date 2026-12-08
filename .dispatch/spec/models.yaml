@@ -1304,7 +1304,7 @@ test:
 claim: The window's code agrees with the model in the comparison named verdict agrees with the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1322,7 +1322,10 @@ test:
 claim: With the code fault code board order reversed planted, the comparison named verdict agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The directed run compares two pull requests of one project at one priority, ordered by board place.
+  - At its required state, the model holds pull request 4 at head 4 by the earlier request. The faulty code frees it.
+  - Only that verdict disagreement detects the fault. A different assertion failure does not.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1341,7 +1344,10 @@ test:
 claim: With the code fault code approval alone planted, the comparison named verdict agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The directed run's holder fails its required check.
+  - At its required state, the model frees pull request 4 at head 4. The faulty code still holds it.
+  - Only that verdict disagreement detects the fault. A different assertion failure does not.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1360,7 +1366,10 @@ test:
 claim: With the code fault code base conflict ready planted, the comparison named verdict agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The directed run's holder conflicts with the base.
+  - At its required state, the model frees pull request 4 at head 4. The faulty code still holds it.
+  - Only that verdict disagreement detects the fault. A different assertion failure does not.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1379,7 +1388,7 @@ test:
 claim: The window's code agrees with the model in the comparison named window sequence agrees with the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1397,7 +1406,9 @@ test:
 claim: With the code fault code reconcile returns before read planted, the comparison named window sequence agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a disagreement of Dispatch's records after a reconcile step of the model.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1416,7 +1427,9 @@ test:
 claim: With the code fault code window dequeues planted, the comparison named window sequence agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a dequeue call by the window after an evaluation step. The model allows no such call.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1435,7 +1448,7 @@ test:
 claim: The window's code agrees with the model in the comparison named captured trace is accepted by the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1453,7 +1466,7 @@ test:
 claim: The window's code agrees with the model in the comparison named conflict only sample takes every non order event
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1471,7 +1484,7 @@ test:
 claim: The window's code agrees with the model in the comparison named stack join agrees with the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1489,7 +1502,10 @@ test:
 claim: With the code fault code stack join skipped planted, the comparison named stack join agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The directed stack run reaches the shared head where the read stack excludes the conflicting holder.
+  - The model frees pull request 4 at head 4 and passes that head. The faulty code holds the request.
+  - Only that verdict disagreement detects the fault. A different assertion failure does not.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1508,7 +1524,7 @@ test:
 claim: The window's code agrees with the model in the comparison named window cap tail and never read agree with the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1526,7 +1542,9 @@ test:
 claim: With the code fault code tail removes building planted, the comparison named window cap tail and never read agree with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a disagreement of the dequeue calls after a tail removal step.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1545,7 +1563,9 @@ test:
 claim: With the code fault code tail ignores cap planted, the comparison named window cap tail and never read agree with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a tail plan that removes entries where the model has no queue cap.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1564,7 +1584,9 @@ test:
 claim: With the code fault code cap not applied planted, the comparison named window cap tail and never read agree with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a posted check that disagrees where the model waits for the queue cap.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1583,7 +1605,9 @@ test:
 claim: With the code fault code never read no give way planted, the comparison named window cap tail and never read agree with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a posted check that disagrees where the model gives way.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1602,7 +1626,7 @@ test:
 claim: The window's code agrees with the model in the comparison named window carry agrees with the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
 failing_example:
@@ -1620,7 +1644,10 @@ test:
 claim: With the code fault code carry across resolution planted, the comparison named window carry agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The directed run takes a resolving merge that needs a new approval.
+  - At its required state, the model refuses pull request 2 at head 6 on its barred approval. The faulty code says ready.
+  - Only that readiness disagreement detects the fault. A different assertion failure does not.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
@@ -1642,7 +1669,10 @@ procedure_text:
   - It plants the code fault code carry needs no independent read, which makes the evaluator's check for an independent read of each conflict-resolving merge answer ready, and builds and runs the whole comparison named window carry agrees with the model through Bazel with no cached test result.
   - Its directed scripted run first gives the pull request an approved boundary at an earlier head, then crosses a real forward merge that resolved a conflict, and records a review of the new head by that merge's own author and committer alone.
   - The model still expects refusal until an independent review arrives. The faulty evaluator instead reports an approval at the resolving head.
-  - Only a completed comparison failure detects the fault. A panic, build failure, unavailable tool or database, missing output or timeout gives no result.
+  - The directed run needs an independent review. At its second named state, only the merge's maker reviewed head 6.
+  - The model refuses pull request 2 at that head on its barred approval. The faulty code says ready.
+  - Only that readiness disagreement detects the fault. A different assertion failure does not.
+  - A panic, build failure, unavailable tool or database, missing output or timeout gives no result.
   - The unpatched baseline from the same row and run must pass first. The patch is reverted after the run.
   - The whole matrix leg, including setup, cache restore, compilation, baseline and both code faults, has a five-minute deadline.
 failing_example:
@@ -1749,9 +1779,11 @@ test:
   job: model-merge-window / model-merge-window
 claim: The merge-window model has each native registration that its checks need
 procedure_text:
-  - The program runs the placement control of the shared native executor on the merge-window model, over the native step file, the caller workflow and the spec files of the checked commit.
+  - The program runs the placement control of the shared native executor on the merge-window model, over the native step file, caller workflow, Bazel declarations and spec files of the checked commit.
   - It must find the model's own directory among the repository's models, with each model file a step names, and the README in that directory.
-  - It must find a Bazel unit of the model-merge-window job that names the job's steps target and a code target outside the CI and model directories.
+  - It must find a Bazel unit of the model-merge-window job that names the job's steps target.
+  - That target's data must include the trees of its Go comparisons and every code path its faults change.
+  - An unrelated code label in the caller does not replace a missing input of that target.
   - It must find the five-minute job bound, the bound of each deep row, and each explicit bound of each checker command.
   - It must find a property step, and a step of the fast check for each planted fault, after an unpatched baseline of the same row.
   - It must find one spec check for each native step and one native step for each spec check of the model.
@@ -2539,7 +2571,7 @@ test:
 claim: The window's code agrees with the model in the comparison named verdict agrees with the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2557,7 +2589,10 @@ test:
 claim: With the code fault code board order reversed planted, the comparison named verdict agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The directed run compares two pull requests of one project at one priority, ordered by board place.
+  - At its required state, the model holds pull request 4 at head 4 by the earlier request. The faulty code frees it.
+  - Only that verdict disagreement detects the fault. A different assertion failure does not.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2576,7 +2611,10 @@ test:
 claim: With the code fault code approval alone planted, the comparison named verdict agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The directed run's holder fails its required check.
+  - At its required state, the model frees pull request 4 at head 4. The faulty code still holds it.
+  - Only that verdict disagreement detects the fault. A different assertion failure does not.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2595,7 +2633,10 @@ test:
 claim: With the code fault code base conflict ready planted, the comparison named verdict agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The directed run's holder conflicts with the base.
+  - At its required state, the model frees pull request 4 at head 4. The faulty code still holds it.
+  - Only that verdict disagreement detects the fault. A different assertion failure does not.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2614,7 +2655,7 @@ test:
 claim: The window's code agrees with the model in the comparison named window sequence agrees with the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2632,7 +2673,9 @@ test:
 claim: With the code fault code reconcile returns before read planted, the comparison named window sequence agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a disagreement of Dispatch's records after a reconcile step of the model.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2651,7 +2694,9 @@ test:
 claim: With the code fault code window dequeues planted, the comparison named window sequence agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a dequeue call by the window after an evaluation step. The model allows no such call.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2670,7 +2715,7 @@ test:
 claim: The window's code agrees with the model in the comparison named captured trace is accepted by the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2688,7 +2733,7 @@ test:
 claim: The window's code agrees with the model in the comparison named conflict only sample takes every non order event
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2706,7 +2751,7 @@ test:
 claim: The window's code agrees with the model in the comparison named stack join agrees with the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2724,7 +2769,10 @@ test:
 claim: With the code fault code stack join skipped planted, the comparison named stack join agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The directed stack run reaches the shared head where the read stack excludes the conflicting holder.
+  - The model frees pull request 4 at head 4 and passes that head. The faulty code holds the request.
+  - Only that verdict disagreement detects the fault. A different assertion failure does not.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2743,7 +2791,7 @@ test:
 claim: The window's code agrees with the model in the comparison named window cap tail and never read agree with the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2761,7 +2809,9 @@ test:
 claim: With the code fault code tail removes building planted, the comparison named window cap tail and never read agree with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a disagreement of the dequeue calls after a tail removal step.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2780,7 +2830,9 @@ test:
 claim: With the code fault code tail ignores cap planted, the comparison named window cap tail and never read agree with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a tail plan that removes entries where the model has no queue cap.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2799,7 +2851,9 @@ test:
 claim: With the code fault code cap not applied planted, the comparison named window cap tail and never read agree with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a posted check that disagrees where the model waits for the queue cap.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2818,7 +2872,9 @@ test:
 claim: With the code fault code never read no give way planted, the comparison named window cap tail and never read agree with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The comparison must report a posted check that disagrees where the model gives way.
+  - A different assertion failure does not detect the fault.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2837,7 +2893,7 @@ test:
 claim: The window's code agrees with the model in the comparison named window carry agrees with the model
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result. The complete comparison must pass.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
@@ -2855,7 +2911,10 @@ test:
 claim: With the code fault code carry across resolution planted, the comparison named window carry agrees with the model fails against the changed code
 procedure_text:
   - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
-  - It builds and runs the named comparison through Bazel with no cached test result, and only the comparison's own complete failure counts as a detection.
+  - It builds and runs the named comparison through Bazel with no cached test result.
+  - The directed run takes a resolving merge that needs a new approval.
+  - At its required state, the model refuses pull request 2 at head 6 on its barred approval. The faulty code says ready.
+  - Only that readiness disagreement detects the fault. A different assertion failure does not.
   - The unpatched baseline of the same row and run must pass first, the patch is reverted after the run, and a missing baseline gives no result.
   - A checker that decides nothing, a timeout, a missing result or an unfinished run gives no pass.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
@@ -2877,7 +2936,10 @@ procedure_text:
   - It plants the code fault code carry needs no independent read, which makes the evaluator's check for an independent read of each conflict-resolving merge answer ready, and builds and runs the whole comparison named window carry agrees with the model through Bazel with no cached test result.
   - Its directed scripted run first gives the pull request an approved boundary at an earlier head, then crosses a real forward merge that resolved a conflict, and records a review of the new head by that merge's own author and committer alone.
   - The model still expects refusal until an independent review arrives. The faulty evaluator instead reports an approval at the resolving head.
-  - Only a completed comparison failure detects the fault. A panic, build failure, unavailable tool or database, missing output or timeout gives no result.
+  - The directed run needs an independent review. At its second named state, only the merge's maker reviewed head 6.
+  - The model refuses pull request 2 at that head on its barred approval. The faulty code says ready.
+  - Only that readiness disagreement detects the fault. A different assertion failure does not.
+  - A panic, build failure, unavailable tool or database, missing output or timeout gives no result.
   - The unpatched baseline from the same row and run must pass first. The patch is reverted after the run.
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:

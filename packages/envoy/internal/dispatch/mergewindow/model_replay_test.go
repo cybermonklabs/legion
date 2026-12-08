@@ -358,7 +358,7 @@ func TestVerdictAgreesWithTheModel(t *testing.T) {
 	}
 	race := newCount()
 	group.run("accepted-race", func(t *testing.T) {
-		replayModelVerdicts(t, readSavedTrace(t, modelRacePath), race, nil, modelStartControl(t, quint))
+		replayModelVerdicts(t, readSavedTrace(t, modelRacePath), race, nil, modelStartControl(t, quint), nil)
 	})
 	t.Logf("Quint replay main=%s, module=%s, seed=%s, traces=%d, samples=%d, steps=%d",
 		modelSampled.Main, modelSampled.Module, modelSampled.Seed, modelSampled.Traces, modelSampled.Samples, modelSampled.Steps)
@@ -368,7 +368,7 @@ func TestVerdictAgreesWithTheModel(t *testing.T) {
 		count := newCount()
 		t.Run(trace.Name, func(t *testing.T) {
 			t.Parallel()
-			replayModelVerdicts(t, trace, count, nil, nil)
+			replayModelVerdicts(t, trace, count, nil, nil, nil)
 		})
 	}
 	t.Cleanup(func() {
@@ -399,7 +399,7 @@ func replayModelScenario(t *testing.T, quint modelreplay.QuintRunner, s modelSce
 		for k, r := range s.reach {
 			reached[k] = reached[k] || r.reached(p)
 		}
-	}, nil)
+	}, nil, s.reach)
 	for k, r := range s.reach {
 		if !reached[k] {
 			t.Errorf("the scripted run %s compared no state where %s", s.module, r.reaches)
@@ -675,8 +675,9 @@ func (r *rankControls) of(facts modelFacts, own *modelControl, ownErr error) (*m
 // control of the model's start. A known failure of the rank (compareModelHead) is counted apart by its gap, logged
 // once, and the replay goes on through the state and the trace (Verification v33, c-conformance). It fails at the
 // first state with any other difference or malformed record, and a trace in which no state posts a verdict.
-// seen, when set, is given each post compared with no difference but a known failure.
-func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelReplayCount, seen func(modelPost), start *modelControl) {
+// seen, when set, is given each post compared with no difference but a known failure. reach is the scripted run's:
+// each disagreement at a head names, as its fact reach, the 1-based place of each reach that head's post is.
+func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelReplayCount, seen func(modelPost), start *modelControl, reach []modelReach) {
 	t.Helper()
 	vars := modelVarsOf(t, trace)
 	if vars.control == "" && start == nil {
@@ -710,6 +711,20 @@ func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelRepl
 			count.rank.log(t, fmt.Sprintf("%+v|%s", facts, k), fmt.Sprintf("%s state %d (%s): %s", trace.Name, state.Index, state.Action, k))
 		}
 		if err != nil {
+			disagreements := modelreplay.Disagreements(err)
+			for _, p := range posts {
+				var places []int
+				for k, r := range reach {
+					if r.reached(p) {
+						places = append(places, k+1)
+					}
+				}
+				for _, d := range disagreements {
+					if d.Facts["head"] == strconv.Itoa(p.head) {
+						tagReached(d, places)
+					}
+				}
+			}
 			return err
 		}
 		count.states++
@@ -792,12 +807,13 @@ func compareJudged(posts []modelPost, control *modelControl, judged map[int]merg
 		count.rank.count(differs, "")
 		return nil, fmt.Errorf("the model posts verdicts at heads %v, and the code judges heads %v", want, got)
 	}
-	var known, differences []string
+	var known []string
+	var differences []error
 	for _, p := range posts {
 		cv, ok := control.at(p)
 		if !ok {
 			count.rank.count(differs, "")
-			differences = append(differences, fmt.Sprintf("head %d: the rank control has no verdict here", p.head))
+			differences = append(differences, fmt.Errorf("head %d: the rank control has no verdict here", p.head))
 			continue
 		}
 		k, d := compareModelHead(p, cv, judged[p.head], count)
@@ -807,17 +823,27 @@ func compareJudged(posts []modelPost, control *modelControl, judged map[int]merg
 		for _, s := range k {
 			known = append(known, fmt.Sprintf("head %d: %s", p.head, s))
 		}
-		for _, s := range d {
-			differences = append(differences, fmt.Sprintf("head %d: %s", p.head, s))
+		for _, difference := range d {
+			differences = append(differences, fmt.Errorf("head %d: %w", p.head, difference))
 		}
 		if len(d) == 0 && seen != nil {
 			seen(p)
 		}
 	}
-	if len(differences) > 0 {
-		return known, errors.New(strings.Join(differences, "; "))
+	return known, errors.Join(differences...)
+}
+
+// tagReached names the scripted run's reached states in one disagreement.
+// Each place is the 1-based index of a reach of the compared model state or post.
+func tagReached(d *modelreplay.Disagreement, places []int) {
+	if len(places) == 0 {
+		return
 	}
-	return known, nil
+	words := make([]string, len(places))
+	for i, place := range places {
+		words[i] = strconv.Itoa(place)
+	}
+	d.Facts["reach"] = strings.Join(words, ",")
 }
 
 // modelKinds is the model's name of each verdict kind the window gives a pull request, and the one table of those
@@ -835,30 +861,30 @@ var modelKinds = map[mergewindow.VerdictKind]string{
 // verdict under the code's rank, counted under the gap it comes from (classify); or it differs. It answers each known
 // failure and each difference, and counts each comparison. The pull requests at the head are never a known failure,
 // since no rank decides which pull requests a head's verdict judges.
-func compareModelHead(want modelPost, control controlVerdicts, got mergewindow.HeadVerdict, count *modelReplayCount) (known, differences []string) {
+func compareModelHead(want modelPost, control controlVerdicts, got mergewindow.HeadVerdict, count *modelReplayCount) (known []string, differences []error) {
 	members := map[int]mergewindow.PullRequestVerdict{}
 	for _, v := range got.PullRequests {
 		if _, twice := members[v.Number]; twice {
-			differences = append(differences, fmt.Sprintf("the code gives #%d two verdicts", v.Number))
+			differences = append(differences, fmt.Errorf("the code gives #%d two verdicts", v.Number))
 		}
 		members[v.Number] = v
 	}
 	numbers := sortedKeys(want.members)
 	if got := sortedKeys(members); !slices.Equal(numbers, got) {
 		count.rank.count(differs, "")
-		return known, append(differences, fmt.Sprintf("the model judges pull requests %v here, and the code %v", numbers, got))
+		return known, append(differences, fmt.Errorf("the model judges pull requests %v here, and the code %v", numbers, got))
 	}
 	for _, n := range numbers {
 		model, err := modelView(want.members[n])
 		if err != nil {
 			count.rank.count(differs, "")
-			differences = append(differences, fmt.Sprintf("#%d: %v", n, err))
+			differences = append(differences, fmt.Errorf("#%d: %v", n, err))
 			continue
 		}
 		code, err := codeView(members[n])
 		if err != nil {
 			count.rank.count(differs, "")
-			differences = append(differences, fmt.Sprintf("#%d: %v", n, err))
+			differences = append(differences, fmt.Errorf("#%d: %v", n, err))
 			continue
 		}
 		ctl, hasControl := answersOf(control, func(v modelVerdict) (memberView, bool) {
@@ -882,8 +908,9 @@ func compareModelHead(want modelPost, control controlVerdicts, got mergewindow.H
 			if hasControl {
 				says = "says " + ctl.code.String()
 			}
-			differences = append(differences, fmt.Sprintf("#%d: the model says %s; the code says %s (%q); the rank control %s%s",
-				n, model, code, members[n].Unread, says, closedGap(gap)))
+			differences = append(differences, modelreplay.Disagree(fmt.Errorf("#%d: the model says %s; the code says %s (%q); the rank control %s%s",
+				n, model, code, members[n].Unread, says, closedGap(gap)),
+				"verdict", "head", strconv.Itoa(want.head), "pr", strconv.Itoa(n), "model", model.kind, "code", code.kind))
 		}
 	}
 	check := headView{passes: got.Conclusion == "success", kept: got.Kept}
@@ -899,7 +926,7 @@ func compareModelHead(want modelPost, control controlVerdicts, got mergewindow.H
 		if got.Kept {
 			kept = ", and it keeps the run published there, which no model verdict keeps"
 		}
-		differences = append(differences, fmt.Sprintf("the model's verdict passes is %t, and the code's conclusion is %q%s%s", want.passes, got.Conclusion, kept, closedGap(gap)))
+		differences = append(differences, fmt.Errorf("the model's verdict passes is %t, and the code's conclusion is %q%s%s", want.passes, got.Conclusion, kept, closedGap(gap)))
 	}
 	return known, differences
 }

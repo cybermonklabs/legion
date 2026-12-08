@@ -580,7 +580,8 @@ class NativeRuntime(unittest.TestCase):
 
     # A stand-in for bazel that writes a Build Event Protocol file of the run STANDIN names, and the
     # target's test.xml and test.log where its testResult event says, outside the workspace, as
-    # .bazelrc's --symlink_prefix=/ leaves them.
+    # .bazelrc's --symlink_prefix=/ leaves them. A failing log holds the disagreement record
+    # STANDIN_RECORD names, as modelreplay.Replay writes it, where one is given.
     STANDIN = r'''
 import json, os, sys
 from pathlib import Path
@@ -592,7 +593,13 @@ failed = mode != 'passes'
 word = 'FAIL' if failed else 'PASS'
 (out/'test.xml').write_text('<testsuites><testsuite name="t"><testcase name="TestReplay">'
                             + ('<failure message="Failed"/>' if failed else '') + '</testcase></testsuite></testsuites>')
-(out/'test.log').write_text('\x16=== RUN   TestReplay\n\x16--- ' + word + ': TestReplay (0.01s)\n\x16' + word + '\n')
+record = os.environ.get('STANDIN_RECORD', '')
+said = '    comparison: model disagreement: ' + record + '\n' if failed and record else ''
+if failed and os.environ.get('STANDIN_SHORTFALL'):
+    said += '    coverage: could not compare: the replay compared no readiness of that kind\n'
+if failed and os.environ.get('STANDIN_MESSAGE'):
+    said += '    comparison: ' + os.environ['STANDIN_MESSAGE'] + '\n'
+(out/'test.log').write_text('\x16=== RUN   TestReplay\n' + said + '\x16--- ' + word + ': TestReplay (0.01s)\n\x16' + word + '\n')
 def attempt(label, status):
     return {'id': {'testResult': {'label': label, 'run': 1, 'shard': 1, 'attempt': 1}},
             'testResult': {'status': status, 'testActionOutput': [
@@ -611,7 +618,12 @@ Path(bep).write_text(''.join(json.dumps(event) + '\n' for event in events))
 sys.exit({'passes': 0, 'build-failure': 1}.get(mode, 3))
 '''
 
-    def go_comparison(self, mode, expected='violation', **settings):
+    # The directed disagreement a fault names, and the record a comparison of that state writes.
+    INTENDED = ('test=TestReplay/directed', 'kind=readiness', 'reach=2', 'pr=2', 'head=6', 'model=barred', 'code=ready')
+    DIRECTED = {'test': 'TestReplay/directed', 'state': '7', 'action': 'step', 'kind': 'readiness',
+                'reach': '2', 'pr': '2', 'head': '6', 'model': 'barred', 'code': 'ready'}
+
+    def go_comparison(self, mode, expected='violation', words=INTENDED, record=DIRECTED, **settings):
         bin_dir = self.root/'bin'
         bin_dir.mkdir(exist_ok=True)
         standin = bin_dir/'bazel'
@@ -621,9 +633,12 @@ sys.exit({'passes': 0, 'build-failure': 1}.get(mode, 3))
         env = {key: value for key, value in os.environ.items()
                if not key.startswith(('MODEL_', 'GITHUB_', 'LEGION_TEST_MODEL_'))}
         env.update(PATH=str(bin_dir) + os.pathsep + os.environ['PATH'], STANDIN=mode, STANDIN_OUT=str(self.root/'output'/mode),
-                   RUNNER_TEMP=str(self.root), MODEL_RESULT=str(result), MODEL_RUN='run', MODEL_COMMIT='commit', MODEL_ROW='row', **settings)
-        code = subprocess.run([sys.executable, str(here/'model-results.py'), 'go', expected, '//pkg:replay_test', 'TestReplay', '0'],
-                              cwd=self.root, env=env, capture_output=True, text=True).returncode
+                   STANDIN_RECORD=json.dumps(record) if record else '', RUNNER_TEMP=str(self.root), MODEL_RESULT=str(result),
+                   MODEL_RUN='run', MODEL_COMMIT='commit', MODEL_ROW='row', **settings)
+        command = [sys.executable, str(here/'model-results.py'), 'go', expected, '//pkg:replay_test', 'TestReplay', '0']
+        if expected == 'violation':
+            command += list(words)
+        code = subprocess.run(command, cwd=self.root, env=env, capture_output=True, text=True).returncode
         value = json.loads(result.read_text())
         return code, value['verdict'], value['result_kind']
 
@@ -644,12 +659,46 @@ sys.exit({'passes': 0, 'build-failure': 1}.get(mode, 3))
         # A relative trace directory would be written inside the test's sandbox and lost.
         self.assertEqual(self.go_comparison('caught', LEGION_TEST_MODEL_TRACE_CACHE='relative/traces'), (1, 'none', 'infrastructure'))
 
+    def test_a_code_fault_needs_its_own_disagreement_not_any_complete_failure(self):
+        # Another assertion of the same test fails, with complete output: the fault is not shown caught.
+        records = self.go_comparison('another-assertion', record={'test': 'TestReplay/directed', 'state': '3', 'action': 'step',
+                                                                  'kind': 'records', 'step': 'reconcile'})
+        self.assertEqual(records, (1, 'fail', 'unintended_failure'))
+        self.assertEqual(self.go_comparison('unnamed-failure', record=None), (1, 'fail', 'unintended_failure'))
+        # The intended kind at another state of the scenario, or at the same reach in another scenario.
+        elsewhere = dict(self.DIRECTED, reach='1')
+        self.assertEqual(self.go_comparison('earlier-state', record=elsewhere), (1, 'fail', 'unintended_failure'))
+        other = dict(self.DIRECTED, test='TestReplay/another')
+        self.assertEqual(self.go_comparison('other-scenario', record=other), (1, 'fail', 'unintended_failure'))
+        self.assertEqual(self.go_comparison('other-head', record=dict(self.DIRECTED, head='7')), (1, 'fail', 'unintended_failure'))
+        # The code refuses where the model refuses too: no disagreement of readiness.
+        agreeing = dict(self.DIRECTED, code='not-ready')
+        self.assertEqual(self.go_comparison('code-refuses', record=agreeing), (1, 'fail', 'unintended_failure'))
+        self.assertEqual(self.go_comparison('ambiguous-code', record=dict(self.DIRECTED, code='not-ready,ready')), (1, 'fail', 'unintended_failure'))
+        self.assertEqual(self.go_comparison('another-test', record=dict(self.DIRECTED, test='TestOther/directed')), (1, 'fail', 'unintended_failure'))
+        incomplete = {name: value for name, value in self.DIRECTED.items() if name != 'state'}
+        self.assertEqual(self.go_comparison('missing-state', record=incomplete), (1, 'fail', 'unintended_failure'))
+        # The record lists every reach its state is, and names the intended one among them.
+        self.assertEqual(self.go_comparison('listed-reaches', record=dict(self.DIRECTED, reach='1,2')), (0, 'pass', 'comparison'))
+        # A fault that names no disagreement would take any failure: it has no result.
+        self.assertEqual(self.go_comparison('unnamed-fault', words=()), (1, 'none', 'infrastructure'))
+        # A replay that stops at the intended disagreement falls short of its coverage, which is no unavailable run;
+        # the same shortfall beside another assertion's failure decides nothing.
+        self.assertEqual(self.go_comparison('stopped-at-fault', STANDIN_SHORTFALL='1'), (0, 'pass', 'comparison'))
+        other = {'test': 'TestReplay/directed', 'state': '3', 'action': 'step', 'kind': 'records', 'step': 'reconcile'}
+        self.assertEqual(self.go_comparison('stopped-elsewhere', record=other, STANDIN_SHORTFALL='1'), (1, 'none', 'unavailable_comparison'))
+        # Finding the intended difference never excuses unavailable input or an interrupted comparison.
+        for message in ('model replay unavailable: trace could not be read', 'panic: database driver failed',
+                        'could not compare: no state of another trace posts a verdict'):
+            with self.subTest(message=message):
+                self.assertEqual(self.go_comparison('unavailable', STANDIN_MESSAGE=message), (1, 'none', 'unavailable_comparison'))
+
     def test_placement_refuses_each_missing_registration_of_the_real_model(self):
         repository = here.parent.parent
         trees = iter(range(100))
         def tree():
             root = self.root/('tree-' + str(next(trees)))
-            for relative in ('.github/ci/model-checks.yaml', '.github/workflows/ci-job-models.yaml'):
+            for relative in ('.github/ci/model-checks.yaml', '.github/ci/jobs/BUILD.bazel', '.github/workflows/ci-job-models.yaml'):
                 (root/relative).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(repository/relative, root/relative)
             for relative in ('.dispatch/spec', 'tests/models/merge-window'):
@@ -681,13 +730,16 @@ sys.exit({'passes': 0, 'build-failure': 1}.get(mode, 3))
         root = tree()
         (root/'tests/models/merge-window/README.md').unlink()
         refusals.append((root, ('README', 'tests/models/merge-window/README.md')))
-        root = tree()
-        def code_targets_removed(workflow):
-            env = workflow['jobs']['model-merge-window']['env']
-            for key in [key for key in env if key.startswith('BAZEL_TARGETS')]:
-                env[key] = ' '.join(label for label in env[key].split() if label.startswith('//.github/'))
-        edit(root, '.github/workflows/ci-job-models.yaml', code_targets_removed)
-        refusals.append((root, ('model-merge-window', 'affected code')))
+        # Caller env still names unrelated code. Only the steps target's real inputs place the model.
+        for label in ('//packages/envoy/internal/dispatch/delivery:window_reconcile.go',
+                      '//packages/envoy/internal/dispatch/mergewindow:tree'):
+            root = tree()
+            carrier = root/'.github/ci/jobs/BUILD.bazel'
+            carrier.write_text(carrier.read_text().replace('        "' + label + '",\n', ''))
+            def unrelated_code(workflow):
+                workflow['jobs']['model-merge-window']['env']['BAZEL_TARGETS'] += ' //packages/envoy/internal/clock:all_files'
+            edit(root, '.github/workflows/ci-job-models.yaml', unrelated_code)
+            refusals.append((root, ('.github/ci/jobs/BUILD.bazel', 'model-merge-window_steps', 'affected code', label)))
         root = tree()
         def bound_removed(native):
             step = next(step for step in fast(native) if step['id'] == holds)

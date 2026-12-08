@@ -5,6 +5,7 @@ The manager API and durable bucket records are the only remote execution interfa
 No model manifest, checker decoder, GitHub token or private deployment default lives here.
 """
 import argparse
+import ast
 import base64
 import datetime as dt
 import hashlib
@@ -194,6 +195,58 @@ def bound_problems(where, words):
     return problems
 
 
+def affected_code_problems(job, steps):
+    """Check the steps target's literal data against its Go comparisons and code fault paths.
+
+    The repository's tree aggregates hold whole directories. A comparison needs its package's tree,
+    and a fault's source outside those trees needs its own file label in the same carrier.
+    """
+    carrier = ".github/ci/jobs/BUILD.bazel"
+    target = job + "_steps"
+    try:
+        rules = ast.parse((ROOT / carrier).read_text()).body
+    except SyntaxError as error:
+        raise ValueError(carrier + " is not readable as BUILD metadata: " + str(error)) from error
+    declarations = []
+    for node in rules:
+        if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
+            continue
+        call = node.value
+        if not isinstance(call.func, ast.Name) or call.func.id != "job_steps_test":
+            continue
+        fields = {field.arg: field.value for field in call.keywords}
+        name = fields.get("name")
+        if isinstance(name, ast.Constant) and name.value == target:
+            declarations.append(fields)
+    where = carrier + " target " + target
+    if len(declarations) != 1:
+        return [where + " has no unique job_steps_test declaration of its affected code"]
+    data = ast.literal_eval(declarations[0].get("data"))
+    if not isinstance(data, list) or not all(isinstance(label, str) for label in data):
+        raise ValueError(where + " has no literal data list")
+    labels = set(data)
+    trees, sources = set(), set()
+    for step in steps:
+        for words in invocations(step["run"]):
+            for index, word in enumerate(words[:-3]):
+                if word.endswith("model-results.py") and words[index + 1] == "go":
+                    trees.add(words[index + 3].split(":", 1)[0] + ":tree")
+    patches = {step["env"]["MODEL_PATCH"] for step in steps if step["env"].get("MODEL_PATCH")}
+    for patch in sorted(patches):
+        if (ROOT / patch).is_file():
+            sources.update(re.findall(r"(?m)^\+\+\+ b/(\S+)", (ROOT / patch).read_text()))
+    problems = [where + " lacks affected code input " + tree for tree in sorted(trees - labels)]
+    held_trees = [label[2:-len(":tree")] + "/" for label in labels if label.startswith("//") and label.endswith(":tree")]
+    for source in sorted(sources):
+        if source.startswith((".github/", "tests/models/")):
+            continue
+        path = Path(source)
+        label = "//" + path.parent.as_posix() + ":" + path.name
+        if label not in labels and not any(source.startswith(tree) for tree in held_trees):
+            problems.append(where + " lacks affected code input " + label)
+    return problems
+
+
 def placement(model):
     """Each registration the native model lacks, as a line naming it: its directory, its README,
     its affected-code declaration, each bound, each property step and each planted fault, and the
@@ -227,8 +280,7 @@ def placement(model):
                        for label in str(env.get(key.replace("UNIT", "TARGETS"), "")).split()}
             if "//.github/ci/jobs:" + job + "_steps" not in targets:
                 problems.append(CALLER + " job " + job + " declares no Bazel unit of //.github/ci/jobs:" + job + "_steps")
-            if not any(label.startswith("//") and not label.startswith(("//.github/", "//tests/models")) for label in targets):
-                problems.append(CALLER + " job " + job + " declares no affected code target outside .github and tests/models")
+            problems += affected_code_problems(job, steps)
         for name, row in rows.items():
             if fast:
                 valid = True

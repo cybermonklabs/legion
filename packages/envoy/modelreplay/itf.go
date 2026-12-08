@@ -228,7 +228,58 @@ func decodeElements(raw []any) ([]Value, error) {
 	return out, nil
 }
 
-// Replay calls step in trace order and stops at the first error.
+// DisagreementPrefix starts the line Replay writes for each Disagreement of a step that fails.
+const DisagreementPrefix = "model disagreement: "
+
+// Disagreement is one difference of the code from the model, named by the comparison that found it: its kind and
+// the facts that identify it, each a name and a value. A check of a planted code fault requires the disagreement
+// that fault must cause, not any failure of the test, so the comparison names the facts of what it compared and
+// found different, never the fault. Replay owns the names test, state, action and kind.
+type Disagreement struct {
+	Kind  string
+	Facts map[string]string
+	Err   error
+}
+
+func (d *Disagreement) Error() string { return d.Err.Error() }
+func (d *Disagreement) Unwrap() error { return d.Err }
+
+// Disagree is err as a Disagreement of kind, with facts given as names and values in turn.
+func Disagree(err error, kind string, facts ...string) error {
+	d := &Disagreement{Kind: kind, Facts: map[string]string{}, Err: err}
+	for i := 0; i+1 < len(facts); i += 2 {
+		d.Facts[facts[i]] = facts[i+1]
+	}
+	return d
+}
+
+// Disagreements is every Disagreement in err's tree, as errors.Join and %w keep them, in order.
+func Disagreements(err error) []*Disagreement {
+	var found []*Disagreement
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		if d, ok := e.(*Disagreement); ok {
+			found = append(found, d)
+		}
+		switch inner := e.(type) {
+		case interface{ Unwrap() []error }:
+			for _, each := range inner.Unwrap() {
+				walk(each)
+			}
+		case interface{ Unwrap() error }:
+			walk(inner.Unwrap())
+		}
+	}
+	walk(err)
+	return found
+}
+
+// Replay calls step in trace order and stops at the first error. Before it fails, it writes one line for each
+// Disagreement in that error: DisagreementPrefix and a JSON object of the test's name, the state's index and
+// action, the kind and the facts.
 func Replay(t testing.TB, trace Trace, step func(State) error) {
 	t.Helper()
 	if len(trace.States) == 0 {
@@ -236,6 +287,16 @@ func Replay(t testing.TB, trace Trace, step func(State) error) {
 	}
 	for _, state := range trace.States {
 		if err := step(state); err != nil {
+			for _, d := range Disagreements(err) {
+				fields := map[string]string{"test": t.Name(), "state": fmt.Sprint(state.Index), "action": state.Action, "kind": d.Kind}
+				for name, value := range d.Facts {
+					if _, taken := fields[name]; !taken {
+						fields[name] = value
+					}
+				}
+				line, _ := json.Marshal(fields)
+				t.Logf("%s%s", DisagreementPrefix, line)
+			}
 			t.Fatalf("state %d (%s): %v", state.Index, state.Action, err)
 		}
 	}

@@ -397,6 +397,7 @@ harness_test(
         "//:.github/ci/model-checks.yaml",
         "//:.github/workflows/ci-job-models.yaml",
         "//:dispatch_spec",
+        "//.github/ci/jobs:all_files",
         "//tests/models:merge_window",
     ],
 )

@@ -201,7 +201,7 @@ func TestWindowCarryAgreesWithTheModel(t *testing.T) {
 				for k, r := range s.reaches {
 					reached[k] = reached[k] || r.reached(prev, next)
 				}
-			})
+			}, s.reaches)
 			for k, r := range s.reaches {
 				if !reached[k] {
 					t.Errorf("the scripted run %s drove no step where %s", s.module, r.what)
@@ -213,7 +213,7 @@ func TestWindowCarryAgreesWithTheModel(t *testing.T) {
 		carrySampled.Main, carrySampled.Module, carrySampled.Seed, carrySampled.Traces, carrySampled.Samples, carrySampled.Steps)
 	for _, trace := range sampledTraces(t, quint, carrySampled) {
 		t.Run(trace.Name, func(t *testing.T) {
-			replayCarry(t, origin, graph, trace, count, nil)
+			replayCarry(t, origin, graph, trace, count, nil, nil)
 		})
 	}
 	count.require(t)
@@ -221,8 +221,9 @@ func TestWindowCarryAgreesWithTheModel(t *testing.T) {
 
 // replayCarry drives the window through trace from its start, in a harness over origin, and compares after each step
 // (carryDriver.compare). It stops at the first step with a difference. seen, when set, is given each step compared
-// with no difference.
-func replayCarry(t *testing.T, origin *mergewindowtest.Origin, graph *carryGraph, trace modelreplay.Trace, count *carryCount, seen func(prev, next carryState)) {
+// with no difference. reaches are the scripted run's: each disagreement of a step names, as its fact reach, the
+// 1-based place of each reach that step is, read from the model's states alone.
+func replayCarry(t *testing.T, origin *mergewindowtest.Origin, graph *carryGraph, trace modelreplay.Trace, count *carryCount, seen func(prev, next carryState), reaches []carryReach) {
 	t.Helper()
 	vars := carryVarsOf(t, trace)
 	states := make([]carryState, len(trace.States))
@@ -250,6 +251,15 @@ func replayCarry(t *testing.T, origin *mergewindowtest.Origin, graph *carryGraph
 			count.taken(next.taken)
 		}
 		if err := d.compare(prev, next, count); err != nil {
+			var places []int
+			for k, r := range reaches {
+				if r.reached(prev, next) {
+					places = append(places, k+1)
+				}
+			}
+			for _, difference := range modelreplay.Disagreements(err) {
+				tagReached(difference, places)
+			}
 			return err
 		}
 		if at > 0 && seen != nil {
@@ -1051,12 +1061,27 @@ func (d *carryDriver) compareReadiness(p modelPost, shown carryShown, run mergew
 			err = fmt.Errorf("the model's readiness %+v is none this replay maps", want)
 		}
 		if err != nil {
-			differences = append(differences, fmt.Errorf("head %d: #%d's line says %q: %w (model %+v)", p.head, n, basis, err, want))
+			differences = append(differences, modelreplay.Disagree(fmt.Errorf("head %d: #%d's line says %q: %w (model %+v)", p.head, n, basis, err, want),
+				"readiness", "pr", strconv.Itoa(n), "head", strconv.Itoa(p.head), "model", kind, "code", lineReadiness(basis)))
 			continue
 		}
 		count.readiness[kind]++
 	}
 	return errors.Join(differences...)
+}
+
+// lineReadiness is what a readiness basis of the window's check run line says of its pull request: ready on its queue
+// place or an approval, unread, not ready, or other.
+func lineReadiness(basis string) string {
+	switch {
+	case basis == "queued" || strings.HasPrefix(basis, "approved at "):
+		return "ready"
+	case strings.HasSuffix(basis, " not read"):
+		return "unread"
+	case basis == "not ready" || strings.HasPrefix(basis, "not ready: "):
+		return "not-ready"
+	}
+	return "other"
 }
 
 // lineBasis is the readiness pull request n's line in summary, the summary of a check run of the window, says: the

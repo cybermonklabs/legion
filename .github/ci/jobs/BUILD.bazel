@@ -996,6 +996,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_model_tools",
         ":action_setup_bazel",
+        ":all_files",
         ":model_results",
         ":postgres_service_settings",
         "//packages/envoy/internal/dispatch/delivery:window_reconcile.go",

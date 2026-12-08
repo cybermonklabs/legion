@@ -3437,7 +3437,7 @@ The command appends the exact `-test.run` selector because the pinned rules_go t
 sets that flag and overrides a selector supplied only through `--test_filter`.
 It reads `test.xml` and `test.log` from the `testResult` event of its own invocation's Build
 Event Protocol file (`--build_event_json_file`), as .github/actions/bazel-test does, since
-.bazelrc's `--symlink_prefix=/` leaves no `bazel-testlogs` link in the workspace.
+`.bazelrc#--symlink_prefix=/` leaves no `bazel-testlogs` link in the workspace.
 A test of another target, a retried or cached attempt, or an event file without its last
 message gives no result.
 The executor gives the leg's Go steps one absolute trace directory of that leg alone

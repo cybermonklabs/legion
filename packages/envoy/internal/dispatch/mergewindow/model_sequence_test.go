@@ -336,6 +336,10 @@ func replaySequence(t *testing.T, origin *mergewindowtest.Origin, trace modelrep
 			count.rank.log(t, fmt.Sprintf("%+v|%s", next.posts[0].facts, k), fmt.Sprintf("%s state %d (%s): %s", trace.Name, state.Index, state.Action, k))
 		}
 		if err != nil {
+			// The model's step after which the window disagrees, for the check of a planted fault.
+			for _, each := range modelreplay.Disagreements(err) {
+				each.Facts["step"] = next.taken.kind
+			}
 			return err
 		}
 		if at > 0 && seen != nil {
@@ -896,10 +900,11 @@ func (d *windowDriver) compare(prev modelFacts, next sequenceState, control *mod
 		differences = append(differences, fmt.Errorf("read Dispatch's records: %w", err))
 	} else if err := d.compareRecords(snapshot, next.recorded, next.facts); err != nil {
 		if refreshed != nil {
-			differences = append(differences, fmt.Errorf("Dispatch's records: %w; %s", err, refreshed))
+			err = fmt.Errorf("Dispatch's records: %w; %s", err, refreshed)
 		} else {
-			differences = append(differences, fmt.Errorf("Dispatch's records: %w", err))
+			err = fmt.Errorf("Dispatch's records: %w", err)
 		}
+		differences = append(differences, modelreplay.Disagree(err, "records"))
 	}
 	known, err := d.comparePosts(next, control, count)
 	differences = append(differences, err)
@@ -922,7 +927,8 @@ func queuedNumbers(prs map[int]modelPull) []int {
 
 func (d *windowDriver) noDequeues() error {
 	if dequeued := d.h.GitHub.Dequeues(); len(dequeued) > 0 {
-		return fmt.Errorf("the window took %v out of GitHub's merge queue with a dequeue call; no step of the window removes a queued pull request", dequeued)
+		return modelreplay.Disagree(fmt.Errorf("the window took %v out of GitHub's merge queue with a dequeue call; no step of the window removes a queued pull request", dequeued),
+			"dequeue")
 	}
 	return nil
 }

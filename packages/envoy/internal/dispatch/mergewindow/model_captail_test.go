@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -253,6 +254,10 @@ func replayCapTail(t *testing.T, origin *mergewindowtest.Origin, trace modelrepl
 			count.actions[next.taken.kind]++
 		}
 		if err := compareCapTail(d, next, dequeues, count); err != nil {
+			// The model's step after which the window disagrees, for the check of a planted fault.
+			for _, each := range modelreplay.Disagreements(err) {
+				each.Facts["step"] = next.taken.kind
+			}
 			return fmt.Errorf("unexpected difference: %w", err)
 		}
 		count.states++
@@ -336,7 +341,7 @@ func compareCapTail(d *windowDriver, next capTailState, dequeues []int, count *c
 		differences = append(differences, fmt.Errorf("GitHub queue %v, model queue %v", got, queue))
 	}
 	if got := h.GitHub.Dequeues(); !slices.Equal(got, dequeues) {
-		differences = append(differences, fmt.Errorf("GitHub dequeue mutations %v, model tail-first exits %v", got, dequeues))
+		differences = append(differences, modelreplay.Disagree(fmt.Errorf("GitHub dequeue mutations %v, model tail-first exits %v", got, dequeues), "tail-dequeue"))
 	}
 	snapshot, err := h.Evaluator.Load(d.t.Context(), mergewindowtest.Repo, h.Clock.Now())
 	if err != nil {
@@ -389,7 +394,7 @@ func compareCapTail(d *windowDriver, next capTailState, dequeues []int, count *c
 				count.noCap++
 			}
 			if len(plan.Remove) != 0 {
-				differences = append(differences, fmt.Errorf("tail plan removes %v without a model cap", plan.Remove))
+				differences = append(differences, modelreplay.Disagree(fmt.Errorf("tail plan removes %v without a model cap", plan.Remove), "tail-without-cap"))
 			}
 		}
 		if next.facts.queueCap > 0 && len(next.groups) > 0 && len(plan.Building) > 0 {
@@ -411,7 +416,11 @@ func compareCapTail(d *windowDriver, next capTailState, dequeues []int, count *c
 		run, ok := latest[post.head]
 		got, err := capTailCodeCheck(run)
 		if !ok || err != nil || !reflect.DeepEqual(got, want) {
-			differences = append(differences, fmt.Errorf("head %d: model posts %s; GitHub check is %s (%s, %q): %v", post.head, want, got, run.Conclusion, run.Title, err))
+			difference := fmt.Errorf("head %d: model posts %s; GitHub check is %s (%s, %q): %v", post.head, want, got, run.Conclusion, run.Title, err)
+			if ok && err == nil {
+				difference = modelreplay.Disagree(difference, "check", "head", strconv.Itoa(post.head), "model", want.kind, "code", got.kind)
+			}
+			differences = append(differences, difference)
 		}
 	}
 	// Count actual new creates, not a replayed post or a value written by this test.

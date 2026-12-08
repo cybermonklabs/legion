@@ -184,9 +184,33 @@ def bep_outputs(path, target):
     return attempt.get("status", ""), paths[0], paths[1]
 
 
+# The line prefix modelreplay.Replay writes for each disagreement a failing comparison names
+# (packages/envoy/modelreplay/itf.go, DisagreementPrefix).
+DISAGREEMENT = "model disagreement: "
+
+
+def intended(records, wanted):
+    """Whether one disagreement has every wanted fact. Only reach can list comma-separated values."""
+    return any(all(record.get(name) == value or
+                   (name == "reach" and isinstance(record.get(name), str) and value in record[name].split(","))
+                   for name, value in wanted.items()) for record in records)
+
+
 def go_check(args):
-    """Bazel's compiled-action cache is real. A selected comparison must actually finish."""
-    expected, target, test, parallel = args
+    """Bazel's compiled-action cache is real. A selected comparison must actually finish.
+
+    A planted code fault (expected `violation`) names the disagreement it must cause as name=value words, and only a
+    complete failure of the test with a disagreement record of every one of those facts detects it.
+    """
+    expected, target, test, parallel, *words = args
+    wanted = {}
+    for word in words:
+        name, equals, value = word.partition("=")
+        if not name or not equals or not value:
+            raise ValueError("an intended disagreement is name=value words, not " + repr(word))
+        wanted[name] = value
+    if expected == "violation" and not wanted:
+        raise ValueError("a Go code fault names no intended disagreement, so any failure of the test would detect it")
     try:
         if os.environ.get("MODEL_BASELINES"):
             require_env()
@@ -235,8 +259,27 @@ def go_check(args):
             print("model-results: " + str(error), file=sys.stderr)
             return emit(result("none", "incomplete_output"))
     cases = [case for case in document.iter("testcase") if case.get("name") == test]
-    if (len(cases) != 1 or cases[0].find("skipped") is not None
-            or re.search(r"model replay unavailable:|start lean model |write to model:|read from model:|model could not parse case |fatal error:|panic:|could not compare:|read Dispatch's records:|the replay cannot start|SQLSTATE|dial tcp|connection (?:refused|reset|closed)|database.*unavailable", text)):
+    records = []
+    for line in text.splitlines():
+        _, found, record = line.partition(DISAGREEMENT)
+        if found:
+            try:
+                value = json.loads(record)
+            except json.JSONDecodeError:
+                continue
+            if (isinstance(value, dict) and all(isinstance(value.get(name), str) and value[name]
+                                               for name in ("test", "state", "action", "kind"))
+                    and value["state"].isdigit() and (value["test"] == test or value["test"].startswith(test + "/"))):
+                records.append(value)
+    observed = expected == "violation" and intended(records, wanted)
+    # Stopping at the intended disagreement can leave the replay's final coverage counts short.
+    # Only those count.require messages are exempt. An unavailable trace or comparison still refuses.
+    unavailable = (r"model replay unavailable:|start lean model |write to model:|read from model:|model could not parse case "
+                   r"|fatal error:|panic:|read Dispatch's records:|the replay cannot start|SQLSTATE|dial tcp"
+                   r"|connection (?:refused|reset|closed)|database.*unavailable|could not compare:")
+    if observed:
+        unavailable += r"(?! the replay (?:compared|drove|agreed on) no )"
+    if len(cases) != 1 or cases[0].find("skipped") is not None or re.search(unavailable, text):
         return emit(result("none", "unavailable_comparison"))
     failed = cases[0].find("failure") is not None or cases[0].find("error") is not None
     frame = re.search(r"(?m)^\x16--- (FAIL|PASS): " + re.escape(test) + r" \(", text)
@@ -247,6 +290,10 @@ def go_check(args):
     if code not in (0, 3) or (code == 0) == failed:
         return emit(result("none", "build"))
     actual = "violation" if failed else "hold"
+    if actual == "violation" and expected == "violation" and not observed:
+        print("model-results: the comparison failed without the intended disagreement " + json.dumps(wanted, sort_keys=True)
+              + "; it named " + (json.dumps(records, sort_keys=True) if records else "none"), file=sys.stderr)
+        return emit(result("fail", "unintended_failure"))
     return emit(result("pass" if actual == expected else "fail", "comparison"))
 
 

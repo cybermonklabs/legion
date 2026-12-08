@@ -807,7 +807,7 @@ jobs:
         MODEL_FAULT: code-board-order-reversed
         MODEL_PATCH: tests/models/merge-window/faults/code-board-order-reversed.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-board-order-reversed.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/boardOrderInProject kind=verdict reach=1 pr=4 head=4 model=held code=free'
     - id: check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-approval-alone
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-verdict-agrees-with-the-model-id57ac7084' }}
       name: fault-code-approval-alone
@@ -819,7 +819,7 @@ jobs:
         MODEL_FAULT: code-approval-alone
         MODEL_PATCH: tests/models/merge-window/faults/code-approval-alone.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-approval-alone.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/failedHolderCheck kind=verdict reach=1 pr=4 head=4 model=free code=held'
     - id: check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-base-conflict-ready
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-verdict-agrees-with-the-model-id57ac7084' }}
       name: fault-code-base-conflict-ready
@@ -831,7 +831,7 @@ jobs:
         MODEL_FAULT: code-base-conflict-ready
         MODEL_PATCH: tests/models/merge-window/faults/code-base-conflict-ready.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-base-conflict-ready.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/baseConflictHolderCleared kind=verdict reach=1 pr=4 head=4 model=free code=held'
     - id: check-merge-window-ci-window-sequence-agrees-with-the-model-id2437a59a-window-sequence-agrees-with-the-model
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-sequence-agrees-with-the-model-id2437a59a' }}
       name: windowSequenceAgreesWithTheModel
@@ -852,7 +852,7 @@ jobs:
         MODEL_FAULT: code-reconcile-returns-before-read
         MODEL_PATCH: tests/models/merge-window/faults/code-reconcile-returns-before-read.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-reconcile-returns-before-read.patch -- bash -e -o pipefail -c 'python3
-        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowSequenceAgreesWithTheModel 0'
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowSequenceAgreesWithTheModel 0 kind=records step=reconcile'
     - id: check-merge-window-ci-window-sequence-agrees-with-the-model-id2437a59a-fault-code-window-dequeues
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-sequence-agrees-with-the-model-id2437a59a' }}
       name: fault-code-window-dequeues
@@ -864,7 +864,7 @@ jobs:
         MODEL_FAULT: code-window-dequeues
         MODEL_PATCH: tests/models/merge-window/faults/code-window-dequeues.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-window-dequeues.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowSequenceAgreesWithTheModel 0'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowSequenceAgreesWithTheModel 0 kind=dequeue step=evaluate'
     - id: check-merge-window-ci-captured-trace-is-accepted-by-the-model-idb2b6b082-captured-trace-is-accepted-by-the-model
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-captured-trace-is-accepted-by-the-model-idb2b6b082' }}
       name: capturedTraceIsAcceptedByTheModel
@@ -903,7 +903,7 @@ jobs:
         MODEL_FAULT: code-stack-join-skipped
         MODEL_PATCH: tests/models/merge-window/faults/code-stack-join-skipped.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-stack-join-skipped.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestStackJoinAgreesWithTheModel 0'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestStackJoinAgreesWithTheModel 0 test=TestStackJoinAgreesWithTheModel kind=verdict reach=1 pr=4 head=4 model=free code=held'
     - id: check-merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b-window-cap-tail-and-never-read-agree-with-the-model
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b' }}
       name: windowCapTailAndNeverReadAgreeWithTheModel
@@ -924,7 +924,7 @@ jobs:
         MODEL_FAULT: code-tail-removes-building
         MODEL_PATCH: tests/models/merge-window/faults/code-tail-removes-building.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-tail-removes-building.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1 kind=tail-dequeue step=removeTail'
     - id: check-merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b-fault-code-tail-ignores-cap
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b' }}
       name: fault-code-tail-ignores-cap
@@ -936,7 +936,7 @@ jobs:
         MODEL_FAULT: code-tail-ignores-cap
         MODEL_PATCH: tests/models/merge-window/faults/code-tail-ignores-cap.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-tail-ignores-cap.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1 kind=tail-without-cap'
     - id: check-merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b-fault-code-cap-not-applied
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b' }}
       name: fault-code-cap-not-applied
@@ -948,7 +948,7 @@ jobs:
         MODEL_FAULT: code-cap-not-applied
         MODEL_PATCH: tests/models/merge-window/faults/code-cap-not-applied.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-cap-not-applied.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1 kind=check model=waits-for-cap'
     - id: check-merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b-fault-code-never-read-no-give-way
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b' }}
       name: fault-code-never-read-no-give-way
@@ -961,7 +961,7 @@ jobs:
         MODEL_PATCH: tests/models/merge-window/faults/code-never-read-no-give-way.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-never-read-no-give-way.patch -- bash -e -o pipefail -c 'python3
         .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel
-        1'
+        1 kind=check model=gives-way'
     - id: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-window-carry-agrees-with-the-model
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-carry-agrees-with-the-model-ide0edf014' }}
       name: windowCarryAgreesWithTheModel
@@ -982,7 +982,7 @@ jobs:
         MODEL_FAULT: code-carry-across-resolution
         MODEL_PATCH: tests/models/merge-window/faults/code-carry-across-resolution.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-across-resolution.patch -- bash -e -o pipefail -c 'python3
-        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/resolvingMergeNeedsNewApproval kind=readiness reach=1 pr=2 head=6 model=barred code=ready'
     - id: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-carry-agrees-with-the-model-ide0edf014' }}
       name: fault-code-carry-needs-no-independent-read
@@ -994,7 +994,7 @@ jobs:
         MODEL_FAULT: code-carry-needs-no-independent-read
         MODEL_PATCH: tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch -- bash -e -o pipefail -c 'python3
-        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/resolvingMergeNeedsIndependentReview kind=readiness reach=2 pr=2 head=6 model=barred code=ready'
     - id: check-merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef-typechecks
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef' }}
       name: typechecks
@@ -2470,7 +2470,7 @@ jobs:
         MODEL_FAULT: code-board-order-reversed
         MODEL_PATCH: tests/models/merge-window/faults/code-board-order-reversed.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-board-order-reversed.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/boardOrderInProject kind=verdict reach=1 pr=4 head=4 model=held code=free'
     - id: check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-approval-alone
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26' }}
       name: fault-code-approval-alone
@@ -2482,7 +2482,7 @@ jobs:
         MODEL_FAULT: code-approval-alone
         MODEL_PATCH: tests/models/merge-window/faults/code-approval-alone.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-approval-alone.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/failedHolderCheck kind=verdict reach=1 pr=4 head=4 model=free code=held'
     - id: check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-base-conflict-ready
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26' }}
       name: fault-code-base-conflict-ready
@@ -2494,7 +2494,7 @@ jobs:
         MODEL_FAULT: code-base-conflict-ready
         MODEL_PATCH: tests/models/merge-window/faults/code-base-conflict-ready.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-base-conflict-ready.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/baseConflictHolderCleared kind=verdict reach=1 pr=4 head=4 model=free code=held'
     - id: check-merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32-window-sequence-agrees-with-the-model
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32' }}
       name: windowSequenceAgreesWithTheModel
@@ -2515,7 +2515,7 @@ jobs:
         MODEL_FAULT: code-reconcile-returns-before-read
         MODEL_PATCH: tests/models/merge-window/faults/code-reconcile-returns-before-read.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-reconcile-returns-before-read.patch -- bash -e -o pipefail -c 'python3
-        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowSequenceAgreesWithTheModel 0'
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowSequenceAgreesWithTheModel 0 kind=records step=reconcile'
     - id: check-merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32-fault-code-window-dequeues
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32' }}
       name: fault-code-window-dequeues
@@ -2527,7 +2527,7 @@ jobs:
         MODEL_FAULT: code-window-dequeues
         MODEL_PATCH: tests/models/merge-window/faults/code-window-dequeues.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-window-dequeues.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowSequenceAgreesWithTheModel 0'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowSequenceAgreesWithTheModel 0 kind=dequeue step=evaluate'
     - id: check-merge-window-deep-captured-trace-is-accepted-by-the-model-idf70bf417-captured-trace-is-accepted-by-the-model
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-captured-trace-is-accepted-by-the-model-idf70bf417' }}
       name: capturedTraceIsAcceptedByTheModel
@@ -2566,7 +2566,7 @@ jobs:
         MODEL_FAULT: code-stack-join-skipped
         MODEL_PATCH: tests/models/merge-window/faults/code-stack-join-skipped.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-stack-join-skipped.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestStackJoinAgreesWithTheModel 0'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestStackJoinAgreesWithTheModel 0 test=TestStackJoinAgreesWithTheModel kind=verdict reach=1 pr=4 head=4 model=free code=held'
     - id: check-merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399-window-cap-tail-and-never-read-agree-with-the-model
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399' }}
       name: windowCapTailAndNeverReadAgreeWithTheModel
@@ -2587,7 +2587,7 @@ jobs:
         MODEL_FAULT: code-tail-removes-building
         MODEL_PATCH: tests/models/merge-window/faults/code-tail-removes-building.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-tail-removes-building.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1 kind=tail-dequeue step=removeTail'
     - id: check-merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399-fault-code-tail-ignores-cap
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399' }}
       name: fault-code-tail-ignores-cap
@@ -2599,7 +2599,7 @@ jobs:
         MODEL_FAULT: code-tail-ignores-cap
         MODEL_PATCH: tests/models/merge-window/faults/code-tail-ignores-cap.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-tail-ignores-cap.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1 kind=tail-without-cap'
     - id: check-merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399-fault-code-cap-not-applied
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399' }}
       name: fault-code-cap-not-applied
@@ -2611,7 +2611,7 @@ jobs:
         MODEL_FAULT: code-cap-not-applied
         MODEL_PATCH: tests/models/merge-window/faults/code-cap-not-applied.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-cap-not-applied.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
-        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1'
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel 1 kind=check model=waits-for-cap'
     - id: check-merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399-fault-code-never-read-no-give-way
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399' }}
       name: fault-code-never-read-no-give-way
@@ -2624,7 +2624,7 @@ jobs:
         MODEL_PATCH: tests/models/merge-window/faults/code-never-read-no-give-way.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-never-read-no-give-way.patch -- bash -e -o pipefail -c 'python3
         .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCapTailAndNeverReadAgreeWithTheModel
-        1'
+        1 kind=check model=gives-way'
     - id: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-window-carry-agrees-with-the-model
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-carry-agrees-with-the-model-id3ca09367' }}
       name: windowCarryAgreesWithTheModel
@@ -2645,7 +2645,7 @@ jobs:
         MODEL_FAULT: code-carry-across-resolution
         MODEL_PATCH: tests/models/merge-window/faults/code-carry-across-resolution.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-across-resolution.patch -- bash -e -o pipefail -c 'python3
-        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/resolvingMergeNeedsNewApproval kind=readiness reach=1 pr=2 head=6 model=barred code=ready'
     - id: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-carry-agrees-with-the-model-id3ca09367' }}
       name: fault-code-carry-needs-no-independent-read
@@ -2657,7 +2657,7 @@ jobs:
         MODEL_FAULT: code-carry-needs-no-independent-read
         MODEL_PATCH: tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch -- bash -e -o pipefail -c 'python3
-        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1 test=TestWindowCarryAgreesWithTheModel/resolvingMergeNeedsIndependentReview kind=readiness reach=2 pr=2 head=6 model=barred code=ready'
     - id: check-merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e-typechecks
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e' }}
       name: typechecks

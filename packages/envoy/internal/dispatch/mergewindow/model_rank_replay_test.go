@@ -40,7 +40,7 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 		later := false
 		replayModelVerdicts(t, trace, count, func(p modelPost) {
 			later = later || p.head == 3 && p.members[3].kind == "free" && p.facts.prs[2].checkResults[modelRequired] == modelFailed
-		}, nil)
+		}, nil, nil)
 		// The start's posts, which the first two states carry, hold #3 by #2 at their one board place (R1 at version 41):
 		// head 3's verdict and check, two known failures of the tie in each state; the rerank's pass holds #3 by #2 of
 		// another project at an earlier board place: four of the cross-project gap.
@@ -82,7 +82,27 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "head 4:") || count.rank.differed != 2 || count.rank.knownFailures() != 2 {
 			t.Fatalf("later-head difference disappeared: err=%v tally=%+v", err, count.rank)
 		}
+		differences := modelreplay.Disagreements(err)
+		if len(differences) != 1 || differences[0].Kind != "verdict" ||
+			differences[0].Facts["head"] != "4" || differences[0].Facts["pr"] != "4" ||
+			differences[0].Facts["model"] != "held" || differences[0].Facts["code"] != "free" {
+			t.Fatalf("the changed verdict needs its own comparison facts: %+v", differences)
+		}
 		t.Logf("head 4 still fails after head 3's known rank failures: %v", err)
+	})
+
+	t.Run("conclusion-alone-is-not-a-member-verdict-disagreement", func(t *testing.T) {
+		judged, err := codeVerdicts(next.posts[0].facts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := judged[4]
+		head.Conclusion = "success"
+		judged[4] = head
+		_, err = compareJudged(next.posts, control, judged, newModelReplayCount(), nil)
+		if err == nil || len(modelreplay.Disagreements(err)) != 0 {
+			t.Fatalf("a conclusion assertion must fail without naming a different member verdict: %v", err)
+		}
 	})
 
 	t.Run("sequence-checks-other-heads", func(t *testing.T) {
