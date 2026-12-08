@@ -17,9 +17,11 @@
 -- for a process whose build checks the fence (processes.FenceProtocol). processes.admit takes the
 -- process's own server_processes row for update, where there is one, and then writes this row, in
 -- the same transaction as the server_processes row and before it, in a statement of its own, so
--- the trigger below reads it (a BEFORE INSERT trigger does not see a row that a sibling CTE of the
--- same statement inserts); deregistration and prune delete both in one statement, the
--- server_processes row first, so the row lock keeps admission and prune in one lock order.
+-- the trigger of migration 20261208055908 is sure to read it (a sibling CTE of the same statement
+-- gives a BEFORE INSERT trigger no guaranteed order or visibility of the row it inserts, and a
+-- prior statement does);
+-- deregistration and prune delete both in one statement, the server_processes row first, so the
+-- row lock keeps admission and prune in one lock order.
 -- A server_processes row with no row here at 1 is a process of a build that does not check the
 -- fence: a build before this one writes no row here. A raise answers 503 FENCE_NOT_CHECKED while
 -- any such server_processes row stands, live or not yet pruned (processes.EarlierFenceBuilds).

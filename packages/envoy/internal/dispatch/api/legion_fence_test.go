@@ -166,7 +166,7 @@ type fenceHold struct {
 	release <-chan struct{}
 }
 
-// pass is the hook the server calls.
+// pass is the hook the code under test calls.
 func (b *fenceBarrier) pass() {
 	if hold := b.armed.Swap(nil); hold != nil {
 		close(hold.reached)

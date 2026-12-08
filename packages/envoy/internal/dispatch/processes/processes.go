@@ -564,10 +564,12 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // Before that statement, in one of its own, it writes id's row in server_process_fence_protocols
 // at this build's Legion fence protocol, FenceProtocol, where the row is not there already. The
 // BEFORE INSERT trigger on server_processes (migration 20261208055908) reads that row and lets the
-// insert through at once, whether the row is new or the conflict's update takes it, and a trigger
-// does not see a row that a sibling CTE of its own statement inserts. A process with no row there
-// at 1 is of a build that does not check the fence, whose insert the database refuses once a fence
-// stands and whose row holds every raise of a fence at FENCE_NOT_CHECKED (EarlierFenceBuilds).
+// insert through at once, whether the row is new or the conflict's update takes it. A sibling CTE
+// of the server_processes statement would give the trigger no guaranteed order or visibility of
+// its row, so writing the row in a prior statement guarantees the trigger sees it. A process with
+// no row there at 1 is of a build that does not check the fence, whose insert the database refuses
+// once a fence stands and whose row holds every raise of a fence at FENCE_NOT_CHECKED
+// (EarlierFenceBuilds).
 //
 // So admit writes the fence row before the server_processes row, the opposite of the two other
 // registration tables, which the server_processes statement feeds. First of all, before the key

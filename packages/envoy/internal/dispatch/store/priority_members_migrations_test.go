@@ -87,10 +87,9 @@ const (
 // server_processes alone, for its trigger. Other migrations sort between the two, so each is held
 // as a set of its own, on the store the migration before it left.
 //
-// Negative control: 20261202165325's first text, which added the fence protocol as a column of
-// server_processes with an `alter table` and created the trigger in the same transaction, asks
-// ACCESS EXCLUSIVE on server_processes, which the reader holds, and the test fails naming
-// server_processes and AccessExclusiveLock as soon as that request waits.
+// Negative control: an `alter table public.server_processes add column zz int;` added to
+// 20261202165325 asks ACCESS EXCLUSIVE on server_processes, which the reader holds, and the test
+// fails naming server_processes and AccessExclusiveLock as soon as that request waits.
 func TestTheLegionFenceMigrationsTakeNoAccessExclusiveLockOnServerProcesses(t *testing.T) {
 	t.Parallel()
 	readerHolds := []string{"server_processes", "projects"}
