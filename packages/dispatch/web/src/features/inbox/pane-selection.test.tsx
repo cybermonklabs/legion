@@ -1,6 +1,5 @@
 /**
- * The reading column's own pick of a row against the row the reader picks, at 1440 px: one row
- * for each line of the state table "Inbox selection".
+ * The reading column's own pick of a row against the row the reader picks, at 1440 px.
  * The thread read (`api.listMyReplies`) is held until a row lands it (`holdThreadsRead`), and the
  * column picks a row by itself only once every row the list will draw has arrived (`rowsReady`,
  * `pane-selection.ts`). It picks its first row only where the reader picked none, or on the
@@ -8,13 +7,14 @@
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the pointer hold arms on a bare pointermove; user-event has no form for that event alone.
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: user-event cannot send bare travel, a cancelled touch, or a move with its settle timer held.
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
+import { answerInboxDismisses } from "../../__tests__/send-answers";
+import { ApiError, api } from "../../api/client";
+import { inboxQuery, inboxThreadsQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { useHistoryEntry } from "../../lib/page-address";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -29,6 +29,7 @@ import {
   inboxIssue,
   mockIssueReads,
   RouteProbe,
+  renderInbox,
   rowIds,
   selectedIds,
   shortRow,
@@ -74,8 +75,10 @@ interface MountedInbox {
   readonly addAskC: () => Promise<void>;
   /** Unmounts the page and puts back every answer it was mounted with. */
   readonly end: () => void;
-  /** Lands the page's thread read (`holdThreadsRead`) with `rows`. */
   readonly land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  readonly refuse: (error: Error) => Promise<void>;
+  readonly nextRead: () => { requested: Promise<void> };
+  readonly queryClient: QueryClient;
 }
 
 /** The Inbox page at 1440 px, on the last of `paths`: its asks `ask-a` then `ask-b` answer at
@@ -119,6 +122,9 @@ function inboxAt(paths: readonly string[]): MountedInbox {
       getInbox.mockRestore();
     },
     land: threads.land,
+    refuse: threads.refuse,
+    nextRead: threads.nextRead,
+    queryClient,
   };
 }
 
@@ -144,6 +150,33 @@ async function landThreads(inbox: MountedInbox): Promise<void> {
   await waitFor(() => expect(rowIds()).toContain("reply:c1"));
 }
 
+/** Holds only the motion timers armed by this move; reads and user-event keep their real clock.
+ *  Running the saved callbacks lets the pointer settle without depending on runner speed. */
+function travelOverList(target: HTMLElement): () => void {
+  const realTimeout = window.setTimeout.bind(window);
+  const settles: (() => void)[] = [];
+  const timer = spyOn(window, "setTimeout").mockImplementation(((
+    handler: TimerHandler,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (delay !== 400) return realTimeout(handler, delay, ...args);
+    if (typeof handler !== "function") throw new Error("the motion hold armed a string timer");
+    settles.push(() => handler());
+    return -settles.length;
+  }) as typeof window.setTimeout);
+  try {
+    fireEvent.pointerMove(target);
+  } finally {
+    timer.mockRestore();
+  }
+  expect(settles.length).toBeGreaterThan(0);
+  return () =>
+    act(() => {
+      for (const settle of settles) settle();
+    });
+}
+
 test("a row the reader clicks while the thread read is out stays selected once the read answers, and the column picks nothing", async () => {
   const inbox = inboxAt(["/?assignee=everyone"]);
   try {
@@ -166,9 +199,7 @@ test("a row the reader clicks while the pointer hold keeps the answered thread r
   try {
     const user = userEvent.setup();
     await asksDrawnThreadsOut();
-    // A pointer travels over the list as the thread read lands: the list keeps its rows as they
-    // are until the pointer settles (`useMotionHold`), so the column has not picked yet.
-    fireEvent.pointerMove(ageOf("ask-b"));
+    travelOverList(ageOf("ask-b"));
     await inbox.land([replyRow("c1")]);
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
     expect(selectedIds()).toEqual([]);
@@ -189,17 +220,14 @@ test("a press made with the pointer at rest keeps the thread read that answers u
     const user = userEvent.setup();
     await asksDrawnThreadsOut();
     const age = ageOf("ask-b");
-    // Press without moving first, and hold the button down while the thread read answers.
+    // Split pointer actions let the answer land while this stationary press stays down.
     await user.pointer({ keys: "[MouseLeft>]", target: age });
     await inbox.land([replyRow("c1")]);
-    // Under the press the column picks nothing and opens no pane where the reader's release will
-    // land: in a browser that pane takes the release, and the click selects nothing. The list
-    // keeps its rows as they were.
+    // A default pane here would move the row out from under a real browser's release.
     expect(selectedIds()).toEqual([]);
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
 
-    // Release sends this press's click before the hold's release timer can run.
     await user.pointer({ keys: "[/MouseLeft]", target: age });
     await waitFor(() => expect(rowIds()).toContain("reply:c1"));
     expect(selectedIds()).toEqual(["ask-b"]);
@@ -265,3 +293,221 @@ test("Back onto an Inbox entry that names no row has the column pick its first r
     inbox.end();
   }
 });
+
+test("a refused first thread read stays behind an at-rest press until its click", async () => {
+  const inbox = inboxAt(["/?assignee=everyone"]);
+  try {
+    const user = userEvent.setup();
+    await asksDrawnThreadsOut();
+    const age = ageOf("ask-b");
+    await user.pointer({ keys: "[MouseLeft>]", target: age });
+    await inbox.refuse(new ApiError(404, { code: "SOURCE_NOT_FOUND", error: "test refusal" }));
+    expect(selectedIds()).toEqual([]);
+    expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
+    expect(screen.queryByText("Could not load your replies.")).not.toBeInTheDocument();
+    expect(rowIds()).toEqual(["ask-a", "ask-b"]);
+
+    await user.pointer({ keys: "[/MouseLeft]", target: age });
+    await screen.findByText("Could not load your replies.");
+    expect(selectedIds()).toEqual(["ask-b"]);
+    expect(pickedBy()).toBe("reader");
+    expect(rowIds()).toEqual(["ask-a", "ask-b"]);
+  } finally {
+    inbox.end();
+  }
+});
+
+test("a refused first thread read waits for pointer travel to settle", async () => {
+  const inbox = inboxAt(["/?assignee=everyone"]);
+  try {
+    await asksDrawnThreadsOut();
+    const settle = travelOverList(ageOf("ask-b"));
+    await inbox.refuse(new ApiError(404, { code: "SOURCE_NOT_FOUND", error: "test refusal" }));
+    expect(screen.queryByText("Could not load your replies.")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
+    expect(selectedIds()).toEqual([]);
+    expect(rowIds()).toEqual(["ask-a", "ask-b"]);
+
+    settle();
+    await screen.findByText("Could not load your replies.");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    expect(pickedBy()).toBe("column");
+  } finally {
+    inbox.end();
+  }
+});
+
+test("a press at rest after a refused first read holds the first rows through its click", async () => {
+  const inbox = inboxAt(["/?assignee=everyone"]);
+  try {
+    const user = userEvent.setup();
+    await asksDrawnThreadsOut();
+    await inbox.refuse(new ApiError(404, { code: "SOURCE_NOT_FOUND", error: "test refusal" }));
+    await screen.findByText("Could not load your replies.");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    const before = { rows: rowIds(), selected: selectedIds(), picked: pickedBy() };
+    const age = ageOf("ask-b");
+    await user.pointer({ keys: "[MouseLeft>]", target: age });
+    const next = inbox.nextRead();
+    let refetched = Promise.resolve();
+    await act(async () => {
+      refetched = inbox.queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
+      await next.requested;
+    });
+    await inbox.land([replyRow("c1")]);
+    await act(() => refetched);
+    expect({ rows: rowIds(), selected: selectedIds(), picked: pickedBy() }).toEqual(before);
+    expect(screen.getByText("Could not load your replies.")).toBeInTheDocument();
+
+    await user.pointer({ keys: "[/MouseLeft]", target: age });
+    await waitFor(() => expect(rowIds()).toContain("reply:c1"));
+    expect(screen.queryByText("Could not load your replies.")).not.toBeInTheDocument();
+    expect(selectedIds()).toEqual(["ask-b"]);
+    expect(pickedBy()).toBe("reader");
+  } finally {
+    inbox.end();
+  }
+});
+
+test("an own Answer held before the first thread read keeps its hand-off until adoption", async () => {
+  const narrow = widenToReadingPane();
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }],
+  });
+  const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([first, next])
+    .mockResolvedValue([next]);
+  const getAsk = mockAskReads([first, next]);
+  const getIssue = mockIssueReads();
+  const response = Promise.withResolvers<typeof first>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(response.promise);
+  const threads = holdThreadsRead();
+  const { unmount } = renderInbox("/?assignee=everyone");
+  try {
+    await asksDrawnThreadsOut();
+    await user.click(ageOf("ask-a"));
+    const card = within(await screen.findByTestId("ask-ask-a"));
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    const send = card.getByRole("button", { name: "Answer" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    // A touch has no compatibility mousedown yet. Cancel it below without moving Send's focus;
+    // user-event cannot express that interrupted press.
+    fireEvent.pointerDown(ageOf("ask-b"), { button: 0, pointerType: "touch" });
+    await act(async () => {
+      response.resolve({
+        ...first,
+        answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+        state: "answered",
+      });
+      await response.promise;
+    });
+    await threads.land([]);
+    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
+    expect(address()).toBe("/?item=ask-a&assignee=everyone");
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(send).not.toBeDisabled();
+    expect(send).toHaveFocus();
+    expect(card.getByRole("button", { name: "Answer" })).toBe(send);
+
+    fireEvent.pointerCancel(document.body, { pointerType: "touch" });
+    await screen.findByTestId("ask-ask-b");
+    await waitFor(() => expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus());
+    expect(selectedIds()).toEqual(["ask-b"]);
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    threads.restore();
+    answerAsk.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    narrow();
+  }
+});
+
+for (const [order, title] of [
+  [
+    "before click",
+    "a Dismiss pointerdown at rest on cached rows adopts the refetch, and its click sends one write",
+  ],
+  [
+    "after click",
+    "a Dismiss click cancels a refetch still out and adopts the read after its write",
+  ],
+] as const) {
+  test.each(["list row", "column head"] as const)(`${title} (%s)`, async (surface) => {
+    const narrow = widenToReadingPane();
+    const user = userEvent.setup();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const getIssue = mockIssueReads();
+    const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+    const threads = holdThreadsRead();
+    const dismiss = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
+    const { queryClient, unmount } = renderInbox("/?item=reply:c1");
+    const cancel = spyOn(queryClient, "cancelQueries");
+    try {
+      await threads.land([replyRow("c1"), replyRow("c2")]);
+      await waitFor(() => expect(selectedIds()).toEqual(["reply:c1"]));
+      const next = threads.nextRead();
+      let refetched = Promise.resolve();
+      await act(async () => {
+        refetched = queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
+        await next.requested;
+      });
+      const host = surface === "list row" ? shortRow("reply:c1") : screen.getByTestId("inbox-pane");
+      const control = within(host).getByRole("button", { name: /^Dismiss: / });
+      await user.pointer({ keys: "[MouseLeft>]", target: control });
+      expect(control).toHaveFocus();
+      expect(dismiss).not.toHaveBeenCalled();
+      if (order === "before click") {
+        await next.land([
+          replyRow("c1"),
+          replyRow("c2", { subject: "Adopted while the pointer is down." }),
+        ]);
+        await act(() => refetched);
+        await within(shortRow("reply:c2")).findByText("Adopted while the pointer is down.");
+        expect(dismiss).not.toHaveBeenCalled();
+        expect(control).toHaveFocus();
+      }
+      // A completed click cancels the old read and starts a distinct read after its write.
+      const afterWrite = threads.nextRead();
+      await user.pointer({ keys: "[/MouseLeft]", target: control });
+      await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+      expect(cancel).toHaveBeenCalledWith({ queryKey: inboxThreadsQuery().queryKey });
+      await act(async () => {
+        await afterWrite.requested;
+      });
+      if (order === "after click") {
+        await act(() => refetched);
+        await next.land([replyRow("c1"), replyRow("cancelled")]);
+        expect(
+          queryClient.getQueryData(inboxThreadsQuery().queryKey)?.rows?.map((row) => row.thread_id)
+        ).toEqual(["c2"]);
+        await waitFor(() => expect(rowIds()).toEqual(["reply:c2"]));
+        expect(rowIds()).not.toContain("reply:cancelled");
+      }
+      await afterWrite.land([replyRow("c2", { subject: "The post-write read was adopted." })]);
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c2"]));
+      await within(shortRow("reply:c2")).findByText("The post-write read was adopted.");
+      expect(selectedIds()).toEqual(["reply:c2"]);
+      // The head has a focus hand-off; the list-row control has no such policy.
+      if (surface === "column head") {
+        await waitFor(() => expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus());
+      }
+      expect(dismiss).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+      cancel.mockRestore();
+      threads.restore();
+      listComments.mockRestore();
+      getIssue.mockRestore();
+      getInbox.mockRestore();
+      narrow();
+    }
+  });
+}

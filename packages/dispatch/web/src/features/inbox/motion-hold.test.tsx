@@ -225,6 +225,209 @@ test.each(["pointerUp", "pointerCancel"] as const)(
     }
   }
 );
+
+test.each([
+  ["press lifetime H3 outside release", "pointerUp"],
+  ["press lifetime H4 outside cancel", "pointerCancel"],
+] as const)("%s", (_name, ending) => {
+  jest.useFakeTimers();
+  const picked: (string | undefined)[] = [];
+  const onPick = (data: string | undefined) => picked.push(data);
+  const view = render(<Harness data={undefined} onPick={onPick} />);
+  try {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Pick" }), { button: 0 });
+    view.rerender(<Harness data="first" onPick={onPick} />);
+    expect(shown()).toBe("");
+    fireEvent[ending](document.body);
+    act(() => jest.advanceTimersByTime(0));
+    expect(shown()).toBe("first");
+    expect(picked).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// These are the shared press reader's synthetic interruption sequences, not observations of a
+// browser's native menu or drag. Neither user-event's click nor its hover can send them alone.
+for (const [name, button, end] of [
+  ["press lifetime H5 contextmenu", 2, () => fireEvent.contextMenu(document.body, { button: 2 })],
+  ["press lifetime H6 dragend", 0, () => fireEvent.dragEnd(document.body)],
+  ["press lifetime H7 window blur", 0, () => fireEvent.blur(window)],
+] as const) {
+  for (const moving of [false, true]) {
+    test(`${name}${moving ? " with a moving pointer" : ""}`, () => {
+      jest.useFakeTimers();
+      const picked: (string | undefined)[] = [];
+      const onPick = (data: string | undefined) => picked.push(data);
+      const initial = moving ? "previous" : undefined;
+      const view = render(<Harness data={initial} onPick={onPick} />);
+      try {
+        const root = screen.getByTestId("motion-root");
+        if (moving) fireEvent.pointerMove(root);
+        fireEvent.pointerDown(root, { button });
+        act(() => jest.advanceTimersByTime(400));
+        expect(shown()).toBe(initial ?? "");
+        end();
+        // The answer can arrive after the interruption, but before its adoption task.
+        view.rerender(<Harness data="first" onPick={onPick} />);
+        act(() => jest.advanceTimersByTime(0));
+        expect(shown()).toBe("first");
+        expect(picked).toEqual([]);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
+
+test("press lifetime H8 release before answer", () => {
+  jest.useFakeTimers();
+  const view = render(<Harness data={undefined} />);
+  try {
+    const pick = screen.getByRole("button", { name: "Pick" });
+    fireEvent.pointerDown(pick, { button: 0 });
+    fireEvent.pointerUp(document.body);
+    act(() => jest.advanceTimersByTime(0));
+    view.rerender(<Harness data="first" />);
+    expect(shown()).toBe("first");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("press lifetime H8 undefined input later answers", () => {
+  jest.useFakeTimers();
+  const picked: (string | undefined)[] = [];
+  const onPick = (data: string | undefined) => picked.push(data);
+  const view = render(<Harness data={undefined} onPick={onPick} />);
+  try {
+    const pick = screen.getByRole("button", { name: "Pick" });
+    fireEvent.pointerDown(pick, { button: 0 });
+    fireEvent.pointerUp(pick);
+    fireEvent.click(pick);
+    act(() => jest.advanceTimersByTime(0));
+    expect(picked).toEqual([undefined]);
+    expect(shown()).toBe("");
+    view.rerender(<Harness data="first" onPick={onPick} />);
+    expect(shown()).toBe("first");
+  } finally {
+    view.unmount();
+  }
+});
+
+function ChangingRoot({ data, version }: { data: string | undefined; version: string | null }) {
+  const root = useRef<HTMLDivElement>(null);
+  const listed = useMotionHold(data, root);
+  return (
+    <section data-testid="outer-scroller">
+      <output data-testid="motion-data">{listed}</output>
+      {version === null ? null : <div data-testid="motion-root" key={version} ref={root} />}
+    </section>
+  );
+}
+
+test.each([
+  ["press lifetime H9 root replacement", "replacement"],
+  ["press lifetime H9 root removal", null],
+] as const)("%s", (_name, version) => {
+  jest.useFakeTimers();
+  const view = render(<ChangingRoot data={undefined} version="original" />);
+  try {
+    const previous = screen.getByTestId("motion-root");
+    fireEvent.pointerDown(previous, { button: 0 });
+    view.rerender(<ChangingRoot data={undefined} version={version} />);
+    view.rerender(<ChangingRoot data="first" version="replacement" />);
+    expect(shown()).toBe("first");
+    // The detached node no longer arms this hook.
+    fireEvent.pointerMove(previous);
+    fireEvent.pointerDown(previous, { button: 0 });
+    view.rerender(<ChangingRoot data="second" version="replacement" />);
+    expect(shown()).toBe("second");
+    act(() => jest.advanceTimersByTime(400));
+    expect(shown()).toBe("second");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("press lifetime H10 movement after release", () => {
+  jest.useFakeTimers();
+  const view = render(<Harness data={undefined} />);
+  try {
+    const root = screen.getByTestId("motion-root");
+    fireEvent.pointerDown(root, { button: 0 });
+    view.rerender(<Harness data="first" />);
+    fireEvent.pointerUp(document.body);
+    fireEvent.pointerMove(root);
+    act(() => jest.advanceTimersByTime(1));
+    expect(shown()).toBe("");
+    act(() => jest.advanceTimersByTime(398));
+    expect(shown()).toBe("");
+    act(() => jest.advanceTimersByTime(1));
+    expect(shown()).toBe("first");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("press lifetime H13 touch compatibility click follows pointerup and focus", () => {
+  jest.useFakeTimers();
+  const picked: (string | undefined)[] = [];
+  const onPick = (data: string | undefined) => picked.push(data);
+  const view = render(<Harness data={undefined} onPick={onPick} />);
+  try {
+    const owner = screen.getByRole("link", { name: "owner" });
+    const pick = screen.getByRole("button", { name: "Pick" });
+    act(() => owner.focus());
+    fireEvent.pointerDown(pick, { button: 0, pointerType: "touch" });
+    view.rerender(<Harness data="first" onPick={onPick} />);
+    fireEvent.pointerUp(pick, { button: 0, pointerType: "touch" });
+    act(() => jest.advanceTimersByTime(0));
+    expect(shown()).toBe("");
+    // A tap's compatibility mousedown moves focus after pointerup; user-event focuses at down.
+    fireEvent.mouseDown(pick);
+    act(() => pick.focus());
+    act(() => jest.advanceTimersByTime(0));
+    expect(shown()).toBe("");
+    fireEvent.mouseUp(pick);
+    fireEvent.click(pick);
+    expect(picked).toEqual([undefined]);
+    expect(shown()).toBe("");
+    act(() => jest.advanceTimersByTime(0));
+    expect(shown()).toBe("first");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press on the outer scrollbar does not hold the inner list's first data", () => {
+  const view = render(<ChangingRoot data={undefined} version="list" />);
+  try {
+    fireEvent.pointerDown(screen.getByTestId("outer-scroller"), { button: 0 });
+    view.rerender(<ChangingRoot data="first" version="list" />);
+    expect(shown()).toBe("first");
+    fireEvent.pointerUp(document.body);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an unrelated completed press releases a stale list press it replaced", () => {
+  jest.useFakeTimers();
+  const view = render(<Harness data={undefined} />);
+  try {
+    fireEvent.pointerDown(screen.getByTestId("motion-root"), { button: 0 });
+    view.rerender(<Harness data="first" />);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "touch" });
+    fireEvent.pointerUp(document.body, { button: 0, pointerType: "touch" });
+    fireEvent.click(document.body);
+    act(() => jest.advanceTimersByTime(0));
+    expect(shown()).toBe("first");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("without pointer movement, the next render adopts data synchronously", () => {
   const view = render(<Harness data="first" />);
 
