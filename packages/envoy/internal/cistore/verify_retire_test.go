@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -854,4 +855,78 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 		deleteRecord(t, h.s)
 		refused(t, h, read.Stop, read.Stream, nil)
 	})
+}
+
+// The bucket can be replaced after CarriesHead's record Get but before its STREAM.INFO.
+// A stop from the old record must not be labelled with the new stream: its generation and
+// three stop values can all repeat there. The new record's overflow flag makes a fresh read
+// distinguishable from the old record without changing any of the clear's guard values.
+func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
+	h := retiringHead(t, time.Hour, 0)
+	stopped, _ := h.retire(t)
+	if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
+		t.Fatalf("delete the stopped request: %v", err)
+	}
+	base := h.writer.store.kv()
+	oldStream := streamOf(t, h.writer)
+	newer := stopped
+	newer.Overflowed = true
+	body, err := json.Marshal(newer)
+	if err != nil {
+		t.Fatalf("encode the new stream's stopped record: %v", err)
+	}
+	js, err := h.conn.JetStream()
+	if err != nil {
+		t.Fatalf("bind JetStream: %v", err)
+	}
+	recreated := false
+	var madeRevision uint64
+	interleaved := &interleavingKV{KeyValue: base.Legacy(), afterGet: func(key string) {
+		if key != verifyRecordKey || recreated {
+			return
+		}
+		recreated = true
+		if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+			t.Fatalf("delete the bucket after its record read: %v", err)
+		}
+		testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{
+			Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour,
+		})
+		kv, err := js.KeyValue(bus.CIStateBucket)
+		if err != nil {
+			t.Fatalf("bind the recreated bucket: %v", err)
+		}
+		madeRevision, err = kv.Put(verifyRecordKey, body)
+		if err != nil {
+			t.Fatalf("store the new stream's matching stop: %v", err)
+		}
+	}}
+	h.writer.store.kv = func() bus.KeyValue {
+		return bus.NewKeyValue(interleaved, base.WatchHandle(), base.Streams())
+	}
+
+	carriage, readErr := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+
+	if !recreated {
+		t.Fatal("the schedule never replaced the bucket between record and stream reads")
+	}
+	stream, err := base.ReadStreamState(testnats.Context(t))
+	if err != nil || stream.Created.UnixNano() == oldStream {
+		t.Fatalf("the schedule did not establish a new stream: %+v, %v", stream, err)
+	}
+	// A reader may refuse the mixed read, retain the old stream fence, or read the new record
+	// afresh. Only the last of those can return the new stream with its new overflow evidence.
+	freshPair := readErr == nil && carriage.Stopped && carriage.Stream == stream.Created.UnixNano() && carriage.Overflowed
+	if readErr == nil && !freshPair {
+		cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, carriage.Stop, carriage.Stream)
+		if err == nil && cleared {
+			t.Fatalf("CarriesHead paired the old record (overflowed %v) with stream %d and cleared that stream's newer stop; old stream %d, new record %+v",
+				carriage.Overflowed, carriage.Stream, oldStream, newer)
+		}
+	}
+	after, revision, held := heldRecord(t, h.s)
+	if !held || revision != madeRevision || !reflect.DeepEqual(after, newer) {
+		t.Fatalf("the mixed read changed the new stream's stop: %+v at %d (held %v), want %+v at %d",
+			after, revision, held, newer, madeRevision)
+	}
 }

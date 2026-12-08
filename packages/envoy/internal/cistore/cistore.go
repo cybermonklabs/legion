@@ -853,13 +853,15 @@ type Carriage struct {
 // Only a listener that marks records ever writes the mark, so a reader tells by the marks the
 // bucket's records hold (ReadMarks) whether such a listener runs.
 //
-// It reads the bucket with one KV Get and never a cache, so it answers from what the bucket holds
-// rather than from this process's own writes: the bucket's TTL expires a key under an unchanged
-// head, and a record may be deleted, after which the head must be read in full again. For a
-// stopped record alone it then reads the bucket's stream (streamIdentity).
+// It reads the bucket with one KV Get and never a cache for an ordinary record. For a stopped
+// candidate it reads the stream identity, then the record again from the leader: a stream read
+// after the record could label an old stop with a recreated stream's identity. The stop and its
+// label come from that ordered pair; a recreation between them leaves an older label, which
+// ClearVerifyStop refuses.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
 	key := Key(owner, repo, number, sha)
-	entry, err := w.store.kv().Get(key)
+	kv := w.store.kv()
+	entry, err := kv.Get(key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Carriage{}, nil
 	}
@@ -874,12 +876,26 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 		return Carriage{Carried: carries(st), Overflowed: st.Overflowed}, nil
 	}
 	read, cancel := context.WithTimeout(context.Background(), RecordWait)
-	stream, err := streamIdentity(read, w.store.kv())
-	cancel()
+	defer cancel()
+	stream, err := streamIdentity(read, kv)
 	if err != nil {
 		return Carriage{}, err
 	}
-	return Carriage{Overflowed: st.Overflowed, Stopped: true, Stop: stopOf(st), Stream: stream}, nil
+	entry, err = kv.GetFromLeader(read, key)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return Carriage{}, nil
+	}
+	if err != nil {
+		return Carriage{}, err
+	}
+	var current State
+	if err := json.Unmarshal(entry.Value(), &current); err != nil {
+		return Carriage{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
+	}
+	if !stoppedAt(current, w.store.clock.Now().UnixMilli()) {
+		return Carriage{Carried: carries(current), Overflowed: current.Overflowed}, nil
+	}
+	return Carriage{Overflowed: current.Overflowed, Stopped: true, Stop: stopOf(current), Stream: stream}, nil
 }
 
 // carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,
