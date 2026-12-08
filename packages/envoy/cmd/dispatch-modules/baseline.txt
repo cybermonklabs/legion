@@ -59,7 +59,6 @@ internal/dispatch/redeliver internal/dispatch/githubapp dispatch-module-order-pl
 internal/dispatch/redeliver internal/dispatch/githubapp/ratelimit dispatch-module-order-platform INFRA-7487
 internal/dispatch/redeliver internal/dispatch/githubreads dispatch-module-order-platform INFRA-7487
 internal/dispatch/refs internal/dispatch/model dispatch-module-order-graph INFRA-7499
-internal/dispatch/refs/blocktexttest internal/dispatch/model dispatch-module-order-graph INFRA-7499
 internal/dispatch/routes internal/ciphertoken dispatch-cipher-published-only INFRA-6724
 internal/dispatch/routes internal/dispatch/agentstream dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/api dispatch-module-order-platform INFRA-7489

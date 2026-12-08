@@ -8,4 +8,5 @@ paths:
   - packages/envoy/internal/dispatch/app
   - packages/envoy/internal/dispatch/api/apitest
   - packages/envoy/internal/dispatch/cmd/seed-issue-shape
+  - packages/envoy/internal/dispatch/refs/blocktexttest
 ---
