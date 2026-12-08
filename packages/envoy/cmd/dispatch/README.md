@@ -8414,6 +8414,7 @@ Each item below names a path with its method and identity, then its purpose.
   - `400 INVALID_REFERENCE` / `INVALID_SINCE`, `INVALID_REFERENCE` too for a message block pinned with `@v<N>` (a message numbers no revisions, so there is nothing to pin);
     `404` for a node that does not exist, a block no current version or revision holds (unpinned;
     an ask's part is called a part, `no part "<part>" in ask <id>`, where a comment's and a message's is called a block) or whose id is past 256 bytes (no node), or a pinned version the document lacks, has no record of the blocks of, or did not hold the block at, or a revision past the comment's or the ask's current one or that did not hold the block.
+    An unpinned reference to a block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading whose node the store holds, which answers that node with its text as the owed version holds it (`blockWithText`, `owedBlockText`), and so does such a block a `moved_to` reaches (`movedBlockNode`); `GET /api/v2/references` answers the same.
 
   - A `since` read stops at the event log's safe horizon, and first waits up to 1 s for the horizon to pass every event committed before the read, so it answers every mention committed before it, the caller's own included;
     when an open transaction holds the horizon back past that wait, it answers the mentions at or below the horizon and a later read the rest.
@@ -8450,6 +8451,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   The lenses invoked on one node, and each chain of triggered lenses they stand in (`api/lens_read.go`).
   `on` is the node's `dispatch://` address, or its store address as the `/nodes/{id}` routes take one, of any node the caller may see of a kind a lens stands on (`lensStandsOnKinds`: an issue, a document or a block of one, an ask, a comment or a message or a block of one, a lens, a finding, a risk or a constraint), of an issue or of none; a block no current version of its document, or no current revision of its ask or comment, holds is read at the version or the revision its `#b-<id>@v<N>` address pins, as `GET /api/v1/references` reads one (`pinnedBlockNode`, `pinnedItemBlockNode`), and a retired document's address reads the document itself, as `GET /api/v1/block-links` reads one (`documentAtAddress`); an address that names no node, a node of any other kind (a person, a session, a role or a page among them, refused before the store is read, so the answer says nothing of whether one exists), a node nobody holds and a node the caller may not see are one `404 NOT_FOUND`, in the same words but the address, and an empty `on` is `400 INVALID_QUERY`.
+  An unpinned address of a block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading whose node the store holds, which reads as that node (`owedBlock`).
   It takes no other query: nothing chooses a kind, an edge or a depth.
   Answers `{on, lens, lenses, chains}`: `on` the node read (address, kind, state and visibility), its address the one a lens on it names it by; `lens` the node itself, whole, where it is a lens, so either end of a trigger reads the other, and null otherwise; `lenses` the lenses whose `part_of` tuple points at the node, in the order they were invoked, the `seq` of each one's first `part_of` tuple (`graphstore.InvokedSeqSQL`), asserted or since retracted, so neither a later write of a lens's row nor a move of the lens to another parent, which appends a later `part_of`, moves it.
   What it answers of each lens and of each chain:
@@ -9428,6 +9430,7 @@ Each item below names a path with its method and identity, then its purpose.
   `visibility: "author"` keeps the lens and its findings to their author, and is `403 AUTHOR_NAMES_NOBODY` on a credential that proves no author, the deployment's shared bearer.
   With no `visibility` the lens and its findings take the visibility of the node it is invoked on; `visibility: "project"` on a node reserved for its author is `400 VISIBILITY_WIDER_THAN_PARENT`, naming the lens and that node, and stores nothing.
   A missing kind is `400 LENS_KIND_REQUIRED`, an id no `lens_kind` node holds `400 INVALID_POINTER`, and an `on` or a `triggered_by` the caller may not see under the issue `404 NOT_FOUND`; an `on` the caller may see that is gone is `409 NODE_GONE`, naming it, since `gone` is final, while a gone `triggered_by`, a far end, is that `404`; a refused write stores nothing.
+  An `on` or a `triggered_by` that is a block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading whose node the store holds (`owedBlock`).
   The write appends no event and sends no delivery.
   Answers `201` with the lens: its address `dispatch://lens/<uuid>`, `kind`, `on`, `verdict`, `triggered_by`, `author` (the person or session its `authored_by` tuple names: the session the body named on the shared bearer, null where the write named only a workload), `created_at`, `state`, `visibility`, and each finding with its address, text, author, state and visibility.
 
@@ -9438,6 +9441,7 @@ Each item below names a path with its method and identity, then its purpose.
   `visibility: "author"` keeps the finding to its author, and is `403 AUTHOR_NAMES_NOBODY` on a credential that proves no author.
   With no `visibility` the finding takes its lens's; `visibility: "project"` under a lens reserved for its author is `400 VISIBILITY_WIDER_THAN_PARENT`, naming the finding and the lens, and stores nothing.
   A node the caller may not see under the issue is `404 NOT_FOUND`, a gone one `409 NODE_GONE`, naming it (`findWrittenNode`), a node that is no lens `400 INVALID_POINTER`, and an empty text `400 FINDING_INPUT`.
+  A block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading, which is the `400 INVALID_POINTER` of a node that is no lens.
   Answers `201` with the finding: its address, `id`, `block_id`, its lens's address, `text`, `author`, `created_at`, `state` and `visibility`.
 
 - `/api/v1/issues/{key}/risks` (POST; cookie, trusted header, or bearer)
@@ -9446,6 +9450,7 @@ Each item below names a path with its method and identity, then its purpose.
   `prevented_by` is the address of a check block that covers the risk, of any issue of the issue's project, a `prevented_by` tuple, read as the pointer route reads its far end (`pointerEnd`).
   The store holds a risk to a lens of kind `pre-mortem` and its `prevented_by` to a check of the risk's own project in a document that is not retired: a lens of any other kind, a node that is no lens, a `prevented_by` at a block that is no check, a `prevented_by` at a check of another project and a `prevented_by` at a check of a retired document, whose checks nobody runs, each naming the check by its address, are `400 INVALID_POINTER`, the first saying a risk belongs under a lens of kind pre-mortem.
   A blank field is `400 RISK_INPUT`, a lens the caller may not see under the issue, or a check the caller may not see in any issue, `404 NOT_FOUND`, as one that does not exist, and a gone lens `409 NODE_GONE`, naming it.
+  A lens or a `prevented_by` that is a block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading whose node the store holds (`owedBlock`).
   With no `visibility` the risk takes its lens's; `visibility: "project"` under a lens reserved for its author is `400 VISIBILITY_WIDER_THAN_PARENT`, naming the risk and the lens, and stores nothing.
   Answers `201` with the risk: its address `dispatch://risk/<uuid>`, `lens`, `heading`, `early_warning`, `prevention`, `prevented_by` (each check's address), `author`, `created_at`, `state` and `visibility`.
 
@@ -9464,6 +9469,7 @@ Each item below names a path with its method and identity, then its purpose.
   `append` asserts a tuple at `to`, `retract` retracts the one at `to`, and `retarget` moves the one at `from` to `to`, retracting the old and asserting the new in one write and touching no `part_of` tuple.
   The store holds each tuple to its type rule: a far end of the wrong type, a `prevented_by` at a check of another project than the risk's or of a retired document, naming the check by its address, a `triggered_by` at the lens itself or at a lens not invoked before it (the `seq` of each lens's first `part_of` tuple, the order the lens read answers), naming both lenses by address, and a lens left with no kind are `400 INVALID_POINTER`, so no `triggered_by` closes a cycle, and a second `has_kind` or a retarget of a pre-mortem's kind away from `pre-mortem` is `409 POINTER_ALREADY_ASSERTED`, one body whatever hangs under the lens.
   A node or a far end the caller may not see under the issue (a `prevented_by`'s check in any issue), a far end that is gone, and a tuple to retract or retarget that the node does not hold, are `404 NOT_FOUND`, a check the caller may not see answering as one nobody holds; a gone node `{id}` is `409 NODE_GONE`, naming it, since `gone` is final; `part_of`, which moves through the node's parent route, or any other kind or action, is `400 POINTER_INPUT`.
+  A node `{id}`, a `to` or a `from` that is a block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading whose node the store holds (`owedBlock`).
   Answers `200 {node, kind, action, to, from}`, each end with its address, kind, state and visibility, and `from` null but for a retarget.
 
 - `/api/v1/issues/{key}/nodes/{id}/state` (POST; cookie, trusted header, or bearer)
@@ -9471,6 +9477,7 @@ Each item below names a path with its method and identity, then its purpose.
   Write the node state of the node `{id}` names, `{state, actor?}`; `{id}` is the node's store address under the issue (`<ref_key>#<block id>` for a block of a document, `lens/<uuid>`, or its whole `dispatch://` address), percent-encoded as one path segment (`api/node_state.go`, `writeNodeStateRoute`, whose body the settle below shares: `writeNodeStateAs`).
   The value is checked first (`graphstore.CheckAttributeValue`): a word that is none of `live`, `gone`, `proposed`, `settled` and `overtaken` is `400 INVALID_ATTRIBUTE_VALUE`, naming the attribute `state` and the word, and nothing is read or stored.
   A node the caller may not see under the issue is `404 NOT_FOUND`, in `FindNodeUnderIssue`'s words, gone or not.
+  A block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading whose node the store holds, which the write moves as it moves it once indexed (`owedBlock`).
   It writes `proposed`, `overtaken` and `live` on any node the store holds that is not `gone`, but not on the block of an `:::ask` block of a document, and `gone` only on a lens, a finding, a risk or a constraint, since a document's own write removes its block.
   The write appends one `state` tuple on each node it moves, written by the caller - a person's as the person it acts for (`actingPerson`), whichever of her credentials made it, as the settle's is - through `graphstore.Write` and at no event, so every read of the node answers the new state at once; a write of the state the node holds appends nothing.
   The node's row keeps the `source_event` it held (`graphstore.Node.KeepsCause`): a write of the state is no cause of the node's other facts, so the next index pass of a block's document does not stamp its event on a block that version did not change.
@@ -9498,6 +9505,7 @@ Each item below names a path with its method and identity, then its purpose.
   Settle the proposed node `{id}` names, `{actor?}` (an empty body too): one `state` tuple at `settled`, written by the caller, at no event (`settleNode`).
   A node the caller may not see under the issue is `404 NOT_FOUND`, the bytes a node nobody wrote answers but for the id.
   A gone node is `409 NODE_GONE`, naming it.
+  A block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading whose node the store holds (`owedBlock`).
   A settle on the block of an `:::ask` block returns `409 ASK_HOLDS_STATE` and writes nothing, naming the ask whose node holds the question's state (the block's own ask or the source ask for a copy) or saying no ask holds it yet (`askHoldsState`).
   Any other node not at `proposed` is `409 NODE_NOT_PROPOSED`.
   A person settles any proposal - a browser's cookie, or a token holding the `person` scope, whose settle is written as the person it acts for (`actingPerson`) - and any other caller only a proposal whose recorded author, its `made_by`, is the author its credential proves, by the one author rule (`maySettle`, `graphstore.SameAuthor`, the Go half of `graphstore.AuthorIsSQL`): the same person for a personal token or a broker session that names a person, the same session for a broker session that names none (`model.Actor.Proven`), and the same workload for a pod's service-account token; any other caller is `403 SETTLE_NOT_PERMITTED`, naming the node.
@@ -9518,6 +9526,7 @@ Each item below names a path with its method and identity, then its purpose.
   `prevented_by` is one entry `{risk, checks, reason}` for each risk the document holds, `checks` the `dispatch://` addresses of check blocks of any issue of the issue's project, `[]` for none; the handler reads each entry on its own (`decodePremortemEntries`).
   `400 ARTIFACT_INPUT`, naming the entry by its position from 1 and its risk number, or the risk no entry names, refuses an entry of the wrong shape or type, a blank reason or check, a number the document does not hold, a number twice, a risk with no entry, and an address that names no `check` block that is not `gone` and that the caller may see; a body that is not JSON is `400 INVALID_JSON`, no document `{slug}` of the issue `404 ARTIFACT_NOT_FOUND`, and a document with no verdict, risk or closing section, or one something other than a conversion retired, `400 ARTIFACT_INPUT`.
   An entry naming a check of another project, of a retired document, or of the document `{slug}` itself, which the conversion retires before it writes the risks, is `400 INVALID_POINTER`, naming the entry, its risk and the check by its address, with `dry_run` as without it: the store's rule on `prevented_by` refuses the write, which is rolled back, and the document stays unretired.
+  An entry naming a check of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), naming the entry, its risk, the document and the owed version, with `dry_run` as without it, and `envoy-dispatch premortem-convert` refuses the same entry in the same words (`premortemChecks`).
   Each writes nothing.
   `dry_run` runs every write in a savepoint that is rolled back and answers what the call would write, with no address.
   A document whose address carries a `moved_to` tuple already answers `200`, writes nothing and names its lens.
@@ -10444,6 +10453,18 @@ Each item below names a status and code, then its meaning.
   A document edit's quote - a `replace`'s or a `delete`'s `find`, an `insert`'s or a `move`'s anchor - counts only its matches inside one block, here and for its `occurrence`: a match that runs across two or more blocks is none an edit can take, so a quote with one match inside a block applies to it whatever such matches it also has, and the candidates and the count the message names are the matches inside blocks alone.
   It also answers a reply's `quote` that its block holds more than once, sent without an `occurrence`, on the same routes, with no candidate ranges: a position inside one block means nothing to the reply's writer.
 
+- `409 BLOCK_INDEX_OWED`
+
+  A route named a block of a document whose block index is owed: no `document_block_versions` row of the document holds a version, as a write of more than 2,000 blocks leaves the index to the block-index reconciliation, and the index holds no record of the document's newest version (`document_indexed_versions`), so `document_blocks` holds an earlier version's rows or none, and no row says which blocks the owed version holds (`refs.OwedBlockNode`, `blockIndexOwedSQL`).
+  `rebuild-refs` marks every document owed a re-index, its row holding no version (`refs.RebuildAll`), and a document whose newest version the index recorded owes nothing here all the same: `document_blocks` holds that version's rows, and its blocks answer from them as before, while a document whose newest version the index has not recorded stays owed.
+  The routes are the node routes under `/api/v1/issues/{key}/nodes/{id}/` (`{id}`, and a pointer's `to` and `from`), `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`) and `/risks` (`lens`, `prevented_by`), the pre-mortem conversion's checks, `GET /api/v1/lenses?on=` and an unpinned `GET /api/v1/references` or `GET /api/v2/references` read.
+  A decision or a reading resolves through its node wherever the store holds one that is not `gone` (`writeStatedBlock`, `owedBlock`): a write of more than 2,000 blocks states one for each decision and reading its version holds and takes `gone` each one it no longer holds, while a write that runs no typed-node pass - one whose tree does not render as its markdown, and an older build's - leaves the nodes an earlier version's pass left, so a decision the owed version added is then this refusal, and one it dropped still resolves on the node routes, while the references reads, which read its text at the owed version, answer it this refusal (`blockWithText`).
+  Every other block is this refusal, whether or not an earlier version's row stands for it, naming the document and the owed version, with `Retry-After: 30`, the reconciliation's period (`docs.BlockIndexReconcileInterval`).
+  The references read answers such a block's text from the owed version's stored markdown (`owedBlockText`) and its last change as the reconciliation records it when it indexes that version (`refs.KeepUnchangedVersion`), but for a block whose text only another renderer version's respelling moved, which answers the owed version while the index is owed.
+  A process parses each owed version once and keeps the block texts of the 32 versions it read last (`refs.VersionTexts`), so the first read of each owed version in a process pays the parse and a later read of it reads nothing.
+  A pinned reference, and a caller who may not see the document or the block, are answered as [A block of a document whose block index is owed](#a-block-of-a-document-whose-block-index-is-owed) says.
+  No request indexes the document itself.
+
 - `400 TARGET_SPANS_BLOCKS`
 
   A document edit quote crosses textblock boundaries: every match it has runs across two or more blocks.
@@ -10617,6 +10638,18 @@ Each item below names a status and code, then its meaning.
   Nothing was deleted.
   The message names the latest saved version, says that Dispatch rebuilds only a document whose stored history cannot load, and tells the caller to stop and ask a person what to do with the document;
   it offers no repair.
+
+### A block of a document whose block index is owed
+
+These are the answers of the routes that `409 BLOCK_INDEX_OWED` names, for a pinned reference and for a caller who may not see the document or the block.
+
+A reference pinned to a version (`#b-<id>@v<N>`) reads that version's record of its blocks (`pinnedBlockNode`), so one pinned to the owed version itself is the `404` of a version with no record of its blocks until an index pass records that version, and `GET /api/v1/lenses` answers such a pin, of a block no current row holds, as no node.
+
+A caller who may not see the document gets what the route answers for a block nobody holds: `404 NOT_FOUND` on the node routes, the lens and risk writes, `GET /api/v1/lenses` and the references reads, and `400 ARTIFACT_INPUT` on the pre-mortem conversion, whose entry then names no check the caller may see.
+
+A caller who may see the document but not the block, or not the node of the decision or the reading it would resolve through, gets what a block id the document does not hold answers, as `refs.Node` answers a node reserved for another author what an address nobody holds answers: `409 BLOCK_INDEX_OWED` while the index is owed, in the same words but for the block's own address, naming the same document and owed version, and the route's answer for a block nobody holds once it is indexed (`refs.OwedBlockNode`, whose `Stated` binds the block's predicate).
+
+A document of another issue than the route's gets that `404` only where the route holds the block to its issue: a node route's `{id}`, a lens's `on` and `triggered_by`, a risk's `lens`, and a pointer's `to` and `from` but for a `prevented_by`; a `prevented_by`'s check, the conversion's checks, the lens read and the references reads take a block of any issue's document, and answer `409 BLOCK_INDEX_OWED` for it.
 
 ## Comment errors
 
