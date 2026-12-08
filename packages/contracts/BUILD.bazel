@@ -68,14 +68,17 @@ bun_script_test(
     script = "check:go",
 )
 
-# The documents and the script every typecheck that runs gen-api.ts reads: it renders the
-# Dispatch API's types (src/dispatch-api*.generated.ts, which git ignores) in the copy.
+# The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
+# Dispatch API's documents (schemas/dispatch-openapi*.json) from the committed entries and renders
+# their types (src/dispatch-api*.generated.ts), all of which git ignores, in the copy.
 filegroup(
     name = "api_documents",
-    srcs = [
-        "schemas/dispatch-openapi.json",
-        "schemas/dispatch-openapi-v2.json",
+    srcs = glob([
+        "schemas/dispatch-openapi/**",
+        "schemas/dispatch-openapi-v2/**",
+    ]) + [
         "scripts/gen-api.ts",
+        "scripts/openapi-files.ts",
     ],
     visibility = ["//visibility:public"],
 )
@@ -105,7 +108,9 @@ filegroup(
     srcs = glob(["fixtures/live/**"]) + [
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
-        "schemas/dispatch-openapi.json",
+        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
+        # e2e/__tests__/stub-recordings.test.ts and e2e/visual-guard.ts read.
+        ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -136,7 +141,9 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/session-grant.json",
-        "schemas/dispatch-openapi.json",
+        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
+        # test/route-answers.ts reads.
+        ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -147,7 +154,9 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        "schemas/dispatch-openapi.json",
+        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
+        # @legion/envoy-client/test/route-answers reads.
+        ":api_documents",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
@@ -342,8 +351,6 @@ exports_files(
         "fixtures/ask-reply-recipients.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
-        "schemas/dispatch-openapi-v2.json",
-        "schemas/dispatch-openapi.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
@@ -532,8 +539,8 @@ filegroup(
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
-    name = "files_schemas_dispatch_openapiany_json",
-    srcs = glob(["schemas/dispatch-openapi*.json"]),
+    name = "files_schemas_dispatch_openapiany_all",
+    srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],

@@ -137,13 +137,13 @@ exports_files(
 )
 
 # The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
-# compares with its renders, named in their data.
+# compares with its renders, named in their data: one dispatch_tool_*_generated.go per tool and
+# dispatch_tools_head_generated.go among them.
 # keep
 filegroup(
     name = "reads_contracts",
-    srcs = [
+    srcs = glob(["dispatch_tool*_generated.go"]) + [
         "dispatch_frame_generated.go",
-        "dispatch_tools_generated.go",
         "generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
