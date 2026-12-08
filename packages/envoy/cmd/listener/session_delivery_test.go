@@ -928,14 +928,14 @@ func TestSessionConsumerRoleClaimKeepsConsumerDelivery(t *testing.T) {
 // never receives it after the heartbeat.
 func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig, _ := newRelayRigOnFakeClock(t)
 	const sessionID = "ses_claim_over_missing"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	// The relay is pulling: a message stored now reaches the session, which answers it.
 	first, firstSeq := rig.storeEvent(t, agent)
-	requireFrames(t, standIn.collect(t, 1, 5*time.Second), first)
+	requireFrames(t, standIn.receive(t, 1), first)
 
 	// The record leaves the bucket with no delete marker, as the bucket's maximum age removes one
 	// (a purge of the key's subject on the bucket's stream, which a KV bucket's DenyDelete leaves
@@ -948,9 +948,9 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	}
 
 	rig.post(t, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"claim-over-missing"}`)
-	waitFor(t, "the cache to read the claim's bare record of "+sessionID, func() bool {
+	testwait.Until(t, "the cache to read the claim's bare record of "+sessionID, func() (string, bool) {
 		entry, err := rig.harness.sessions.Get(sessionID)
-		return err == nil && entry.Delivery == ""
+		return fmt.Sprintf("entry %+v, error %v", entry, err), err == nil && entry.Delivery == ""
 	})
 	bare := rig.entry(t, sessionID)
 	if bare.MachineID != "test-machine" || !bare.SelfSubscribed || bare.Epoch != "" || bare.ConsumerStart != 0 || bare.Title != "" {
@@ -958,15 +958,21 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	}
 	// The relay stops for the bare record: its hand-over line is written once the run has returned.
 	stopped, _ := relayHandOverLines(relayCancelNotOurs)
-	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
-		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": sessionID, "reason": relayCancelNotOurs.String()})) > 0
-	}) {
-		t.Errorf("the relay of %s did not stop for the bare record within 5 s", sessionID)
-	}
+	testwait.Until(t, "the relay of "+sessionID+" to stop for the bare record", func() (int, bool) {
+		count := len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": sessionID, "reason": relayCancelNotOurs.String()}))
+		return count, count > 0
+	})
 
 	sent, _ := rig.storeEvent(t, agent)
-	standIn.none(t, time.Second)
 	rig.awaitPending(t, sessionID, 1)
+	if wanted, why := rig.relays.wanted(sessionID); wanted || why != relayCancelNotOurs {
+		t.Fatalf("the relay wants %s: %t (%s), want it stopped for the bare record", sessionID, wanted, why)
+	}
+	select {
+	case frame := <-standIn.frames:
+		t.Fatalf("the stopped relay delivered seq %d event %s before the heartbeat", frame.seq, frame.item.EventID)
+	default:
+	}
 
 	// The heartbeat, carrying the resume point of the last frame the session received.
 	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
@@ -974,8 +980,10 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer {
 		t.Fatalf("the heartbeat left the record %+v, want consumer delivery", entry)
 	}
-	requireFrames(t, standIn.collect(t, 1, 5*time.Second), sent)
-	standIn.none(t, time.Second)
+	frames := standIn.receive(t, 1)
+	requireFrames(t, frames, sent)
+	awaitAcked(t, rig.consumers, sessionID, frames[0].seq)
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
 // recordingRelay records what the session-consumer manager tells the relay.

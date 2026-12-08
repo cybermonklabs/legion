@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -37,11 +38,10 @@ import (
 // and the rig's routes are held to the give-up (heldToTheGiveUp), and a row that keeps a role's
 // message holds the delivery configuration's clock there too, so the keep's window
 // (roleKeepPublishWindow) and its read of the role's holder end when the bus answers them. So no
-// answer a row reads ends at a bound on the machine's clock but one: each 503 a row reads is the
-// bus's refusal before it sends, or a keep whose publish went out and no JetStream answered
-// (keepUnanswered), and the 504 the send's window's end (publishDeliveryWindow), on the wall clock.
-// The window is armed on the routes' clock, which the 504's row sets back to the real clock, where
-// it measures the window.
+// answer a row reads ends at a bound on the machine's clock: each 503 a row reads is the bus's
+// refusal before it sends, or a keep whose publish went out and no JetStream answered
+// (keepUnanswered). The 504's row observes a failed forward and moves its own fake routes' clock
+// to the send's window's end (publishDeliveryWindow).
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -707,25 +707,52 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	)
 	agent := contracts.LegacyAgentSubject(holder)
 	rig := newNotDeployedRig(t)
-	// The routes run on the real clock in this row, since the row measures the send's window
-	// (publishDeliveryWindow, armed on the routes' clock) there: its verdict reads the wall clock.
-	rig.deps.clock = clock.Real()
+	fake := clocktest.New(time.Now())
+	rig.deps.clock = fake
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
-	forwards := rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
-		return forward()
+	failed := make(chan error, 1)
+	forwards := rig.interceptForwards(func(n int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+		wait, err := forward()
+		if n != 1 {
+			return wait, err
+		}
+		if err != nil {
+			failed <- err
+			return nil, err
+		}
+		return func() (bus.StoredAck, error) {
+			ack, err := wait()
+			failed <- err
+			return ack, err
+		}, nil
 	})
 	original := rig.narrow(t, agent)
 	baseline := rig.lastSeq(t)
 
-	// Step 1: the 504 once the window has ended, after at least one forward, and its one line,
-	// which names the sender because the send cost it one.
-	started := time.Now()
-	answer := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
-	elapsed := time.Since(started)
+	// Step 1: the 504 once the window has ended, after at least one real failed forward, and
+	// its one line, which names the sender because the send cost it one.
+	deadline := fake.Now().Add(publishDeliveryWindow)
+	pending := rig.start(rig.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil))
+	testwait.Until(t, "the first forward to fail because no stream stores "+agent, func() (error, bool) {
+		pending.requireUnanswered(t, "the first forward fails without a stream acknowledgement")
+		select {
+		case err := <-failed:
+			if !errors.Is(err, bus.ErrForwardNotStored) {
+				t.Fatalf("the first forward answered %v, want no stream to have stored it", err)
+			}
+			return err, true
+		default:
+			return nil, false
+		}
+	})
+	fake.AwaitArmedAt(t, "the role send's delivery window", deadline)
+	pending.requireUnanswered(t, "the role send's delivery window ends")
+	fake.Set(deadline.Add(-time.Nanosecond))
+	fake.AwaitArmedAt(t, "the delivery window still armed one nanosecond before its end", deadline)
+	pending.requireUnanswered(t, "the last nanosecond of the role send's delivery window")
+	fake.Set(deadline)
+	answer := pending.answer(t)
 	answer.requireStatus(t, what, http.StatusGatewayTimeout)
-	if elapsed < publishDeliveryWindow {
-		t.Fatalf("%s: answered after %s, want the %s window to have ended first", what, elapsed, publishDeliveryWindow)
-	}
 	if answer.Reason != string(sendDeliveryFailed) || answer.Holder != holder {
 		t.Fatalf("%s: body %s, want reason %s naming holder %s", what, answer.raw, sendDeliveryFailed, holder)
 	}

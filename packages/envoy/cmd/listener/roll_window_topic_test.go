@@ -391,11 +391,30 @@ func TestATopicNoStreamCapturesIsKeptInTheRowAndTheFilterAndDeliversNothing(t *t
 	if err := rig.harness.client.Conn.Publish(topic, []byte("stored by no stream")); err != nil {
 		t.Fatalf("publish on %s: %v", topic, err)
 	}
-	if err := rig.harness.client.Conn.Flush(); err != nil {
-		t.Fatalf("flush: %v", err)
+	// The marker uses the core publisher's connection, so the stream sees it after the
+	// uncaptured publish. The consumer must deliver the marker before anything else.
+	marker := id.New()
+	if _, err := rig.harness.client.JS().Publish(own, []byte(marker), natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("store the marker on %s: %v", own, err)
 	}
-	if delivered := pullOnce(t, js, sessionID); len(delivered) != 0 {
-		t.Fatalf("the consumer of %s delivered %v, want nothing: no stream stores %s", sessionID, delivered, topic)
+	name, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("%s names no session consumer", sessionID)
+	}
+	pull, err := js.PullSubscribe("", name, natsgo.Bind(bus.Stream, name))
+	if err != nil {
+		t.Fatalf("bind the consumer of %s: %v", sessionID, err)
+	}
+	defer func() { _ = pull.Unsubscribe() }()
+	messages, err := pull.Fetch(1, natsgo.Context(testwait.Context(t)))
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("pull the marker for %s: %d messages, %v", sessionID, len(messages), err)
+	}
+	if message := messages[0]; message.Subject != own || string(message.Data) != marker {
+		t.Fatalf("the consumer of %s delivered %s %q before the marker, want nothing from the uncaptured publish on %s", sessionID, message.Subject, message.Data, topic)
+	}
+	if err := messages[0].Ack(); err != nil {
+		t.Fatalf("ack the marker: %v", err)
 	}
 }
 
