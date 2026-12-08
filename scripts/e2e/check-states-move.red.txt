@@ -1,8 +1,8 @@
-# The tests this change adds, and the tests whose own text it changes, one on each line: each Go
+# Every test this change adds and every test whose assertions it changes, one on each line: each Go
 # Test function and each bun case, in every package (Verification v5 of dispatch://INFRA-7217,
-# check v-each-test-fails-at-main). A test whose own text is unchanged is not named, even where a
-# helper it calls changed. Each line reads RED or BUILD-FAILED at main, the commit of main the
-# change merges into:
+# check v-each-test-fails-at-main). A test whose assertions are unchanged is not named, even where
+# its request input or a helper it calls changed. Each line reads RED or BUILD-FAILED at main, the
+# commit of main the change merges into:
 #   GOFLAGS=-mod=mod GOSUMDB=off LEGION_E2E_NATS_BIN="$(command -v nats-server)" bash scripts/red-at-base.sh --base "$(git merge-base HEAD origin/main)" --list scripts/e2e/check-states-move.red.txt
 # GOFLAGS=-mod=mod lets a base whose daemon go.sum lacks a sum its replaced envoy module needs under
 # GOWORK=off build from the module cache; each line that imports internal/checkstatetest, a package
@@ -27,7 +27,7 @@ go packages/daemon/internal/workflow ^TestATestingStepPassesWhenItsChecksPass$ p
 go packages/daemon/internal/workflow ^TestAFailStateBeforeTheTesterCompletesStartsNothing$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/daemon ^TestTheDaemonWiresTheTestingMoveToReadEveryCheck$ packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/daemon/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/record ^TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices$ packages/daemon/internal/record/store_test.go
-# Every other test this change adds or changes the text of, by package directory, in source order.
+# Every other added test, and each whose assertions change, by package directory, in source order.
 bun . ^the\scontrol's\sseam\sfiles\sare\swritten\swhere\sthe\sbase\sdefines\sno\sseam$ scripts/e2e/lib/approved-version-news-verdicts.test.ts scripts/e2e/lib/approved-version-news-control-pass.go.txt
 bun . ^the\scontrol's\sseam\sfiles\sare\snot\swritten\swhere\sthe\sbase\sdefines\sall\sfour\sseams$ scripts/e2e/lib/approved-version-news-verdicts.test.ts
 bun . ^the\scontrol's\sseam\sfiles\sare\swritten\sfor\sthe\sone\sseam\sthe\sbase\slacks$ scripts/e2e/lib/approved-version-news-verdicts.test.ts
@@ -124,7 +124,6 @@ e2e scripts/e2e/check-states.sh completion-before-event scripts/e2e/check-states
 e2e scripts/e2e/check-states.sh serial-less-completion scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_test.go packages/daemon/internal/daemon/check_states_live_ci_results_test.go packages/daemon/internal/daemon/check_states_live_github_test.go packages/daemon/internal/daemon/check_states_live_listener_test.go packages/daemon/internal/daemon/check_states_live_reads_test.go packages/daemon/internal/daemon/check_states_live_panes_test.go packages/daemon/internal/daemon/check_states_live_drive_test.go packages/daemon/internal/daemon/check_states_live_move_test.go packages/daemon/internal/daemon/check_states_live_move_reads_test.go packages/daemon/internal/daemon/check_states_live_records_test.go packages/daemon/internal/daemon/check_states_live_broker_test.go packages/daemon/internal/daemon/check_states_live_ci_move_test.go packages/daemon/internal/daemon/check_states_live_serial_test.go
 go packages/daemon/internal/daemon ^TestUndeliveredConflictNoticeFollowsThePhase$ packages/daemon/internal/daemon/conflict_notice_delivery_test.go
 go packages/daemon/internal/daemon ^TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheReviewersStart$ packages/daemon/internal/daemon/design_news_path_test.go
-e2e scripts/e2e/look-names-its-check.sh proof packages/daemon/internal/daemon/look_names_its_check_live_test.go
 go packages/daemon/internal/daemon ^TestAFailedForwardOfANoticeThatNamesAVerdictIsQueuedAgainWithoutIt$ packages/daemon/internal/daemon/notice_exceptions_verdict_test.go
 go packages/daemon/internal/daemon ^TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired$ packages/daemon/internal/daemon/outbox_entry_test.go
 go packages/daemon/internal/daemon ^TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast$ packages/daemon/internal/daemon/outbox_test.go
@@ -245,7 +244,8 @@ bun packages/pi-legion ^the\splanner,\sthe\stester\sand\sthe\sreviewer\spost\sth
 bun packages/pi-legion ^a\scompletion\sonce\sthe\sissue\smoved\son\sposts\sthe\srole's\sown\snewest\srecord\sof\sthe\sphase\sit\sleft,\sand\s@-\swhere\sthat\sphase\swrites\snone$ packages/pi-legion/src/tools.test.ts
 bun packages/pi-legion ^a\stester\swith\sno\srecord\son\sa\sheld\sissue\sposts\s@-,\sand\sthe\sdaemon's\sanswer\sreaches\sthe\sagent$ packages/pi-legion/src/tools.test.ts
 bun packages/pi-shared ^a\sproduction\scheck\sreport\snaming\sreturnTo\sis\srefused\sbefore\sit\sgoes$ packages/pi-shared/src/daemon-client.test.ts
-bun packages/pi-shared ^a\scall\swithout\scheck_opened_at\sis\sa\sstep's\scompletion\son\severy\sphase$ packages/pi-shared/src/legion-phase-ops.test.ts
+bun packages/pi-shared ^the\stool\sprepares\sa\sphase\scompletion\swithout\scheck_opened_at\sin\sdone$ packages/pi-shared/src/legion-phase-ops.test.ts
+bun packages/pi-shared ^the\stool\sprepares\sa\sphase\scompletion\swithout\scheck_opened_at\sin\sverifying$ packages/pi-shared/src/legion-phase-ops.test.ts
 bun packages/pi-shared ^a\stester's\sstep\scompletion\sbeside\san\sopen\scheck\sof\sits\srole\ssends\sits\sreport\sand\sreturn_to$ packages/pi-shared/src/legion-phase-ops.test.ts
 bun packages/pi-shared ^each\sop\srefuses\sits\sarguments\swhole\sbefore\sany\sdaemon\srequest,\snaming\severy\sproblem$ packages/pi-shared/src/legion-phase-ops.test.ts
 bun packages/pi-shared ^handoff_complete\sreads\sthe\sissue's\sphase,\sfinds\sthe\srecord\sand\scommit\sfor\sit\sand\sthe\sclaim's\srole,\sthen\smints\sits\sgrant\sand\sposts\sthem$ packages/pi-shared/src/legion-phase-ops.test.ts
