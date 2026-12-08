@@ -430,3 +430,35 @@ describe("searchAnswer: the id of the search's record", () => {
     );
   });
 });
+
+describe("searchAnswer: a count that stopped at its cap", () => {
+  // Dispatch counts matches up to its cap and sets total_capped where more match, so the text
+  // shows the count as the cap and more, and the details carry the flag beside the total.
+  const page = { total: 1000, reachable: 300, limit: 20, offset: 0, took_ms: 9 } as const;
+
+  test("shows the count as 1000+ and carries total_capped in the details", () => {
+    const search: SearchResponse = { ...fakeSearchResponse([hit], page), total_capped: true };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 1-1 of 1000+, 9 ms)',
+      "Each kind lists only its best 100 matches, so 300 of the 1000+ can be paged to; narrow the query or name a project to reach the rest.",
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+      "Next page: offset 1.",
+    ]);
+    expect(details).toMatchObject({ total: 1000, total_capped: true, reachable: 300 });
+  });
+
+  test("an exact count of the same size shows no + and its details carry no total_capped", () => {
+    const { text, details } = searchAnswer(
+      fakeSearchResponse([hit], page),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+
+    expect(text.split("\n")[0]).toBe('1 result for "astrolabe" (showing 1-1 of 1000, 9 ms)');
+    expect(text).not.toContain("1000+");
+    expect(details).not.toHaveProperty("total_capped");
+  });
+});

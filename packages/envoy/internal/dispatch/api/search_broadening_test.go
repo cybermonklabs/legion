@@ -49,7 +49,7 @@ func searchPlaceOf(body model.SearchResponse, kind, id string) int {
 	return -1
 }
 
-// A search of the present ranks its keyword half by BM25 (dispatch://INFRA-8556): any word of the
+// A search of the present ranks its keyword half by BM25: any word of the
 // query may match, and an item that holds every word ranks above items that hold some of them.
 // So the comment holding all of a query's words leads each decoy holding one of them, and it still
 // leads when the query adds a word no item holds, in one statement each time: no second search

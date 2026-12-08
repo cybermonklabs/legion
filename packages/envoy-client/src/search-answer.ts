@@ -202,6 +202,7 @@ export function searchAnswer(
     query,
     results,
     total,
+    ...(search.total_capped === undefined ? {} : { total_capped: search.total_capped }),
     reachable,
     offset: pageOffset,
     limit: search.limit,

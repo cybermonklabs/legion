@@ -96,7 +96,7 @@ func countRows(t *testing.T, database *store.Store, statement string, args ...an
 // document's words, then answers what the release before this change answers over the same rows,
 // which is what says the filled table holds each document's latest version and no older one. It is
 // the statement a search at a cut and the related-item check build on (searchQueryBody over
-// searchKeywordLegsSQL); a search of the present reads search_items instead (dispatch://INFRA-8556).
+// searchKeywordLegsSQL); a search of the present reads search_items instead.
 func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

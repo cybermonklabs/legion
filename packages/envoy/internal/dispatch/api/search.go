@@ -354,14 +354,8 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
 }
 
 // searchKeywordLegsSQL is search's own keyword legs, each arm ranked by ts_rank_cd with length
-// normalisation (searchKeywordRank), searchKeywordLegsSeveralSQL the same legs narrowed to several
-// projects, and the Until forms each of them with the date window's end (searchWindow).
-var (
-	searchKeywordLegsSQL             = searchKeywordLegs(searchKeywordRank)
-	searchKeywordLegsSeveralSQL      = buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchSince, 0)
-	searchKeywordLegsUntilSQL        = buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchUntil, 0)
-	searchKeywordLegsSeveralUntilSQL = buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchUntil, 0)
-)
+// normalisation (searchKeywordRank).
+var searchKeywordLegsSQL = searchKeywordLegs(searchKeywordRank)
 
 // searchKeywordRank is search's rank of a keyword arm's row by its search vector, searchColumn.
 // 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation flag: the raw rank grows
@@ -984,7 +978,6 @@ var searchKeywordScan = []string{
 const SearchStatementBound = 15 * time.Second
 
 // searchStatementBound is the bound each regular search statement runs under, SearchStatementBound.
-// A search whose first statement matches nothing can run another statement with its own bound.
 // A search at a cut splits it between its meaning statement and the keyword statement a meaning
 // timeout falls back to (searchBoundsAtACut), and a hedged search of the present ends its keyword
 // statement within it too (runHedgedMeaningSearch).
@@ -1156,9 +1149,9 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // statement that ranks the page from its answer (readBM25), so the transaction is REPEATABLE READ:
 // both read one snapshot, and an item a write moves out of the search's filters between them (an
 // issue's status changed, a comment hidden) is in neither or in both. Under READ COMMITTED the page
-// statement saw the write the read had not, and answered an issue of the status the search left
-// out (dispatch://INFRA-8556's review, 2026-12-08). The transaction writes nothing, so it meets no
-// serialization failure. A search at a cut runs one statement and keeps the default.
+// statement can see a write the read did not, and answer an issue of a status the search leaves
+// out. The transaction writes nothing, so it meets no serialization failure. A search at a cut
+// runs one statement and keeps the default.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -2107,10 +2100,9 @@ func (s *server) readSearchDisplay(ctx context.Context, results []model.SearchRe
 // keystroke is the cost it exists to avoid.
 //
 // The query as typed is what it runs, however many words that query holds: one statement. A search
-// of the present ranks its keyword half by BM25, so any word of the query may match and a query
-// that matches nothing holds no word any item holds; it runs no second statement over fewer of
-// its words, which would hold no word an item holds either (dispatch://INFRA-8556). A search at a
-// cut runs its own statements (search_as_of.go), which rank as they always have, and a query that
+// of the present ranks its keyword half by BM25, so any word of the query may match, and a query
+// that matches nothing holds no word any item holds. A search at a cut runs its own statements
+// (search_as_of.go), which AND the query's words and rank each kind by ts_rank_cd, and a query that
 // matched nothing at the cut answers no results (D2). The page answered is then stamped with the
 // edit times and the delete marks of its comments and messages (stampSearchPostMarks), one read by
 // id of the page's own posts.
@@ -2142,7 +2134,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	trace.take(origin, parameters)
 	defer func() { trace.settle(ctx, response, err) }()
 	if parameters.versions == nil {
-		if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
+		if err := s.prepareSearchOfThePresent(ctx); err != nil {
 			return model.SearchResponse{}, err
 		}
 	}

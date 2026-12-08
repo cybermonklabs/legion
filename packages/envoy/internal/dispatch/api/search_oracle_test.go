@@ -3014,9 +3014,9 @@ const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan
 // The kinds are no kind named, each of the five kinds alone, and two
 // pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
 // its set's statement (searchKinds.statements) against main's statement for the same set
-// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. Since
-// dispatch://INFRA-8556 a search of the present ranks by BM25 and reciprocal rank fusion, so the
-// order and the scores of its rows are no longer main's, and its answer is held to main's as far
+// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. A search of the present
+// ranks by BM25 and reciprocal rank fusion, so the order and the scores of its rows are its own and
+// not main's, and its answer is held to main's as far
 // as requirePresentAnswer says a search of the present still answers it: the kinds and the words
 // every hit matches, the total, and the same hits wherever both answers end on the page. A search
 // narrowed by nothing, or by kinds that include the word's own, must count all 1,500 of the kind's

@@ -1,18 +1,23 @@
 kind: Changed
 body: |-
   Search of the present ranks its keyword half by BM25 (pg_textsearch), so a common word no longer
-  takes a search past its 15 s bound. Two bm25 indexes over `search_items` answer the best matches
-  in score order and stop: one over each item's text (`20261208053703_search_items_bm25`) and a
-  partial one over issues' and documents' names (`20261208053705_search_items_name_bm25`), whose
-  title list fusion counts beside the body list. Any word of a query may match; a quoted phrase
-  must appear and a `-word` must not; a query of conditions alone lists the newest items that meet
-  them. The keyword lists and the meaning list are fused by reciprocal rank (k = 60); an issue the
-  query names by key leads, in project order. Search no longer runs a second, broadened statement
-  over a query's rarest words, so `query.broadened` is false in every answer. `total` counts
-  matches through `search_items_search` up to 1,000, and `total_capped` says where it stopped. A
-  search at a past time keeps its statements. On 74,500 items, `Spec Legion` in one project took
-  1.8 s to 2.0 s and 42,368 disk reads with a cold cache before, and about 0.4 s and 753 disk reads
-  in its page statement after; warm and through a pool, 42 ms to 74 ms for typical queries.
+  takes a search past its 15 s bound. One partial bm25 index a kind over `search_items`
+  (`20261208133619` to `20261208133623`) answers each asked kind's best 100 matches of its text,
+  and one a kind over issues' and documents' names (`20261208133624`, `20261208133625`) the title
+  list's, so a kind few of a common word's matches belong to keeps its own best matches. Each list
+  orders its candidates across kinds by their scores on the index over every item's text or name
+  (`20261208053703_search_items_bm25`, `20261208053705_search_items_name_bm25`), so scores compare
+  across kinds. Any word of a query may match; the query's own `websearch_to_tsquery` with its
+  plain words let go is the condition every hit meets, so a quoted phrase must appear, a `-word`
+  or a `-"phrase"` must not, and an `OR` between phrases admits either. A query of conditions alone
+  lists the newest items of each kind that meet them. The keyword lists and the meaning list are
+  fused by reciprocal rank (k = 60); an issue the query names by key leads, in project order.
+  Search no longer runs a second, broadened statement over a query's rarest words, so
+  `query.broadened` is false in every answer. `total` counts matches through `search_items_search`
+  up to 1,000, and `total_capped` says where it stopped. A search of the present answers
+  `503 SEARCH_ITEMS_NOT_FILLED` until the background fill of `search_items` has finished. A search
+  at a past time keeps its statements. On 74,500 items of 1,500 words each, `Spec Legion` in one
+  project took 1.8 s to 2.0 s with a cold cache before and about 0.8 s after, and about 0.2 s warm.
 time: 2026-12-08T07:38:38Z
 custom:
     Issue: INFRA-8556

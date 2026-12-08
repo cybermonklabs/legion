@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -628,6 +629,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 // independent work does not converge on this declaration.
 type server struct {
 	deps Deps
+	// searchItemsFilled holds that the search items fill has finished, once a search has read it
+	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
+	searchItemsFilled atomic.Bool
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket
 	// with 1012, ending every subscription it carries, and http.Server.Shutdown is not held for

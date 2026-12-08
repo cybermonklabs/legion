@@ -1,16 +1,16 @@
 -- pgmigrate:non-transactional
--- 20261208053703_search_items_bm25.up.sql — the BM25 index over search_items' text that search's
--- keyword half ranks by (dispatch://INFRA-8556, the design of dispatch://INFRA-4896), built
--- concurrently.
+-- 20261208053703_search_items_bm25.up.sql — the BM25 index over search_items' text whose scores
+-- search's keyword half ranks by, built concurrently.
 --
--- Why it exists. Before it, each keyword arm of search ranked and counted every match: it read
--- each match's tsvector for ts_rank_cd, joined it to its owner and tested its visibility, before it
--- kept a page. A common word matches tens of thousands of items, and on 2026-12-08 most searches
--- with one ended at the server's 15 s bound. A bm25 index answers the best matches of a query in
--- score order through Block-Max WAND, reading compressed postings of the index and no row's
--- tsvector, so search reads the top of the list and stops (api/search_bm25.go, searchBM25ReadSQL).
--- One index over every kind's item ranks every kind on one corpus's statistics, so the scores of an
--- issue, a document and a comment compare.
+-- Why it exists. A common word matches tens of thousands of items, and a ranking that reads each
+-- match's tsvector for ts_rank_cd, joins it to its owner and tests its visibility before it keeps
+-- a page takes a search with such a word past the server's 15 s bound. A bm25 index answers the
+-- best matches of a query in score order through Block-Max WAND, reading compressed postings of
+-- the index and no row's tsvector, so search reads the top of the list and stops
+-- (api/search_bm25.go, searchBM25ReadSQL). The list reads one partial index a kind
+-- (20261208133619_search_items_bm25_issue says why), each on its own kind's statistics, and scores
+-- what they answer on this one, over every kind's item, so the scores of an issue, a document and
+-- a comment compare. No list scans this index; its statistics are what it is for.
 --
 -- What it indexes. The item's text (store/search_items.go, searchItemSources), which opens with its
 -- name where it has one: an issue's key and title, a document's name and slug. The name has an

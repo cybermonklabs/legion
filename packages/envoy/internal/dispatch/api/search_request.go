@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -147,8 +148,8 @@ func (p searchParameters) ranksFirstAtACut() bool {
 // queryReading is this search's text read as words and operators, which the search route reads
 // once for the whole request (the search handler sets reading from the text it has just
 // validated) and every later reader of it takes from here: the snippet window's first term
-// (searchQueryArguments), the words the bm25 read ranks by and the -word terms among its
-// conditions (searchBM25ReadArguments, searchMustText) and the operators the answer reports. A
+// (searchQueryArguments), the words the bm25 read ranks by and the operands its conditions are
+// built from (searchBM25ReadArguments, readSearchConditions) and the operators the answer reports. A
 // searchParameters built without one - the answerer's own search (goingSearch), and the
 // package's tests - is read here instead, so the one reading is a saving rather than something
 // every caller must remember to take.
@@ -159,52 +160,142 @@ func (p searchParameters) queryReading() searchReading {
 	return readSearchQuery(p.text)
 }
 
-// searchReading is a query read as the words a person wrote and the operators they wrote around
-// them: words are the plain words search ranks by, a quoted phrase's words among them,
-// excluded the -word terms outside every phrase, phrase whether the text quotes a phrase and or
-// whether it holds the OR operator outside a phrase. The phrase itself stays in the query text,
-// which the statements read with websearch_to_tsquery whatever this reading says, and its
-// condition is searchMustText's.
+// searchReading is a query read as websearch_to_tsquery reads it (scanSearchQuery): words are the
+// words search ranks by, each plain word and each word of a quoted phrase, none of a negated
+// operand's; phrase, or and exclude say whether the query quotes a phrase, joins two operands by
+// OR and negates one; and operands is every operand with a word in it, which the conditions an
+// item must meet are built from (searchConditionsSQL).
 type searchReading struct {
 	words    []string
-	excluded []string
 	phrase   bool
 	or       bool
+	exclude  bool
+	operands []searchOperand
 }
 
-// readSearchQuery reads q as searchReading describes: one pass over its whitespace-separated
-// tokens, and the only pass this package makes over a query's words - the snippet window's own
-// first term reads the words this pass leaves (firstTerm). It reads quotes as
-// websearch_to_tsquery does: inside a phrase a leading dash and the word or are the phrase's own,
-// so `"red -ferry"` is the words red and ferry, not red with ferry excluded. A token holding no
-// letter or digit is no word of anyone's and is left out of both lists, so a stray dash or
-// ampersand never becomes a word.
+// searchOperand is one operand of a query as websearch_to_tsquery reads it: a quoted phrase or a
+// word, its text without its quotes and its leading dashes, negated where an odd number of dashes
+// leads it, and the group it stands in, the run of operands between two ORs.
+type searchOperand struct {
+	group   int
+	text    string
+	phrase  bool
+	negated bool
+}
+
+// readSearchQuery reads q as searchReading describes, from its operands (scanSearchQuery): the
+// one pass this package makes over a query's words - the snippet window's own first term reads the
+// words it leaves (firstTerm). A phrase's words are its text's runs between spaces and operator
+// characters, each without its leading dashes, so `"red -ferry"` ranks by red and ferry. A run
+// holding no letter or digit is no word of anyone's, so a stray dash never becomes a word.
 func readSearchQuery(q string) searchReading {
-	reading := searchReading{phrase: strings.Count(q, `"`) >= 2}
-	quoted := false
-	for _, token := range strings.Fields(q) {
-		inside := quoted || strings.HasPrefix(token, `"`)
-		if strings.Count(token, `"`)%2 == 1 {
-			quoted = !quoted
-		}
-		switch {
-		case inside:
-			if word := strings.TrimLeft(strings.Trim(token, `"`), "-"); searchHasWordRune(word) {
-				reading.words = append(reading.words, word)
-			}
-		case strings.EqualFold(token, "or"):
+	var reading searchReading
+	for _, operand := range scanSearchQuery(q) {
+		if operand.group > 0 {
 			reading.or = true
-		case strings.HasPrefix(token, "-"):
-			if word := strings.Trim(token[1:], `"`); searchHasWordRune(word) {
-				reading.excluded = append(reading.excluded, word)
-			}
-		default:
-			if word := strings.Trim(token, `"`); searchHasWordRune(word) {
+		}
+		if !searchHasWordRune(operand.text) {
+			continue
+		}
+		reading.operands = append(reading.operands, operand)
+		reading.phrase = reading.phrase || operand.phrase
+		reading.exclude = reading.exclude || operand.negated
+		if operand.negated {
+			continue
+		}
+		for _, word := range strings.FieldsFunc(operand.text, func(r rune) bool { return r < utf8.RuneSelf && searchQueryDelimiter(byte(r)) }) {
+			if word = strings.TrimLeft(word, "-"); searchHasWordRune(word) {
 				reading.words = append(reading.words, word)
 			}
 		}
 	}
 	return reading
+}
+
+// scanSearchQuery reads q's operands as Postgres's websearch_to_tsquery reads them
+// (gettoken_query_websearch, src/backend/utils/adt/tsquery.c, with the word rules of
+// gettoken_tsvector in tsvector_parser.c). Waiting for an operand, each dash is a NOT on the next
+// one, a double quote opens a phrase that runs to the next double quote or to the end of q, and any
+// other run of text up to a space, a double quote, an operator character or a colon is a word.
+// After an operand, the word or, in any case, is the OR operator where neither a letter, a digit, a
+// dash nor an underscore follows it and some operand comes after it; any other text begins the
+// next operand, ANDed to this one. Operator characters are skipped in both states, and a space is
+// ASCII white space alone, as C's isspace on one byte reads it. An OR starts a new group, a dash
+// that no operand follows negates nothing, and an operand's text keeps the dashes, colons and
+// spaces inside it.
+func scanSearchQuery(q string) []searchOperand {
+	var operands []searchOperand
+	group, negations, waiting := 0, 0, true
+	for i := 0; i < len(q); {
+		c := q[i]
+		if !waiting {
+			switch {
+			case searchOrOperatorAt(q, i):
+				group++
+				waiting = true
+				i += 2
+			case searchQuerySpace(c) || searchQueryOperator(c):
+				i++
+			default:
+				waiting = true
+			}
+			continue
+		}
+		switch {
+		case c == '-':
+			negations++
+			i++
+		case c == '"':
+			text := q[i+1:]
+			next := len(q)
+			if end := strings.IndexByte(text, '"'); end >= 0 {
+				text, next = text[:end], i+1+end+1
+			}
+			operands = append(operands, searchOperand{group: group, text: text, phrase: true, negated: negations%2 == 1})
+			negations, waiting, i = 0, false, next
+		case searchQuerySpace(c) || searchQueryOperator(c):
+			i++
+		default:
+			end := i + 1
+			for end < len(q) && !searchQueryDelimiter(q[end]) && q[end] != ':' {
+				end++
+			}
+			operands = append(operands, searchOperand{group: group, text: q[i:end], negated: negations%2 == 1})
+			negations, waiting, i = 0, false, end
+		}
+	}
+	return operands
+}
+
+// searchOrOperatorAt answers whether q holds the OR operator at i, as parse_or_operator in
+// tsquery.c reads it: the letters or in any case, then a character that is no letter, digit,
+// dash or underscore, and some text other than spaces after that character.
+func searchOrOperatorAt(q string, i int) bool {
+	if len(q) < i+3 || !strings.EqualFold(q[i:i+2], "or") {
+		return false
+	}
+	next, size := utf8.DecodeRuneInString(q[i+2:])
+	if next == '-' || next == '_' || unicode.IsLetter(next) || unicode.IsDigit(next) {
+		return false
+	}
+	return strings.TrimLeft(q[i+2+size:], " \t\n\v\f\r") != ""
+}
+
+// searchQueryDelimiter is a byte that ends a word of a query: a space, a double quote or an
+// operator character (searchQueryOperator).
+func searchQueryDelimiter(c byte) bool {
+	return searchQuerySpace(c) || c == '"' || searchQueryOperator(c)
+}
+
+// searchQuerySpace is a space as websearch_to_tsquery reads one: C's isspace on one byte.
+func searchQuerySpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'
+}
+
+// searchQueryOperator is an operator character of tsquery's own syntax, which
+// websearch_to_tsquery skips (ISOPERATOR in tsvector_parser.c).
+func searchQueryOperator(c byte) bool {
+	return c == '!' || c == '&' || c == '|' || c == '(' || c == ')' || c == '<'
 }
 
 func searchHasWordRune(value string) bool {
@@ -222,17 +313,6 @@ func (r searchReading) firstTerm() string {
 	return r.words[0]
 }
 
-// excludedWords is the -word terms as the text searchQOpener ANDs onto the fallback's OR of the
-// query's rarest words, since ORing those words back in without them would return the rows a
-// -word left out. Empty when the query excludes nothing. The query as typed needs none of it:
-// websearch_to_tsquery is reading the person's own -word there.
-func (r searchReading) excludedWords() string {
-	if len(r.excluded) == 0 {
-		return ""
-	}
-	return "-" + strings.Join(r.excluded, " -")
-}
-
 // operators names the operator forms this query was read as using, in the order the bar shows
 // them, each the contract's own word for it so the string Dispatch writes and the string the bar
 // compares against cannot drift apart.
@@ -244,7 +324,7 @@ func (r searchReading) operators() []string {
 	if r.or {
 		operators = append(operators, contracts.SearchOperatorOr)
 	}
-	if len(r.excluded) > 0 {
+	if r.exclude {
 		operators = append(operators, contracts.SearchOperatorExclude)
 	}
 	return operators

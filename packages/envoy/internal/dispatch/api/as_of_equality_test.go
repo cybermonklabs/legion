@@ -7,8 +7,7 @@
 // document's negative control name (asOfComparison): the fields the answer names absent, the
 // posts deleted after the cut, which read as deleted, the document removed after the cut, which is
 // absent, and the clocks of a window, which count from the cut. A search route's two bodies are not
-// held equal since dispatch://INFRA-8556 (asOfSearchRoutes says why), only the rest of the
-// comparison.
+// held equal (asOfSearchRoutes says why), only the rest of the comparison.
 //
 // The rows are one per route of kind answers (asOfEqualityRows), and
 // TestEveryAnswersRouteHasAnEqualityRow holds them to the routes' declarations (routeDecl.Read),
@@ -1281,9 +1280,9 @@ func dropAbsent(then, asOf any, pointers []string) {
 }
 
 // asOfSearchRoutes are the search routes, whose answer as of the cut is not what they answered at
-// the cut: since dispatch://INFRA-8556 a search of the present ranks its keyword half by BM25,
-// any word of the query matching, and fuses its lists by reciprocal rank, while a search at a cut
-// runs the older statements, the AND of the words ranked by weighted ts_rank_cd. So the equality
+// the cut: a search of the present ranks its keyword half by BM25, any word of the query
+// matching, and fuses its lists by reciprocal rank, while a search at a cut runs its own
+// statements, the AND of the words ranked by weighted ts_rank_cd. So the equality
 // of the two bodies is not held for them (asOfComparison.problems); everything else is: the
 // header, the members named absent, the posts deleted after the cut, the comment reserved for its
 // author and the ask resolved before the cut. A search at a cut is held to its own contract, main's

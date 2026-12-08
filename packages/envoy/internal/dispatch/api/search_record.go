@@ -490,9 +490,9 @@ func searchKeywordFallbackOutcome(search, bounded context.Context, err error) st
 	}
 }
 
-// searchRecordBroadened is what a record stores in search_records.broadened: false. A search no
-// longer runs a second, broadened statement (runSearch), so no search a record stores broadened;
-// the column keeps true in the records of searches that did, before dispatch://INFRA-8556.
+// searchRecordBroadened is what a record stores in search_records.broadened: false, since a search
+// runs no second, broadened statement (runSearch). The column holds true in the records that older
+// builds stored of searches that ran one.
 const searchRecordBroadened = false
 
 // searchRecordInsert stores one record, its results among its columns, in one statement. The

@@ -287,12 +287,11 @@ func TestSearchReadsABareNumberInThePageProjectWithoutNarrowingToIt(t *testing.T
 
 // An ask searched for by its own words is the answer to that search, whatever else the corpus
 // says about those words and however many of them there are. ORing an ask's own thirty words under
-// ts_rank_cd let every neighbouring ask that held most of them outrank it, and with each leg read
-// only contracts.SearchKindDepth deep the ask a person asked for left the page altogether (the
-// measurement behind the old AND: 3,424 asks, 36,059 comments and 3,710 issues matched for a query
-// whose AND matched one ask). A search of the present ranks by BM25, where any word may match
-// (dispatch://INFRA-8556): the ask that holds every word of the question, the rare one among them,
-// is first, above decoys that hold the others twice.
+// ts_rank_cd lets every neighbouring ask that holds most of them outrank it, and with each leg read
+// only contracts.SearchKindDepth deep the ask a person asked for leaves the page altogether (3,424
+// asks, 36,059 comments and 3,710 issues matched such an OR for a query whose AND matched one ask).
+// A search of the present ranks by BM25, where any word may match: the ask that holds every word
+// of the question, the rare one among them, is first, above decoys that hold the others twice.
 func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

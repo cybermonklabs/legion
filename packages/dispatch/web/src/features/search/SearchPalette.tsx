@@ -1132,11 +1132,13 @@ function PaletteDialog({
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
               No results for &quot;{searchText}&quot;
             </p>
-          ) : search.data?.total !== undefined && search.data.total > results.length ? (
+          ) : search.data?.total !== undefined &&
+            (search.data.total > results.length || search.data.total_capped === true) ? (
             // The bar lists one page of hits, so a query matching more says so rather than
-            // looking complete.
+            // looking complete. A count that stopped at its cap reads as that cap and more.
             <p className={barNoteClassName}>
-              Showing the best {results.length} of {search.data.total} matches
+              Showing the best {results.length} of {search.data.total}
+              {search.data.total_capped === true ? "+" : ""} matches
             </p>
           ) : projects.isError && needle !== "" ? (
             // Projects are rows of this list too, so a query that found none has to say

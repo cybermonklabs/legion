@@ -399,7 +399,7 @@ func createSearchIssue(t *testing.T, handler http.Handler, project, title, spec 
 // holds it once in a body of filler, the weakest - and that comment has its kind to itself. All
 // three issues list before it. Merging five per-kind lists by position put the comment second,
 // ahead of two of them, because it led a list of its own and a tie went to the kind named first.
-// The scores say the order is the score's: reciprocal rank fusion (dispatch://INFRA-8556), where
+// The scores say the order is the score's: reciprocal rank fusion, where
 // each issue is on the body list and the title list at one of the first three places of each, and
 // the comment on the body list alone, fourth, at 1/64.
 func TestSearchScoresEveryKindOnOneList(t *testing.T) {

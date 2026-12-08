@@ -816,9 +816,9 @@ func (f meaningDocumentDateFixture) requireDocumentsAndDates(t *testing.T, rows 
 // and main's, under the settings the route runs meaning statements under
 // (searchScanSettings with searchMeaningScan and the statement bound), and compares the answers:
 // the related-item check's row for row, and search's as far as a search of the present still
-// answers main's (requirePresentAnswer). Since dispatch://INFRA-8556 a search of the present ranks
-// its keyword half by BM25 and fuses its lists by reciprocal rank, so the order and the scores of
-// its rows are no longer main's, and only that row-and-order equality is dropped for it.
+// answers main's (requirePresentAnswer). A search of the present ranks its keyword half by BM25
+// and fuses its lists by reciprocal rank, so the order and the scores of its rows are its own and
+// not main's, and only that row-and-order equality is dropped for it.
 //
 // The statements are search's three meaning statements of the present, whose meaning arms are
 // searchMeaningArms' as main's are, and the related-item check's six, which share
@@ -855,9 +855,9 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.main, statement.mainArguments, settings)
 			gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			if statement.present {
-				// A search of the present ranks by BM25 and reciprocal rank fusion
-				// (dispatch://INFRA-8556), so its rows' order and score are its own and not main's:
-				// its answer is held to main's as far as requirePresentAnswer says it still is.
+				// A search of the present ranks by BM25 and reciprocal rank fusion, so its rows'
+				// order and score are its own and not main's: its answer is held to main's as far
+				// as requirePresentAnswer says it still is.
 				requirePresentAnswer(t, ctx, fixture.database, statement.parameters, gotAnswer, wantAnswer)
 			} else if !slices.Equal(gotAnswer.uncapped, wantAnswer.rows) {
 				// This build's page carries total_capped last (searchPageAndTailReading), which

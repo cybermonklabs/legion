@@ -475,10 +475,11 @@ type routeIndexEntry struct {
 const routeIndexDocs = "skills/dispatch/SKILL.md"
 
 func searchRefusalDescription() string {
-	return fmt.Sprintf("Each keyword and meaning statement has a %s time limit. A second search for the rarest words has its own limit. ", searchStatementBound) +
+	return fmt.Sprintf("Each keyword and meaning statement has a %s time limit. ", searchStatementBound) +
 		"After a meaning statement times out, a single bounded keyword read can return hits with degraded=meaning_timeout. " +
 		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT. Try later or narrow the query. " +
-		fmt.Sprintf("A meaning search refused before it takes a slot returns 503 SEARCH_BUSY with Retry-After: %d.", searchBusyRetryAfterSeconds)
+		fmt.Sprintf("A meaning search refused before it takes a slot returns 503 SEARCH_BUSY with Retry-After: %d. ", searchBusyRetryAfterSeconds) +
+		"A search of the present asked while the search table is still filling with the items written before it existed returns 503 SEARCH_ITEMS_NOT_FILLED."
 }
 
 // searchDescription is the prose of both search rows, which serve one handler and give one

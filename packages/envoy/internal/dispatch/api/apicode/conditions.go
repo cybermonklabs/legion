@@ -544,6 +544,9 @@ var (
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
 	// SearchAtCapacity is a meaning search refused before it can take a slot.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
+	// SearchItemsUnfilled is a search of the present asked while the fill of search_items, the
+	// table it reads, has not finished.
+	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run

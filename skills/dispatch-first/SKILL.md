@@ -8,14 +8,15 @@ description: "Use when a session has the dispatch command."
 ## Search before you act
 
 - Before you plan, file an issue, ask, post a finding or start work, run `dispatch search`.
-- Each query word must match. Use two or three: the thing and what is wrong. Never paste a draft.
+- Any query word may match; an item with more of the words, and rarer ones, ranks first. Use two or three: the thing and what is wrong. Never paste a draft.
+- A `"quoted phrase"` must appear and a `-word` must not.
 
 ```bash
 dispatch search --query 'broadcast send order'
-dispatch search --query 'reviewer threads OR review comments'
+dispatch search --query '"merge window" stuck -done'
 ```
 
-- No hits: remove a word before adding one. Try two or three wordings before deciding nothing exists.
+- No useful hits: try two or three other wordings before deciding nothing exists.
 - Open each hit that can be yours with `dispatch read --issue KEY`, then its parent (`child_of` under `Links:`, or a document's `Issue:`), with its status and recent events.
 
 ## What to do with what you find

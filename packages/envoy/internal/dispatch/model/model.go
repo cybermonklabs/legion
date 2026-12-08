@@ -1250,10 +1250,9 @@ type SearchResult struct {
 // wrote none. A caller showing a person what was done with their words reads it rather than
 // parsing them again. Mirrors contracts' SearchQueryReading.
 //
-// Broadened is false in every answer: search runs no second, broadened statement since
-// dispatch://INFRA-8556. The answer still carries it because a client built before that requires it
-// (api's TestAClientBuiltBeforeTheRecordReadsTheAnswer holds it), and the server deploys before
-// every such client is replaced.
+// Broadened is false in every answer: search runs no second, broadened statement. The answer
+// still carries it because a client that requires it can still be running when the server deploys
+// (api's TestAClientBuiltBeforeTheRecordReadsTheAnswer holds it).
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`

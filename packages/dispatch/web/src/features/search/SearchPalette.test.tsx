@@ -276,6 +276,28 @@ test("says how many matches a query has when the page holds fewer", async () => 
   }
 });
 
+test("says a count that stopped at its cap is the cap and more", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    reachable: 300,
+    total: 1000,
+    total_capped: true,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByText("Showing the best 3 of 1000+ matches")).toBeDefined();
+    expect(screen.queryByText("Showing the best 3 of 1000 matches")).not.toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 // A comment or a message hit prints the post, so one its author edited says so beside its kind,
 // as its byline does; one nobody edited carries no mark.
 test("an edited post's hit carries the edited mark, and a post nobody edited does not", async () => {

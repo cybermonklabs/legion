@@ -32,10 +32,9 @@ import (
 // The head's side is the weighted statements built from searchQueryBody and
 // searchQueryMeaningBody over search's own keyword legs (searchKeywordLegsSQL), each arm ranked by
 // ts_rank_cd: the bodies a search at a cut (searchAsOfQuery, searchAsOfMeaningQuery) and the
-// related-item check (relatedKeywordQuery, relatedMeaningQuery) run. A search of the present no
-// longer runs them: since dispatch://INFRA-8556 it ranks its keyword half by BM25 in a read of its
-// own before its statement (readBM25), which has no ranking in its keyword arms for this split to
-// measure.
+// related-item check (relatedKeywordQuery, relatedMeaningQuery) run. A search of the present does
+// not run them: it ranks its keyword half by BM25 in a read of its own before its statement
+// (readBM25), which has no ranking in its keyword arms for this split to measure.
 //
 // One pipeline serves the seeded database and production alike, since the production read login
 // is reached through a command and not by a URL (packages/envoy/scripts/README.md, "The split of

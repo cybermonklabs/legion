@@ -535,7 +535,7 @@ func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 // TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the score
 // search.go's "fused" CTE sums (grouped by (kind, id), the invariant Round 3's review of PR #1764
 // flagged a second per-kind list must preserve): reciprocal rank fusion of the lists that hold a
-// hit (searchBM25FusedSQL, dispatch://INFRA-8556), each contributing 1/(searchFusionK + place). An
+// hit (searchBM25FusedSQL), each contributing 1/(searchFusionK + place). An
 // issue the query both keyword-matches and whose embedding cosine-matches at 0.9 is first on every
 // list: the body list (its title and spec hold both words), the title list (its name holds every
 // word) and the meaning list, so it scores 3/61. An issue the query shares no word with (so it never

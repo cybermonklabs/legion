@@ -302,7 +302,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
 	then := phraseKeywordStatement(t, statements, w.handler, withAsOf(t, target, cut), cut.String(), atTheCut, needles)
 	// A search of the present ranks its keyword half by BM25 over search_items and runs no keyword
-	// legs of its own (dispatch://INFRA-8556). The legs the cut's are held to are the weighted
+	// legs of its own. The legs the cut's are held to are the weighted
 	// statement's at the present, which a search at a cut is built on (searchQueryBody over
 	// searchKeywordLegsSQL), bound to the search's own arguments: the first searchSeenParam of what
 	// the present search sent, before the bm25 read's.

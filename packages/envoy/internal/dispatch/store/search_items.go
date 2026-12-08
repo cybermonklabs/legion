@@ -13,11 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// search_items (migration 20261201082431) holds one row for every item today's five keyword
-// arms search (api/search.go, buildSearchKeywordLegs), and nothing in this release reads it: a
-// later release builds its bm25 indexes on the filled table and moves search onto it. Two writers
-// keep it, and only these two: the worker, which takes the queue 20261201082432's triggers fill
-// inside each person's write (DrainSearchItemsQueue), and the fill, which walks every item once
+// search_items (migration 20261201082431) holds one row for every item the five keyword arms
+// search (api/search.go, buildSearchKeywordLegs), and a search of the present reads it through its
+// bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
+// only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
+// person's write (DrainSearchItemsQueue), and the fill, which walks every item once
 // (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
 // name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
 
@@ -292,7 +292,7 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 // worker that reads an item again after a write that changed none of its values (an edit
 // that left the text as it was, an artifact's write of a column the row does not hold) and a
 // fill that passes an item the worker already wrote leave the row's tuple as it is: every
-// rewrite of a row will cost an entry in the bm25 index a later release builds on the table.
+// rewrite of a row costs an entry in the bm25 indexes on the table.
 const upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,

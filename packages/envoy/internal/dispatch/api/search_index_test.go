@@ -642,7 +642,7 @@ const issuesSearchIndex = "issues_search"
 // index answers it; the issues the query names by key are a second arm, read through the
 // primary key.
 //
-// Since dispatch://INFRA-8556 a search of the present matches no issue through issues_search: its
+// A search of the present matches no issue through issues_search: its
 // bm25 read ranks search_items, and its issue arm joins the read's answer to issues, beside the
 // second arm of the issues the query names by key. The arm buildSearchKeywordLegs writes, split as
 // above, is the related-item check's keyword statement's (relatedKeywordQuery). So three things
@@ -1102,7 +1102,7 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // condition (its "Order By" holds the distance); a Bitmap Index Scan of a GIN index, a keyword
 // arm's match or the capped count's; and a whole read of projects.
 //
-// Since dispatch://INFRA-8556 each of them runs after the bm25 read of its search (readBM25),
+// Each of them runs after the bm25 read of its search (readBM25),
 // which is held beside it: its plan, with its values written into its text as readBM25 sends it,
 // reads every growing table through an index condition but for the ordered scan of each bm25
 // index it ranks by, which takes no condition either (its "Order By" holds the BM25 score), and
@@ -1184,7 +1184,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				read := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
 				requireKeyed(t, name+", its bm25 read", "with values", read, true)
-				requireBM25ReadThroughItsIndexes(t, name, read, searchBM25NamedKinds(set.candidateKinds()) > 0)
+				requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
 				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
 				for _, plan := range searchStatementPlans(t, connection, prepared, field.text, arguments) {
 					tree := requireKeyed(t, name, plan.mode, plan.plan, false)

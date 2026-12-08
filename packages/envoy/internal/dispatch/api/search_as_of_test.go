@@ -902,12 +902,12 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	}
 }
 
-// TestAPastTimeSearchANDsItsWords (D2): a search at a cut ANDs the query's words, as every search
-// did before dispatch://INFRA-8556. A query of two words that matched nothing at the cut, while
-// text at the cut holds one of them and text written after the cut the other, answers no result at
-// the cut, by keyword and by meaning. The same query searched before the cut was read finds the
-// text that holds the one word, since a search of the present ranks by BM25 and any word may match,
-// so a build that runs the present's statements at the cut answers a result.
+// TestAPastTimeSearchANDsItsWords (D2): a search at a cut ANDs the query's words. A query of two
+// words that matched nothing at the cut, while text at the cut holds one of them and text written
+// after the cut the other, answers no result at the cut, by keyword and by meaning. The same query
+// searched before the cut was read finds the text that holds the one word, since a search of the
+// present ranks by BM25 and any word may match, so a build that runs the present's statements at
+// the cut answers a result.
 func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASBR", "Keep the light", "The keeper's notes.")

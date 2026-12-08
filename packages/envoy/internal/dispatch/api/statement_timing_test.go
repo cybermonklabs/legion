@@ -241,14 +241,23 @@ func TestStatementTimings(t *testing.T) {
 		return
 	}
 
-	// A search of the present sends two statements in one transaction since dispatch://INFRA-8556:
+	// A search of the present sends two statements in one transaction:
 	// the bm25 read, over pgx's simple protocol with its values written into its text (readBM25),
 	// and then its statement, which takes the read's answer as arguments. So its side of each pair
 	// is that series (PairSeries), the read first and the statement after it, the statement bound
 	// to the read's answer on this database, read once here (bm25ReadAnswered).
 	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
 	present := searchKinds(0).statements()
-	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters)}
+	tx, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conditions, err := readSearchConditions(context.Background(), tx, afterParameters.queryReading())
+	_ = tx.Rollback(context.Background())
+	if err != nil {
+		t.Fatalf("read the conditions of %q: %v", afterParameters.text, err)
+	}
+	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, conditions)}
 	runner.PairSeries(t, "searchQuery, keywords only",
 		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments},
 		[]benchtime.Statement{read, {SQL: present.keyword,

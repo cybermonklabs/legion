@@ -3,18 +3,95 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+// Each kind a search asks for keeps its own best contracts.SearchKindDepth matches
+// (searchBM25ReadSQL), however many better matches another kind holds. More comments hold the
+// word, and hold it more often, than the read takes of the two asked kinds together, and one ask
+// holds it once: the ask is still a hit, the one below the comments' best, and the pages reach it.
+// One read of every asked kind's best matches together took comments alone, and no page held the
+// ask, though the same search asking for asks alone found it.
+func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "RDEPTH", "Depth survey", "")
+	for i := range 2*contracts.SearchKindDepth + 10 {
+		searchComment(t, handler, issue.Key, "alice", fmt.Sprintf("orrery orrery orrery %d", i))
+	}
+	ask := createSearchAsk(t, handler, issue.Key, "Where is the manual for the orrery that the calibration team keeps?")
+	query := url.Values{"q": {"orrery"}, "kind": {"comment", "ask"}, "keywords_only": {"true"}, "limit": {strconv.Itoa(searchMaxLimit)}}
+	place, reachable := -1, 0
+	for offset := 0; offset <= contracts.SearchKindDepth && place < 0; offset += searchMaxLimit {
+		query.Set("offset", strconv.Itoa(offset))
+		body := searchResponse(t, handler, query.Encode())
+		reachable = body.Reachable
+		if at := slices.IndexFunc(body.Results, func(r model.SearchResult) bool { return r.Kind == "ask" && r.ID == ask }); at >= 0 {
+			place = offset + at
+		}
+	}
+	if place != contracts.SearchKindDepth || reachable != contracts.SearchKindDepth+1 {
+		t.Fatalf("the ask stands at %d of %d reachable hits; want it at %d of %d, below the best %d comments, each kind keeping its best",
+			place, reachable, contracts.SearchKindDepth, contracts.SearchKindDepth+1, contracts.SearchKindDepth)
+	}
+}
+
+// A search of the present reads search_items, which the server fills in the background on a
+// database whose items were written before the table existed. Until that fill has finished, the
+// table holds part of the corpus, so a search refuses with 503 SEARCH_ITEMS_NOT_FILLED instead of
+// answering, and counting, that part as the whole (searchItemsReady). The fill's own row says so:
+// this test marks it unfinished and takes the issue's item out, as the state the fill leaves part
+// way through. Once the fill has finished, the same search answers the issue.
+func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "RFILL", "Orrery calibration", "")
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, "update search_items_fill set kind = '', id = '', done = false, completed_at = null"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, "delete from search_items where kind = 'issue' and id = $1", issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	query := url.Values{"q": {"orrery"}, "project": {"RFILL"}, "keywords_only": {"true"}}.Encode()
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		response := searchRequestOn(t, handler, path, query)
+		if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SEARCH_ITEMS_NOT_FILLED" {
+			t.Fatalf("GET %s?%s with the fill unfinished answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED", path, query, response.Code, response.Body)
+		}
+	}
+	for {
+		if _, err := database.FillSearchItems(ctx); err != nil {
+			t.Fatal(err)
+		}
+		done, err := database.SearchItemsFillDone(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done {
+			break
+		}
+	}
+	body := searchResponse(t, handler, query)
+	if len(body.Results) != 1 || body.Results[0].ID != issue.Key || body.Total != 1 {
+		t.Fatalf("after the fill finished, q=orrery answered %+v (total %d); want the issue %s alone, total 1", body.Results, body.Total, issue.Key)
+	}
+}
 
 // A bare number names the issue of that number in the project searched, and that issue is a hit
 // whether or not its own text holds the number as a word: its vector holds the key whole
@@ -37,9 +114,8 @@ func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 }
 
 // A dash inside a quoted phrase is the phrase's own, as websearch_to_tsquery reads it: `"red -ferry"`
-// is the phrase red ferry, which the comment holds. The conditions take their -words from the text
-// outside every phrase (searchMustText); a build that read the dash as an excluded word answered
-// no result for the comment that holds the phrase.
+// is the phrase red ferry, which the comment holds (scanSearchQuery). A build that read the dash as
+// an excluded word answered no result for the comment that holds the phrase.
 func TestSearchReadsADashInsideAPhraseAsThePhrasesOwn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -84,6 +160,204 @@ func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 		if dashed.Results[i].ID != plain.Results[i].ID || dashed.Results[i].Rank != plain.Results[i].Rank {
 			t.Fatalf(`result %d: q="red -ferry" answered %s at %v; want %s at %v, as q="red ferry" answered`,
 				i, dashed.Results[i].ID, dashed.Results[i].Rank, plain.Results[i].ID, plain.Results[i].Rank)
+		}
+	}
+}
+
+// readSearchQuery reads a query's operands as websearch_to_tsquery does (scanSearchQuery), so the
+// words search ranks by and the operators the answer reports are the ones Postgres matches by: no
+// word of a negated phrase ranks, a lone dash negates the operand after it, a double quote inside
+// a word opens a phrase, an or that ends the query is a word, and tsquery's own operator
+// characters part words and are no word themselves. Each case's reading is what Postgres's own
+// tsquery for it holds, read with psql's websearch_to_tsquery('english', q) beside it.
+func TestSearchReadsAQueryAsWebsearchToTsqueryReadsIt(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		q         string
+		words     []string
+		operators []string
+	}{
+		// 'signal' & !( 'segment' <-> 'fault' )
+		{`signal -"segmentation fault"`, []string{"signal"}, []string{"phrase", "exclude"}},
+		// 'sad' <-> 'cat' | 'fat' <-> 'rat'
+		{`"sad cat" or "fat rat"`, []string{"sad", "cat", "fat", "rat"}, []string{"phrase", "or"}},
+		// 'red' <-> 'ferri'
+		{`"red -ferry"`, []string{"red", "ferry"}, []string{"phrase"}},
+		// 'spec'
+		{`spec -the`, []string{"spec"}, []string{"exclude"}},
+		// 'deploy'
+		{`"how to" deploy`, []string{"how", "to", "deploy"}, []string{"phrase"}},
+		// 'cat' & !'dog'
+		{`cat - dog`, []string{"cat"}, []string{"exclude"}},
+		// 'foo' & 'bar' <-> 'baz'
+		{`foo"bar baz"`, []string{"foo", "bar", "baz"}, []string{"phrase"}},
+		// 'cat' (or ends the query, so it is a word, and a stop word)
+		{`cat or`, []string{"cat", "or"}, []string{}},
+		// 'cat' & 'dog' & 'fish'
+		{`cat|dog (fish`, []string{"cat", "dog", "fish"}, []string{}},
+		// 'cat' | !'dog'
+		{`cat OR -dog`, []string{"cat"}, []string{"or", "exclude"}},
+		// 'cat' & 'orang'
+		{`cat orange`, []string{"cat", "orange"}, []string{}},
+	}
+	for _, c := range cases {
+		reading := readSearchQuery(c.q)
+		if !slices.Equal(reading.words, c.words) || !slices.Equal(reading.operators(), c.operators) {
+			t.Errorf("readSearchQuery(%q) ranks by %q and reports %q; want %q and %q", c.q, reading.words, reading.operators(), c.words, c.operators)
+		}
+	}
+}
+
+// The conditions a query writes (searchConditionsSQL) are its own websearch_to_tsquery with its
+// plain words let go, so every text the query's tsquery matches meets them: each query's texts are
+// its words in every ordered subset, which holds each of its phrases and each pair of its words
+// side by side, and no text the query matches may fail its conditions. Each query's named texts
+// are ones its operators refuse, and must fail them, or the conditions would hold nothing.
+func TestSearchConditionsHoldEveryTextTheQueryMatches(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	cases := []struct {
+		q       string
+		refused []string
+	}{
+		{`signal -"segmentation fault"`, []string{"signal segmentation fault", "segmentation fault"}},
+		{`"sad cat" or "fat rat"`, []string{"sad dog", "cat sad", "fat cat rat"}},
+		{`spec -the`, nil},
+		{`"how to" deploy`, nil},
+		{`"red -ferry"`, []string{"red pump", "ferry red"}},
+		{`cat -dog`, []string{"cat dog"}},
+		{`cat - dog`, []string{"cat dog"}},
+		{`"sad cat" or dog`, nil},
+		{`-the or "sad cat"`, []string{"sad dog"}},
+		{`-"seg fault" or "core dump" crash`, []string{"seg fault crash", "seg fault core crash"}},
+		{`"pilot boat" -ferry -"red pump"`, []string{"pilot boat ferry", "pilot boat red pump", "boat pilot"}},
+		{`--cat dog`, nil},
+		{`""`, nil},
+		{`-`, nil},
+		{`"unclosed phrase`, []string{"phrase unclosed"}},
+	}
+	for _, c := range cases {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conditions, err := readSearchConditions(ctx, tx, readSearchQuery(c.q))
+		_ = tx.Rollback(ctx)
+		if err != nil {
+			t.Fatalf("read the conditions of %q: %v", c.q, err)
+		}
+		words := strings.FieldsFunc(c.q, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		var texts []string
+		for mask := 1; mask < 1<<len(words); mask++ {
+			var subset []string
+			for i, word := range words {
+				if mask&(1<<i) != 0 {
+					subset = append(subset, word)
+				}
+			}
+			texts = append(texts, strings.Join(subset, " "))
+		}
+		var failing, matched []string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(array_agg(t.text order by t.text) filter (where not ($2 = '' or to_tsvector('english', t.text) @@ $2::tsquery)), '{}'),
+			       coalesce(array_agg(t.text order by t.text), '{}')
+			  from unnest($1::text[]) as t(text)
+			 where to_tsvector('english', t.text) @@ websearch_to_tsquery('english', $3)`, texts, conditions, c.q).Scan(&failing, &matched); err != nil {
+			t.Fatalf("test the conditions of %q: %v", c.q, err)
+		}
+		if len(failing) > 0 {
+			t.Errorf("q=%q: its own tsquery matches %q, which fail its conditions %q", c.q, failing, conditions)
+		}
+		var admitted []string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(array_agg(t.text order by t.text), '{}')
+			  from unnest($1::text[]) as t(text)
+			 where $2 = '' or to_tsvector('english', t.text) @@ $2::tsquery`, c.refused, conditions).Scan(&admitted); err != nil {
+			t.Fatalf("test the refused texts of %q: %v", c.q, err)
+		}
+		if len(admitted) > 0 {
+			t.Errorf("q=%q: its conditions %q admit %q, which its operators refuse", c.q, conditions, admitted)
+		}
+		if len(c.refused) > 0 && len(matched) == 0 {
+			t.Errorf("q=%q: its own tsquery matches none of its texts, so its conditions were tested on nothing", c.q)
+		}
+	}
+}
+
+// Each query the review of the conditions found refusing what it matches finds, through the route,
+// the comment its own websearch_to_tsquery matches, and a negated phrase keeps out the comment that
+// holds it.
+func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "ROPS", "Operator survey", "")
+	comments := map[string]string{}
+	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay"} {
+		comments[body] = searchComment(t, handler, issue.Key, "alice", body)
+	}
+	cases := []struct {
+		q       string
+		want    []string
+		refused []string
+	}{
+		{`signal -"segmentation fault"`, []string{"signal lost overnight"}, []string{"signal segmentation fault report"}},
+		{`"sad cat" or "fat rat"`, []string{"the fat rat sleeps"}, nil},
+		{`spec -the`, []string{"spec review notes"}, nil},
+		{`"how to" deploy`, []string{"how to deploy the relay"}, nil},
+	}
+	for _, c := range cases {
+		for _, body := range c.want {
+			var matches bool
+			if err := database.Pool.QueryRow(t.Context(), "select search @@ websearch_to_tsquery('english', $2) from comments where id = $1::uuid", comments[body], c.q).Scan(&matches); err != nil {
+				t.Fatal(err)
+			}
+			if !matches {
+				t.Fatalf("websearch_to_tsquery(%q) does not match %q, so the case decides nothing", c.q, body)
+			}
+		}
+		answer := searchResponse(t, handler, url.Values{"q": {c.q}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
+		ids := make([]string, 0, len(answer.Results))
+		for _, result := range answer.Results {
+			ids = append(ids, result.ID)
+		}
+		for _, body := range c.want {
+			if !slices.Contains(ids, comments[body]) {
+				t.Errorf("q=%q answered %v; want the comment %q, which the query's own tsquery matches", c.q, ids, body)
+			}
+		}
+		for _, body := range c.refused {
+			if slices.Contains(ids, comments[body]) {
+				t.Errorf("q=%q answered the comment %q, which holds the phrase the query negates", c.q, body)
+			}
+		}
+	}
+}
+
+// An issue stands above a matching document of its own (searchBM25FusedSQL):
+// the issue's text holds its spec's, so both match, and BM25 alone ranks the shorter spec document
+// above the issue. The comment, which holds the word in four words, keeps its place above both.
+func TestSearchPlacesAnIssueAboveItsOwnMatchingDocument(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "RISSUE", "Navigation instruments",
+		"# Instruments\n\nThe astrolabe measures altitude. Every astrolabe is brass.\n")
+	other := createInteractionIssue(t, handler, "RISSUEB", "Other work", "")
+	comment := searchComment(t, handler, other.Key, "alice", "Move the astrolabe diagram.")
+	for _, mode := range []string{"true", "false"} {
+		body := searchResponse(t, handler, url.Values{"q": {"astrolabe"}, "keywords_only": {mode}}.Encode())
+		place := func(match func(model.SearchResult) bool) int { return slices.IndexFunc(body.Results, match) }
+		issuePlace := place(func(r model.SearchResult) bool { return r.Kind == "issue" && r.ID == issue.Key })
+		documentPlace := place(func(r model.SearchResult) bool { return r.Kind == "document" && r.Owner.Key == issue.Key })
+		commentPlace := place(func(r model.SearchResult) bool { return r.Kind == "comment" && r.ID == comment })
+		if issuePlace < 0 || documentPlace < 0 || commentPlace < 0 {
+			t.Fatalf("keywords_only=%s: results %+v; want the issue %s, its spec document and the comment %s", mode, body.Results, issue.Key, comment)
+		}
+		if issuePlace > documentPlace {
+			t.Errorf("keywords_only=%s: the issue %s stands at %d, below its own spec document at %d; want it above", mode, issue.Key, issuePlace, documentPlace)
+		}
+		if commentPlace > issuePlace {
+			t.Errorf("keywords_only=%s: the comment stands at %d, below the issue at %d; the lift moves an issue past its own documents alone", mode, commentPlace, issuePlace)
 		}
 	}
 }
@@ -255,13 +529,13 @@ func mainAt4975Arguments(arguments []any, meaning bool) []any {
 
 // requirePresentAnswer holds got, a statement of the present's answer for parameters, to want,
 // main's answer at 497581c7 for the same search, as far as a search of the present still answers
-// what main's did (dispatch://INFRA-8556): it ranks by BM25 and reciprocal rank fusion where main
+// what main's did: it ranks by BM25 and reciprocal rank fusion where main
 // weighed ts_rank_cd and the cosine onto one scale, so the order and the score of its rows are its
 // own and are not compared, and it counts at most searchTotalCap matches. What is held:
 //
 //   - every hit got answers is of a kind the search asks for, and matches the query: the item's
 //     search vector holds a lexeme of one of its words, or, for a query of conditions alone,
-//     meets the conditions, and meets every condition the query writes (searchMustText);
+//     meets the conditions, and meets every condition the query writes (readSearchConditions);
 //   - the total is main's, where main's is within the cap, and the cap where main's is past it: the
 //     same filters and kinds narrow the matches both count;
 //   - where both answers end on this page, the page holds main's hits, as a set.
@@ -275,6 +549,15 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 		}
 	}
 	reading := parameters.queryReading()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conditions, err := readSearchConditions(ctx, tx, reading)
+	_ = tx.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("read the query's conditions: %v", err)
+	}
 	var unmatched []string
 	if err := database.Pool.QueryRow(ctx, `
 		select coalesce(array_agg(x.item order by x.item), '{}')
@@ -284,8 +567,8 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 		        where s.kind || '/' || s.id = x.item
 		          and ($2 <> '' and s.search @@ websearch_to_tsquery('english', regexp_replace($2, '\s+', ' or ', 'g'))
 		               or $2 = '' and $3 <> '')
-		          and ($3 = '' or s.search @@ websearch_to_tsquery('english', $3)))`,
-		got.items, strings.Join(reading.words, " "), searchMustText(parameters.text)).Scan(&unmatched); err != nil {
+		          and ($3 = '' or s.search @@ $3::tsquery))`,
+		got.items, strings.Join(reading.words, " "), conditions).Scan(&unmatched); err != nil {
 		t.Fatalf("read which hits of the page match the query: %v", err)
 	}
 	if len(unmatched) > 0 {
@@ -335,13 +618,17 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 		t.Fatalf("begin the bm25 read's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	conditions, err := readSearchConditions(ctx, tx, parameters.queryReading())
+	if err != nil {
+		t.Fatalf("read the conditions of %q: %v", parameters.text, err)
+	}
 	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+bm25ReadOf(parameters), searchBM25ReadArguments(parameters)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+bm25ReadOf(parameters), searchBM25ReadArguments(parameters, conditions)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
@@ -430,18 +717,26 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 }
 
 // requireBM25ReadThroughItsIndexes holds the plan of a bm25 read of a query with words
-// (bm25ReadPlan) to the reads of search_items that rank by BM25, one for each list the read takes
-// (searchBM25ReadSQL): an index scan of searchBM25Index for the body list and, where the search
-// asks for a kind with a name (named), one of searchBM25NameIndex for the title list, each carrying
-// the ordering it answers its matches in, which is the ranked top-k scan the read is a statement of
-// its own for, and no other read of the table: the newest items a query of conditions alone reads
-// are no read of a query with words.
-func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, named bool) {
+// (bm25ReadPlan) to the reads of search_items that rank by BM25, one for each kind and list the
+// read takes (searchBM25ReadSQL): for each kind of kinds, the candidate kinds the search reads, an
+// index scan of that kind's index for the body list and, for a kind with a name, one of that kind's
+// name index for the title list, each carrying the ordering it answers its matches in, which is the
+// ranked top-k scan the read is a statement of its own for, and no other read of the table: the
+// newest items a query of conditions alone reads are no read of a query with words, and the
+// indexes over every kind lend their statistics to the read's order and are scanned by none.
+func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
 	t.Helper()
-	want := []string{searchBM25Index}
-	if named {
-		want = append(want, searchBM25NameIndex)
+	var want []string
+	for index, kind := range searchIndexedKinds {
+		if kinds&(1<<index) != 0 {
+			continue
+		}
+		want = append(want, searchBM25KindIndex(kind))
+		if searchBM25Named(kind) {
+			want = append(want, searchBM25KindNameIndex(kind))
+		}
 	}
+	slices.Sort(want)
 	reads := searchItemsReads(t, plan)
 	var got []string
 	for _, read := range reads {
@@ -495,7 +790,7 @@ func requirePresentSearchReads(t testing.TB, ctx context.Context, database *stor
 	plan json.RawMessage, settings ...string) {
 	t.Helper()
 	requireBM25ReadThroughItsIndexes(t, name, bm25ReadPlan(t, ctx, database, parameters, settings...),
-		searchBM25NamedKinds(parameters.kinds.candidateKinds()) > 0) // searchNoKind reads every kind's candidates
+		parameters.kinds.candidateKinds()) // searchNoKind reads every kind's candidates
 	if requireSearchItemsReadThroughTheCount(t, name, plan) == 0 {
 		t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", name, explaintest.Outline(t, plan))
 	}

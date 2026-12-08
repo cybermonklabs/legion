@@ -163,8 +163,8 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // (api/search.go, embeddingProjectKeysFilled); the priorities read by the walk
 // (priorityMembersFilled), or by the fields from issues (priorityMembersFieldsFilled), and the
 // listings that read issue_resolved by the walk (issueResolvedFilled), as each does whenever a read
-// of its fill's record fails (fillRecordRead.done); and nothing in this release reads search_items
-// (RunSearchItemsFill).
+// of its fill's record fails (fillRecordRead.done); and a search of the present reads
+// search_items only once it reads the search items fill's record done (searchItemsReady).
 func (fill fillLoop) progressRowGone(err error) bool {
 	if !errors.Is(err, fill.gone) {
 		return false

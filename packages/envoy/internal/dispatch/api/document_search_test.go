@@ -318,7 +318,7 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 // faster whole than through any index, so this says the statement's shape permits the index scan,
 // which is the claim under test.
 //
-// A search of the present matches no document through document_search since dispatch://INFRA-8556:
+// A search of the present matches no document through document_search:
 // its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
 // read's answer to artifacts. So search's two statements are held to that instead: the bm25 read
 // reaches search_items through an ordered scan of each of its bm25 indexes, and the statement
@@ -338,7 +338,8 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
 			if statement.present != nil {
 				requireBM25ReadThroughItsIndexes(t, statement.name,
-					bm25ReadPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off"), true)
+					bm25ReadPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off"),
+					statement.present.kinds.candidateKinds())
 				if requireSearchItemsReadThroughTheCount(t, statement.name, plan) == 0 {
 					t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", statement.name, explaintest.Outline(t, plan))
 				}
@@ -380,10 +381,10 @@ func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
 // older main's meaning arms read whole-text vectors this release no longer writes, so its
 // meaning text answers nothing over these rows and would decide nothing.
 //
-// Search's two statements of the present rank by BM25 and reciprocal rank fusion since
-// dispatch://INFRA-8556, so the order and the scores of their rows are no longer main's: each is
-// held to main's answer as far as requirePresentAnswer says a search of the present still answers
-// it, and the row-and-order equality is dropped for those two alone.
+// Search's two statements of the present rank by BM25 and reciprocal rank fusion, so the order and
+// the scores of their rows are their own and not main's: each is held to main's answer as far as
+// requirePresentAnswer says a search of the present still answers it, and the row-and-order
+// equality is dropped for those two alone.
 func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
