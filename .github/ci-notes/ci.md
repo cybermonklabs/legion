@@ -2768,8 +2768,9 @@ ratio measured 1.1 times the work against its bound of 3 with all four test bina
 once.
 The test binary runs it, a serial test, before any parallel test of its package starts. The API's
 mention sender claim model is out of the race build too, and runs in a job of its own,
-`envoy-go-claim-model`; the API's source guards, and `one_expression_guard_test.go` beside them,
-carry that tag as well and run in `text-checks`. `.github/scripts/go_name_lists.py` (rule 3)
+`envoy-go-claim-model`; the API's source guards, `one_expression_guard_test.go` beside them,
+and the store's bookkeeping guard (`bookkeeping_guard_test.go`) carry that tag as well and run
+in `text-checks`. `.github/scripts/go_name_lists.py` (rule 3)
 checks that every `//go:build !race` test and every `raceEnabled` test of a package in a race unit
 is covered by a plain unit, so a test added to either and missing from a plain target fails CI
 naming it.
@@ -2932,8 +2933,12 @@ The Dispatch write guards share one typed call graph, which loads all of `intern
 Their tests reject raw request transactions and calls outside Postgres while a write transaction is open.
 They require a reason for each repeatable effect and a launch record or join for each hand-off, except for named document-room maintenance and recovery that the attempt runner waits for.
 The fixture-import guard uses only the non-test dependencies of `cmd/dispatch`, not every package the shared graph loads.
-The `api_source_guards_test` and `store_source_guards_test` targets run these checks in
-`.github/workflows/ci-job-text-checks.yaml`; their declarations are
+`api_source_guards_test` runs these write guards.
+`store_source_guards_test` runs the store's bookkeeping guard.
+The bookkeeping guard scans non-test Go source in `internal/dispatch` and `cmd/dispatch`.
+It refuses bookkeeping-table writes outside the keyed layer and its queues.
+Both targets run in `.github/workflows/ci-job-text-checks.yaml`.
+Their declarations are
 `packages/envoy/internal/dispatch/api/BUILD.bazel#api_source_guards_test` and
 `packages/envoy/internal/dispatch/store/BUILD.bazel#store_source_guards_test`.
 

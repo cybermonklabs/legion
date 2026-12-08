@@ -15,7 +15,8 @@ import (
 )
 
 // browserWrites is every route the server mounts beside the API's table that serves a write, and
-// why it takes no Idempotency-Key: each is the browser's, and no agent client calls it.
+// why it takes no Idempotency-Key: each is a browser's route or a private test hook, and no agent
+// client calls it.
 var browserWrites = map[string]string{
 	"POST /auth/logout":               "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
 	"POST /api/csp-reports":           "a browser's CSP violation report writes nothing as anyone, only a log line and a count",

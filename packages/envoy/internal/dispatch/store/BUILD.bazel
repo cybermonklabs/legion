@@ -75,6 +75,12 @@ go_library(
     ],
 )
 
+# The bookkeeping guard needs both Dispatch source trees. Run it only in
+# store_source_guards_test, which declares those data, not in a plain store_test run.
+SOURCE_GUARDS = [
+    "TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable",
+]
+
 go_test(
     name = "store_test",
     timeout = "eternal",  # keep
@@ -225,10 +231,11 @@ go_test(
         "user_threads_migrations_test.go",
         "writebatch_test.go",
     ],
-    # The race legs' second group, and every test no group names (test_groups.bzl).
+    # The race legs' second group, and every test no group names (test_groups.bzl) but the
+    # source guard (SOURCE_GUARDS, run by text-checks).
     args = [
         "-test.skip",
-        anchored(GROUPS[0]),
+        anchored(GROUPS[0] + SOURCE_GUARDS),
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
@@ -305,9 +312,7 @@ go_test_part(
     of = "store_test",
     args = [
         "-test.run",
-        anchored([
-            "TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable",
-        ]),
+        anchored(SOURCE_GUARDS),
     ],
     data = [
         "//packages/envoy/cmd/dispatch:tree",
