@@ -351,13 +351,13 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
     # Every supported release authenticates GET /api/v1/projects with the agent token.
     # Reject a different bearer first, so a server that answers every request 200 cannot pass.
     # Each request stays within the deadline even if the socket accepts without answering.
-    if [[ "$(curl -s --max-time "$((remaining < 2 ? remaining : 2))" \
-      -H "Authorization: Bearer $agent_token-invalid" \
+    if [[ "$(printf 'Authorization: Bearer %s' "$agent_token-invalid" |
+      curl -s --max-time "$((remaining < 2 ? remaining : 2))" -H @- \
       -o /dev/null -w '%{http_code}' "$base/api/v1/projects" || true)" == 401 ]]; then
       remaining=$((deadline - SECONDS))
       ((remaining > 0)) || break
-      if [[ "$(curl -s --max-time "$((remaining < 2 ? remaining : 2))" \
-        -H "Authorization: Bearer $agent_token" \
+      if [[ "$(printf 'Authorization: Bearer %s' "$agent_token" |
+        curl -s --max-time "$((remaining < 2 ? remaining : 2))" -H @- \
         -o /dev/null -w '%{http_code}' "$base/api/v1/projects" || true)" == 200 ]] &&
         ((SECONDS < deadline)) && kill -0 "$server_pid" 2>/dev/null; then
         healthy=1
@@ -368,7 +368,6 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
   done
   [[ -z "$healthy" ]] || break
   [[ -n "$exited" ]] || fail "the server of $tag did not pass the authenticated readiness check within 600 seconds."
-  # The suffix also matches releases that bind all interfaces instead of DISPATCH_LISTEN_HOST.
   grep -qF -- ":$port: bind: address already in use" "$server_log" ||
     fail "the server of $tag exited before it passed the authenticated readiness check."
   ((attempt < server_starts)) ||

@@ -1862,6 +1862,7 @@ If another socket takes the server's port before it binds, the script starts it 
 port on the same database, up to five starts in all.
 Before sign-in or writes, readiness requires `GET /api/v1/projects` to reject a different bearer
 with 401 and accept the capture's fresh `DISPATCH_AGENT_TOKEN` with 200.
+The probes give `curl` their bearer headers on standard input, not in process arguments.
 An unauthenticated `/healthz` 200 alone cannot pass this check.
 Each start has a 600-second readiness deadline.
 Only an address-in-use bind error permits another start.
