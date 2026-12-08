@@ -18,6 +18,8 @@ body: |-
   Task-relay rigs keep the normal maintenance period: they create required buckets before the first
   pass or drive an armed pass on their own clock. Registry claim tries and self-health role-lane
   confirmation flushes use held clocks too.
+  Identity-token fixtures hold the listener's identity-check budget while the real verifier reads
+  their issuer and keys. Failed key reads still produce the unavailable response.
 time: 2026-11-28T23:34:20Z
 custom:
     Issue: INFRA-6345

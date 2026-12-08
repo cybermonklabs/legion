@@ -16,11 +16,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -77,7 +79,7 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 			t.Fatalf("subscribe the probe: %v", err)
 		}
 		t.Cleanup(func() { _ = probe.Unsubscribe() })
-		if err := client.Conn.Flush(); err != nil {
+		if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the probe: %v", err)
 		}
 		route := publishHandler(d, listenerRigLogger(t, "listener"))
@@ -249,6 +251,7 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			accounts: []string{rigDispatchPrincipal, listenerListedSubject},
 			brokers:  listenerBrokerTokens(t, broker),
 			logger:   listenerRigLogger(t, "listener auth"),
+			clock:    clocktest.Held(),
 		}, rig.mux)
 		send := func(t *testing.T, request *http.Request) limitedAnswer {
 			t.Helper()
@@ -336,6 +339,7 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			verifier: issuer.verifier,
 			accounts: []string{rigDispatchPrincipal},
 			logger:   listenerRigLogger(t, "listener auth"),
+			clock:    clocktest.Held(),
 		}, rig.mux)
 		send := func(t *testing.T, request *http.Request) limitedAnswer {
 			t.Helper()

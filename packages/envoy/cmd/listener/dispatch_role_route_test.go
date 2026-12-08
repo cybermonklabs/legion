@@ -151,6 +151,7 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 		accounts: []string{rigDispatchPrincipal, listenerListedSubject},
 		brokers:  tokens,
 		logger:   listenerRigLogger(t, "cold listener auth"),
+		clock:    clocktest.Held(),
 	}, routes)
 	sends := &sendWatch{}
 	server := httptest.NewServer(sends.wrap(listener))
@@ -584,7 +585,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		unconfigured := *rig.cold
 		useDispatchPrincipal(&unconfigured, "")
 		refusedForRole(t, "a send with role from Dispatch's principal to a listener that names no Dispatch principal",
-			listenerSend(apiAuth(listenerAPIAuth{verifier: rig.issuer.verifier, logger: listenerRigLogger(t, "unconfigured listener auth")}, v1Routes(t, &unconfigured)),
+			listenerSend(apiAuth(listenerAPIAuth{verifier: rig.issuer.verifier, logger: listenerRigLogger(t, "unconfigured listener auth"), clock: clocktest.Held()}, v1Routes(t, &unconfigured)),
 				holder.id, role, "principal-unconfigured", "Bearer "+rig.issuer.token(t, rigDispatchPrincipal), false))
 		if accepted := listenerSend(rig.listener, holder.id, role, "principal-dispatch", "Bearer "+rig.issuer.token(t, rigDispatchPrincipal), false); accepted.Code != http.StatusOK {
 			t.Fatalf("a send with role from Dispatch's principal: status %d body %s, want 200", accepted.Code, accepted.Body.String())
