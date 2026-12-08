@@ -38,15 +38,37 @@ export type BackingPath = (
 ) => Promise<string | undefined>;
 /**
  * What the gate asks of one scheme's handler in the host's URL router (`ProtocolHandler` in
- * `internal-urls/types.ts`): the file it locates for a parsed URL, null where none backs it.
+ * `internal-urls/types.ts`): how the scheme's resources exist (`spec.backing`, the host's
+ * `SchemeBacking`), and the file it locates for a parsed URL, null where none backs it.
  */
 export type UrlHandler = {
+  readonly spec: { readonly backing: "file" | "virtual" | "remote" | "device" };
   locate?(
     url: unknown,
     context: UrlContext & { signal: AbortSignal },
     options: { directory: true; create: false }
   ): Promise<string | null>;
 };
+/** The host's URL router as the gate reads it: a scheme's own handler, the scheme in any case. */
+export type UrlRouter = { getHandler(scheme: string): UrlHandler | undefined };
+/**
+ * Whether the bash tool maps a URL of `scheme` (in lower case) to a host path: the scheme's
+ * handler declares its resources files (`spec.backing` is `file`). The bash tool's shell
+ * filesystem gives an external command a URL of any other scheme as written (`#backingPath` in the
+ * host's `internal-urls/url-filesystem.ts`): one with no handler, and one whose resources are
+ * virtual, remote or a device, even where its handler can locate a file.
+ */
+export type FileBacked = (scheme: string) => boolean;
+
+/**
+ * The gate's `fileBacked` over the host's URL router: each scheme's handler's own declaration,
+ * read as the shell filesystem reads it. It reads the declaration alone, so no handler's `locate`
+ * or provider runs for it.
+ */
+export function fileBackedSchemes(router: UrlRouter): FileBacked {
+  return (scheme) => router.getHandler(scheme)?.spec.backing === "file";
+}
+
 /**
  * The gate's `backingPath` over the host's URL router (`InternalUrlRouter`, whose
  * `getHandler` takes a scheme in any case) and its `parseInternalUrl`: the path the scheme's own
@@ -62,7 +84,7 @@ export type UrlHandler = {
  * and can run a provider such as Obsidian's.
  */
 export function locateBackingPath(
-  router: { getHandler(scheme: string): UrlHandler | undefined },
+  router: UrlRouter,
   parseInternalUrl: (input: string) => unknown
 ): BackingPath {
   return async (url, context, signal) => {
@@ -126,32 +148,45 @@ export function urlArgument(word: string): { prefix: string; url: string } | und
 }
 
 /**
- * The schemes whose host path the gate asks for. The bash tool resolves a URL with its whole
- * session, and an extension's context gives only the directory, the `local://` mapping, the
- * session file and id (`UrlContext`): with those the host resolves `local://` and the caller's own
- * `artifact://` as the bash tool does, and no other scheme.
+ * The internal URL in one word of an external command that the bash tool maps to a host path: the
+ * URL `urlArgument` takes from the word, of a scheme whose handler is file-backed (`fileBacked`),
+ * with that scheme in lower case. Undefined for a word the bash tool gives the command as written,
+ * whatever URL it spells (`https://h/x.txt`, `nope://x`, `local://`).
+ */
+export function mappedUrl(
+  word: string,
+  fileBacked: FileBacked
+): { prefix: string; url: string; scheme: string } | undefined {
+  const found = urlArgument(word);
+  if (found === undefined) return undefined;
+  const scheme = found.url.slice(0, found.url.indexOf("://")).toLowerCase();
+  return fileBacked(scheme) ? { ...found, scheme } : undefined;
+}
+
+/**
+ * The file-backed schemes whose host path the gate asks for. The bash tool resolves a URL with
+ * its whole session, and an extension's context gives only the directory, the `local://` mapping,
+ * the session file and id (`UrlContext`): with those the host resolves `local://` and the caller's
+ * own `artifact://` as the bash tool does, and no other scheme. The bash tool maps every other
+ * file-backed scheme (`fileBacked`) and the gate cannot: `skill://` and `agent://` need the
+ * session's own registry, `memory://` and `vault://` its settings, `attachment://` the session
+ * object. The gate asks nothing for such a scheme, so it never runs a provider such as Obsidian's,
+ * and a file operand of one is refused with the path `realpath` prints for it.
  */
 const RESOLVED_SCHEMES = ["local", "artifact"];
-/**
- * The other schemes the host backs with a file, which the bash tool maps and the gate cannot
- * (`skill://` and `agent://` need the session's own registry, `memory://` and `vault://` its
- * settings, `attachment://` the session object). The gate asks nothing for them, so it never runs
- * a provider such as Obsidian's, and a file operand of one is refused with the path `realpath`
- * prints for it.
- */
-const UNRESOLVED_SCHEMES = ["skill", "agent", "memory", "vault", "attachment"];
 
 /**
  * The words the CLI receives from the argv of the command that runs, as Oh My Pi's bash tool
- * gives them: `words` maps each written word the bash tool replaces (`urlArgument`) to the word it
+ * gives them: `words` maps each written word the bash tool replaces (`mappedUrl`) to the word it
  * gives, with the host path behind its URL, and every other word reaches the CLI as written.
  * `failed` maps each word whose lookup failed to why, in argv order: the host refused it (the bash
  * tool then starts no command), or it gave no answer within the lookups' budget.
  * `missing` holds each word whose `local://` or `artifact://` URL no file backs (a missing file,
  * or a link the scheme's handler does not follow). `unresolved` maps each word the bash tool
- * replaces and the gate cannot (`UNRESOLVED_SCHEMES`, a `local://` or `artifact://` whose path the
- * shell would normalise first (`plainUrlPath`), or of a session whose context gives no `local://`
- * mapping, an `artifact://` outside the caller's own artifacts directory) to its URL's scheme.
+ * replaces and the gate cannot (a file-backed scheme but those of `RESOLVED_SCHEMES`, a
+ * `local://` or `artifact://` whose path the shell would normalise first (`plainUrlPath`), or of a
+ * session whose context gives no `local://` mapping, an `artifact://` outside the caller's own
+ * artifacts directory) to its URL's scheme.
  * The gate keeps each word of those three as written.
  */
 export type GivenWords = {
@@ -199,8 +234,9 @@ function inside(file: string, directory: string): boolean {
 }
 
 /**
- * Resolves each URL once with the caller's context. The lookups of one call share one budget,
- * started at the first: `maxLookupMs`, or what is left before `readsEnd` when that is less. The
+ * Resolves each URL the bash tool maps (`mappedUrl`, which reads `fileBacked`) once with the
+ * caller's context. The lookups of one call share one budget, started at the first:
+ * `maxLookupMs`, or what is left before `readsEnd` when that is less. The
  * host's handlers read no signal, so each lookup races the budget's own timer, and a lookup still
  * running when it ends, or one after it, fails. An `artifact://` path is taken only inside the
  * caller's own artifacts directory: the host's handler falls back to other sessions' artifacts,
@@ -209,6 +245,7 @@ function inside(file: string, directory: string): boolean {
  */
 export function createUrlResolver(deps: {
   now: () => number;
+  fileBacked: FileBacked;
   backingPath: BackingPath;
   maxLookupMs: number;
 }): (argv: readonly string[], caller: UrlCaller, readsEnd: number) => Promise<GivenWords> {
@@ -222,17 +259,13 @@ export function createUrlResolver(deps: {
     let budget: { controller: AbortController; expired: Promise<never>; timer: Timer } | undefined;
     try {
       for (const word of new Set(argv)) {
-        const found = urlArgument(word);
+        const found = mappedUrl(word, deps.fileBacked);
         if (found === undefined) continue;
-        const scheme = found.url.slice(0, found.url.indexOf("://")).toLowerCase();
-        if (UNRESOLVED_SCHEMES.includes(scheme)) {
-          unresolved.set(word, scheme);
-          continue;
-        }
-        if (!RESOLVED_SCHEMES.includes(scheme)) continue;
-        // A path the shell would normalise before it asks the handler is not asked for (no
-        // lookup): its file operand takes the same note, the path `realpath` prints.
-        if (!plainUrlPath(found.url)) {
+        const { scheme } = found;
+        // Another file-backed scheme, or a path the shell would normalise before it asks the
+        // handler, is not asked for (no lookup): its file operand takes the note that names the
+        // path `realpath` prints.
+        if (!RESOLVED_SCHEMES.includes(scheme) || !plainUrlPath(found.url)) {
           unresolved.set(word, scheme);
           continue;
         }

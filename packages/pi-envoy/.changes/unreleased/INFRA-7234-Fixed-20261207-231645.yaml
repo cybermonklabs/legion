@@ -1,17 +1,25 @@
 kind: Fixed
 body: |-
-    A gated `dispatch` call that names a file by an Oh My Pi internal URL, `local://q.md` or the
-    session's own `artifact://1`, is now reviewed: AskGate reads the file the command reads, and
-    its dry run and marker use the same path, so the call posts in block mode. A `--path` upload's
-    type uses the mapped name's extension when present and the mapped path otherwise, including URLs
-    with an encoded extension or a non-Markdown alias to a Markdown file. Only the upload source
-    supplies the reviewed bytes and file digest, not a name URL's target. An unavailable mapping of
-    an upload's `--name` URL follows the unreadable policy even for inline content. A file operand
-    using any other internal URL is refused as unreadable. Where the bash tool maps the URL and
-    AskGate cannot (another
-    file-backed scheme, a session context with no `local://` mapping, or a path with an empty, `.`
-    or `..` segment), the note says to send the call again with the path that `realpath <URL>`
-    prints; a URL the bash tool leaves as written gets a reason of its own.
+    A gated `dispatch` call can name a file with a `local://` URL or the session's own `artifact://` URL.
+    AskGate reviews the file that the command reads.
+    Its dry run and marker use that same path, so the call can post in block mode.
+    A `--path` upload uses the mapped name's extension for its type, or the mapped path when that extension is absent.
+    This includes encoded extensions and non-Markdown aliases to Markdown files.
+    Only the upload source supplies reviewed bytes and a file digest, not a name URL's target.
+
+    An unavailable mapping of an upload's `--name` URL follows the unreadable policy, including inline content.
+    Other internal URL file operands remain unreadable.
+    When the bash tool maps a URL but AskGate cannot, the refusal suggests the path from `realpath <URL>`.
+    This covers other file-backed schemes, a missing session mapping, and paths with empty, `.` or `..` segments.
+    URLs that the bash tool leaves unchanged receive a separate refusal.
+    AskGate reads each scheme's file-backing declaration from Oh My Pi's URL router.
+
+    A name that the bash tool leaves unchanged, such as `https://example.com/rows.jsonl`, decides the type as written.
+    A `--path` upload with that name stays ungated, whatever its source file, without a model role.
+    Inline `--content` and `--content-file` uploads remain gated.
+    Once all mappings resolve, a mapped non-Markdown upload is classified before AskGate checks its source file.
+    This lets a mapped `.txt` name over `/dev/null` pass without source-file checks or a model role.
+    Missing, unavailable, or failed mappings remain refused.
 time: 2026-12-07T23:16:45Z
 custom:
     Issue: INFRA-7234

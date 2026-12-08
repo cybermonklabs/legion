@@ -214,8 +214,9 @@ declare module "@oh-my-pi/pi-coding-agent/internal-urls/parse" {
 
 /**
  * The host's process-wide router of internal URL schemes (`internal-urls/router.ts`). Only what
- * AskGate asks of it is declared: a scheme's own handler, and that handler's `locate`, with the
- * resolve context's fields an extension's context gives.
+ * AskGate asks of it is declared: a scheme's own handler, how that handler declares the scheme's
+ * resources exist, and its `locate`, with the resolve context's fields an extension's context
+ * gives.
  */
 declare module "@oh-my-pi/pi-coding-agent/internal-urls/router" {
   import type { InternalUrl } from "@oh-my-pi/pi-coding-agent/internal-urls/parse";
@@ -225,6 +226,13 @@ declare module "@oh-my-pi/pi-coding-agent/internal-urls/router" {
     /** The handler registered for `scheme`, in any case. */
     getHandler(scheme: string):
       | {
+          /**
+           * The scheme's declared contract (`SchemeSpec` in `internal-urls/types.ts`): its
+           * `backing` (`SchemeBacking`) is `file` where a resource is the file `locate` returns,
+           * the one backing whose URL the bash tool's shell filesystem gives an external command
+           * as a host path (`#backingPath` in `internal-urls/url-filesystem.ts`).
+           */
+          readonly spec: { readonly backing: "file" | "virtual" | "remote" | "device" };
           /** The file behind `url`, or null where none backs it (`ProtocolHandler.locate`). */
           locate?(
             url: InternalUrl,

@@ -845,19 +845,37 @@ file is not one of them: the model reads the path, not the picture. An operand g
 Pi internal URL, `local://q.md` or the session's own `artifact://1`, is read at the host path the
 bash tool gives the command in its place, and the dry run and the marker use that path too, since
 it is what the CLI receives.
+The bash tool puts a host path in place of a URL only where the scheme's handler in Oh My Pi's URL
+router declares its resources files, and the gate reads that same declaration.
 Any other internal URL used as a file operand is refused as unreadable, and so is one of
 those two when the extension context gives no `localProtocolOptions` or the URL's path has an
 empty, `.` or `..` segment. For those two cases and for a URL the bash tool maps with more of the
 session than an extension gets (`skill://`, `agent://`, `memory://`, `vault://`,
-`attachment://`, another session's `artifact://`), the note says to send the path that
-`realpath <URL>` prints in a bash call instead. A `local://` or `artifact://` URL no file backs
-does not exist, and its note gives the same fallback for a link whose target is another URL. A
-URL the bash tool gives as written, because the session serves no such scheme, is refused too,
+`attachment://`, another session's `artifact://`, and any other file-backed scheme), the note says
+to send the path that `realpath <URL>` prints in a bash call instead. A `local://` or
+`artifact://` URL no file backs does not exist, and its note gives the same fallback for a link
+whose target is another URL. A URL the bash tool gives as written, because no handler declares its
+scheme's resources files (`https://`, a scheme the session does not serve), is refused too,
 and so is one whose lookup fails or gives no answer within 20 s (or the rest of the reads' half,
 if less).
 
-For a `--path` upload, the mapped `--name` extension decides the type when present; otherwise the mapped `--path` decides.
-The URL spellings do not decide the type.
+For a `--path` upload, a mapped `--name` extension decides the type.
+Without that extension, the mapped `--path` decides.
+The URL spelling does not decide the type when the bash tool maps it.
+A URL that the bash tool leaves unchanged decides the type as written.
+For example, `--name https://example.com/rows.jsonl` keeps a `--path` upload ungated, without source reads or a model role.
+
+When an upload has mapped words and `--path` as its only file, AskGate classifies its dry run before checking the source.
+All mappings must first resolve.
+Missing, unavailable, or failed mappings remain unreadable.
+For a non-Markdown upload, the CLI reads no source file.
+AskGate then skips its source checks and needs no model role.
+
+For Markdown, the CLI first checks its source with `documentFileRead`.
+This can read regular files or fail on directories.
+It does not read FIFOs, devices, or sockets.
+AskGate still requires a regular source and refuses descriptor paths.
+
 A name URL's target supplies no reviewed bytes and is not included in the source file digests.
 Every unavailable mapping of an upload's `--name` URL follows the unreadable policy, including uploads with inline content.
 The note keeps the lookup failure's reason and suggests a name that is not an Oh My Pi internal URL.

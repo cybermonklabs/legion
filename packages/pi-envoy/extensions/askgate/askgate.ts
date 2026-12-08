@@ -1,8 +1,9 @@
 // Entry of the AskGate pre-send gate; the behaviour is described and implemented in
 // askgate-core.ts. This file binds the Oh My Pi objects the core needs (the completion, the gate
 // role's retry.fallbackChains chain, buildSessionContext for the primary's context, the handler
-// ceiling, and the URL router whose handlers locate the file behind an internal URL), so the core
-// imports nothing from the host and runs under `bun test` with fakes.
+// ceiling, and the URL router whose handlers declare which schemes the bash tool maps and locate
+// the file behind an internal URL), so the core imports nothing from the host and runs under
+// `bun test` with fakes.
 //
 // Every Oh My Pi module is loaded with a string-literal `import()` in `registerAskGate`, never a
 // static import, as `ompCapabilityHost` loads them (packages/pi-legion/src/capability-report.ts):
@@ -51,7 +52,7 @@ import {
   type RecordRequest,
 } from "./decision-record";
 import type { Usage } from "./rules-check";
-import { locateBackingPath } from "./url-inputs";
+import { fileBackedSchemes, locateBackingPath } from "./url-inputs";
 
 /**
  * The one omp setting AskGate carries: the provider ids of one machine that reach one billing
@@ -359,6 +360,9 @@ async function loadAskGate(
   // This process as the owner of each session's record (`selfOwner`): its marker store, and the
   // owner file setRecordMode rewrites with the current session's mode.
   const self = selfOwner(sessionStateRoot(process.env));
+  // The host's process-wide URL router, whose handlers the bash tool's shell filesystem reads for
+  // each URL argument of an external command.
+  const router = InternalUrlRouter.instance();
   createAskGate({
     env: process.env,
     home: os.homedir(),
@@ -403,11 +407,13 @@ async function loadAskGate(
         : EXTENSION_HANDLER_TIMEOUT_MS;
     },
     dryRun: spawnDryRun,
-    // Each `local://` and `artifact://` URL's own handler in the host's process-wide router, the
-    // handler the bash tool's shell filesystem asks for a URL argument of an external command;
-    // the URL resolver builds its context from the caller's `ctx` (`locateBackingPath` says why
-    // it asks the handler and not the shell filesystem).
-    backingPath: locateBackingPath(InternalUrlRouter.instance(), parseInternalUrl),
+    // Which schemes the bash tool maps for an external command, by each handler's declared
+    // backing, and each `local://` and `artifact://` URL's own handler, which the shell
+    // filesystem asks for such an argument; the URL resolver builds its context from the
+    // caller's `ctx` (`locateBackingPath` says why it asks the handler and not the shell
+    // filesystem).
+    fileBacked: fileBackedSchemes(router),
+    backingPath: locateBackingPath(router, parseInternalUrl),
     // The store envoy.ts names in the session's record: the CLI state root's, for this process.
     markerStore: self.store,
     // Records the check mode into the record of the session this process is bound to now, which

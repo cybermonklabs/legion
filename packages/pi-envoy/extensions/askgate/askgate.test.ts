@@ -72,9 +72,11 @@ import type { RuleMatch } from "./rules-check";
 import { renderTemplate } from "./text";
 import {
   type BackingPath,
+  fileBackedSchemes,
   locateBackingPath,
   type UrlContext,
   type UrlHandler,
+  type UrlRouter,
   urlArgument,
 } from "./url-inputs";
 
@@ -402,23 +404,26 @@ const fakeParseInternalUrl = (input: string): FakeUrl => ({
 });
 
 /**
- * The host's URL router as the gate reads it (`locateBackingPath`), with a handler for each
- * file-backed scheme. A context's artifacts directory is the session's, as its `local://` mapping
- * names it; `other` is the fake host's own, as the host's process-wide default root and its
- * registry of other sessions' artifacts hold one. Every `locate` call goes into `lookups`.
- *   - `local`, as `locateLocalTarget`: the URL's path under `local/` of the context's artifacts
- *     directory, or of `other` for a context with no mapping; its realpath when that lies inside
- *     the root's, null for a missing target or a dangling link (a link whose literal target is a
- *     URL is one), and a throw for a realpath outside the root.
- *   - `artifact`: the file `<id>.<anything>` of the context's artifacts directory, else of
- *     `other`; null for neither.
- *   - `skill`, `agent`, `memory`, `vault` and `attachment`: a path, for any URL. The gate must
- *     ask none of them.
+ * The host's URL router as the gate reads it (`fileBackedSchemes`, `locateBackingPath`): each
+ * scheme's handler with its declared backing (`spec.backing`) and its `locate`. A context's
+ * artifacts directory is the session's, as its `local://` mapping names it; `other` is the fake
+ * host's own, as the host's process-wide default root and its registry of other sessions'
+ * artifacts hold one. Every `locate` call goes into `lookups`.
+ *   - `local`, file-backed, as `locateLocalTarget`: the URL's path under `local/` of the context's
+ *     artifacts directory, or of `other` for a context with no mapping; its realpath when that
+ *     lies inside the root's, null for a missing target or a dangling link (a link whose literal
+ *     target is a URL is one), and a throw for a realpath outside the root.
+ *   - `artifact`, file-backed: the file `<id>.<anything>` of the context's artifacts directory,
+ *     else of `other`; null for neither.
+ *   - `skill`, `agent`, `memory`, `vault`, `attachment` and `shelf`, file-backed: a path, for any
+ *     URL. `shelf` stands for a file-backed scheme the gate names nowhere. The gate must ask none
+ *     of them.
+ *   - `issue` (virtual), `https` (remote) and `proc` (a device): a path, for any URL, as a
+ *     virtual scheme's handler may locate a file. The bash tool gives each of their URLs as
+ *     written, and the gate must ask none of them either.
+ * Any other scheme (`nope://`) has no handler.
  */
-function fakeRouter(
-  other: () => string,
-  lookups: Lookup[]
-): { getHandler(scheme: string): UrlHandler | undefined } {
+function fakeRouter(other: () => string, lookups: Lookup[]): UrlRouter {
   const located = (url: unknown, context: Lookup["context"], options: unknown) => {
     const parsed = url as FakeUrl;
     lookups.push({ url: parsed.href, context, options });
@@ -426,6 +431,7 @@ function fakeRouter(
   };
   const handlers: Record<string, UrlHandler> = {
     local: {
+      spec: { backing: "file" },
       async locate(url, context, options) {
         const { parsed, artifacts } = located(url, context, options);
         const root = path.join(artifacts, "local");
@@ -442,6 +448,7 @@ function fakeRouter(
       },
     },
     artifact: {
+      spec: { backing: "file" },
       async locate(url, context, options) {
         const { parsed, artifacts } = located(url, context, options);
         for (const directory of [artifacts, other()]) {
@@ -454,8 +461,19 @@ function fakeRouter(
       },
     },
   };
-  for (const scheme of ["skill", "agent", "memory", "vault", "attachment"])
+  for (const [scheme, backing] of [
+    ["skill", "file"],
+    ["agent", "file"],
+    ["memory", "file"],
+    ["vault", "file"],
+    ["attachment", "file"],
+    ["shelf", "file"],
+    ["issue", "virtual"],
+    ["https", "remote"],
+    ["proc", "device"],
+  ] as const)
     handlers[scheme] = {
+      spec: { backing },
       async locate(url, context, options) {
         located(url, context, options);
         return path.join(other(), scheme);
@@ -463,6 +481,17 @@ function fakeRouter(
     };
   return { getHandler: (scheme) => handlers[scheme.toLowerCase()] };
 }
+
+/**
+ * The fake host's answer of which schemes the bash tool maps (`fileBackedSchemes` over
+ * `fakeRouter`), for a row that reads a command by itself (`scopedCommand`,
+ * `uploadMayBeDocument`) rather than through a bound gate, which reads the same router.
+ */
+const FAKE_FILE_BACKED = fileBackedSchemes(
+  fakeRouter(() => {
+    throw new Error("a scheme's declared backing is read without a lookup");
+  }, [])
+);
 
 /** One session binding of the gate, driven through a fake `pi` and `ctx`. */
 interface BoundGate {
@@ -614,6 +643,7 @@ function bind(opts: BindOptions = {}): BoundGate {
     await recordDecision.shutdown();
     return undefined;
   });
+  const router = fakeRouter(defaultArtifactsDir, lookups);
   createAskGate({
     env: opts.env ?? {},
     home: HOME,
@@ -639,10 +669,9 @@ function bind(opts: BindOptions = {}): BoundGate {
       dryRuns.push({ script, cwd: runOpts.cwd, timeoutMs: runOpts.timeoutMs });
       return (opts.dryRun ?? core.spawnDryRun)(script, runOpts);
     },
-    // The entry's binding (`locateBackingPath`) over a fake of the host's router.
-    backingPath:
-      opts.backingPath ??
-      locateBackingPath(fakeRouter(defaultArtifactsDir, lookups), fakeParseInternalUrl),
+    // The entry's bindings (`fileBackedSchemes`, `locateBackingPath`) over one fake host router.
+    fileBacked: fileBackedSchemes(router),
+    backingPath: opts.backingPath ?? locateBackingPath(router, fakeParseInternalUrl),
     markerStore: store,
     recordCheckMode: (mode) => setRecordMode(sessionDir, self, mode),
   })(pi as never);
@@ -3461,11 +3490,17 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
           expect({ shape, rebuttal: g.entries[0]?.rebuttal }).toEqual({ shape, rebuttal: line });
           if (kept) {
             // The gate reads its own output back as the same rebuttal, over the same command.
-            expect({ shape, scoped: core.scopedCommand(handed)?.rebuttal?.line }).toEqual({
+            expect({
+              shape,
+              scoped: core.scopedCommand(handed, FAKE_FILE_BACKED)?.rebuttal?.line,
+            }).toEqual({
               shape,
               scoped: line,
             });
-            expect({ shape, command: core.scopedCommand(handed)?.command }).toEqual({
+            expect({
+              shape,
+              command: core.scopedCommand(handed, FAKE_FILE_BACKED)?.command,
+            }).toEqual({
               shape,
               command: withoutFlag,
             });
@@ -3519,7 +3554,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       expect(got.argv).toEqual(["comment", "--issue", "X-1", "--body", "hi"]);
       expect(core.commandArgv(handed)).toEqual(got.argv);
       // And the gate reads its own output back as the same command and the same rebuttal.
-      expect(core.scopedCommand(handed)).toMatchObject({
+      expect(core.scopedCommand(handed, FAKE_FILE_BACKED)).toMatchObject({
         command: without,
         rebuttal: { line: "the owner asked" },
       });
@@ -3651,7 +3686,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       "#",
     ]) {
       const command = `dispatch comment --issue X-1 --body hi ${comment}`;
-      expect({ command, scoped: core.scopedCommand(command) }).toEqual({
+      expect({ command, scoped: core.scopedCommand(command, FAKE_FILE_BACKED) }).toEqual({
         command,
         scoped: undefined,
       });
@@ -3680,7 +3715,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     ])
       expect({
         command,
-        scoped: core.scopedCommand(command),
+        scoped: core.scopedCommand(command, FAKE_FILE_BACKED),
         argv: core.commandArgv(command),
       }).toEqual({ command, scoped: undefined, argv: undefined });
     // Neither a newline inside a quoted value nor a line continuation ends the line bash reads,
@@ -3698,7 +3733,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         "dispatch ask --issue X-1 --question 'Ship?'",
       ],
     ])
-      expect({ what, scoped: core.scopedCommand(command) }).toMatchObject({
+      expect({ what, scoped: core.scopedCommand(command, FAKE_FILE_BACKED) }).toMatchObject({
         what,
         scoped: { command: without, rebuttal: { line: "the owner asked" } },
       });
@@ -3843,7 +3878,8 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
   test("a 2>&1 after the here-document opener runs as written and is left out of the dry-run", () => {
     enterRow();
     const after = core.scopedCommand(
-      "dispatch comment --issue X-1 --body-file - <<'EOF' 2>&1\nhi\nEOF"
+      "dispatch comment --issue X-1 --body-file - <<'EOF' 2>&1\nhi\nEOF",
+      FAKE_FILE_BACKED
     );
     expect(after?.command).toBe("dispatch comment --issue X-1 --body-file - <<'EOF' 2>&1\nhi\nEOF");
     expect(after?.dryRunScriptFor(new Map())).toBe(
@@ -3913,20 +3949,25 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       "cd 'sub' >/dev/null && dispatch comment --issue X-1 --body hi --dry-run"
     );
     const quotedCd = core.scopedCommand(
-      "cd 'dispatch comment --body x' && dispatch comment --body x"
+      "cd 'dispatch comment --body x' && dispatch comment --body x",
+      FAKE_FILE_BACKED
     );
     expect(quotedCd?.command).toBe("cd 'dispatch comment --body x' && dispatch comment --body x");
     expect(quotedCd?.dryRunScriptFor(new Map())).toBe(
       "cd 'dispatch comment --body x' >/dev/null && dispatch comment --body x --dry-run"
     );
     expect(
-      core.scopedCommand('cd "my dir" && dispatch comment --body x')?.dryRunScriptFor(new Map())
+      core
+        .scopedCommand('cd "my dir" && dispatch comment --body x', FAKE_FILE_BACKED)
+        ?.dryRunScriptFor(new Map())
     ).toBe('cd "my dir" >/dev/null && dispatch comment --body x --dry-run');
     // A `2>&1` inside the command's quotes is its text, not the wrapper.
-    expect(core.scopedCommand("dispatch comment --body 'a 2>&1'")?.dryRunScriptFor(new Map())).toBe(
-      "dispatch comment --body 'a 2>&1' --dry-run"
-    );
-    expect(core.scopedCommand("dispatch comment --body 'a 2>&1")).toBeUndefined();
+    expect(
+      core
+        .scopedCommand("dispatch comment --body 'a 2>&1'", FAKE_FILE_BACKED)
+        ?.dryRunScriptFor(new Map())
+    ).toBe("dispatch comment --body 'a 2>&1' --dry-run");
+    expect(core.scopedCommand("dispatch comment --body 'a 2>&1", FAKE_FILE_BACKED)).toBeUndefined();
   });
   test("a dry-run the CLI refuses is recorded as an error and the command runs, in block mode too", async () => {
     enterRow();
@@ -5572,13 +5613,12 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
       // bash.
     });
-    // INFRA-4071, review 6012684631 at e0d2289b: the pre-check (uploadMayBeDocument) is the
-    // gate's first, quick read of an upload, before it knows the directory the call runs in, so
-    // it never says no where the CLI's gate (uploadIsDocument) says yes in any directory. The
-    // names and paths are the tester's matrix (packages/envoy-client/test/upload-type-matrix.ts,
-    // which the CLI's "on the tester's matrix" test in dispatch-execute.test.ts reads too), each
-    // pair asked under two working directories; each pair the CLI holds there and the pre-check
-    // lets run unread is named.
+    // The pre-check (uploadMayBeDocument) is the gate's first, quick read of an upload, before it
+    // knows the directory the call runs in, so it never says no where the CLI's gate
+    // (uploadIsDocument) says yes in any directory. The names and paths are the tester's matrix
+    // (packages/envoy-client/test/upload-type-matrix.ts, which the CLI's "on the tester's matrix"
+    // test in dispatch-execute.test.ts reads too), each pair asked under two working directories;
+    // each pair the CLI holds there and the pre-check lets run unread is named.
     test("the pre-check holds every upload the CLI's gate holds, in either of two working directories", () => {
       enterRow();
       // Each value as one single-quoted literal word, as the shell scan reads one.
@@ -5595,7 +5635,10 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
               { raw: "--path", value: "--path" },
               quoted(file),
             ];
-            if (uploadIsDocument({ name, path: file }, cwd) && !core.uploadMayBeDocument(flags)) {
+            if (
+              uploadIsDocument({ name, path: file }, cwd) &&
+              !core.uploadMayBeDocument(flags, FAKE_FILE_BACKED)
+            ) {
               missed.push({ name, path: file, cwd });
             }
           }
@@ -5742,7 +5785,7 @@ describe("the literal grammar, widened to forms with no expansion", () => {
   for (const [form, command, dryRun] of LITERAL)
     test(`in the literal grammar: ${form}; its argv is the one bash passes, and its dry run has no pipe`, () => {
       enterRow();
-      const scoped = core.scopedCommand(command);
+      const scoped = core.scopedCommand(command, FAKE_FILE_BACKED);
       expect(scoped).toBeDefined();
       expect(scoped?.dryRunScriptFor(new Map())).toBe(dryRun);
       expect(core.commandArgv(command)).toEqual(bashArgv(command) as string[]);
@@ -5753,7 +5796,7 @@ describe("the literal grammar, widened to forms with no expansion", () => {
     enterRow();
     const command =
       "dispatch comment --issue X-1 \\\n  --advisor-rebuttal 'The link is the ask.' \\\n  --body 'See it.\nThanks.' | tail -n 1";
-    const scoped = core.scopedCommand(command);
+    const scoped = core.scopedCommand(command, FAKE_FILE_BACKED);
     expect(scoped?.rebuttal).toEqual({
       line: "The link is the ask.",
       sent: "--advisor-rebuttal 'The link is the ask.'",
@@ -5781,7 +5824,7 @@ describe("the literal grammar, widened to forms with no expansion", () => {
   test("a form with an expansion in a value, or another stage, stays outside the grammar", () => {
     enterRow();
     for (const command of STILL_OUTSIDE) {
-      expect(core.scopedCommand(command)).toBeUndefined();
+      expect(core.scopedCommand(command, FAKE_FILE_BACKED)).toBeUndefined();
       expect(core.commandArgv(command)).toBeUndefined();
     }
   });
@@ -5895,25 +5938,25 @@ describe("the literal grammar, widened to forms with no expansion", () => {
     });
     test("is in the literal grammar, so the write is reviewed", () => {
       enterRow();
-      expect(core.scopedCommand(quoted("--body", BODY))).toBeDefined();
+      expect(core.scopedCommand(quoted("--body", BODY), FAKE_FILE_BACKED)).toBeDefined();
       expect(core.nonLiteralCause(quoted("--body", BODY))).toBeUndefined();
     });
     test("an unquoted delimiter expands in the body, so it stays outside", () => {
       enterRow();
       const command = `dispatch comment --issue X-1 --body "$(cat <<EOF\nhi $USER\nEOF\n)"`;
-      expect(core.scopedCommand(command)).toBeUndefined();
+      expect(core.scopedCommand(command, FAKE_FILE_BACKED)).toBeUndefined();
       // The value holds `$` over several lines, which is named before an expansion in a value.
       expect(core.nonLiteralCause(command)?.cause).toBe("lines-expansion");
     });
     test("a command after the body is no here-document, and stays outside", () => {
       enterRow();
       const command = `dispatch comment --issue X-1 --body "$(cat <<'EOF'\nhi\nEOF\nid)"`;
-      expect(core.scopedCommand(command)).toBeUndefined();
+      expect(core.scopedCommand(command, FAKE_FILE_BACKED)).toBeUndefined();
     });
     test("a second operand reads a file, and stays outside", () => {
       enterRow();
       const command = `dispatch comment --issue X-1 --body "$(cat q.md <<'EOF'\nhi\nEOF\n)"`;
-      expect(core.scopedCommand(command)).toBeUndefined();
+      expect(core.scopedCommand(command, FAKE_FILE_BACKED)).toBeUndefined();
     });
   });
 
@@ -7774,6 +7817,74 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
         expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
       });
 
+    // An upload whose mapped words decide its type, and whose one file is its `--path`, is
+    // classified by its dry run before the gate checks its source. The CLI's dry run reads no file
+    // of an upload that is no markdown document (`documentFileRead`), so a mapped .txt name over a
+    // source no review could read is no gated write, with a model role and without one.
+    test("a mapped .txt name over /dev/null stays ungated after its mapped dry run, with a model role and without", async () => {
+      enterRow();
+      const command = "dispatch artifact --issue DSP-1 --name local://rows.txt --path /dev/null";
+      for (const missingRole of [false, true]) {
+        const g = bind({
+          env: gateEnv,
+          cwd: work,
+          ...(missingRole ? { roles: {} } : {}),
+          dryRun: dryRunToGuard,
+          now: clockHeldNow(),
+        });
+        const named = stage(g, "rows.txt", NOTE);
+        expect(await g.bash("mapped-device-source", command)).toBeUndefined();
+        expect(g.lookups.map((lookup) => lookup.url)).toEqual(["local://rows.txt"]);
+        expect(g.dryRuns.map((run) => run.script)).toEqual([
+          `dispatch artifact --issue DSP-1 --name '${named}' --path /dev/null --dry-run`,
+        ]);
+        expect(g.calls).toEqual([]);
+        expect(g.entries).toEqual([]);
+        expect(markersIn(g.store)).toEqual([]);
+        const posted = await post(command, g.store, [
+          "artifact",
+          "--issue",
+          "DSP-1",
+          "--name",
+          named,
+          "--path",
+          "/dev/null",
+        ]);
+        expect(posted.code).toBe(0);
+        expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: "" }]);
+      }
+    });
+
+    // A mapped Markdown name makes the upload a document, so once its dry run has classified it the
+    // gate checks its source as any document's, and refuses one no review could read: a device, and
+    // a path that names a descriptor of the process that opens it. No second dry run, review or
+    // marker follows.
+    for (const [source, refusal] of [
+      ["/dev/null", "--content-file"],
+      ["/dev/stdin", "file descriptor of the process that opens it"],
+    ] as const)
+      test(`a mapped Markdown name over ${source} is still refused as unreadable after its mapped dry run`, async () => {
+        enterRow();
+        const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+        const named = stage(g, "brief.md", NOTE);
+        const result = await g.bash(
+          "mapped-markdown-device",
+          `dispatch artifact --issue DSP-1 --name local://brief.md --path ${source}`
+        );
+        expect(result?.block).toBe(true);
+        expect(result?.reason).toContain(JSON.stringify(source));
+        expect(result?.reason).toContain(refusal);
+        expect(g.lookups.map((lookup) => lookup.url)).toEqual(["local://brief.md"]);
+        expect(g.dryRuns.map((run) => run.script)).toEqual([
+          `dispatch artifact --issue DSP-1 --name '${named}' --path ${source} --dry-run`,
+        ]);
+        expect(g.calls).toEqual([]);
+        expect(g.entries).toMatchObject([
+          { tool: "dispatch_artifact", outcome: "unreadable", decision: "revise" },
+        ]);
+        expect(markersIn(g.store)).toEqual([]);
+      });
+
     test("a mapped extensionless name leaves the type to the mapped Markdown path, not the raw .txt name", async () => {
       enterRow();
       const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
@@ -7807,32 +7918,50 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
     });
 
-    for (const name of [
-      "--name=label=local://brief%2Emd",
-      "--name local://",
-      "--name=local:///",
-      "--name 'local:// brief.txt'",
+    // A word the bash tool gives as written: a root that names nothing, a value after a name that
+    // holds `=`, and a URL of a scheme whose handler declares no file backing (remote, virtual,
+    // even where it locates a file, or a device) or that has no handler. The CLI reads such a word
+    // as written, and so does the gate, so none needs a lookup, a dry run, a readable source or a
+    // model role. `/dev/null` is a source no review could read.
+    for (const row of [
+      { name: "--name=label=local://brief%2Emd" },
+      { name: "--name local://" },
+      { name: "--name=local:///" },
+      { name: "--name 'local:// brief.txt'" },
+      { name: "--name https://example.com/rows.jsonl", source: "/dev/null" },
+      { name: "--name=https://example.com/brief.txt" },
+      { name: "--name label=https://example.com/brief.txt" },
+      { name: "--name issue://DSP-1/brief.txt" },
+      { name: "--name=proc://1/brief.txt", source: "/dev/null" },
+      { name: "--name nope://brief.txt" },
     ])
-      test(`an upload with ${name} stays ungated when the bash tool leaves its name word unchanged`, async () => {
+      test(`an upload with ${row.name}${row.source === undefined ? "" : ` over ${row.source}`} stays ungated when the bash tool leaves its name word unchanged`, async () => {
         enterRow();
-        const g = bind({ env: gateEnv, cwd: work, roles: {} });
-        stage(g, "brief.md", NOTE);
-        fs.writeFileSync(path.join(work, "unchanged-name-bytes.txt"), BRIEF);
-        const command = `dispatch artifact --issue DSP-1 ${name} --path unchanged-name-bytes.txt`;
-        expect(await g.bash("unchanged-name", command)).toBeUndefined();
-        expect(g.lookups).toEqual([]);
-        expect(g.dryRuns).toEqual([]);
-        expect(g.calls).toEqual([]);
-        expect(g.entries).toEqual([]);
-        expect(markersIn(g.store)).toEqual([]);
-        const posted = await post(command, g.store);
-        expect(posted.code).toBe(0);
-        expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
+        const source = row.source ?? "unchanged-name-bytes.txt";
+        const command = `dispatch artifact --issue DSP-1 ${row.name} --path ${source}`;
+        for (const missingRole of [false, true]) {
+          const g = bind({ env: gateEnv, cwd: work, ...(missingRole ? { roles: {} } : {}) });
+          stage(g, "brief.md", NOTE);
+          fs.writeFileSync(path.join(work, "unchanged-name-bytes.txt"), BRIEF);
+          expect(await g.bash("unchanged-name", command)).toBeUndefined();
+          expect(g.lookups).toEqual([]);
+          expect(g.dryRuns).toEqual([]);
+          expect(g.calls).toEqual([]);
+          expect(g.entries).toEqual([]);
+          expect(markersIn(g.store)).toEqual([]);
+          const posted = await post(command, g.store);
+          expect(posted.code).toBe(0);
+          expect(posted.sent).toEqual([
+            { path: "/api/v1/issues/DSP-1/artifacts", body: row.source === undefined ? BRIEF : "" },
+          ]);
+        }
       });
 
     for (const row of [
       { name: "--name=local://missing.txt", correction: "does not exist" },
       { name: "--name skill://s/brief.txt", correction: "`realpath skill://s/brief.txt`" },
+      // A file-backed scheme the gate names nowhere: its handler's declared backing decides.
+      { name: "--name=shelf://s/brief.txt", correction: "`realpath shelf://s/brief.txt`" },
       {
         name: "--name label=local://brief%2Emd",
         correction: "`realpath local://brief%2Emd`",
@@ -8193,16 +8322,33 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(markersIn(g.store)).toEqual([]);
     });
 
-    test("a URL whose scheme backs no file is refused as one the bash tool gives as written, with no lookup", async () => {
+    test("a URL whose scheme backs no file is refused as one the bash tool gives as written, with no lookup or directory probe", async () => {
       enterRow();
-      const g = bind({ env: gateEnv, cwd: work });
-      const result = await g.bash("nope", "dispatch ask --issue DSP-1 --question-file nope://q.md");
-      expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
-      expect(result?.block).toBe(true);
-      expect(result?.reason).toContain('"nope://q.md"');
-      expect(result?.reason).toContain("as written");
-      expect(markersIn(g.store)).toEqual([]);
-      expect(g.lookups).toEqual([]);
+      // No handler, and a handler whose declared backing is no file: remote, virtual (whose
+      // handler still locates one) or a device. Each is refused before the command's directory is
+      // resolved or probed, so a leading `cd` into a directory that does not exist runs no script.
+      for (const url of [
+        "nope://q.md",
+        "https://example.com/q.md",
+        "issue://DSP-1/q.md",
+        "proc://1/q.md",
+      ]) {
+        for (const cd of ["", "cd no-such-directory && "]) {
+          const g = bind({ env: gateEnv, cwd: work });
+          const command = `${cd}dispatch ask --issue DSP-1 --question-file ${url}`;
+          const result = await g.bash("nope", command);
+          expect({ command, entries: g.entries }).toMatchObject({
+            command,
+            entries: [{ outcome: "unreadable", decision: "revise" }],
+          });
+          expect(result?.block).toBe(true);
+          expect(result?.reason).toContain(JSON.stringify(url));
+          expect(result?.reason).toContain("as written");
+          expect(markersIn(g.store)).toEqual([]);
+          expect(g.lookups).toEqual([]);
+          expect({ command, dryRuns: g.dryRuns }).toEqual({ command, dryRuns: [] });
+        }
+      }
     });
 
     // Text after `scheme://` that starts with whitespace names nothing (`names_nothing`), so the
@@ -8230,6 +8376,8 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       ["memory", "memory://root/m.md"],
       ["vault", "vault://v/n.md"],
       ["attachment", "attachment://1"],
+      // A file-backed scheme the gate names nowhere: its handler's declared backing decides.
+      ["shelf", "shelf://s/q.md"],
     ] as const)
       test(`a --question-file named ${url} is refused with the path realpath prints, with no lookup`, async () => {
         enterRow();
@@ -8240,6 +8388,28 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
         expect(result?.reason).toContain(JSON.stringify(url));
         expect(result?.reason).toContain(`\`${scheme}://\``);
         expect(result?.reason).toContain(`\`realpath ${url}\``);
+        expect(markersIn(g.store)).toEqual([]);
+        expect(g.lookups).toEqual([]);
+      });
+
+    // An upload's `--path` the bash tool maps decides an extensionless name's type, so its raw
+    // `.txt` decides nothing: a file-backed scheme the gate cannot resolve is refused there as it
+    // is for any file operand, before any dry run.
+    for (const word of ["--path skill://s/brief.txt", "--path=shelf://s/brief.txt"])
+      test(`an upload named brief with ${word} is refused with the path realpath prints, with no lookup`, async () => {
+        enterRow();
+        const g = bind({ env: gateEnv, cwd: work });
+        const url = word.slice("--path ".length);
+        const result = await g.bash(
+          "mapped-path",
+          `dispatch artifact --issue DSP-1 --name brief ${word}`
+        );
+        expect(g.entries).toMatchObject([
+          { tool: "dispatch_artifact", outcome: "unreadable", decision: "revise" },
+        ]);
+        expect(result?.block).toBe(true);
+        expect(result?.reason).toContain(`\`realpath ${url}\``);
+        expect(g.dryRuns).toEqual([]);
         expect(markersIn(g.store)).toEqual([]);
         expect(g.lookups).toEqual([]);
       });
