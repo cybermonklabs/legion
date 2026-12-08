@@ -146,7 +146,7 @@ func requireActorCopy(t *testing.T, item contracts.Envelope, event model.Event, 
 			t.Errorf("rewrite.asked_by = %+v, want %+v", rewrite.AskedBy, want)
 		}
 		if shared && hidden {
-			wantPayloadMarkers = []string{"rewrite.asked_by"}
+			wantPayloadMarkers = []string{"rewrite"}
 		}
 	case "issue.role_holders_changed":
 		for _, field := range []string{"holders", "previous_holders"} {

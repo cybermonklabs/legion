@@ -304,11 +304,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261207104632_graph_edges_store_class_under_row_security": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		"20261208164629_row_security_ask_rewrites": {},
-		"20261208164630_row_security_definitions": {},
-		"20261208164631_row_security_word_questions": {},
+		// Their creation migrations (20261119050006, 20261119050003 and 20261207134734)
+		// are absent from older_migrations.txt, so these four tables are absent from
+		// existingRelations. Each exists in relationsBefore its policy migration runs; the
+		// inventory below therefore counts its one AccessExclusiveLock mode on that table.
+		// ENABLE RLS and CREATE POLICY acquire that same mode on the same relation, not two
+		// distinct relation/mode pairs. No policy migration creates its table.
+		"20261208164629_row_security_ask_rewrites":    {},
+		"20261208164630_row_security_definitions":     {},
+		"20261208164631_row_security_word_questions":  {},
 		"20261208164632_row_security_event_write_ids": {},
-		"20261208164633_message_source_project": {"messages": {"AccessExclusiveLock"}},
+		"20261208164633_message_source_project":       {"messages": {"AccessExclusiveLock"}},
+		"20261208173638_message_source_rules":         {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -427,7 +434,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261202191819_projects_closing_seen_at":             "projects",
 		"20261202191856_projects_private_since":               "projects",
 		"20261202234015_limited_member_own_writes":            "projects",
-		"20261208164633_message_source_project": "messages",
+		"20261208164633_message_source_project":               "messages",
 	}
 	// No admission stands without its exact lock: each admitted migration is pending, lists
 	// ACCESS EXCLUSIVE on its table in wantAboveAccessRead, and sets the lock_timeout its table's

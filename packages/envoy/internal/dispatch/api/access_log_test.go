@@ -1270,7 +1270,9 @@ func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
 // meanwhile would answer a correct run 500.
 func heldDismissalHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
-	callStore, pid := oneConnectionStore(t, deps)
+	oneConnection, _ := oneConnectionStore(t, deps)
+	callStore := testDeps(t, oneConnection).Store
+	pid := requestBackend(t, callStore)
 	deps.Store = callStore
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)

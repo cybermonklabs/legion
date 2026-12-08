@@ -1,6 +1,6 @@
-// private_project_writes_test.go holds the private-project clause of INFRA-4799's R8: a broker
-// token that names one project writes no object of a private project that it does not name. Each
-// write check that asks access.CredentialCovers has a case of its own. Each HTTP case
+// private_project_writes_test.go checks that a broker token naming one project writes no object
+// of a private project that it does not name. Each write check that asks access.CredentialCovers
+// has a case of its own. Each HTTP case
 // makes the write to the private project's object and the same write to a target that does not
 // exist, and holds the two answers equal in status, code and message. Each reads what the two
 // writes could add before and after them, and finds nothing written. The same write with a token
@@ -133,6 +133,9 @@ func (rig *privateProjectRig) send(t *testing.T, token, method, path string, bod
 // written is what a refused write must leave as it was: the status, the parent and the last_seq
 // of each issue of keys, the rows of issues, issue_links, check_results, check_result_retractions,
 // going_requests and near_copy_checks, and the events, comments and asks of each issue of keys.
+// It also fingerprints every row of graph_nodes and graph_tuples, read on the owner's store so
+// row security hides nothing, including ownerless interaction nodes and their authored_by tuples.
+// It must not wait: the private-turn test reads it while the real answerer is deliberately held.
 func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
 	t.Helper()
 	var held string
@@ -148,6 +151,8 @@ func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
 		       || '; events ' || (select count(*) from events where issue_key = any($1))
 		       || '; comments ' || (select count(*) from comments where issue_key = any($1))
 		       || '; asks ' || (select count(*) from asks where issue_key = any($1))
+		       || '; graph_nodes ' || (select count(*) || ':' || coalesce(md5(string_agg(n::text, ',' order by n::text)), '') from graph_nodes n)
+		       || '; graph_tuples ' || (select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from graph_tuples t)
 	`, keys).Scan(&held); err != nil {
 		t.Fatalf("read what the write could add: %v", err)
 	}
@@ -160,6 +165,9 @@ func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
 // change what written reads of keys.
 func (rig *privateProjectRig) refusedAsMissing(t *testing.T, keys []string, status int, code, privateTarget, missingTarget string, private, missing func() *httptest.ResponseRecorder) {
 	t.Helper()
+	// Earlier successful writes can leave Going frames changing interaction tuples. Finish
+	// that work before the whole-graph baseline; written itself must remain nonwaiting.
+	awaitQuietDatabase(t, rig.database, false)
 	before := rig.written(t, keys...)
 	refused := private()
 	if after := rig.written(t, keys...); after != before {
@@ -198,8 +206,8 @@ func requireTaken(t *testing.T, what string, response *httptest.ResponseRecorder
 //     NOT_FOUND, the answer for a project that does not exist. The check runs before the body's
 //     other fields are judged, so a create with no title gets the same 404 for both projects.
 //   - createGoingRequest's scoped-token check answers 404 PROJECT_NOT_FOUND for a hidden or
-//     missing project. For a person, plan v159 requires 404 NOT_FOUND for both while any project
-//     is private; with every project public, a missing project is still recorded as on main.
+//     missing project. A person's question answers 404 NOT_FOUND for both while any project
+//     is private; with every project public, a missing project is still recorded.
 //
 // The same write with the token that names the private project is taken.
 func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *testing.T) {
@@ -261,8 +269,8 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "PROJECT_NOT_FOUND", privateTestProject, missingProject,
 			ask(scopedToken, privateTestProject), ask(scopedToken, missingProject))
 		requireTaken(t, "the question of the token that names the private project", ask(namingToken, privateTestProject)(), http.StatusCreated)
-		// Recorded ruling: dispatch://INFRA-6168/comment/1d4a2819-3098-4744-b3a6-6857bac97e35
-		// (plan v159). Missing and hidden project keys must not reveal which one exists.
+		// While any project is private, a person's question of a missing or hidden project
+		// gets the same refusal and stores nothing.
 		for _, target := range []string{"/api/v1/going/requests", "/api/v2/going-requests"} {
 			askPerson := func(login, project string) func() *httptest.ResponseRecorder {
 				return func() *httptest.ResponseRecorder {
@@ -301,8 +309,8 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 	})
 }
 
-// Plan v159: a NOPE run recorded on the all-public fast path becomes unreadable while PRIV is
-// private. Its actual detached answerer must store no later frame, even though its POST's viewer
+// A NOPE run recorded on the all-public fast path becomes unreadable while PRIV is private.
+// Its actual detached answerer must store no later frame, even though its POST's viewer
 // predates the turn. After checking GoingRunWindow, the existing run-header fixture keeps the
 // database's window ahead, so expiry cannot stand in for the privacy refusal.
 func TestAGoingRunOfAMissingProjectStoresNoFrameAfterAPrivateTurn(t *testing.T) {
@@ -845,11 +853,9 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 //
 // The token that names the private project moves or unlinks that issue in the same call.
 //
-// Three rows hold plan D5's events a permitted write appends on a parent the caller does not see
-// (the architect's three conditions, dispatch://INFRA-6168/comment/a4ee2301-e1c2-4ad5-8eda-6103a5776e70,
-// read as dispatch://INFRA-6168/comment/3b7c4d47-5300-4551-b0b4-eaf5aeec1d03): the token's status
-// change of an issue under a private parent, which appends child.status on that parent, and its
-// reparent of such an issue out from under it, which appends child.removed on it, each succeed,
+// Three rows check the events a permitted write appends on a parent the caller does not see.
+// A token's status change of an issue under a private parent appends child.status on that parent.
+// Reparenting such an issue out from under it appends child.removed on it. Both writes succeed,
 // store the event as the owner with only what the write puts there, and neither answer nor publish
 // it, and only the parent's viewers read it; a person at a browser who does not see a private
 // issue cannot put an issue under it, and is answered as for a parent no issue holds.
@@ -1141,10 +1147,9 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			t.Fatalf("the person's PATCH left %s under %v, want it under %s", issue.Key, issue.Parent, hidden)
 		}
 	})
-	// The architect's ruling on priority inheritance under row security
-	// (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990): the token's write of
-	// its own issue's priority moves the priority of the private child under it, which takes its
-	// priority from it. The write succeeds; the child takes one issue.updated, stored as the owner,
+	// A token's write of its own issue's priority moves the priority of the private child under
+	// it, which inherits that priority. The write succeeds; the child takes one issue.updated,
+	// stored as the owner,
 	// that names the resolved fields alone, with the child resolving to the parent's new priority
 	// from the parent and the actor of the write's own event; the request publishes no event of the
 	// child, its answer names the child nowhere, the token reads the child's events as a missing

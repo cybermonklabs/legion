@@ -1241,6 +1241,12 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	v1(http.MethodPost, "/issues/{key}/status-change", onIssue(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
 		return map[string]any{"status": "in_progress"}
 	}))
+	both(http.MethodPost, "/issues/{key}/status-writes", onIssue(func(t *testing.T, sweep *actorSweep, issue tourIssue, _ string) map[string]any {
+		return map[string]any{
+			"status": "todo", "expected_sequence": readMarkedIssueState(t, sweep.database, issue.Key).lastSeq,
+			"write_id": uuid.NewString(),
+		}
+	}))
 	v1(http.MethodPut, "/issues/{key}/design-gates", onIssue(func(_ *testing.T, _ *actorSweep, issue tourIssue, _ string) map[string]any {
 		return map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": issue.Document}}}
 	}))

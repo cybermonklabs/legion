@@ -1929,7 +1929,7 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of rule 6 with the comment arm's check made twice for each window"
-	visibility := searchAsOfVisibleItem("comment", windowItemUUID+"::text", searchMeaningSeenParam)
+	visibility := searchAsOfVisibleItem("comment", "e.item_text", searchMeaningSeenParam)
 	_, after, _ := strings.Cut(head.SQL, cutReadsCheckAnchor(visibility))
 	check, _, found := strings.Cut(after, " end as kept")
 	planted := head
@@ -1971,11 +1971,11 @@ func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintes
 			visibility = searchAsOfVisibleItem(kind, "e.id", searchMeaningSeenParam)
 			probe = searchAsOfVersionAt(kind, "e.id", "n.body", cut.Literal())
 		case "document":
-			visibility = searchAsOfVisibleDocument(windowOwnerUUID, searchMeaningSeenParam)
-			probe = "(select v.number from public.artifact_versions v where v.artifact_id = " + windowOwnerUUID + " order by v.number desc limit 1) v"
+			visibility = searchAsOfVisibleDocument("e.item", searchMeaningSeenParam)
+			probe = "(select v.number from public.artifact_versions v where v.artifact_id = e.item order by v.number desc limit 1) v"
 		case "comment":
-			visibility = searchAsOfVisibleItem(kind, windowItemUUID+"::text", searchMeaningSeenParam)
-			probe = searchAsOfVersionAt(kind, windowItemUUID+"::text", "n.body", cut.Literal())
+			visibility = searchAsOfVisibleItem(kind, "e.item_text", searchMeaningSeenParam)
+			probe = searchAsOfVersionAt(kind, "e.item_text", "n.body", cut.Literal())
 		default:
 			t.Fatalf("%s: no version-read control for the %s arm", kindLabel(kind), kind)
 		}

@@ -39,8 +39,9 @@ func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, 
 // An ask's reads and transitions of its own events by the payload id - each listed ask's opening
 // event (events.OpenedEventIDs, which every read of an ask makes), the check of a transition that
 // its ask has an opening event before the owner lock (askOwnerForTransitionQuery, through
-// events.AskOpenedEventExistsSQL), its edit history (askEditsStatement) and its answers
-// (askAnswersStatement) - must seek events by payload id: otherwise their cost grows with the
+// events.AskOpenedEventExistsSQL), its edit history (askEditsStatement), its answers
+// (askAnswersStatement) and its rewrite (askRewritesStatement, and askEditsAndRewriteStatement of
+// the single-ask read) - must seek events by payload id: otherwise their cost grows with the
 // global event history. Under row security that index is read by an owner lookup given the asks'
 // ids (plan D6, form F2: dispatch_ask_opened_event_ids, dispatch_ask_edit_events,
 // dispatch_ask_answered_events), so each statement is explained as the request role runs it
@@ -76,6 +77,10 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 			lookup: "dispatch_ask_edit_events", lookupArgs: []any{ask}},
 		{name: "load ask answers", sql: askAnswersStatement, args: []any{[]string{ask}},
 			lookup: "dispatch_ask_answered_events", lookupArgs: []any{[]string{ask}}},
+		{name: "load ask rewrites", sql: askRewritesStatement, args: []any{[]string{ask}, intervalOf(askRewriteBound())},
+			lookup: "dispatch_ask_edit_events", lookupArgs: []any{ask}},
+		{name: "load ask edits and rewrite", sql: askEditsAndRewriteStatement, args: []any{ask, intervalOf(askRewriteBound())},
+			lookup: "dispatch_ask_edit_events", lookupArgs: []any{ask}},
 	} {
 		t.Run(query.name, func(t *testing.T) {
 			plan := requestPlanWithoutSeqScans(t, database, query.sql, query.args...)

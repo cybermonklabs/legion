@@ -496,7 +496,8 @@ func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *tes
 	}
 	countBefore, newestBefore := written()
 
-	served := directServer(testDeps(t, database))
+	stores := testDeps(t, database)
+	served := directServer(Deps{Store: stores.Store, System: stores.System})
 	ctx := asPerson(t, served, "alice")
 	read := func(at time.Time) legionBoardResponse {
 		t.Helper()

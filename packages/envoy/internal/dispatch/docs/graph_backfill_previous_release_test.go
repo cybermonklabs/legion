@@ -424,11 +424,17 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // before with the filter (refs.DocumentRetired) added to those three, and nothing else.
 //
 // Rule 2 versions the row-name update of refs.CommentWrite.Queue: its unnest casts the batch's
-// ids to uuid inside an OFFSET 0 fence before matching comments. Its statements also keep the
-// retirement filters above. The new rule isolates its cursors, horizons and marks from rule 1.
+// ids to uuid inside an OFFSET 0 fence before matching comments, so the request role compares
+// bare uuid keys rather than an unfenced cast of text. The new rule isolates its cursors, horizons
+// and marks from builds of rule 1. Its statements also hold the retirement filter above: rule 2's
+// digest was 0f5134e2910dd003ac4dd61e124747b6f2e184dc19547d7a118b0a4962329cfe while its statements
+// were those of 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 with the fenced
+// update, and it is the one below now that the same statements also carry the filter
+// (refs.DocumentRetired) of the three rule 1's last move names. Rule 2 already keeps its own
+// cursors, horizons and marks, so the filter raises no rule of its own.
 var markingStatementDigests = map[int]string{
 	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
-	2: "0f5134e2910dd003ac4dd61e124747b6f2e184dc19547d7a118b0a4962329cfe",
+	2: "d4589a4847b1edb8f0d6f0df808cea9b867e27b7b69b23d613c6551f81389699",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

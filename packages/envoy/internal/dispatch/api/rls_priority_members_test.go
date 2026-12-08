@@ -196,11 +196,11 @@ func TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk(t *testing.T) 
 		{query: "advances=any&advances=" + third, total: listCorpusAdvancing},
 	} {
 		for _, request := range []struct{ target, walking string }{
-			{"/api/v1/issues?" + form.query, listIssuesQuery},
-			{"/api/v1/issues?" + form.query + "&limit=50", listIssuesPageQuery},
-			{"/api/v1/issues?" + form.query + "&limit=50&offset=100", listIssuesPageQuery},
-			{"/api/v2/issues?" + form.query, listIssuesV2PageQuery},
-			{"/api/v2/issues?" + form.query + "&limit=50&offset=100", listIssuesV2PageQuery},
+			{"/api/v1/issues?" + form.query, listingTextsV1.walk.unpaged},
+			{"/api/v1/issues?" + form.query + "&limit=50", listingTextsV1.walk.paged},
+			{"/api/v1/issues?" + form.query + "&limit=50&offset=100", listingTextsV1.walk.paged},
+			{"/api/v2/issues?" + form.query, listingTextsV2.walk.paged},
+			{"/api/v2/issues?" + form.query + "&limit=50&offset=100", listingTextsV2.walk.paged},
 		} {
 			response, sent := listingRequest(t, handler, trace, request.target)
 			if sent.sql != request.walking {

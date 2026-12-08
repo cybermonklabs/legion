@@ -743,6 +743,12 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDStatement(askOwnerForTransitionQuery, groupCAsk), "dispatch_ask_opened_event_ids", []string{groupCAsk})},
 		{at: "api/inbox_queries.go const askEditsStatement (loadAskEditsByAsk)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(askEditsStatement, []string{groupCAsk}), "dispatch_ask_edit_events", groupCAsk)},
+		// An ask's rewrite reads its newest ask.edited beside its ask_rewrites row: the asks read
+		// under row security give the lookup their ids, and each event it answers is read by key.
+		{at: "api/text_rewrites.go const askRewritesStatement (queueAskRewrites, readAskRewrites)", form: indexFormOwnerLookup,
+			explain: withLookup(groupDStatement(askRewritesStatement, []string{groupCAsk}, intervalOf(askRewriteBound())), "dispatch_ask_edit_events", groupCAsk)},
+		{at: "api/text_rewrites.go const askEditsAndRewriteStatement (loadAskEditsAndRewrite)", form: indexFormOwnerLookup,
+			explain: withLookup(groupDStatement(askEditsAndRewriteStatement, groupCAsk, intervalOf(askRewriteBound())), "dispatch_ask_edit_events", groupCAsk)},
 		{at: "api/asks.go var askAnswersStatement (loadAskAnswersByAsk)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(askAnswersStatement, []string{groupCAsk}), "dispatch_ask_answered_events", []string{groupCAsk})},
 		// The session answers read of group A's step: answer_events reads the ask.answered events
@@ -855,7 +861,7 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDStatement(`select i.key, moved.created_at, moved.actor from issues i `+backlogMoveLateral("i", "")+` where i.key = $1`, groupCTextEnd),
 				"dispatch_issue_backlog_move", groupCTextEnd)},
 		{at: "api/issue_queries.go var issueMovedJoin (?moved=true)", form: indexFormOwnerLookup,
-			explain: withLookup(groupDStatement(listIssuesQuery, projectListingArguments(groupCProject, true)...), "dispatch_issue_backlog_move", groupCTextEnd)},
+			explain: withLookup(groupDStatement(listingTextsV1.walk.unpaged, projectListingArguments(groupCProject, true)...), "dispatch_issue_backlog_move", groupCTextEnd)},
 	}},
 	// sessionanswers' destination arm over a window that holds few of a person's events, which its
 	// candidate function reads through either index of a person's words under the read's keys
@@ -1050,6 +1056,9 @@ var indexDisposition = map[string]indexUse{
 	"pull_request_reads_owed_repo_number":  {group: "H", systemOnly: "no request read keys it: no statement of the request packages reads pull_request_reads_owed, whose rows the triggers of pull_request_heads write by its primary key; the boot's repository-rename pass (store/repo_rename_pass.go) reads the table by lower(repo) on the system store"},
 	"pull_request_texts_keys":              {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
+	// The writing check's partial index of the outcomes it does not count (migration
+	// 20261119050001): its predicate calls cardinality, which is not leakproof.
+	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261208180235_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own
@@ -1553,6 +1562,11 @@ var groupIYourOpenAsks = &indexExplain{viewer: groupCViewer, statement: yourOpen
 			select '%[1]s-' || n, jsonb_build_object('kind', 'session', 'id', 'agent-' || n), 'Question ' || n from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
 		`analyze issues, asks`)}
 
+// groupIAskRewrites is the EXPLAIN of the read of the rewrites of asks (askRewritesStatement,
+// through queueAskRewrites and readAskRewrites) for the ask of groupCRead's number, over
+// groupDFixture, which holds an ask.edited of each fixture ask.
+var groupIAskRewrites = groupDStatement(askRewritesStatement, []string{groupCAsk}, intervalOf(askRewriteBound()))
+
 // groupISearchAtACut is the EXPLAIN of search's meaning statement at groupACut as the store sends
 // it (searchAsOfMeaningQuery, bound by asof.Bind) for groupAWord over every project, reading each
 // post kind whole, over groupISearchAtACutFixture. Its window tests (searchAsOfMeaningBody)
@@ -1667,6 +1681,8 @@ var plainIndexConditions = map[string]plainIndexCondition{
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
 	"api/write_advice.go var yourOpenAsksStatement #2": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text <> all($3) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
+	"api/text_rewrites.go const askRewritesStatement #1": {form: indexFormKept, explain: groupIAskRewrites,
+		why: "e.ask_id = k.id::text joins each ask to newest, its newest ask.edited read from the statement's materialized edits, which no index keys; the asks are read by asks_pkey through id = any($1::uuid[]), a leakproof uuid_eq, and their edits through dispatch_ask_edit_events and events_pkey (events_ask_payload_id, group D)"},
 	"refs/documents.go DocumentIsCited #1":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #2":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
