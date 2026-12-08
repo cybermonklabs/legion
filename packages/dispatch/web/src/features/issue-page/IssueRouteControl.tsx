@@ -1,8 +1,8 @@
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { ReactNode, Ref } from "react";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
-import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   RouteReachUnknownMarker,
   UnreachableRouteMarker,

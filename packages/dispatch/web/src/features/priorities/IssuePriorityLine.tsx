@@ -1,8 +1,13 @@
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts/dispatch-api-constants";
+import {
+  dangerText,
+  focusVisibleRing,
+  secondaryButtonBorder,
+  secondaryButtonText,
+} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
@@ -15,15 +20,7 @@ import {
   secondaryButtonGroupDisabledText,
   secondaryButtonGroupHoverBorder,
 } from "../../theme/classes";
-import {
-  dangerText,
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  secondaryButtonBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";

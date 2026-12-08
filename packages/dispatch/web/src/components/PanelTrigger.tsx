@@ -1,7 +1,11 @@
+import {
+  borderDefault,
+  card,
+  surfaceMutedBg,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { type ReactNode, useRef } from "react";
-
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { type BarLook, type BarTone, badged, barButton } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";

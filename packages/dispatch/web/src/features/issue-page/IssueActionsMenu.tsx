@@ -1,5 +1,5 @@
+import { secondaryButtonDisabledText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   pageHairBorder,
@@ -7,7 +7,7 @@ import {
   pagePaperBg,
   pageRowHoverBg,
 } from "../../theme/classes";
-import { pageInkText, secondaryButtonDisabledText } from "../../theme/shell-classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 

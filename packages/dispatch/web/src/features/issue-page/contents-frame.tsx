@@ -1,14 +1,9 @@
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
-
 import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { useDialog, useMediaQuery } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";

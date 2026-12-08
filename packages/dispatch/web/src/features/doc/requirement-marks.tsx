@@ -1,9 +1,8 @@
+import { inlineWarningText } from "@legion/design/theme/classes";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-
 import type { RequirementCoverage } from "../../api/types";
 import { Pill } from "../../components/Pill";
-import { inlineWarningText } from "../../theme/classes";
 import { BlockReferences } from "../refs/ReferencedBy";
 import type { RequirementBlockHost } from "./ask-block";
 

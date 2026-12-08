@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { selectedCardBg } from "@legion/design/theme/classes";
 import type {
   ColumnDef,
   ColumnFiltersState,
@@ -15,7 +16,6 @@ import { openList, optionNames, rows as optionsOf, pickNamed } from "../__tests_
 import { endWindowScroll, watchScrolls } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymapScope } from "../features/shell/keymap";
-import { selectedCardBg } from "../theme/classes";
 import type { ControlSize } from "./control-names";
 import {
   type ColumnFilterRenderer,

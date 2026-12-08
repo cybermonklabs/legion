@@ -2,13 +2,11 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { linkedStylesheets, rootTokenNames } from "./built-css-tokens";
-import * as classes from "./classes";
-import { collectClassTokens } from "./classes-in-build-css";
+import { linkedStylesheets, rootTokenNames } from "@legion/design/checks/built-css-tokens";
 
 /** The excerpts of one `bun run build:web` that `check:classes` reads the whole of: each file's
  *  header comment says what it holds. */
-const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures", name), "utf8");
+const fixture = (name: string) => readFileSync(join(import.meta.dir, "../fixtures", name), "utf8");
 const BUILT_INDEX = fixture("built-index.html");
 const BUILT_LIGHT = fixture("built-theme-light.css");
 const BUILT_DARK = fixture("built-theme-dark.css");
@@ -83,25 +81,4 @@ test("a token declared only in the dark block is no light token", () => {
   expect(planted.light).not.toContain("--color-canvas");
   expect(planted.light.size).toBe(whole.light.size - 1);
   expect(planted.dark).toContain("--color-canvas");
-});
-
-test("collectClassTokens visits nested class records like pageComposer.chipOff.ask and skips CONTRAST_CHECKS, ColorPair, PAGE_COLORS, THEME_COLORS, and THEME_TINTS", () => {
-  // What each skipped export would add, were it walked: a word of a check's description, a
-  // swatch's name (of `THEME_COLORS.canvas`, of `PAGE_COLORS` and of the `CANVAS` pair) and a
-  // tint's name.
-  expect(classes.pageComposer.chipOff.ask.split(" ")).toContain("border-page-question");
-  expect(classes.CONTRAST_CHECKS.map(({ description }) => description)).toContain(
-    "urgency:blocking badge"
-  );
-  expect(classes.THEME_COLORS.canvas.light.name).toBe("slate-50");
-  expect(classes.CANVAS.light.name).toBe("slate-50");
-  expect(classes.PAGE_COLORS["page-paper"].light.name).toBe("page-paper");
-  expect(classes.THEME_TINTS).toContain("details-scrim");
-
-  const tokens = collectClassTokens();
-  expect(tokens).toContain("border-page-question");
-  expect(tokens).toContain("bg-details-scrim");
-  for (const skipped of ["urgency:blocking", "badge", "slate-50", "page-paper", "details-scrim"]) {
-    expect(tokens).not.toContain(skipped);
-  }
 });

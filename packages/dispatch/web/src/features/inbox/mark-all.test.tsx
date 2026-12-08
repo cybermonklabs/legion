@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { dangerText } from "@legion/design/theme/shell-classes";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { answerInboxReads } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -19,7 +19,6 @@ import {
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
-import { dangerText } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";

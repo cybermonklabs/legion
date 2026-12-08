@@ -1,6 +1,6 @@
+import { textSecondaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { Table } from "@tanstack/react-table";
 import { type ReactNode, type RefObject, useState } from "react";
-import { textSecondaryOnCanvas } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";

@@ -1,3 +1,13 @@
+import { successText, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  card,
+  dangerText,
+  surfaceBg,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import {
   createContext,
   type HTMLAttributes,
@@ -7,17 +17,6 @@ import {
   useContext,
   useMemo,
 } from "react";
-
-import { successText, textPrimaryOnSurface } from "../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
 import { CONTROL } from "./control-names";
 import { useScrollEnds } from "./useScrollEnds";
 

@@ -1,6 +1,11 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  linkHoverText,
+  linkText,
+  secondaryButtonCompact,
+} from "@legion/design/theme/shell-classes";
 import { createContext, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
-
 import type {
   ApprovalGateLine,
   Artifact,
@@ -10,8 +15,6 @@ import type {
 } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { issueProject } from "../../lib/issue-key";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";

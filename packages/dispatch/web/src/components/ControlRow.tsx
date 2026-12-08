@@ -1,3 +1,4 @@
+import { borderDefault, borderTransparent, card } from "@legion/design/theme/shell-classes";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -8,10 +9,8 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { focusOnDocument } from "../features/shell/roving";
 import { observeStrip } from "../hooks/observe-strip";
-import { borderDefault, borderTransparent, card } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { BarAction, type BarActionProps } from "./BarAction";
 import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "./bar-look";

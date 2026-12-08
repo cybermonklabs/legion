@@ -1,5 +1,10 @@
+import { askUrgencyAccent } from "@legion/design/theme/classes";
+import {
+  card,
+  textMutedHoverToSecondary,
+  textMutedOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { Fragment, type ReactNode, useContext, useId, useState } from "react";
-
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
   AnswerAskInput,
@@ -15,13 +20,8 @@ import { ChevronIcon } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
-import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import {
-  card,
-  pageQuietText,
-  textMutedHoverToSecondary,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { AskBody } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { AskUrgencyNotch, useNotchRoom } from "../ask-body/AskHeader";

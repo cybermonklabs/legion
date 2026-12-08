@@ -1,7 +1,7 @@
+import { selectedCardBg, selectedCardBorder } from "@legion/design/theme/classes";
+import { card } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useCallback, useMemo } from "react";
-
-import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
-import { card } from "../../theme/shell-classes";
+import { decisionUnsureBorder } from "../../theme/classes";
 import {
   cardPaths,
   fromEntry,

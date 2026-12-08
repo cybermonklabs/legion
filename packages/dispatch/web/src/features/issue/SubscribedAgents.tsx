@@ -1,9 +1,9 @@
+import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useState } from "react";
-
 import type { Subscriber } from "../../api/types";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { pageLabelChip } from "../../theme/classes";
-import { pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { Timestamp } from "../refs/Timestamp";

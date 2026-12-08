@@ -1,6 +1,17 @@
+import {
+  badgeMed,
+  successText,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "@legion/design/theme/classes";
+import {
+  card,
+  dangerText,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
-
 import { issueStepsQuery } from "../../api/queries";
 import { ownQuery } from "../../api/query-refresh";
 import { EmptyState } from "../../components/EmptyState";
@@ -14,18 +25,6 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { shortCommit } from "../../lib/commits";
-import {
-  badgeMed,
-  successText,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  card,
-  dangerText,
-  textMutedOnSurface,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
 import {
   type PlannedStep,
   type ShownState,

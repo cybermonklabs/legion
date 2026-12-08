@@ -1,4 +1,6 @@
 import type { AgentStreamSettingsReported } from "@legion/contracts";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { inputClasses } from "@legion/design/theme/shell-classes";
 import {
   type ChangeEvent,
   type KeyboardEvent,
@@ -7,11 +9,8 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { pillClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { inputClasses } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { textSourceOf } from "../refs/text-references";
 import type { SessionSettingsView } from "./conversation";

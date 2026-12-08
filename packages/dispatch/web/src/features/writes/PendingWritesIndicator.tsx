@@ -1,4 +1,12 @@
 import {
+  borderDefault,
+  calloutWarningBorder,
+  dangerText,
+  secondaryButtonCompact,
+  surfaceBg,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
+import {
   type ReactNode,
   type RefObject,
   useCallback,
@@ -7,18 +15,9 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
-
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import {
-  borderDefault,
-  calloutWarningBorder,
-  dangerText,
-  secondaryButtonCompact,
-  surfaceBg,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write";

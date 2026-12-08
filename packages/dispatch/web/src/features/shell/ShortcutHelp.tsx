@@ -1,14 +1,13 @@
-import { type ReactNode, useRef, useState } from "react";
-
-import { SearchBox } from "../../components/SearchBox";
-import { textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   kbdHint,
   textMutedOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useRef, useState } from "react";
+import { SearchBox } from "../../components/SearchBox";
 import {
   ALT_KEY_LABEL,
   type KeyBindingDescription,

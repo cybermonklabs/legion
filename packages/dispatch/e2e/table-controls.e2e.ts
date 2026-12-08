@@ -13,11 +13,11 @@
  *  read back after a reload, and Mark all read
  */
 
+import * as theme from "@legion/design/theme/classes";
+import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { APIResponse, Locator, Route } from "@playwright/test";
 import { AGENT_LIST_REFILLING, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { CONTROL } from "../web/src/components/control-names";
-import * as theme from "../web/src/theme/classes";
-import { textSecondaryOnSurface } from "../web/src/theme/shell-classes";
 import {
   agentFilter,
   agentGroupToggle,

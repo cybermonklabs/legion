@@ -1,8 +1,7 @@
+import { card, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useMemo, useState } from "react";
-
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { diffAddedBg, diffAddedText, diffRemovedBg, diffRemovedText } from "../../theme/classes";
-import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import {
   type ChangeKind,
   type ChangePair,

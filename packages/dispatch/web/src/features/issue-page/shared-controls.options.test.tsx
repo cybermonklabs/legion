@@ -1,5 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
 import type { ArtifactRebuildReport } from "@legion/contracts";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  focusVisibleRing,
+  inputClasses,
+  textMutedOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import {
   act,
@@ -13,7 +20,6 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
@@ -50,17 +56,12 @@ import {
   pageHairBorder,
   pageHeaderControl,
   pagePaperBg,
-  textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  borderDefault,
-  focusVisibleRing,
-  inputClasses,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";

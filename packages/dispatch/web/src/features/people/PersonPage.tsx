@@ -1,14 +1,4 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { nextOffsetPage } from "../../api/queries";
-import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { LabelPill } from "../../components/Pill";
-import { ShowMore } from "../../components/ShowMore";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
@@ -16,7 +6,16 @@ import {
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Link, useParams } from "react-router-dom";
+import { api } from "../../api/client";
+import { nextOffsetPage } from "../../api/queries";
+import { EmptyState } from "../../components/EmptyState";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LabelPill } from "../../components/Pill";
+import { ShowMore } from "../../components/ShowMore";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { parseIssuePath, unknownToShell } from "../refs/page-routes";

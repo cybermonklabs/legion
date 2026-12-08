@@ -8,7 +8,7 @@ import {
   templateExpressions,
   topLevelBlocks,
   withoutComments,
-} from "./css-source";
+} from "@legion/design/checks/css-source";
 
 describe("css-source", () => {
   test("keeps a /* inside a string intact without cutting the rule after it", () => {
@@ -251,7 +251,7 @@ describe("css-source", () => {
 });
 
 test("the bar stylesheet separates drawn height from the coarse hit target", () => {
-  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../../css/controls.css", import.meta.url), "utf8");
   const rules = topLevelBlocks(css);
   const isBarSizing = ({ prelude }: { prelude: string }) => prelude.startsWith(":is(.bar-control,");
   const base = rules.find(isBarSizing);

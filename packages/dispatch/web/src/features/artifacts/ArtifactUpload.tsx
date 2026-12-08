@@ -1,5 +1,17 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
+import { calloutInfoBg, calloutInfoBorder } from "@legion/design/theme/classes";
+import {
+  dangerText,
+  inputClasses,
+  linkHoverText,
+  linkText,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+} from "@legion/design/theme/shell-classes";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
@@ -11,7 +23,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import {
   ApiError,
   type ArtifactOwner,
@@ -27,18 +38,6 @@ import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
-import {
-  dangerText,
-  inputClasses,
-  linkHoverText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";

@@ -1,11 +1,11 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts";
+import { dangerText } from "@legion/design/theme/shell-classes";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -14,7 +14,6 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { ClaimHolderLiveness, Issue, IssueClaim, IssueDetails } from "../../api/types";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
-import { dangerText } from "../../theme/shell-classes";
 import { runningAgent } from "../credentials/agent-fixture";
 import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";

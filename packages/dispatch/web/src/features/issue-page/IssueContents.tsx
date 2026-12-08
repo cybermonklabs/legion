@@ -1,6 +1,6 @@
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-
 import { whoAmIQuery } from "../../api/queries";
 import {
   pageFailedText,
@@ -16,12 +16,7 @@ import {
   pageQuestionBg,
   pageWaitingBg,
 } from "../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";

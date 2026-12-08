@@ -1,21 +1,5 @@
 import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { useQuery } from "@tanstack/react-query";
-import {
-  type MouseEvent,
-  type MouseEventHandler,
-  type ReactNode,
-  type Ref,
-  type RefObject,
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
-
-import { userAgentStateQuery } from "../../api/queries";
 import {
   backdrop50,
   focusVisibleRing,
@@ -31,7 +15,22 @@ import {
   railHoverBg,
   railSecondaryText,
   railText,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import {
+  type MouseEvent,
+  type MouseEventHandler,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
+import { userAgentStateQuery } from "../../api/queries";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";

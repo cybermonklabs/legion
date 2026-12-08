@@ -1,4 +1,10 @@
 import {
+  secondaryButtonBorder,
+  secondaryButtonDisabledText,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+} from "@legion/design/theme/shell-classes";
+import {
   createContext,
   type ReactNode,
   type RefObject,
@@ -10,12 +16,6 @@ import {
 } from "react";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
 import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
 import { useInboxWrites } from "./ask-writes";
 

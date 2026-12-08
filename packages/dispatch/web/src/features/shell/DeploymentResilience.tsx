@@ -2,12 +2,6 @@ import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-
-import { runningBuild } from "../../api/build";
-import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeReload } from "../../api/event-compatibility";
-import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderStrong,
   dismissButtonText,
@@ -16,7 +10,12 @@ import {
   primaryButtonHoverBg,
   surfaceBg,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { runningBuild } from "../../api/build";
+import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { subscribeReload } from "../../api/event-compatibility";
+import { useFootInset } from "../../hooks/useFootInset";
 import * as markdownEngine from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
 

@@ -1,7 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
-
-import { primaryButtonDisabled, textPrimaryOnSurface } from "../../theme/classes";
+import { primaryButtonDisabled, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
   borderDefault,
@@ -13,7 +11,8 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { useDialog } from "../shell/useDialog";
 
 /**

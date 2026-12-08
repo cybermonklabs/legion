@@ -1,3 +1,4 @@
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -8,7 +9,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { Actor, CheckBlock } from "../../../api/types";
 import { Chip } from "../../../components/Chip";
 import { shortCommit } from "../../../lib/commits";
@@ -24,7 +24,6 @@ import {
   pageWordsText,
 } from "../../../theme/classes";
 import {
-  focusVisibleRing,
   pageInkText,
   pageLineBorder,
   pageMutedText,

@@ -1,15 +1,14 @@
-import { type ReactNode, useId } from "react";
-
-import { TruncatedText } from "../../components/TruncatedText";
-import { useTooltips } from "../../components/tooltips";
 import {
   selectedCardBg,
   surfaceMutedHoverBg,
   surfaceRecessedBg,
   textOptionDescription,
   textPrimaryOnSurface,
-} from "../../theme/classes";
-import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+} from "@legion/design/theme/classes";
+import { dangerText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
+import { type ReactNode, useId } from "react";
+import { TruncatedText } from "../../components/TruncatedText";
+import { useTooltips } from "../../components/tooltips";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";

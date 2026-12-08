@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { type ColorNotation, type ColorUse, findColors } from "@legion/design/checks/css-colors";
+import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
+import { oklchToSrgb8 } from "@legion/design/theme/contrast";
+import * as P from "@legion/design/theme/palette";
+import * as PFeature from "./palette";
 
-import { oklchToSrgb8 } from "./contrast";
-import { type ColorNotation, type ColorUse, findColors } from "./css-colors";
-import * as P from "./palette";
+const PAll = { ...P, ...PFeature };
 
 /**
  * `styles.css` writes its hand-written colour literals as the values of its `--color-*` tokens:
@@ -20,10 +22,12 @@ import * as P from "./palette";
  */
 
 const STYLES_CSS_PATH = join(import.meta.dir, "..", "styles.css");
-const stylesCss = readFileSync(STYLES_CSS_PATH, "utf8");
+const stylesCss = stylesheetSources(STYLES_CSS_PATH)
+  .map(({ text }) => text)
+  .join("\n");
 
 const swatchByName = new Map<string, P.Swatch>();
-for (const value of Object.values(P)) {
+for (const value of Object.values(PAll)) {
   if (typeof value === "object" && value !== null && "name" in value && "oklch" in value) {
     swatchByName.set((value as P.Swatch).name, value as P.Swatch);
   }

@@ -1,7 +1,6 @@
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
+import { borderDefault, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
-import { textPrimaryOnSurface } from "../../theme/classes";
-import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 
 /**
  * Text the reader wrote under an ask that no form there will send any more, drawn read-only

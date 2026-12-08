@@ -1,6 +1,5 @@
+import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
-import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { referenceTriggerProps } from "./reference-trigger";
 import { parseNodeReference, referenceHref, shortForm } from "./routes";
 import { WorkspaceLink } from "./WorkspaceLink";

@@ -1,11 +1,3 @@
-import { hashKey, type MutationKey } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-
-import type { Suggestion } from "../../api/types";
-import { Pill } from "../../components/Pill";
-import { QueryError } from "../../components/QueryError";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   calloutSuccessBorder,
   dangerHoverText,
@@ -16,12 +8,8 @@ import {
   selectedCardBorder,
   successHoverText,
   successText,
-  suggestionAddedBg,
-  suggestionAddedText,
-  suggestionRemovedBg,
-  suggestionRemovedText,
   textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   calloutDangerBorder,
@@ -31,7 +19,20 @@ import {
   linkText,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { hashKey, type MutationKey } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import type { Suggestion } from "../../api/types";
+import { Pill } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import {
+  suggestionAddedBg,
+  suggestionAddedText,
+  suggestionRemovedBg,
+  suggestionRemovedText,
+} from "../../theme/classes";
 import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";

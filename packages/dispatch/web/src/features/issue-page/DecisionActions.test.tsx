@@ -1,9 +1,15 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  inputClasses,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -14,22 +20,8 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../api/types";
-import {
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  pageWordsText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  inputClasses,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { pageFailedText, pageHairBorder, pagePaperBg, pageWordsText } from "../../theme/classes";
+import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { writesOf } from "../writes/write-store";

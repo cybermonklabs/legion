@@ -3,6 +3,20 @@ import {
   INBOX_DISMISSED_PAGE,
   INBOX_THREAD_KINDS,
 } from "@legion/contracts/dispatch-api-constants";
+import { textMutedOnCanvas, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+} from "@legion/design/theme/shell-classes";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -19,7 +33,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
-
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { ANSWERS_PATH } from "../../app-route-paths";
@@ -53,20 +66,6 @@ import {
   useAddressNavigate,
   useNavigationState,
 } from "../../lib/page-address";
-import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import type { AskAnswered } from "../ask-body/ask-writes";

@@ -1,21 +1,20 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
-
-import type { Artifact, Ask, DispatchEvent } from "../../api/types";
-import { QueryError } from "../../components/QueryError";
-import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import {
   activeTabIndicatorBorder,
   activeTabIndicatorText,
   dragHandleBg,
   textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
+import type { Artifact, Ask, DispatchEvent } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";

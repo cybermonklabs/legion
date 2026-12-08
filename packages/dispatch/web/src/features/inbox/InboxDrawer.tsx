@@ -1,6 +1,5 @@
+import { backdrop50, borderDefault, card } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useRef, useState } from "react";
-
-import { backdrop50, borderDefault, card } from "../../theme/shell-classes";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { Inbox } from "./Inbox";

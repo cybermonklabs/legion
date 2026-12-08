@@ -1,8 +1,15 @@
 import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  dangerText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  secondaryButtonCompact,
+} from "@legion/design/theme/shell-classes";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import { api, apiErrorMessage } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
@@ -11,14 +18,6 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
-  secondaryButtonCompact,
-} from "../../theme/shell-classes";
 import { useAgents } from "../conversation/useAgents";
 import { Timestamp } from "../refs/Timestamp";
 import { signInScopesText } from "../settings/dispatch-scope-choices";

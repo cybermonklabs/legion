@@ -1,5 +1,6 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
+import { linkText } from "@legion/design/theme/shell-classes";
 import {
   type InfiniteData,
   QueryClient,
@@ -10,7 +11,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
@@ -44,7 +44,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
-import { linkText, pageInkText } from "../../theme/shell-classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsLine";

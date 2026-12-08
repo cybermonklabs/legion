@@ -99,7 +99,7 @@ test("lists the typeface the Dispatch web app ships, with the SIL Open Font Lice
   // beside it: Vite copies the font into the web build as an asset of its stylesheet, and the
   // build's THIRD_PARTY_NOTICES.txt is this function's text over the build's inputs.
   const notices = await thirdPartyNotices(
-    ["packages/dispatch/web/src/fonts/inter/InterVariable-subset.woff2"],
+    ["packages/design/fonts/inter/InterVariable-subset.woff2"],
     join(import.meta.dir, "..")
   );
   expect(notices).toContain("Inter@4.1\nLicense: OFL-1.1\nSource: https://github.com/rsms/inter");

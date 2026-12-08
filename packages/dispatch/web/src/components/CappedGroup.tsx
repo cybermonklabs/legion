@@ -1,7 +1,6 @@
+import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "@legion/design/theme/classes";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { Children, isValidElement, type ReactNode, useId, useMemo, useState } from "react";
-
-import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../theme/classes";
-import { focusVisibleRing } from "../theme/shell-classes";
 
 /** The most entries a group whose length comes from data shows before its "+N" control, the
  *  layout rule's cap (`packages/dispatch/web/src/AGENTS.md`, Layout; INFRA-1196's R13). */

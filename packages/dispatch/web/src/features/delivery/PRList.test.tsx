@@ -1,11 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
+import { surfaceBg, surfaceMutedBg } from "@legion/design/theme/shell-classes";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { endWindowScroll } from "../../__tests__/scroll-box";
 import type { DeliveryPR } from "../../api/types";
-import { surfaceMutedHoverBg } from "../../theme/classes";
-import { surfaceBg, surfaceMutedBg } from "../../theme/shell-classes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import type { SeriesToken } from "./lib/colorScale";

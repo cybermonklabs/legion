@@ -1,4 +1,10 @@
 import {
+  primaryButtonBg,
+  primaryButtonHoverBg,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
+import {
   type ReactNode,
   type RefObject,
   useCallback,
@@ -8,14 +14,7 @@ import {
   useRef,
 } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
-import {
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../../theme/shell-classes";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
 import {

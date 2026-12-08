@@ -1,16 +1,16 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useState } from "react";
-import type { BarActionProps } from "../../components/BarAction";
-import { PLUS_GLYPH } from "../../components/bar-look";
-import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
-import { landWhole } from "../../components/focus-place";
-import { surfaceMutedHoverBg } from "../../theme/classes";
+import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
 import {
   borderDefault,
   focusVisibleRing,
   surfaceBg,
   textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import type { BarActionProps } from "../../components/BarAction";
+import { PLUS_GLYPH } from "../../components/bar-look";
+import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
+import { landWhole } from "../../components/focus-place";
 import { usePriorityWrites } from "./priority-writes";
 
 const NEW_PRIORITY_LABEL = "New priority";

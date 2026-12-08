@@ -1,33 +1,15 @@
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useId, useRef, useState } from "react";
-
-import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
-import { replaceQueryData } from "../../api/query-client";
-import type { Ask, AskRead } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
-import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
   cardHoverBorder,
   focusBorder,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
   primaryButtonDisabled,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  pageInkFill,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
@@ -35,6 +17,23 @@ import {
   secondaryButtonText,
   textMutedOnSurface,
   textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
+import { useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useContext, useId, useRef, useState } from "react";
+import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
+import { replaceQueryData } from "../../api/query-client";
+import type { Ask, AskRead } from "../../api/types";
+import { heldPress } from "../../components/held-press";
+import { QueryError } from "../../components/QueryError";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import {
+  pageInkFill,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import type { AskPress } from "../inbox/ask-writes";

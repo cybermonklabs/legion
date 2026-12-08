@@ -1,0 +1,171 @@
+@source "../src";
+
+/* The app's colour tokens, each named for what it is: every colour a class of
+   `@legion/design/theme/classes` or `@legion/design/theme/shell-classes` draws, and every shared colour of
+   `css/base.css`'s rules. A class names a token (`bg-surface`, `text-ink-primary`) and a rule reads one
+   (`var(--color-root-ink)`); the dark scheme's `:root` below sets the value behind each name that
+   changes with the scheme, so neither names a scheme of its own. `@legion/design/theme/classes`'s
+   `THEME_COLORS` names the swatch of each shared class role in each scheme, which its contrast checks
+   read, and `packages/design/tests/theme/theme-colours.test.ts` holds this file and those swatches
+   to each other. Dispatch's feature and issue-page palettes stay in its own stylesheet. */
+@theme {
+  /* The roles of the classes, each a Tailwind shade named as that shade's own token, so an
+     opacity modifier (`bg-backdrop/50`) mixes the shade's own OKLCH value. */
+  --color-canvas: var(--color-slate-50);
+  --color-surface: var(--color-white);
+  --color-surface-recessed: var(--color-white);
+  --color-surface-muted: var(--color-slate-100);
+  --color-surface-muted-strong: var(--color-slate-200);
+  --color-ink-primary: var(--color-slate-900);
+  --color-ink-secondary: var(--color-slate-700);
+  --color-ink-muted: var(--color-slate-500);
+  --color-ink-muted-strong: var(--color-slate-600);
+  --color-ink-disabled: var(--color-slate-400);
+  --color-status-pill-ink: var(--color-slate-800);
+  --color-line: var(--color-slate-200);
+  --color-line-strong: var(--color-slate-300);
+  --color-dot-unknown: var(--color-slate-400);
+  --color-focus: var(--color-sky-600);
+  --color-accent: var(--color-sky-500);
+  --color-accent-soft: var(--color-sky-400);
+  --color-link: var(--color-sky-700);
+  --color-link-hover: var(--color-sky-900);
+  --color-filter-active-ink: var(--color-sky-700);
+  --color-resize-hover: var(--color-sky-300);
+  --color-callout-info: var(--color-sky-50);
+  --color-callout-info-line: var(--color-sky-200);
+  --color-callout-info-title: var(--color-sky-950);
+  --color-badge-info: var(--color-sky-100);
+  --color-badge-info-ink: var(--color-sky-800);
+  --color-badge-info-raised: var(--color-sky-100);
+  --color-danger: var(--color-rose-700);
+  --color-danger-hover: var(--color-rose-900);
+  --color-danger-hover-line: var(--color-rose-300);
+  --color-callout-danger: var(--color-rose-50);
+  --color-callout-danger-line: var(--color-rose-200);
+  --color-badge-danger: var(--color-rose-100);
+  --color-badge-danger-ink: var(--color-rose-800);
+  --color-badge-danger-raised: var(--color-rose-100);
+  --color-diff-removed-ink: var(--color-rose-950);
+  --color-dot-danger: var(--color-rose-500);
+  --color-code-error: var(--color-white);
+  --color-code-error-ink: var(--color-slate-900);
+  --color-warning-ink: var(--color-amber-800);
+  --color-warning-line: var(--color-amber-700);
+  --color-callout-warning: var(--color-amber-50);
+  --color-callout-warning-line: var(--color-amber-200);
+  --color-callout-warning-title: var(--color-amber-950);
+  --color-badge-warning: var(--color-amber-100);
+  --color-badge-warning-raised: var(--color-amber-100);
+  --color-search-hit-ink: var(--color-amber-950);
+  --color-dot-warning: var(--color-amber-500);
+  --color-success: var(--color-emerald-700);
+  --color-success-hover: var(--color-emerald-900);
+  --color-success-strong: var(--color-emerald-600);
+  --color-callout-success: var(--color-emerald-50);
+  --color-callout-success-line: var(--color-emerald-200);
+  --color-callout-success-body: var(--color-emerald-800);
+  --color-diff-added: var(--color-emerald-100);
+  --color-diff-added-ink: var(--color-emerald-950);
+  --color-dot-success: var(--color-emerald-500);
+
+  /* The roles that are the same in both schemes: the text on an accent, the primary button, the
+     quote and reference rules, the backdrop, the navigation rail and the status scale. */
+  --color-on-accent: var(--color-white);
+  --color-primary: var(--color-sky-700);
+  --color-primary-hover: var(--color-sky-800);
+  --color-checkbox: var(--color-sky-600);
+  --color-quote-accent: var(--color-sky-400);
+  --color-quote-accent-success: var(--color-emerald-400);
+  --color-backdrop: var(--color-slate-950);
+  --color-rail: var(--color-slate-950);
+  --color-rail-raised: var(--color-slate-800);
+  --color-rail-ink: var(--color-slate-100);
+  --color-rail-ink-secondary: var(--color-slate-300);
+  --color-rail-ink-muted: var(--color-slate-400);
+  --color-rail-accent: var(--color-sky-300);
+  --color-rail-accent-hover: var(--color-sky-200);
+  --color-rail-danger: var(--color-rose-300);
+  --color-rail-badge: var(--color-sky-500);
+  --color-rail-needs-you: var(--color-amber-500);
+
+  /* The colours of this file's own rules below, each as the rule wrote it. */
+  --color-root-ink: #0f172b; /* slate-900 */
+  --color-root-canvas: #f8fafc; /* slate-50 */
+}
+
+/* The two class roles that only a contrast check of `@legion/design/theme/classes` reads.
+   `static` keeps each in the built stylesheet, though no class names it. */
+@theme static {
+  --color-callout-danger-title: var(--color-rose-950);
+  --color-status-connected: var(--color-emerald-100);
+}
+
+/* The app's colour tokens in the dark scheme: each token whose colour changes with the scheme, set
+   to its dark value. A token missing here is the same in both schemes. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-canvas: var(--color-slate-950);
+    --color-surface: var(--color-slate-900);
+    --color-surface-recessed: var(--color-slate-950);
+    --color-surface-muted: var(--color-slate-800);
+    --color-surface-muted-strong: var(--color-slate-700);
+    --color-ink-primary: var(--color-slate-100);
+    --color-ink-secondary: var(--color-slate-300);
+    --color-ink-muted: var(--color-slate-400);
+    --color-ink-muted-strong: var(--color-slate-400);
+    --color-ink-disabled: var(--color-slate-600);
+    --color-status-pill-ink: var(--color-slate-200);
+    --color-line: var(--color-slate-800);
+    --color-line-strong: var(--color-slate-700);
+    --color-dot-unknown: var(--color-slate-500);
+    --color-focus: var(--color-sky-400);
+    --color-accent: var(--color-sky-400);
+    --color-accent-soft: var(--color-sky-300);
+    --color-link: var(--color-sky-400);
+    --color-link-hover: var(--color-sky-300);
+    --color-filter-active-ink: var(--color-sky-300);
+    --color-resize-hover: var(--color-sky-700);
+    --color-callout-info: var(--color-sky-950);
+    --color-callout-info-line: var(--color-sky-900);
+    --color-callout-info-title: var(--color-sky-300);
+    --color-badge-info: var(--color-sky-950);
+    --color-badge-info-ink: var(--color-sky-300);
+    --color-badge-info-raised: var(--color-sky-900);
+    --color-danger: var(--color-rose-400);
+    --color-danger-hover: var(--color-rose-300);
+    --color-danger-hover-line: var(--color-rose-800);
+    --color-callout-danger: var(--color-rose-950);
+    --color-callout-danger-line: var(--color-rose-900);
+    --color-callout-danger-title: var(--color-rose-300);
+    --color-badge-danger: var(--color-rose-950);
+    --color-badge-danger-ink: var(--color-rose-300);
+    --color-badge-danger-raised: var(--color-rose-900);
+    --color-diff-removed-ink: var(--color-rose-100);
+    --color-dot-danger: var(--color-rose-400);
+    --color-code-error: var(--color-rose-950);
+    --color-code-error-ink: var(--color-rose-300);
+    --color-warning-ink: var(--color-amber-300);
+    --color-warning-line: var(--color-amber-400);
+    --color-callout-warning: var(--color-amber-950);
+    --color-callout-warning-line: var(--color-amber-900);
+    --color-callout-warning-title: var(--color-amber-300);
+    --color-badge-warning: var(--color-amber-950);
+    --color-badge-warning-raised: var(--color-amber-900);
+    --color-search-hit-ink: var(--color-amber-100);
+    --color-dot-warning: var(--color-amber-400);
+    --color-success: var(--color-emerald-400);
+    --color-success-hover: var(--color-emerald-300);
+    --color-success-strong: var(--color-emerald-400);
+    --color-callout-success: var(--color-emerald-950);
+    --color-callout-success-line: var(--color-emerald-900);
+    --color-callout-success-body: var(--color-emerald-300);
+    --color-diff-added: var(--color-emerald-900);
+    --color-diff-added-ink: var(--color-emerald-100);
+    --color-status-connected: var(--color-emerald-950);
+    --color-dot-success: var(--color-emerald-400);
+
+    --color-root-ink: #f1f5f9; /* slate-100 */
+    --color-root-canvas: #020618; /* slate-950 */
+  }
+}

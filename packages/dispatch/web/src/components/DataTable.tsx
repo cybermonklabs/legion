@@ -1,4 +1,17 @@
 import {
+  tableResizeActive,
+  tableResizeHover,
+  textMutedOnCanvas,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  surfaceBg,
+  surfaceMutedBg,
+  textMutedOnSurfaceMuted,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
+import {
   type Cell,
   type Column,
   type ColumnDef,
@@ -28,15 +41,6 @@ import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { putTheBoxAt } from "../features/doc/readers-place";
 import { ViewportAnchor } from "../features/shell/ViewportAnchor";
-import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
-import {
-  borderDefault,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
 import { CONTROL, type ControlSize } from "./control-names";
 import { ARM_ON_PRESS, focusableIn, inSightNow, landNearest, useFocusPlace } from "./focus-place";

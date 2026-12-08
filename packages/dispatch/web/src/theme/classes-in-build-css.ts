@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-
 import {
   linkedStylesheets,
   rootTokenNames,
   type SchemeTokenNames,
   themeTokenDeclarations,
-} from "./built-css-tokens";
-import * as classes from "./classes";
-import * as shellClasses from "./shell-classes";
+} from "@legion/design/checks/built-css-tokens";
+import { classStringsOf, type FunctionBranches } from "@legion/design/checks/class-strings";
+import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
+import * as classes from "@legion/design/theme/classes";
+import * as shellClasses from "@legion/design/theme/shell-classes";
+import * as classesFeature from "./classes";
+import * as shellClassesFeature from "./shell-classes";
+
+const classesAll = { ...classes, ...classesFeature };
+const shellClassesAll = { ...shellClasses, ...shellClassesFeature };
 
 /**
  * The exact regression this check exists to catch: a class string in `classes.ts` or
@@ -29,12 +35,6 @@ import * as shellClasses from "./shell-classes";
 const DIST_DIR = join(import.meta.dir, "..", "..", "dist");
 const STYLES_CSS = join(import.meta.dir, "..", "styles.css");
 
-/** The branches of each function export of a module of classes: the argument that gives each, as
- *  written, and the class string it returns there. */
-type FunctionBranches = Readonly<
-  Record<string, readonly (readonly [label: string, value: string])[]>
->;
-
 /** `shell-classes.ts`'s function exports, by their branches. `inputClasses(recessed)` returns one
  *  of two literal strings chosen at runtime — both are static text in shell-classes.ts
  *  (Tailwind's scanner sees both), but neither is reachable by iterating the module's own
@@ -46,52 +46,12 @@ export const SHELL_CLASS_FUNCTION_BRANCHES: FunctionBranches = {
   ],
 };
 
-/**
- * Each class string an export of the module of classes `mod` holds, by the path a reader writes
- * it at: a class string, a plain record of them at any depth (`pageComposer.chipOff.ask`), and
- * each branch `functionBranches` gives a function export (`inputClasses(true)`). An array (the
- * contrast checks, the tints, a list of other exports), a colour pair (`PAGE_COLORS` and
- * `THEME_COLORS` hold nothing else), a swatch and a function export with no branches given hold
- * none.
- */
-export function classStringsOf(
-  mod: Readonly<Record<string, unknown>>,
-  functionBranches: FunctionBranches = {}
-): [path: string, value: string][] {
-  const found: [path: string, value: string][] = [];
-  const visit = (path: string, value: unknown): void => {
-    if (typeof value === "string") {
-      found.push([path, value]);
-    } else if (
-      typeof value === "object" &&
-      value !== null &&
-      !Array.isArray(value) &&
-      !("oklch" in value) &&
-      !("light" in value && "dark" in value)
-    ) {
-      for (const [key, nested] of Object.entries(value)) {
-        visit(`${path}.${key}`, nested);
-      }
-    }
-  };
-  for (const [name, value] of Object.entries(mod)) {
-    if (typeof value !== "function") {
-      visit(name, value);
-      continue;
-    }
-    for (const [label, branch] of functionBranches[name] ?? []) {
-      found.push([`${name}(${label})`, branch]);
-    }
-  }
-  return found;
-}
-
 /** Every class token an export of `classes.ts` or `shell-classes.ts` can produce. */
 export function collectClassTokens(): Set<string> {
   const tokens = new Set<string>();
   for (const [, classString] of [
-    ...classStringsOf(classes),
-    ...classStringsOf(shellClasses, SHELL_CLASS_FUNCTION_BRANCHES),
+    ...classStringsOf(classesAll),
+    ...classStringsOf(shellClassesAll, SHELL_CLASS_FUNCTION_BRANCHES),
   ]) {
     for (const token of classString.split(/\s+/)) {
       if (token.length > 0) {
@@ -156,7 +116,11 @@ function main(): void {
     );
   }
 
-  const source = sourceTokenNames(readFileSync(STYLES_CSS, "utf8"));
+  const source = sourceTokenNames(
+    stylesheetSources(STYLES_CSS)
+      .map(({ text }) => text)
+      .join("\n")
+  );
   const built = rootTokenNames(css);
   const missing = [
     ...[...source.light]

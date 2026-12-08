@@ -1,16 +1,15 @@
-import { type ReactNode, useMemo } from "react";
-import { Link } from "react-router-dom";
-
-import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
   dangerText,
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useMemo } from "react";
+import { Link } from "react-router-dom";
+import { EmptyState } from "../../components/EmptyState";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useAgents } from "../conversation/useAgents";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { machineList } from "./machine-model";

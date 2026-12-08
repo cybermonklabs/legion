@@ -8,10 +8,9 @@ import {
   type DispatchReadingSurfaceRow,
   type DispatchWritingBoxRow,
 } from "@legion/contracts";
+import { stripComments } from "@legion/design/checks/strip-comments";
 import * as ts from "typescript";
-
 import { referencesLaneFiles } from "../../__tests__/reference-lane";
-import { stripComments } from "../../__tests__/strip-comments";
 
 /**
  * The two lists say what the framework covers: `DISPATCH_WRITING_BOXES` every box a person

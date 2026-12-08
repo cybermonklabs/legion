@@ -1,4 +1,20 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { checkboxAccent, textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  card,
+  dangerText,
+  disclosureButtonText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textMutedHoverToSecondary,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -12,7 +28,6 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import {
   agentMessagesQuery,
@@ -49,22 +64,6 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  disclosureButtonText,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedHoverToSecondary,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
 import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";

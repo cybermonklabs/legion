@@ -1,11 +1,11 @@
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
-
 import { issueCollaboratorsQuery } from "../../../api/queries";
 import type { Message, MessageDeliveryMode } from "../../../api/types";
 import { SearchBox } from "../../../components/SearchBox";
 import { pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
-import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { plainDelivery } from "../../conversation/delivery";
 import { useAgents } from "../../conversation/useAgents";
 import { useAgentText } from "../../refs/AgentName";

@@ -1,13 +1,8 @@
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import { useNodeLine } from "../node-line";

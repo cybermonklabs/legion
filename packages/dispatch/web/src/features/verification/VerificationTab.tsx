@@ -5,9 +5,17 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts";
+import { successText, textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  card,
+  dangerText,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { issueResultsQuery } from "../../api/queries";
 import type {
   Artifact,
@@ -18,15 +26,6 @@ import type {
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
-import { successText, textMutedOnCanvas } from "../../theme/classes";
-import {
-  card,
-  dangerText,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { resultRoleWords } from "../issue-page/check-facts";
 import { AgentName } from "../refs/AgentName";

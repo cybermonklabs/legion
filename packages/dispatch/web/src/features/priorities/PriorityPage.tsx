@@ -1,4 +1,10 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import {
+  card,
+  linkHoverText,
+  linkText,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -9,7 +15,6 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
-import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";

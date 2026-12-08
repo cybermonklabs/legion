@@ -14,29 +14,6 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
-import {
-  createContext,
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useContext,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-
-import { ChevronIcon } from "../../components/DisclosureToggle";
-import { RefusableButton } from "../../components/RefusableButton";
-import { ROW_MARKER } from "../../components/row-marker";
-import { TruncatedText } from "../../components/TruncatedText";
-import { useFootInset } from "../../hooks/useFootInset";
-import { rumTracking } from "../../lib/rum";
-import { TIMING_ACTION } from "../../lib/timing-contract";
-import { usePressCapture } from "../../lib/usePressCapture";
 import {
   cardHoverBorder,
   selectedCardBg,
@@ -44,7 +21,7 @@ import {
   textMutedOnCanvas,
   textOptionDescription,
   textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   calloutDangerBorder,
@@ -64,7 +41,29 @@ import {
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { ChevronIcon } from "../../components/DisclosureToggle";
+import { RefusableButton } from "../../components/RefusableButton";
+import { ROW_MARKER } from "../../components/row-marker";
+import { TruncatedText } from "../../components/TruncatedText";
+import { useFootInset } from "../../hooks/useFootInset";
+import { rumTracking } from "../../lib/rum";
+import { TIMING_ACTION } from "../../lib/timing-contract";
+import { usePressCapture } from "../../lib/usePressCapture";
 import {
   appendToDraft,
   DraftUploadStatus,

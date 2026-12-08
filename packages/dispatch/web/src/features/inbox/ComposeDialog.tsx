@@ -1,4 +1,16 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
+import { primaryButton, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import {
+  backdrop50,
+  borderDefault,
+  card,
+  dangerText,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -8,7 +20,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api } from "../../api/client";
 import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
 import type {
@@ -24,18 +35,6 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  dangerText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";

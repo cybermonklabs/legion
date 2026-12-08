@@ -1,6 +1,6 @@
+import { dangerText } from "@legion/design/theme/shell-classes";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
-
 import {
   type ArtifactOwner,
   api,
@@ -14,7 +14,6 @@ import type { Artifact } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { dangerText } from "../../theme/shell-classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";

@@ -1,8 +1,17 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
-
-import type { ArtifactApproval } from "../api/types";
 import {
   approvalPill,
+  statusPill,
+  statusPillDot,
+  surfaceMutedStrongBg,
+} from "@legion/design/theme/classes";
+import {
+  surfaceMutedBg,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import type { ArtifactApproval } from "../api/types";
+import {
   pageFailedText,
   pageHairBorder,
   pageLabelChip,
@@ -10,17 +19,8 @@ import {
   pagePaperBg,
   pageStatusDoneText,
   pageWaitingChip,
-  statusPill,
-  statusPillDot,
-  surfaceMutedStrongBg,
 } from "../theme/classes";
-import {
-  pageInkText,
-  pageMutedText,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../theme/shell-classes";
 import { usePageWords } from "./tooltips";
 
 export type PillTone = "label" | "selected-label" | "status";

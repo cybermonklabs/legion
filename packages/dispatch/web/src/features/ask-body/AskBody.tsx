@@ -1,6 +1,19 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import {
+  growingField,
+  inlineWarningText,
+  primaryButtonDisabled,
+  textPrimaryOnSurface,
+} from "@legion/design/theme/classes";
+import {
+  linkHoverText,
+  linkText,
+  primaryButtonBg,
+  primaryButtonEnabledHoverBg,
+  secondaryButton,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
-
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
@@ -10,27 +23,8 @@ import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import {
-  growingField,
-  inlineWarningText,
-  pageKindBullet,
-  pageKindTag,
-  pageStateText,
-  primaryButtonDisabled,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  linkHoverText,
-  linkText,
-  pageInkFill,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButton,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { pageKindBullet, pageKindTag, pageStateText } from "../../theme/classes";
+import { pageInkFill, pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";

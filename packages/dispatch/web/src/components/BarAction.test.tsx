@@ -1,8 +1,7 @@
 import { expect, mock, test } from "bun:test";
+import { primaryButtonBg } from "@legion/design/theme/shell-classes";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-import { primaryButtonBg } from "../theme/shell-classes";
 import { BarAction } from "./BarAction";
 import { CONTROL, controlIn } from "./control-names";
 

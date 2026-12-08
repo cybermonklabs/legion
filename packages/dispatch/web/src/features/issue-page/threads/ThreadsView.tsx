@@ -1,12 +1,12 @@
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useKeymap } from "../../shell/keymap";

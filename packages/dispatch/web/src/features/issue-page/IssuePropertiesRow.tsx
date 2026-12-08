@@ -1,12 +1,12 @@
+import { bgTransparent } from "@legion/design/theme/classes";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
 import {
-  bgTransparent,
   pageLabelChip,
   pageSegmentBg,
   pageSegmentProgressBg,
@@ -14,7 +14,6 @@ import {
   pageWaitingChip,
 } from "../../theme/classes";
 import {
-  focusVisibleRing,
   pageInkText,
   pageLineBorder,
   pageMutedText,

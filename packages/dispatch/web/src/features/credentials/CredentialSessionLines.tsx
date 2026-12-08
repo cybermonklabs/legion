@@ -1,8 +1,7 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import type { ReactNode } from "react";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, CredentialSession } from "../../api/types";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import {
   type CredentialSessionLine,

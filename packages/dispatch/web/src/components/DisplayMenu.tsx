@@ -1,12 +1,11 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
-
-import { inputMethodKey } from "../hooks/inputMethodKey";
-import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
+import { selectedCardBg, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   focusVisibleRing,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useEffect, useId, useRef } from "react";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { CONTROL, type ControlSize } from "./control-names";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 

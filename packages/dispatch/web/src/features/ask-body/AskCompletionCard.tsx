@@ -1,7 +1,22 @@
 import { actorActText } from "@legion/contracts/actor-label";
+import {
+  badgeLow,
+  calloutSuccessBg,
+  calloutSuccessBorder,
+  calloutSuccessText,
+  calloutSuccessTimestampText,
+  inlineWarningText,
+  textPrimaryOnSuccessCallout,
+  textPrimaryOnSurface,
+} from "@legion/design/theme/classes";
+import {
+  card,
+  linkHoverText,
+  linkText,
+  textMutedOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type {
   Ask,
   AskAnswerWithTrees,
@@ -10,28 +25,13 @@ import type {
   AskWithTrees,
 } from "../../api/types";
 import {
-  badgeLow,
-  calloutSuccessBg,
-  calloutSuccessBorder,
-  calloutSuccessText,
-  calloutSuccessTimestampText,
-  inlineWarningText,
   pageHairBorder,
   pageLabelChip,
   pagePaneBg,
   pagePaperBg,
   pageStateText,
-  textPrimaryOnSuccessCallout,
-  textPrimaryOnSurface,
 } from "../../theme/classes";
-import {
-  card,
-  linkHoverText,
-  linkText,
-  pageInkText,
-  pageQuietText,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionReason } from "../refs/actor";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";

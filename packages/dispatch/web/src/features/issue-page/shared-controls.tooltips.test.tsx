@@ -2,11 +2,24 @@ import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import { isRawColorUtility } from "@legion/design/checks/raw-color-pattern";
+import { subsetRanges } from "@legion/design/fonts/subset-script";
+import * as classes from "@legion/design/theme/classes";
+import * as shellClasses from "@legion/design/theme/shell-classes";
+import {
+  calloutWarningBg,
+  calloutWarningBorder,
+  calloutWarningText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  secondaryButtonCompact,
+  textMutedOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import * as ts from "typescript";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -28,21 +41,10 @@ import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { SearchBox } from "../../components/SearchBox";
 import { withoutEllipsis } from "../../components/tooltips";
-import * as classes from "../../theme/classes";
+import * as classesFeature from "../../theme/classes";
 import { PAGE_COLORS, pageStateText, pageWaitingChip } from "../../theme/classes";
-import { isRawColorUtility } from "../../theme/raw-color-pattern";
-import * as shellClasses from "../../theme/shell-classes";
-import {
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
-  pageInkText,
-  secondaryButtonCompact,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import * as shellClassesFeature from "../../theme/shell-classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
@@ -101,9 +103,12 @@ import {
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
 
+const classesAll = { ...classes, ...classesFeature };
+const shellClassesAll = { ...shellClasses, ...shellClassesFeature };
+
 /** Every export of the theme's two modules of classes, by name: a class string a file names is
  *  in `classes.ts`, or in `shell-classes.ts` for the shell and the strings it shares. */
-const theme: Readonly<Record<string, unknown>> = { ...classes, ...shellClasses };
+const theme: Readonly<Record<string, unknown>> = { ...classesAll, ...shellClassesAll };
 
 /**
  * The shared controls on the new issue page's surface: inside `NoTooltips` each shared control
@@ -2906,7 +2911,7 @@ test("inside NoTooltips the repository's clear control is described by what its 
     await user.type(scope.getByRole("combobox", { name: "Repository of CORE-2" }), "nope{Enter}");
     const refusal = scope.getByRole("alert");
     expect(refusal.textContent).toBe("Write the repository as owner/name.");
-    expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(classes.pageFailedText)));
+    expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(classesFeature.pageFailedText)));
     expect(
       classOf(refusal).filter((token) => tokens(shellClasses.dangerText).includes(token))
     ).toEqual([]);
@@ -3336,19 +3341,21 @@ test("inside NoTooltips every colour is one of the page's colours", async () => 
 
 // The walk above reads a token of the dashboard's palette by its own name, as it reads a
 // palette shade: a planted `text-ink-muted`, `text-shadow-ink-muted` or `bg-surface`
-// (`THEME_COLORS` roles) or `bg-details-scrim` (a `THEME_TINTS` tint) on a shared control is no
-// page colour, beside a page colour that passes and the focus indicator, which is skipped.
+// (`THEME_COLORS` roles), `fill-chart-empty` (a Dispatch `FEATURE_COLORS` role), or
+// `bg-details-scrim` (a `THEME_TINTS` tint) on a shared control is no page colour, beside a page
+// colour that passes and the focus indicator, which is skipped.
 test("a dashboard token on an element is no page colour", () => {
   const planted = document.createElement("span");
   planted.className =
-    "text-page-ink text-ink-muted text-shadow-ink-muted bg-surface bg-details-scrim focus-visible:ring-focus";
+    "text-page-ink text-ink-muted text-shadow-ink-muted bg-surface bg-details-scrim fill-chart-empty focus-visible:ring-focus";
   expect(offPageColours("the planted span", [planted])).toEqual({
-    colours: 5,
+    colours: 6,
     offenders: [
       "the planted span: <span> text-ink-muted: no page colour",
       "the planted span: <span> text-shadow-ink-muted: no page colour",
       "the planted span: <span> bg-surface: no page colour",
       "the planted span: <span> bg-details-scrim: no page colour",
+      "the planted span: <span> fill-chart-empty: no page colour",
     ],
   });
 });
@@ -3375,24 +3382,13 @@ test("the colour judge passes a system colour under forced colours, and refuses 
   ]);
 });
 
-// The page's typeface holds only the characters of `subset.sh`'s UNICODES, which the face's
-// `unicode-range` in styles.css repeats (`fonts/inter/subset.test.ts` holds the two equal). A
+// The page's typeface holds only the characters of the package's `subset.sh`'s UNICODES, which the face's
+// `unicode-range` in `@legion/design/css/base.css` repeats (`packages/design/tests/fonts/subset.test.ts` holds the two equal). A
 // character outside them is drawn in a face of the reader's own machine, at that face's width,
 // so the page draws such a glyph as an inline svg. A value the reader or a fixture wrote is no
 // glyph the page draws, so author text and each of a mount's `values` are skipped.
 test("inside NoTooltips no shared control draws a character the page's typeface lacks", async () => {
-  const subsetSh = readFileSync(
-    join(import.meta.dir, "..", "..", "fonts", "inter", "subset.sh"),
-    "utf8"
-  );
-  const unicodes = /^UNICODES=(\S+)$/m.exec(subsetSh)?.[1];
-  if (unicodes === undefined) throw new Error("subset.sh has no UNICODES= line");
-  const ranges = unicodes.split(",").map((entry) => {
-    const match = /^U\+([0-9A-F]{4,6})(?:-([0-9A-F]{4,6}))?$/i.exec(entry.trim());
-    if (match === null) throw new Error(`${entry} in subset.sh's UNICODES is no U+ entry`);
-    const first = Number.parseInt(match[1], 16);
-    return [first, match[2] === undefined ? first : Number.parseInt(match[2], 16)] as const;
-  });
+  const ranges = subsetRanges();
   const offenders: string[] = [];
   let read = 0;
   for (const mount of EVERY_MOUNT) {

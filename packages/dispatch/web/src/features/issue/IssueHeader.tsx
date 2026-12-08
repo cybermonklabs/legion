@@ -1,7 +1,33 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import {
+  badgePrimary,
+  bgTransparent,
+  borderStrongHover,
+  focusBorder,
+  hasFocusVisibleRing,
+  statusPill,
+  statusPillDot,
+  surfaceMutedStrongBg,
+  textPrimaryOnSurface,
+  textSecondaryHoverToPrimary,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  borderTransparent,
+  calloutWarningBg,
+  calloutWarningBorder,
+  calloutWarningText,
+  card,
+  dangerText,
+  focusVisibleRing,
+  secondaryButtonBorder,
+  secondaryButtonDisabledText,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textMutedOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
-
 import {
   AGENT_LIST_REFILLING,
   api,
@@ -29,33 +55,6 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import {
-  badgePrimary,
-  bgTransparent,
-  borderStrongHover,
-  focusBorder,
-  hasFocusVisibleRing,
-  statusPill,
-  statusPillDot,
-  surfaceMutedStrongBg,
-  textPrimaryOnSurface,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
-import {
-  borderDefault,
-  borderTransparent,
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-  card,
-  dangerText,
-  focusVisibleRing,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";

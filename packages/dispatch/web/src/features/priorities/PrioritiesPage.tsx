@@ -1,3 +1,4 @@
+import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
@@ -14,7 +15,6 @@ import {
   useAddressUpdate,
   usePageAddress,
 } from "../../lib/page-address";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
 import type { IssueListing } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";

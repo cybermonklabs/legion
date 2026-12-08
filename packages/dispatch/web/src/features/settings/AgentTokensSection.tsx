@@ -1,7 +1,26 @@
 import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
+import {
+  checkboxAccent,
+  dangerHoverText,
+  successText,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  card,
+  dangerText,
+  inputClasses,
+  primaryButtonBg,
+  primaryButtonHoverBg,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
-
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type {
@@ -23,26 +42,6 @@ import {
 } from "../../components/TableShell";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { compareTimestamps } from "../../lib/timestamps";
-import {
-  checkboxAccent,
-  dangerHoverText,
-  successText,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  inputClasses,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { Timestamp } from "../refs/Timestamp";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";

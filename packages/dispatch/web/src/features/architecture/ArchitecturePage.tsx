@@ -1,7 +1,28 @@
+import {
+  badgeHigh,
+  badgeLow,
+  cardHoverBorder,
+  inlineWarningText,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  borderStrong,
+  calloutDangerBg,
+  calloutDangerBorder,
+  dangerText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  surfaceBg,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { architectureSourcesQuery } from "../../api/queries";
 import type {
@@ -25,31 +46,11 @@ import {
   withAddressFields,
 } from "../../lib/page-address";
 import {
-  badgeHigh,
-  badgeLow,
-  cardHoverBorder,
-  inlineWarningText,
   progressFill,
   progressFillDone,
   progressTrack,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
   trustWarningBorder,
 } from "../../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  calloutDangerBg,
-  calloutDangerBorder,
-  dangerText,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
-  surfaceBg,
-  textMutedOnSurface,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";

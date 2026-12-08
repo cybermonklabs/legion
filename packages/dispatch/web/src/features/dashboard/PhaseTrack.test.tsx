@@ -2,9 +2,8 @@ import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
-import * as theme from "../../theme/classes";
+import * as themeFeature from "../../theme/classes";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
@@ -237,7 +236,7 @@ test("P3: every colour of a link is a composite of the palette, and no class or 
       const name = link.textContent ?? "";
       // The hover's fill is read with the colours at rest.
       expect({
-        hover: tokens(theme.pageRowHoverBg).every((token) => link.classList.contains(token)),
+        hover: tokens(themeFeature.pageRowHoverBg).every((token) => link.classList.contains(token)),
         name,
       }).toEqual({ hover: true, name });
       const read = offPageColours(name, [link, ...link.querySelectorAll("*")]);

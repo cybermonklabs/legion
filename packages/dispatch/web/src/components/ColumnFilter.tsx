@@ -1,7 +1,11 @@
+import {
+  surfaceMutedHoverBg,
+  tableFilterActive,
+  textMutedOnCanvas,
+} from "@legion/design/theme/classes";
+import { borderDefault, surfaceBg } from "@legion/design/theme/shell-classes";
 import type { Column } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-import { surfaceMutedHoverBg, tableFilterActive, textMutedOnCanvas } from "../theme/classes";
-import { borderDefault, surfaceBg } from "../theme/shell-classes";
 import { FUNNEL_PATH } from "./bar-look";
 import { CONTROL, type ControlSize, glyphTarget } from "./control-names";
 import type { RowNoun } from "./DataTable";

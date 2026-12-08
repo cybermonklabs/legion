@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { templateExpressions } from "./css-source";
-import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "./raw-color-pattern";
+import { templateExpressions } from "@legion/design/checks/css-source";
+import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "@legion/design/checks/raw-color-pattern";
 
 /**
  * The mechanical half of the dark-mode palette contract: `classes.ts` and `shell-classes.ts` are

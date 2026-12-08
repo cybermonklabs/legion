@@ -11,11 +11,26 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import {
+  cardHoverBorder,
+  selectedCardBorder,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  borderStrong,
+  card,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  surfaceMutedBg,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
@@ -28,22 +43,6 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { Pill, StatusPill } from "../../components/Pill";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
-import {
-  cardHoverBorder,
-  selectedCardBorder,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  card,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
-  surfaceMutedBg,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";

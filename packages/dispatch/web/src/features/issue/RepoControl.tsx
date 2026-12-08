@@ -2,33 +2,28 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
+import {
+  badgeLow,
+  badgePrimary,
+  focusBorder,
+  textSecondaryHoverToPrimary,
+} from "@legion/design/theme/classes";
+import {
+  dangerText,
+  focusVisibleRing,
+  inputClasses,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-
 import { projectsQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  badgeLow,
-  badgePrimary,
-  focusBorder,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
-import {
-  dangerText,
-  focusVisibleRing,
-  inputClasses,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";

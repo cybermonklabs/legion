@@ -1,7 +1,8 @@
+import { COLOR_FAMILIES, isRawColorUtility } from "@legion/design/checks/raw-color-pattern";
+import { THEME_COLORS, THEME_TINTS } from "@legion/design/theme/classes";
 import { act, type RenderResult } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
@@ -15,8 +16,7 @@ import type {
   Priorities,
   PriorityRow,
 } from "../../api/types";
-import { PAGE_COLORS, THEME_COLORS, THEME_TINTS } from "../../theme/classes";
-import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
+import { FEATURE_COLORS, PAGE_COLORS } from "../../theme/classes";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePriority } from "../issue/issue-priority";
@@ -156,7 +156,11 @@ const SHADE = new RegExp(`^(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}$`);
 /** Whether `name` is a token of the dashboard's palette (a `THEME_COLORS` role or a
  *  `THEME_TINTS` tint). */
 export function isDashboardColour(name: string): boolean {
-  return Object.hasOwn(THEME_COLORS, name) || THEME_TINTS.some((tint) => tint === name);
+  return (
+    Object.hasOwn(THEME_COLORS, name) ||
+    Object.hasOwn(FEATURE_COLORS, name) ||
+    THEME_TINTS.some((tint) => tint === name)
+  );
 }
 
 /**

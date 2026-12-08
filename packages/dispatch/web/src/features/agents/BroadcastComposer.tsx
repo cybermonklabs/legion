@@ -1,7 +1,14 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import {
+  borderDefault,
+  card,
+  dangerText,
+  inputClasses,
+  textMutedOnSurface,
+  textPrimaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { type ReactNode, useId, useRef, useState } from "react";
-
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
@@ -10,14 +17,6 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  inputClasses,
-  textMutedOnSurface,
-  textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
 import { capabilityLabel, deliveryMode } from "../conversation/delivery";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";

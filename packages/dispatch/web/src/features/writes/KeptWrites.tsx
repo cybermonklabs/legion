@@ -1,10 +1,9 @@
-import type { ReactNode } from "react";
-
 import {
   dangerText,
   secondaryButtonCompact,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 
 /** The writes a signed-out page still keeps for their person: every one they can see that

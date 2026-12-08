@@ -1,11 +1,10 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
-
 import {
   calloutDangerBorder,
   dangerText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { Component, type ErrorInfo, type ReactNode } from "react";
 
 interface ErrorBoundaryProps {
   children: ReactNode;

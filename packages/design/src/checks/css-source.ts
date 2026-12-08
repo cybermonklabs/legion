@@ -384,3 +384,32 @@ export function declarationsWithTrailingComment(css: string): CssDeclaration[] {
 export function ruleDeclarations(body: string): CssDeclaration[] {
   return declarationsAt(body, 1);
 }
+
+/** The top-level import statements of a stylesheet, with the offsets that delimit each one. */
+export function stylesheetImports(
+  css: string
+): { start: number; end: number; specifier: string }[] {
+  const imports: { start: number; end: number; specifier: string }[] = [];
+  let depth = 0;
+  let from = 0;
+  for (const event of scan(css, "css")) {
+    if (event.kind !== "mark") continue;
+    if (event.char === "{") depth++;
+    else if (event.char === "}") {
+      depth--;
+      if (depth === 0) from = event.index + 1;
+    } else if (depth === 0) {
+      let start = spaceEnd(css, from);
+      while (css.startsWith("/*", start)) {
+        start = spaceEnd(css, commentEnd(css, start));
+      }
+      const statement = withoutComments(css.slice(start, event.index + 1));
+      const match = /^@import\s+(?:url\(\s*)?["']([^"']+)["']\s*\)?\s*;$/i.exec(statement);
+      if (match !== null) {
+        imports.push({ end: event.index + 1, specifier: match[1], start });
+      }
+      from = event.index + 1;
+    }
+  }
+  return imports;
+}

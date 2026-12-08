@@ -1,3 +1,4 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -13,10 +14,9 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { artifactBlocksQuery } from "../../../api/queries";
 import { Chip } from "../../../components/Chip";
-import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,

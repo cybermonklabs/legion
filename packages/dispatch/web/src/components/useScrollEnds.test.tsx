@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { scrollFadeTrailing } from "@legion/design/theme/classes";
 // biome-ignore lint/style/noRestrictedImports: the strip's own scroll events below, which user-event has no form for
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useCallback } from "react";
-
 import { settle } from "../__tests__/fake-clock";
 import {
   installResizeObserver,
@@ -10,7 +10,6 @@ import {
   type ResizeControl,
   type ScrollBox,
 } from "../__tests__/scroll-box";
-import { scrollFadeTrailing } from "../theme/classes";
 import { useScrollEnds } from "./useScrollEnds";
 
 // Each strip here is sized by its test, and the observer stub is the box changing: what the strip

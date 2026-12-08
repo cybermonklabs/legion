@@ -1,3 +1,10 @@
+import { checkboxAccent, textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  linkHoverText,
+  linkText,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
@@ -8,13 +15,6 @@ import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
-import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
-import {
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";

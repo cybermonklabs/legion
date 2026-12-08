@@ -1,7 +1,6 @@
+import { scrollFadeTrailing } from "@legion/design/theme/classes";
 import { useLayoutEffect, useState } from "react";
-
 import { observeStrip } from "../hooks/observe-strip";
-import { scrollFadeTrailing } from "../theme/classes";
 
 /** What `useScrollEnds` hands a strip that scrolls sideways. */
 interface ScrollEnds {

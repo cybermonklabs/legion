@@ -1,18 +1,17 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo } from "react";
-import { Link } from "react-router-dom";
-
-import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { QueryError } from "../../components/QueryError";
-import { decisionUnsureAccent } from "../../theme/classes";
 import {
   card,
   linkHoverText,
   linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useId, useMemo } from "react";
+import { Link } from "react-router-dom";
+import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { QueryError } from "../../components/QueryError";
+import { decisionUnsureAccent } from "../../theme/classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionBlockId, decisionDocumentId } from "../decision-card/change-anchor";
 import {

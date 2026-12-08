@@ -1,6 +1,5 @@
+import { hasFocusVisibleRing } from "@legion/design/theme/classes";
 import type { SyntheticEvent } from "react";
-
-import { hasFocusVisibleRing } from "../../theme/classes";
 
 const badgeSelectFrame = "relative inline-flex min-h-11 shrink-0 items-center rounded-sm";
 

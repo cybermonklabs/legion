@@ -59,7 +59,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { stripComments } from "../../web/src/__tests__/strip-comments";
+import { stripComments } from "@legion/design/checks/strip-comments";
 
 const usage =
   "usage: bun e2e/tools/check-slow-rows.ts <report.json> [--slow-ms <n>] [--dir <e2e>]\n" +

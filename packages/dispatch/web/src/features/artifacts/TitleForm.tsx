@@ -1,7 +1,11 @@
+import {
+  dangerText,
+  inputClasses,
+  linkHoverText,
+  linkText,
+} from "@legion/design/theme/shell-classes";
 import { type FormEvent, type ReactNode, type Ref, useEffect, useRef, useState } from "react";
-
 import { RefusableButton } from "../../components/RefusableButton";
-import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 
 interface TitleFieldsProps {

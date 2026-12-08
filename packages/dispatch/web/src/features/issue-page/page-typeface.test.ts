@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { subsetRanges } from "@legion/design/fonts/subset-script";
 import * as ts from "typescript";
-import { subsetRanges } from "../../fonts/inter/subset-script";
 
 /**
  * The page draws its own words in its typeface, the cut of Inter that `fonts/inter/subset.sh`

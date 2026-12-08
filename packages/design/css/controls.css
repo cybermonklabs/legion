@@ -1,0 +1,84 @@
+/* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
+   `min-h-11` and `md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md` (Tailwind's own
+   `md:` query), and below `xl` (1280 px at a 16 px default font), where a pointer of the device
+   is coarse, the 44 px floor above, in the floor's own query, which is in no cascade layer and
+   so replaces the box's own layered rem height at every default font size, rather than adding a
+   minimum beside it. An ask header's
+   first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this
+   height and centres its words on it, so the kind, who asked, the time and the label share one
+   baseline beside the box whatever its height. A change to the box's classes or to the floor
+   changes this with them. */
+:root {
+  --copy-box: 2.75rem;
+}
+
+@media (min-width: 48rem) {
+  :root {
+    --copy-box: 2rem;
+  }
+}
+
+@media (width < 80rem) and (any-pointer: coarse) {
+  :root {
+    --copy-box: 44px;
+  }
+}
+
+/* The primary pointer sets the bar's painted height. A coarse pointer, even a secondary
+   one, needs a 44 px hit target. Portaled panels and the Inbox reading strip are outside
+   the line. */
+:is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+  --bar-control-height: 28px;
+  --bar-control-target: var(--bar-control-height);
+  height: var(--bar-control-height);
+  min-height: 0;
+  min-width: 0;
+  padding-block: 0;
+  position: relative;
+}
+
+/* The native input is the target, but its wrapper paints the field. Inputs cannot
+   extend their own hit areas with a pseudo-element. */
+.bar-control > input.bar-search-input {
+  position: absolute;
+  inset-inline: -1px;
+  top: 50%;
+  translate: 0 -50%;
+  width: calc(100% + 2px);
+  height: var(--bar-control-target);
+  min-height: 0;
+  min-width: 0;
+  padding-block: 0;
+}
+
+@media (pointer: coarse) {
+  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+    --bar-control-height: 36px;
+  }
+}
+
+@media (any-pointer: coarse) {
+  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+    --bar-control-target: 44px;
+    /* Reserve the width so adjacent targets never cover each other. */
+    min-width: var(--bar-control-target);
+  }
+
+  [data-control="control-row"] :is(button, a[href])::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    translate: -50% -50%;
+    width: max(100%, var(--bar-control-target));
+    height: var(--bar-control-target);
+  }
+
+  /* Leave room at the shared edges for hit-test rounding on a fractional-pixel row. */
+  [data-control="control-row"] [data-control="segmented-control"] {
+    column-gap: 2px;
+  }
+  [data-control="control-row"] [data-control="segmented-control"] button:not([hidden]) {
+    min-width: calc(var(--bar-control-target) + 2px);
+  }
+}

@@ -1,14 +1,13 @@
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-
-import type { IDCandidate } from "../../api/types";
-import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
+import { badgeLow, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import type { IDCandidate } from "../../api/types";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { PlainText } from "../refs/plain-text";
 import { postDeletion } from "../refs/post-marks";

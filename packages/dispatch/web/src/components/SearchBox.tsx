@@ -1,8 +1,17 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import {
+  bgTransparent,
+  focusWithinBorder,
+  hasFocusVisibleRing,
+} from "@legion/design/theme/classes";
+import {
+  borderTransparent,
+  focusVisibleRing,
+  inputClasses,
+  kbdHint,
+} from "@legion/design/theme/shell-classes";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
-
-import { bgTransparent, focusWithinBorder, hasFocusVisibleRing, pageField } from "../theme/classes";
-import { borderTransparent, focusVisibleRing, inputClasses, kbdHint } from "../theme/shell-classes";
+import { pageField } from "../theme/classes";
 import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
 import { useTooltips } from "./tooltips";
 

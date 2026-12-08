@@ -1,21 +1,16 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
+import { badgeLow } from "@legion/design/theme/classes";
+import { linkHoverText, linkText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { api, isGitHubTokenUnavailable } from "../../api/client";
 import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { safeExternalHref } from "../../lib/external-href";
-import { badgeLow, pageLabelChip } from "../../theme/classes";
-import {
-  linkHoverText,
-  linkText,
-  pageInkText,
-  pageQuietText,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import { pageLabelChip } from "../../theme/classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 
 interface GitHubReference {
   head?: { sha?: string };

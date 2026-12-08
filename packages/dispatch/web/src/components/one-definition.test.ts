@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { stripComments } from "@legion/design/checks/strip-comments";
 import { flexRender as libraryFlexRender } from "@tanstack/react-table";
-
-import { stripComments } from "../__tests__/strip-comments";
 import { CONTROL } from "./control-names";
 import { flexRender } from "./DataTable";
 

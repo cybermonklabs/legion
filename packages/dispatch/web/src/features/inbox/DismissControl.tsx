@@ -1,8 +1,7 @@
+import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import { createContext, type ReactNode, useContext } from "react";
-
 import type { MyReplyRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
-import { linkHoverText, linkText } from "../../theme/shell-classes";
 import type { InboxShow } from "../refs/routes";
 import { ThreadLine } from "./ThreadTitle";
 import { dismissThreadRow, type InboxDismissRow } from "./useInboxDismiss";

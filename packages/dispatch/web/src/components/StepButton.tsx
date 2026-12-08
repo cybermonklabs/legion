@@ -1,7 +1,6 @@
+import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
+import { borderDefault } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
-import { surfaceMutedHoverBg } from "../theme/classes";
-import { borderDefault } from "../theme/shell-classes";
 import { type ControlSize, controlPadding } from "./control-names";
 import { heldPress } from "./held-press";
 

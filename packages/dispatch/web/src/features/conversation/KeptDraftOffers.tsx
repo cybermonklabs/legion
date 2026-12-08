@@ -1,14 +1,13 @@
-import type { MutationKey } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-
-import type { Actor } from "../../api/types";
-import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
+import { quoteAccentBorder, quoteBodyText } from "@legion/design/theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
   textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { MutationKey } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import type { Actor } from "../../api/types";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";

@@ -3,6 +3,22 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
+import {
+  dangerHoverBorder,
+  hoverToDangerText,
+  quoteAccentBorder,
+  quoteBodyText,
+} from "@legion/design/theme/classes";
+import {
+  borderStrong,
+  calloutWarningBg,
+  calloutWarningBorder,
+  calloutWarningText,
+  dangerText,
+  primaryButtonBg,
+  secondaryButtonText,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import type { MutationKey } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -21,7 +37,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import {
   ApiError,
   apiErrorMessage,
@@ -39,25 +54,7 @@ import { useFootInset } from "../../hooks/useFootInset";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import {
-  dangerHoverBorder,
-  hoverToDangerText,
-  pageComposer,
-  pageComposerControl,
-  pageFailedText,
-  quoteAccentBorder,
-  quoteBodyText,
-} from "../../theme/classes";
-import {
-  borderStrong,
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-  dangerText,
-  primaryButtonBg,
-  secondaryButtonText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { pageComposer, pageComposerControl, pageFailedText } from "../../theme/classes";
 import {
   type DraftUpload,
   DraftUploadStatus,

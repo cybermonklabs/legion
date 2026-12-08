@@ -1,18 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useState, useSyncExternalStore } from "react";
-import { Link, useLocation } from "react-router-dom";
-
-import { api } from "../../api/client";
-import {
-  inboxQuery,
-  prioritySummaryQuery,
-  projectsQuery,
-  userAgentStateQuery,
-} from "../../api/queries";
-import type { AuthenticatedUser } from "../../api/types";
-import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
-import { ChevronIcon } from "../../components/DisclosureToggle";
-import { PinButton } from "../../components/PinButton";
 import {
   railAccentText,
   railActiveBg,
@@ -26,7 +11,21 @@ import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railSecondaryText,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useContext, useState, useSyncExternalStore } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { api } from "../../api/client";
+import {
+  inboxQuery,
+  prioritySummaryQuery,
+  projectsQuery,
+  userAgentStateQuery,
+} from "../../api/queries";
+import type { AuthenticatedUser } from "../../api/types";
+import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
+import { ChevronIcon } from "../../components/DisclosureToggle";
+import { PinButton } from "../../components/PinButton";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";

@@ -1,16 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef } from "react";
-import { Link } from "react-router-dom";
-
-import { deliveryRunQuery } from "../../api/queries";
-import type {
-  DeliveryComponent,
-  DeliveryPR,
-  DeliveryRun,
-  DeliveryRunJobDetail,
-  DeliverySessionGroup,
-} from "../../api/types";
-import { inlineWarningText, textPrimaryOnSurface } from "../../theme/classes";
+import { inlineWarningText, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderStrong,
   dangerText,
@@ -19,7 +7,18 @@ import {
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useRef } from "react";
+import { Link } from "react-router-dom";
+import { deliveryRunQuery } from "../../api/queries";
+import type {
+  DeliveryComponent,
+  DeliveryPR,
+  DeliveryRun,
+  DeliveryRunJobDetail,
+  DeliverySessionGroup,
+} from "../../api/types";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";

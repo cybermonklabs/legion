@@ -1,7 +1,21 @@
-import type { ReactNode, Ref } from "react";
 import {
   askBlockPill,
   forcedColorsPressedOutline,
+  surfaceMutedStrongBg,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  borderStrong,
+  borderTransparent,
+  dangerText,
+  focusVisibleRing,
+  secondaryButtonHoverBorder,
+  surfaceMutedBg,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode, Ref } from "react";
+import {
   pageComposer,
   pageComposerControl,
   pageFailedText,
@@ -9,21 +23,8 @@ import {
   pageHairBorder,
   pageInkBorder,
   pagePaperBg,
-  surfaceMutedStrongBg,
 } from "../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  borderTransparent,
-  dangerText,
-  focusVisibleRing,
-  pageInkFill,
-  pageMutedText,
-  secondaryButtonHoverBorder,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
+import { pageInkFill, pageMutedText } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";

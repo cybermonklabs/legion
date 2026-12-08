@@ -2,13 +2,14 @@
 // one: Bun's preload list is the one order that holds, and an import written first inside a file
 // is not (`register-dom.ts` and package.json's `test:web` script say why).
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 // happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
 // `pending-edits.ts`) runs on this in-memory one, which keeps IndexedDB's transaction ordering.
 import "fake-indexeddb/auto";
+import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
@@ -24,7 +25,6 @@ import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
-import { themeTokenDeclarations } from "../theme/built-css-tokens";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -205,7 +205,11 @@ globalThis.WebSocket = WebSocketStub as unknown as typeof WebSocket;
 // and again before each row, since a row may set one of its own or remove one. Only a token
 // whose value differs is written: each write rewrites the root element's `style` attribute.
 const STATIC_COLOR_TOKENS: readonly (readonly [property: string, value: string])[] =
-  themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
+  themeTokenDeclarations(
+    stylesheetSources(join(import.meta.dir, "..", "styles.css"))
+      .map(({ text }) => text)
+      .join("\n")
+  )
     .filter(({ block }) => block === "@theme static")
     .map(({ property, value }) => [property, value] as const);
 function setStaticColorTokens(): void {

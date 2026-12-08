@@ -1,7 +1,26 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import {
+  backdrop40,
+  focusBorder,
+  growingField,
+  primaryButtonDisabled,
+  textPrimaryOnSurface,
+} from "@legion/design/theme/classes";
+import {
+  card,
+  dangerText,
+  focusVisibleRing,
+  primaryButtonBg,
+  primaryButtonEnabledHoverBg,
+  secondaryButton,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-
 import {
   api,
   type CreateArtifactReviewInput,
@@ -16,34 +35,18 @@ import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
-  backdrop40,
-  focusBorder,
-  growingField,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
   pageInkBorder,
   pagePaperBg,
-  primaryButtonDisabled,
-  textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  card,
-  dangerText,
-  focusVisibleRing,
   pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButton,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";

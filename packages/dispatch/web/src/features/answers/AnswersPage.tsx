@@ -1,7 +1,15 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  card,
+  dangerText,
+  linkHoverText,
+  linkText,
+  textPrimaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
 import type { MyAnswerRow } from "../../api/types";
@@ -10,15 +18,6 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, Pill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
-import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
 import { AskCard } from "../inbox/AskCard";
 import { AskOwnerLink } from "../inbox/AskOwnerLink";
 import { MarkdownBody } from "../refs/MarkdownBody";

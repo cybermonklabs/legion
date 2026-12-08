@@ -1,4 +1,21 @@
 import {
+  cardHoverBorder,
+  focusBorder,
+  selectedCardBg,
+  selectedCardBorder,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  borderStrong,
+  card,
+  dangerText,
+  inputClasses,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
+import {
   type KeyboardEvent,
   type ReactNode,
   useEffect,
@@ -7,35 +24,16 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import {
-  cardHoverBorder,
-  focusBorder,
   pageFailedText,
   pageHairBorder,
   pageMarkBg,
   pagePaneBg,
   pagePaperBg,
   pageRowHoverBg,
-  selectedCardBg,
-  selectedCardBorder,
 } from "../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  card,
-  dangerText,
-  inputClasses,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
+import { pageInkText, pageLineBorder, pageMutedText, pageQuietText } from "../theme/shell-classes";
 import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";

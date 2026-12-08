@@ -1,17 +1,16 @@
-import type { ReactNode } from "react";
-
 import {
   backdrop40,
   dangerHoverBorder,
   hoverToDangerText,
   textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   card,
   secondaryButtonBorder,
   secondaryButtonText,
   textMutedHoverToSecondary,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
 import { useDialog } from "../shell/useDialog";
 
 export interface UnsubscribeDialogProps {

@@ -1,3 +1,5 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -11,15 +13,8 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import type { Artifact, IssueDetails } from "../../../api/types";
-import { textMutedOnCanvas } from "../../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,

@@ -1,15 +1,14 @@
-import { type ReactNode, useId, useState } from "react";
-
-import type { ControlSize } from "../../components/control-names";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderStrong,
   dangerText,
   secondaryButtonCompact,
   surfaceMutedBg,
   textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useId, useState } from "react";
+import type { ControlSize } from "../../components/control-names";
+import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import {
   customRange,
   isPreset,

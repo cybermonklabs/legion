@@ -1,0 +1,29 @@
+/* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
+   tablet-width window below `md`. The Agents broadcast composer compacts under it (and further
+   under `short`, where two stacked rows of controls would still take half the height). The
+   height clause is what catches a phone in landscape. `short` is registered after
+   `narrow-or-short`, so its utilities win where both match. */
+@custom-variant narrow-or-short {
+  @media (max-width: 767px), (max-height: 500px) {
+    @slot;
+  }
+}
+
+@custom-variant short {
+  @media (max-height: 500px) {
+    @slot;
+  }
+}
+
+/* A control that cannot be pressed: `disabled`, or refused with `aria-disabled` so it stays in the
+   tab order and its reason reaches a keyboard (`components/RefusableButton.tsx`). The button
+   composites in `@legion/design/theme/classes` paint both through this one state, so a hover written
+   `not-refused:hover:` never lights a refused button, and no look has to be stated twice. */
+@custom-variant refused (&:is(:disabled, [aria-disabled="true"]));
+
+/* The touch floor's own condition, for utilities that must switch with it. */
+@custom-variant touch-floor {
+  @media (width < 80rem) and (any-pointer: coarse) {
+    @slot;
+  }
+}

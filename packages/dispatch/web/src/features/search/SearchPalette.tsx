@@ -1,6 +1,25 @@
 import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import {
+  badgeLow,
+  selectedCardBg,
+  selectedCardBorder,
+  textMutedOnSelectedCard,
+  textPrimaryOnSurface,
+  textSecondaryOnSurfaceMuted,
+} from "@legion/design/theme/classes";
+import {
+  backdrop50,
+  borderDefault,
+  card,
+  inputClasses,
+  kbdHint,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -15,7 +34,6 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
@@ -25,27 +43,7 @@ import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import type { ViewPanelProps } from "../../components/ViewPanel";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  badgeLow,
-  searchHitBg,
-  searchHitText,
-  selectedCardBg,
-  selectedCardBorder,
-  textMutedOnSelectedCard,
-  textPrimaryOnSurface,
-  textSecondaryOnSurfaceMuted,
-} from "../../theme/classes";
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  inputClasses,
-  kbdHint,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { searchHitBg, searchHitText } from "../../theme/classes";
 import { placeInView } from "../doc/readers-place";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";

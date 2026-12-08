@@ -1,0 +1,154 @@
+/* Dispatch has no theme toggle: every surface follows the OS `prefers-color-scheme`, and the dark
+   scheme's `:root` above gives each token its dark value. The document's own ink and canvas are
+   the root's two tokens, the swatches of the primary text and the canvas, so the document edge
+   draws before React mounts the scheme it keeps after, and never flashes the other one. */
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  color: var(--color-root-ink);
+  background: var(--color-root-canvas);
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+}
+
+button,
+a {
+  transition:
+    color 150ms ease,
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+/* The new issue page's typeface: Inter, the face every width of that page's spec and pictures
+   is measured in (dispatch://INFRA-1196 R36), shipped in the bundle so that no reader of it is
+   drawn in whatever face their machine happens to hold. It is declared under a family name of
+   its own, `Dispatch Inter`, which only that page's stack names (the rule after the palette in
+   Dispatch's stylesheet): every other page keeps the root's stack, whose `Inter` can only be a face
+   the reader's machine holds, and requests no font file. `packages/design/fonts/inter/subset.sh` cuts the file from
+   rsms/inter's release 4.1 to the weights 400 to 700 and to the characters `unicode-range`
+   lists, and the two lists are one list: change both, and record the new file's SHA-256 in the
+   script, which holds what it writes to it. `packages/design/fonts/inter/package.json`, beside the release's
+   LICENSE.txt, is what lists it under the SIL Open Font License 1.1 in the build's
+   THIRD_PARTY_NOTICES.txt.
+
+   `font-display: swap` draws the text at once in the fallback below and redraws it in Inter
+   when the file arrives, so a reader on a slow network reads straight away and still ends on the
+   page the pictures show. `block` would hide the text for up to 3 s, and `optional` would keep a
+   first visit in the fallback for as long as that page stays open. The swap changes neither a
+   family's name nor a box's width, so what measures words in script and not in layout measures
+   them again on the document's `loadingdone`. */
+@font-face {
+  font-family: "Dispatch Inter";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("../fonts/inter/InterVariable-subset.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2190-21FF, U+2212, U+2215, U+2248, U+2298, U+2318, U+2325,
+    U+25B2, U+25BC, U+25C6, U+25CB, U+25CF, U+26A0, U+2713, U+2717, U+FEFF, U+FFFD;
+}
+
+/* What the issue page is drawn in while Inter has not loaded, or when it never does: a face the
+   reader's machine holds, scaled to Inter's widths and given Inter's ascent and descent, so the
+   header keeps its lines and the page its reflow (R36) and the swap to Inter moves almost
+   nothing. The values are next/font's and Fontaine's, computed from the fonts' own tables:
+   `size-adjust` is Inter's average character width over the local face's, each weighted by
+   Capsize's English character frequencies, and each override is Inter's ascent, descent or line
+   gap (1984, 494 and 0 of 2048 units per em) over that scaled em. Inter's widths are read at
+   each weight the app draws, at the optical size of its 14 px text, against the local regular
+   face for 400 and 500 and its bold face for 600 and 700, so no weight is synthesized. "Inter
+   fallback" is Arial, or Liberation Sans or Arimo, which are drawn to Arial's widths (its values
+   were read from Liberation Sans 2.1.5); "Inter fallback DejaVu" is DejaVu Sans 2.37, which the
+   browser suite's machines answer for `sans-serif` and which, unscaled, drew the issue page's
+   strings up to a quarter wider than Inter. A machine that holds none of them draws the next
+   family of the stack. */
+@font-face {
+  font-family: "Inter fallback";
+  font-weight: 400;
+  src:
+    local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"),
+    local("Arimo"), local("Arimo-Regular");
+  size-adjust: 107.12%;
+  ascent-override: 90.44%;
+  descent-override: 22.52%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback";
+  font-weight: 500;
+  src:
+    local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"),
+    local("Arimo"), local("Arimo-Regular");
+  size-adjust: 108.21%;
+  ascent-override: 89.52%;
+  descent-override: 22.29%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback";
+  font-weight: 600;
+  src:
+    local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"),
+    local("LiberationSans-Bold"), local("Arimo Bold"), local("Arimo-Bold");
+  size-adjust: 101.53%;
+  ascent-override: 95.42%;
+  descent-override: 23.76%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback";
+  font-weight: 700;
+  src:
+    local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"),
+    local("LiberationSans-Bold"), local("Arimo Bold"), local("Arimo-Bold");
+  size-adjust: 102.54%;
+  ascent-override: 94.47%;
+  descent-override: 23.52%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback DejaVu";
+  font-weight: 400;
+  src: local("DejaVu Sans"), local("DejaVuSans");
+  size-adjust: 93.95%;
+  ascent-override: 103.12%;
+  descent-override: 25.67%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback DejaVu";
+  font-weight: 500;
+  src: local("DejaVu Sans"), local("DejaVuSans");
+  size-adjust: 94.91%;
+  ascent-override: 102.07%;
+  descent-override: 25.42%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback DejaVu";
+  font-weight: 600;
+  src: local("DejaVu Sans Bold"), local("DejaVuSans-Bold");
+  size-adjust: 84.86%;
+  ascent-override: 114.15%;
+  descent-override: 28.42%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback DejaVu";
+  font-weight: 700;
+  src: local("DejaVu Sans Bold"), local("DejaVuSans-Bold");
+  size-adjust: 85.71%;
+  ascent-override: 113.02%;
+  descent-override: 28.14%;
+  line-gap-override: 0%;
+}

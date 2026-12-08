@@ -1,8 +1,27 @@
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import {
+  surfaceMutedHoverBg,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+  textPrimaryOnSurfaceMuted,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  card,
+  dangerText,
+  linkText,
+  primaryButtonBg,
+  primaryButtonHoverBg,
+  secondaryButtonBorder,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnCanvas,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
@@ -21,26 +40,6 @@ import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInse
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
-import {
-  surfaceMutedHoverBg,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-  textPrimaryOnSurfaceMuted,
-} from "../../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  linkText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  secondaryButtonBorder,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { deliveryAttempts } from "../agents/attempts";
 import { placeInView } from "../doc/readers-place";
 import { AskCard } from "../inbox/AskCard";

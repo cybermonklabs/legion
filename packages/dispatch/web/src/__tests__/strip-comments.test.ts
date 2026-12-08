@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { stripComments } from "./strip-comments";
+import { stripComments } from "@legion/design/checks/strip-comments";
 
 /** `width` spaces: what a comment of that many characters leaves on its line. */
 const blank = (width: number) => " ".repeat(width);

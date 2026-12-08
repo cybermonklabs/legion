@@ -1,13 +1,12 @@
-import type { ReactNode } from "react";
-
 import {
   bgTransparent,
   surfaceMutedStrongBg,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
   textSecondaryOnSurfaceMuted,
-} from "../theme/classes";
-import { focusVisibleRing, surfaceBg, surfaceMutedBg } from "../theme/shell-classes";
+} from "@legion/design/theme/classes";
+import { focusVisibleRing, surfaceBg, surfaceMutedBg } from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 
 /** One part of the switch, as the page names it. */

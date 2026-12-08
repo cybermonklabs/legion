@@ -1,21 +1,22 @@
-import { useQuery } from "@tanstack/react-query";
-import type { Ref, RefObject } from "react";
-import { type ReactNode, useId, useState } from "react";
-import { Link } from "react-router-dom";
-
-import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
   linkHoverText,
   linkText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import type { Ref, RefObject } from "react";
+import { type ReactNode, useId, useState } from "react";
+import { Link } from "react-router-dom";
+import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
+import { heldPress } from "../../components/held-press";
+import { pageRowAct } from "../../theme/classes";
+import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { compiledBlockSchema } from "../doc/schema";
 import { type BlockItemKind, blockFragment, isBlockItemKind } from "./block-reference";

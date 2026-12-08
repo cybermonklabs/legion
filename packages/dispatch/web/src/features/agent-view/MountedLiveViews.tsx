@@ -11,6 +11,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { focusVisibleRing, secondaryButtonCompact } from "@legion/design/theme/shell-classes";
 import {
   type ComponentProps,
   lazy,
@@ -21,12 +22,7 @@ import {
   useRef,
   useState,
 } from "react";
-
-import {
-  focusVisibleRing,
-  secondaryButtonCompact,
-  workspaceDropTarget,
-} from "../../theme/shell-classes";
+import { workspaceDropTarget } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useKeymap, useKeymapScope } from "../shell/keymap";

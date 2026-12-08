@@ -1,13 +1,12 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { firstGrapheme, stepCharacters } from "@legion/contracts/text-cut";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
 import { TruncatedText } from "../../components/TruncatedText";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { askIssueKey } from "./ask-name";

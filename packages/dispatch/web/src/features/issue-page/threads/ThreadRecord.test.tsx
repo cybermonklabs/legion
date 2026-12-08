@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import { calloutSuccessBg } from "@legion/design/theme/classes";
+import { borderDefault, inputClasses } from "@legion/design/theme/shell-classes";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
@@ -16,14 +17,8 @@ import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
-import {
-  borderDefault,
-  inputClasses,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-} from "../../../theme/shell-classes";
+import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
+import { pageInkText, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";

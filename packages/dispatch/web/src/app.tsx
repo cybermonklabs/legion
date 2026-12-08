@@ -104,17 +104,6 @@ import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import "./features/writes/kinds";
-import { KeptWrites } from "./features/writes/KeptWrites";
-import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
-import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
-import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
-import { type Write, writesOf } from "./features/writes/write-store";
-import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
-import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
-import { rumTracking } from "./lib/rum";
-import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS } from "./route-table";
-import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
   badgeBlocking,
@@ -143,15 +132,24 @@ import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railText,
-  shellLeftRailInset,
-  shellMainInset,
-  shellRightRailInset,
   skeletonBg,
   statusConnecting,
   textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
-} from "./theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { KeptWrites } from "./features/writes/KeptWrites";
+import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
+import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
+import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
+import { type Write, writesOf } from "./features/writes/write-store";
+import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
+import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+import { rumTracking } from "./lib/rum";
+import { ROUTES } from "./route-data";
+import { ROUTE_COMPONENTS } from "./route-table";
+import { pagePaperBg } from "./theme/classes";
+import { shellLeftRailInset, shellMainInset, shellRightRailInset } from "./theme/shell-classes";
 
 type ScreenHandle = { screen: BrowserScreen };
 

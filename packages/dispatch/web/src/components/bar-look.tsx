@@ -1,18 +1,17 @@
-import type { ReactNode } from "react";
-
 import {
   bgTransparent,
   primaryButtonDisabled,
   surfaceMutedHoverBg,
   tableFilterActive,
-} from "../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   focusVisibleRing,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButtonDisabledText,
   textSecondaryOnCanvas,
-} from "../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
 import { type ControlSize, controlPadding, toolbarHeight } from "./control-names";
 
 /**

@@ -1,10 +1,11 @@
 import { expect, mock, test } from "bun:test";
+import { tableFilterActive } from "@legion/design/theme/classes";
+import { primaryButtonBg } from "@legion/design/theme/shell-classes";
 import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { controlBar, layOutBar, layOutLine, withCss, wordsOf } from "../__tests__/chips-line";
 import { precedes } from "../__tests__/document-order";
 import { afterFrameAndTasks } from "../__tests__/frames";
@@ -16,8 +17,6 @@ import {
   type WatchedScroll,
   watchScrolls,
 } from "../__tests__/scroll-box";
-import { tableFilterActive } from "../theme/classes";
-import { primaryButtonBg } from "../theme/shell-classes";
 import type { BarActionProps } from "./BarAction";
 import { ControlRow, type ControlRowProps } from "./ControlRow";
 import { CONTROL, controlIn } from "./control-names";

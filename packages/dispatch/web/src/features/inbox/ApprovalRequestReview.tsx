@@ -1,18 +1,21 @@
-import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-
-import { ApiError, api, isSpecFormRefusal } from "../../api/client";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { approvalPillClassName } from "../../components/Pill";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
+import {
+  primaryButtonDisabled,
+  successText,
+  textMutedOnCanvas,
+} from "@legion/design/theme/classes";
 import {
   dangerText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { ApiError, api, isSpecFormRefusal } from "../../api/client";
+import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import { heldPress } from "../../components/held-press";
+import { approvalPillClassName } from "../../components/Pill";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   approvalDocuments,
   approvalRefusalRead,

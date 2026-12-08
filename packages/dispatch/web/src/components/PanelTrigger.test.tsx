@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
+import { tableFilterActive } from "@legion/design/theme/classes";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { disarm } from "../__tests__/armed-press";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
-import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
 import { ControlRow } from "./ControlRow";
 import { CONTROL, controlIn } from "./control-names";

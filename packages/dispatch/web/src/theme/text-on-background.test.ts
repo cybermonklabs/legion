@@ -1,14 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
+import { classStringsOf } from "@legion/design/checks/class-strings";
+import { COLOR_FAMILIES } from "@legion/design/checks/raw-color-pattern";
+import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
+import * as classes from "@legion/design/theme/classes";
+import type * as P from "@legion/design/theme/palette";
+import * as shellClasses from "@legion/design/theme/shell-classes";
 import * as ts from "typescript";
+import * as classesFeature from "./classes";
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
+import * as shellClassesFeature from "./shell-classes";
 
-import { themeTokenDeclarations } from "./built-css-tokens";
-import * as classes from "./classes";
-import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
-import type * as P from "./palette";
-import { COLOR_FAMILIES } from "./raw-color-pattern";
-import * as shellClasses from "./shell-classes";
+const classesAll = { ...classes, ...classesFeature };
+const shellClassesAll = { ...shellClasses, ...shellClassesFeature };
 
 /**
  * `palette.test.ts` verifies every *registered* foreground/background pair meets WCAG AA.
@@ -59,8 +65,13 @@ const WEB_SRC_ROOT = join(THEME_DIR, "..");
 // `shell-classes.ts` is read first, since templates of `classes.ts` interpolate its strings.
 // ------------------------------------------------------------------------------------------
 
-const classesSource = ["shell-classes.ts", "classes.ts"]
-  .map((name) => readFileSync(join(THEME_DIR, name), "utf8"))
+const classesSource = [
+  Bun.resolveSync("@legion/design/theme/shell-classes", import.meta.dir),
+  Bun.resolveSync("@legion/design/theme/classes", import.meta.dir),
+  join(THEME_DIR, "shell-classes.ts"),
+  join(THEME_DIR, "classes.ts"),
+]
+  .map((path) => readFileSync(path, "utf8"))
   .join("\n");
 const classesFile = ts.createSourceFile("classes.ts", classesSource, ts.ScriptTarget.Latest);
 
@@ -76,7 +87,11 @@ interface SwatchPair {
  *  top-level `@theme` or `@theme static` block of `styles.css` declares (the issue page's, and
  *  the theme's). */
 const THEME_COLOUR_NAMES: ReadonlySet<string> = new Set(
-  themeTokenDeclarations(readFileSync(join(WEB_SRC_ROOT, "styles.css"), "utf8"))
+  themeTokenDeclarations(
+    stylesheetSources(join(WEB_SRC_ROOT, "styles.css"))
+      .map(({ text }) => text)
+      .join("\n")
+  )
     .filter(({ block }) => block !== "dark :root")
     .map(({ property }) => property.slice("--color-".length))
 );
@@ -178,7 +193,8 @@ function colourUtility(
  * is read through the swatch pair its table says the name renders. */
 const TOKEN_COLORS: Readonly<Partial<Record<string, classes.ColorPair>>> = {
   ...classes.THEME_COLORS,
-  ...classes.PAGE_COLORS,
+  ...classesFeature.FEATURE_COLORS,
+  ...classesFeature.PAGE_COLORS,
 };
 /** The tints a class names (`THEME_TINTS`, a translucent scrim) and the colour keywords: no
  * swatch to read, and nothing a text is measured on. */
@@ -281,12 +297,12 @@ test("classifies a non-trivial number of background and text composites", () => 
 test("reads a page token through the swatch pair PAGE_COLORS says it renders", () => {
   // `pageInkFill` is `bg-page-ink text-page-paper`: each token is a name of `PAGE_COLORS`, whose
   // light swatch is the prototype's own and whose dark swatch is a Tailwind shade.
-  expect(shellClasses.pageInkFill).toBe("bg-page-ink text-page-paper");
+  expect(shellClassesFeature.pageInkFill).toBe("bg-page-ink text-page-paper");
   const expected = {
     bg: { dark: "slate-100", light: "page-ink" },
     text: { dark: "slate-950", light: "page-paper" },
   };
-  expect(classifyComposite(shellClasses.pageInkFill)).toEqual(expected);
+  expect(classifyComposite(shellClassesFeature.pageInkFill)).toEqual(expected);
   expect(bgComposites.get("pageInkFill")).toEqual(expected.bg);
   expect(textComposites.get("pageInkFill")).toEqual(expected.text);
 });
@@ -520,8 +536,10 @@ test("a template-literal export of the theme's modules of classes is classified 
   // page tokens, which `PAGE_COLORS` reads, and interpolates a focus ring, which is no resting
   // colour.
   expect(shellClasses.kbdHint).toBe("bg-surface-muted text-ink-muted-strong");
-  expect(classes.pageHeaderControl).toContain("border-page-line bg-page-paper text-page-muted");
-  expect(classes.pageHeaderControl).toEndWith(shellClasses.focusVisibleRing);
+  expect(classesFeature.pageHeaderControl).toContain(
+    "border-page-line bg-page-paper text-page-muted"
+  );
+  expect(classesFeature.pageHeaderControl).toEndWith(shellClasses.focusVisibleRing);
   expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
   expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
   expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });
@@ -804,7 +822,7 @@ const THEME_MODULE = /(?:^|\/)theme\/(shell-classes|classes)$/;
 
 function themeModule(specifier: string): Readonly<Record<string, unknown>> | undefined {
   const name = THEME_MODULE.exec(specifier)?.[1];
-  return name === "classes" ? classes : name === "shell-classes" ? shellClasses : undefined;
+  return name === "classes" ? classesAll : name === "shell-classes" ? shellClassesAll : undefined;
 }
 
 /** Whether the binding `name` (a parameter's or a declaration's) declares `identifier`. */
@@ -1187,10 +1205,10 @@ test("no element composes two distinct colour utilities of one property under on
     elements.push(...scan.elements);
   }
   const themeStrings = [
-    ...classStringsOf(shellClasses, SHELL_CLASS_FUNCTION_BRANCHES).map(
+    ...classStringsOf(shellClassesAll, SHELL_CLASS_FUNCTION_BRANCHES).map(
       ([path, value]): [string, string] => [`theme/shell-classes.ts ${path}`, value]
     ),
-    ...classStringsOf(classes).map(([path, value]): [string, string] => [
+    ...classStringsOf(classesAll).map(([path, value]): [string, string] => [
       `theme/classes.ts ${path}`,
       value,
     ]),

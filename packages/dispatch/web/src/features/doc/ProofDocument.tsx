@@ -1,5 +1,15 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { badgeMed } from "@legion/design/theme/classes";
+import {
+  dangerText,
+  linkHoverText,
+  linkText,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
@@ -36,19 +46,8 @@ import type {
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
-import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
+import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,

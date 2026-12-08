@@ -1,15 +1,4 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useRef, useState } from "react";
-
-import { api, type WriteBounds, type WriteMethod } from "../../api/client";
-import { isLiveQuery } from "../../api/query-refresh";
-import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
-import { pressOfWrite } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
-import { compareTimestamps } from "../../lib/timestamps";
-import { textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
   borderStrong,
@@ -19,7 +8,17 @@ import {
   secondaryButtonCompactDanger,
   surfaceBg,
   textMutedOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useId, useRef, useState } from "react";
+import { api, type WriteBounds, type WriteMethod } from "../../api/client";
+import { isLiveQuery } from "../../api/query-refresh";
+import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
+import { CappedGroup } from "../../components/CappedGroup";
+import { pressOfWrite } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
+import { QueryError } from "../../components/QueryError";
+import { compareTimestamps } from "../../lib/timestamps";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

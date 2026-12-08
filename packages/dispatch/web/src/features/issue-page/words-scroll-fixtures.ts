@@ -6,7 +6,7 @@ import {
   ruleDeclarations,
   topLevelBlocks,
   withoutComments,
-} from "../../theme/css-source";
+} from "@legion/design/checks/css-source";
 
 /**
  * Rules of `styles.css` that give blocks in a node's words their own sideways scroll

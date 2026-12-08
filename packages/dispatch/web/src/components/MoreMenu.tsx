@@ -1,12 +1,11 @@
-import { type KeyboardEvent, type ReactNode, useState } from "react";
-
-import { roveFocus } from "../features/shell/roving";
-import { surfaceMutedHoverBg } from "../theme/classes";
+import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
 import {
   focusVisibleRing,
   secondaryButtonDisabledText,
   textSecondaryOnCanvas,
-} from "../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { roveFocus } from "../features/shell/roving";
 import { type BarActionProps, PanelAction } from "./BarAction";
 import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";

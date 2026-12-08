@@ -1,15 +1,10 @@
+import { textMutedOnSurface, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact, Ask } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { type PageWords, usePageWords } from "../../components/tooltips";
-import {
-  pageInkText,
-  pageMutedText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, ApprovalChip, approvalVersion } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";

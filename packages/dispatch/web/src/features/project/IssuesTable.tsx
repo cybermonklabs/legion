@@ -1,3 +1,10 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  focusVisibleRing,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -24,13 +31,6 @@ import {
   useAddressNavigate,
   usePageAddress,
 } from "../../lib/page-address";
-import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  focusVisibleRing,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";

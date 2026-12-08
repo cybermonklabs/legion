@@ -1,8 +1,7 @@
 /** @stack real project defaults and architecture sources saved, refused and re-read */
 import { createHash } from "node:crypto";
-
+import { badgeLow } from "@legion/design/theme/classes";
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
-import { badgeLow } from "../web/src/theme/classes";
 import {
   baseUrl,
   createIssue,

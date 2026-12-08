@@ -4,10 +4,22 @@ import {
   SHELL_INPUT_CAPABILITY,
 } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
+import {
+  connectionDotConnecting,
+  connectionDotFailed,
+  textMutedOnCanvas,
+} from "@legion/design/theme/classes";
+import {
+  canvasText,
+  dangerText,
+  inputClasses,
+  linkHoverText,
+  linkText,
+  textPrimaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import type { Message } from "../../api/types";
@@ -16,20 +28,7 @@ import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
-import {
-  connectionDotConnecting,
-  connectionDotFailed,
-  textMutedOnCanvas,
-} from "../../theme/classes";
-import {
-  canvasText,
-  dangerText,
-  inputClasses,
-  linkHoverText,
-  linkText,
-  liveDotBg,
-  textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+import { liveDotBg } from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";

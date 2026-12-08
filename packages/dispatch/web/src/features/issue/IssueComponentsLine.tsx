@@ -1,7 +1,14 @@
+import { badgeHigh, badgePrimary } from "@legion/design/theme/classes";
+import {
+  dangerText,
+  linkHoverText,
+  linkText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery } from "../../api/queries";
 import type { IssueComponents, IssueDetails } from "../../api/types";
@@ -13,23 +20,8 @@ import {
   useTooltips,
   withoutEllipsis,
 } from "../../components/tooltips";
-import {
-  badgeHigh,
-  badgePrimary,
-  pageFailedText,
-  pageLabelChip,
-  pageWaitingChip,
-} from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { pageFailedText, pageLabelChip, pageWaitingChip } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";

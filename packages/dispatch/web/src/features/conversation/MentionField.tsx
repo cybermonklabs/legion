@@ -1,4 +1,6 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
+import { focusBorder, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import { inputClasses, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
@@ -16,21 +18,10 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  focusBorder,
-  pageHairBorder,
-  pagePaperBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  inputClasses,
-  pageInkText,
-  pageMutedText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";

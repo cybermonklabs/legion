@@ -1,7 +1,18 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  card,
+  dangerText,
+  linkHoverText,
+  linkText,
+  secondaryButtonBorder,
+  secondaryButtonText,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
 import type {
@@ -15,18 +26,6 @@ import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
 import { useNavigationState } from "../../lib/page-address";
-import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  linkHoverText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
 import {
   capabilityLabel,
   deliveryMode,

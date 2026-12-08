@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ID_AMBIGUOUS } from "@legion/contracts";
+import { stripComments } from "@legion/design/checks/strip-comments";
 import {
   QueryClient,
   QueryClientProvider,
@@ -13,7 +14,6 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import * as ts from "typescript";
-
 import {
   correction,
   correctionFeed,
@@ -23,7 +23,6 @@ import {
 } from "../__tests__/correction-feed";
 import { graphNode } from "../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
-import { stripComments } from "../__tests__/strip-comments";
 import { useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
 import { ApiError, ambiguousItems, api } from "./client";

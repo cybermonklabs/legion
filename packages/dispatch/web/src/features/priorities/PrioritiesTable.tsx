@@ -1,3 +1,4 @@
+import { textMutedOnSurfaceMuted } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import type { PriorityRow } from "../../api/types";
 import {
@@ -10,7 +11,6 @@ import {
 import type { PagerOptions } from "../../components/Pager";
 import { useTableLayout } from "../../components/table-layout";
 import { useTableAddress } from "../../lib/page-address";
-import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";

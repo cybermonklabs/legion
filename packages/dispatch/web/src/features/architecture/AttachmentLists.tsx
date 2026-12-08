@@ -1,17 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-
-import type {
-  ArchitectureTree,
-  ArchitectureTreeIssueRef,
-  ArchitectureTreeNoneRead,
-  ArchitectureTreeRetired,
-} from "../../api/types";
-import { StatusPill } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
-import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
+import { badgeHigh, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
@@ -21,7 +9,18 @@ import {
   secondaryButtonCompact,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import type {
+  ArchitectureTree,
+  ArchitectureTreeIssueRef,
+  ArchitectureTreeNoneRead,
+  ArchitectureTreeRetired,
+} from "../../api/types";
+import { StatusPill } from "../../components/Pill";
+import { TruncatedText } from "../../components/TruncatedText";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { MentionField } from "../conversation/MentionField";
 import { type IssueComponentsWrite, useIssueComponents } from "../issue/useIssueComponents";
 import { statusText } from "../project/board-model";

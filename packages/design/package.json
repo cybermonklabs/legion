@@ -4,7 +4,79 @@
   "license": "Apache-2.0",
   "type": "module",
   "private": true,
-  "exports": {},
+  "exports": {
+    "./theme/palette": {
+      "types": "./src/theme/palette.ts",
+      "bun": "./src/theme/palette.ts",
+      "default": "./src/theme/palette.ts"
+    },
+    "./theme/classes": {
+      "types": "./src/theme/classes.ts",
+      "bun": "./src/theme/classes.ts",
+      "default": "./src/theme/classes.ts"
+    },
+    "./theme/shell-classes": {
+      "types": "./src/theme/shell-classes.ts",
+      "bun": "./src/theme/shell-classes.ts",
+      "default": "./src/theme/shell-classes.ts"
+    },
+    "./theme/color-tokens": {
+      "types": "./src/theme/color-tokens.ts",
+      "bun": "./src/theme/color-tokens.ts",
+      "default": "./src/theme/color-tokens.ts"
+    },
+    "./theme/contrast": {
+      "types": "./src/theme/contrast.ts",
+      "bun": "./src/theme/contrast.ts",
+      "default": "./src/theme/contrast.ts"
+    },
+    "./checks/css-source": {
+      "types": "./src/checks/css-source.ts",
+      "bun": "./src/checks/css-source.ts",
+      "default": "./src/checks/css-source.ts"
+    },
+    "./checks/css-colors": {
+      "types": "./src/checks/css-colors.ts",
+      "bun": "./src/checks/css-colors.ts",
+      "default": "./src/checks/css-colors.ts"
+    },
+    "./checks/raw-color-pattern": {
+      "types": "./src/checks/raw-color-pattern.ts",
+      "bun": "./src/checks/raw-color-pattern.ts",
+      "default": "./src/checks/raw-color-pattern.ts"
+    },
+    "./checks/built-css-tokens": {
+      "types": "./src/checks/built-css-tokens.ts",
+      "bun": "./src/checks/built-css-tokens.ts",
+      "default": "./src/checks/built-css-tokens.ts"
+    },
+    "./checks/strip-comments": {
+      "types": "./src/checks/strip-comments.ts",
+      "bun": "./src/checks/strip-comments.ts",
+      "default": "./src/checks/strip-comments.ts"
+    },
+    "./checks/class-strings": {
+      "types": "./src/checks/class-strings.ts",
+      "bun": "./src/checks/class-strings.ts",
+      "default": "./src/checks/class-strings.ts"
+    },
+    "./checks/stylesheet-sources": {
+      "types": "./src/checks/stylesheet-sources.ts",
+      "bun": "./src/checks/stylesheet-sources.ts",
+      "default": "./src/checks/stylesheet-sources.ts"
+    },
+    "./fonts/subset-script": {
+      "types": "./src/fonts/subset-script.ts",
+      "bun": "./src/fonts/subset-script.ts",
+      "default": "./src/fonts/subset-script.ts"
+    },
+    "./css/variants.css": "./css/variants.css",
+    "./css/foot.css": "./css/foot.css",
+    "./css/tokens.css": "./css/tokens.css",
+    "./css/base.css": "./css/base.css",
+    "./css/controls.css": "./css/controls.css",
+    "./css/theme.css": "./css/theme.css"
+  },
   "scripts": {
     "test": "bun test --parallel=8 --timeout 60000 --preload ./tests/preload/register-dom.ts --preload ./tests/preload/setup.ts --preload @legion/test-fixtures/row-deadline",
     "typecheck": "tsc --noEmit -p .",

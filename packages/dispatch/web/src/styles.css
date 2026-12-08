@@ -1,35 +1,8 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
-/* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
-   tablet-width window below `md`. The Agents broadcast composer compacts under it (and further
-   under `short`, where two stacked rows of controls would still take half the height). The
-   height clause is what catches a phone in landscape. `short` is registered after
-   `narrow-or-short`, so its utilities win where both match. */
-@custom-variant narrow-or-short {
-  @media (max-width: 767px), (max-height: 500px) {
-    @slot;
-  }
-}
-
-@custom-variant short {
-  @media (max-height: 500px) {
-    @slot;
-  }
-}
-
-/* A control that cannot be pressed: `disabled`, or refused with `aria-disabled` so it stays in the
-   tab order and its reason reaches a keyboard (`components/RefusableButton.tsx`). The button
-   composites in `theme/classes.ts` paint both through this one state, so a hover written
-   `not-refused:hover:` never lights a refused button, and no look has to be stated twice. */
-@custom-variant refused (&:is(:disabled, [aria-disabled="true"]));
-
-/* The touch floor's own condition, for utilities that must switch with it. */
-@custom-variant touch-floor {
-  @media (width < 80rem) and (any-pointer: coarse) {
-    @slot;
-  }
-}
+/* biome-ignore lint/correctness/noInvalidPositionAtImportRule: Tailwind expands this import in place to preserve cascade order. */
+@import "@legion/design/css/variants.css";
 
 /* The width a decision block's own header switches its layout at (`features/ask-body/AskHeader.tsx`,
    `BlockAskHeader`), a width of the header's own row, which is its `@container`, and never the
@@ -41,118 +14,18 @@
   --container-ask-block-line: 36rem;
 }
 
-/* The end room of a scroller under the foot's floats (`hooks/useFootInset.ts` says what that is
-   and how a scroller takes it). Not inherited: a scroller holding no room of its own reads 0,
-   never the room of a scroller around it. */
-@property --foot-clearance {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
+/* biome-ignore lint/correctness/noInvalidPositionAtImportRule: Tailwind expands this import in place to preserve cascade order. */
+@import "@legion/design/css/foot.css";
 
-/* The spacer at the end of the content of a scroller marked `after`. A pseudo-element inherits
-   from its own element, and a property registered as not inherited reaches it only by an explicit
-   `inherit`: without it the spacer reads the initial 0px, whatever room its scroller holds. */
-[data-foot-clearance="after"]::after {
-  --foot-clearance: inherit;
-  content: "";
-  display: block;
-  flex: none;
-  height: var(--foot-clearance);
-}
+/* biome-ignore lint/correctness/noInvalidPositionAtImportRule: Tailwind expands this import in place to preserve cascade order. */
+@import "@legion/design/css/tokens.css";
 
-/* The app's colour tokens, each named for what it is: every colour a class of
-   `theme/classes.ts` or `theme/shell-classes.ts` draws, and every colour of this file's own
-   rules. A class names a token (`bg-surface`, `text-ink-primary`) and a rule reads one
-   (`var(--color-root-ink)`); the dark scheme's `:root` below sets the value behind each name that
-   changes with the scheme, so neither names a scheme of its own. `theme/classes.ts`'s
-   `THEME_COLORS` names the swatch of each class role in each scheme, which its contrast checks
-   read, and `theme/theme-colours.test.ts` holds this file and those swatches to each other. The
-   issue page's own palette is further down. */
 @theme {
-  /* The roles of the classes, each a Tailwind shade named as that shade's own token, so an
-     opacity modifier (`bg-backdrop/50`) mixes the shade's own OKLCH value. */
-  --color-canvas: var(--color-slate-50);
-  --color-surface: var(--color-white);
-  --color-surface-recessed: var(--color-white);
-  --color-surface-muted: var(--color-slate-100);
-  --color-surface-muted-strong: var(--color-slate-200);
-  --color-ink-primary: var(--color-slate-900);
-  --color-ink-secondary: var(--color-slate-700);
-  --color-ink-muted: var(--color-slate-500);
-  --color-ink-muted-strong: var(--color-slate-600);
-  --color-ink-disabled: var(--color-slate-400);
-  --color-status-pill-ink: var(--color-slate-800);
-  --color-line: var(--color-slate-200);
-  --color-line-strong: var(--color-slate-300);
-  --color-dot-unknown: var(--color-slate-400);
-  --color-focus: var(--color-sky-600);
-  --color-accent: var(--color-sky-500);
-  --color-accent-soft: var(--color-sky-400);
-  --color-link: var(--color-sky-700);
-  --color-link-hover: var(--color-sky-900);
   --color-switch-on: var(--color-sky-600);
-  --color-filter-active-ink: var(--color-sky-700);
-  --color-resize-hover: var(--color-sky-300);
-  --color-callout-info: var(--color-sky-50);
-  --color-callout-info-line: var(--color-sky-200);
-  --color-callout-info-title: var(--color-sky-950);
-  --color-badge-info: var(--color-sky-100);
-  --color-badge-info-ink: var(--color-sky-800);
-  --color-badge-info-raised: var(--color-sky-100);
-  --color-danger: var(--color-rose-700);
-  --color-danger-hover: var(--color-rose-900);
-  --color-danger-hover-line: var(--color-rose-300);
-  --color-callout-danger: var(--color-rose-50);
-  --color-callout-danger-line: var(--color-rose-200);
-  --color-badge-danger: var(--color-rose-100);
-  --color-badge-danger-ink: var(--color-rose-800);
-  --color-badge-danger-raised: var(--color-rose-100);
-  --color-diff-removed-ink: var(--color-rose-950);
-  --color-dot-danger: var(--color-rose-500);
-  --color-code-error: var(--color-white);
-  --color-code-error-ink: var(--color-slate-900);
-  --color-warning-ink: var(--color-amber-800);
-  --color-warning-line: var(--color-amber-700);
-  --color-callout-warning: var(--color-amber-50);
-  --color-callout-warning-line: var(--color-amber-200);
-  --color-callout-warning-title: var(--color-amber-950);
-  --color-badge-warning: var(--color-amber-100);
-  --color-badge-warning-raised: var(--color-amber-100);
-  --color-search-hit-ink: var(--color-amber-950);
-  --color-dot-warning: var(--color-amber-500);
-  --color-success: var(--color-emerald-700);
-  --color-success-hover: var(--color-emerald-900);
-  --color-success-strong: var(--color-emerald-600);
-  --color-callout-success: var(--color-emerald-50);
-  --color-callout-success-line: var(--color-emerald-200);
-  --color-callout-success-body: var(--color-emerald-800);
-  --color-diff-added: var(--color-emerald-100);
-  --color-diff-added-ink: var(--color-emerald-950);
-  --color-dot-success: var(--color-emerald-500);
   --color-chart-empty: var(--color-slate-300);
   --color-chart-target: var(--color-slate-500);
 
-  /* The roles that are the same in both schemes: the text on an accent, the primary button, the
-     quote and reference rules, the backdrop, the navigation rail and the status scale. */
-  --color-on-accent: var(--color-white);
-  --color-primary: var(--color-sky-700);
-  --color-primary-hover: var(--color-sky-800);
-  --color-checkbox: var(--color-sky-600);
-  --color-quote-accent: var(--color-sky-400);
-  --color-quote-accent-success: var(--color-emerald-400);
   --color-reference-line: var(--color-sky-300);
-  --color-backdrop: var(--color-slate-950);
-  --color-rail: var(--color-slate-950);
-  --color-rail-raised: var(--color-slate-800);
-  --color-rail-ink: var(--color-slate-100);
-  --color-rail-ink-secondary: var(--color-slate-300);
-  --color-rail-ink-muted: var(--color-slate-400);
-  --color-rail-accent: var(--color-sky-300);
-  --color-rail-accent-hover: var(--color-sky-200);
-  --color-rail-danger: var(--color-rose-300);
-  --color-rail-badge: var(--color-sky-500);
-  --color-rail-needs-you: var(--color-amber-500);
   --color-status-triage: var(--color-sky-100);
   --color-status-icebox: var(--color-sky-200);
   --color-status-backlog: var(--color-sky-300);
@@ -190,8 +63,6 @@
   --color-prose-td-borders: var(--color-slate-200);
 
   /* The colours of this file's own rules below, each as the rule wrote it. */
-  --color-root-ink: #0f172b; /* slate-900 */
-  --color-root-canvas: #f8fafc; /* slate-50 */
   --color-editor-code-bg: #f1f5f9; /* slate-100 */
   --color-editor-pre-bg: #0f172b; /* slate-900 */
   --color-editor-pre-ink: #f1f5f9; /* slate-100 */
@@ -211,10 +82,9 @@
 }
 
 /* The colours a script reads with `getComputedStyle` (the delivery charts' axes, marks and series,
-   and a collaborator's presence colour), and the two class roles that only a contrast check of
-   `theme/classes.ts` reads. `static` keeps each in the built stylesheet, though no class names
-   it. A script's token is a 6-digit hex: the charts' library parses no `oklch()`, and a presence
-   colour reaches the other collaborators as `#rrggbb`. */
+   and a collaborator's presence colour). `static` keeps each in the built stylesheet, though no
+   class names it. A script's token is a 6-digit hex: the charts' library parses no `oklch()`,
+   and a presence colour reaches the other collaborators as `#rrggbb`. */
 @theme static {
   --color-chart-axis: #cbd5e1; /* slate-300-v3 */
   --color-chart-label: #64748b; /* slate-500-v3 */
@@ -241,75 +111,11 @@
   --color-presence-4: #047857; /* emerald-700-v3 */
   --color-presence-5: #be123c; /* rose-700-v3 */
   --color-presence-6: #4338ca; /* indigo-700-v3 */
-
-  --color-callout-danger-title: var(--color-rose-950);
-  --color-status-connected: var(--color-emerald-100);
 }
 
-/* The app's colour tokens in the dark scheme: each token whose colour changes with the scheme, set
-   to its dark value. A token missing here is the same in both schemes. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-canvas: var(--color-slate-950);
-    --color-surface: var(--color-slate-900);
-    --color-surface-recessed: var(--color-slate-950);
-    --color-surface-muted: var(--color-slate-800);
-    --color-surface-muted-strong: var(--color-slate-700);
-    --color-ink-primary: var(--color-slate-100);
-    --color-ink-secondary: var(--color-slate-300);
-    --color-ink-muted: var(--color-slate-400);
-    --color-ink-muted-strong: var(--color-slate-400);
-    --color-ink-disabled: var(--color-slate-600);
-    --color-status-pill-ink: var(--color-slate-200);
-    --color-line: var(--color-slate-800);
-    --color-line-strong: var(--color-slate-700);
-    --color-dot-unknown: var(--color-slate-500);
-    --color-focus: var(--color-sky-400);
-    --color-accent: var(--color-sky-400);
-    --color-accent-soft: var(--color-sky-300);
-    --color-link: var(--color-sky-400);
-    --color-link-hover: var(--color-sky-300);
     --color-switch-on: var(--color-sky-500);
-    --color-filter-active-ink: var(--color-sky-300);
-    --color-resize-hover: var(--color-sky-700);
-    --color-callout-info: var(--color-sky-950);
-    --color-callout-info-line: var(--color-sky-900);
-    --color-callout-info-title: var(--color-sky-300);
-    --color-badge-info: var(--color-sky-950);
-    --color-badge-info-ink: var(--color-sky-300);
-    --color-badge-info-raised: var(--color-sky-900);
-    --color-danger: var(--color-rose-400);
-    --color-danger-hover: var(--color-rose-300);
-    --color-danger-hover-line: var(--color-rose-800);
-    --color-callout-danger: var(--color-rose-950);
-    --color-callout-danger-line: var(--color-rose-900);
-    --color-callout-danger-title: var(--color-rose-300);
-    --color-badge-danger: var(--color-rose-950);
-    --color-badge-danger-ink: var(--color-rose-300);
-    --color-badge-danger-raised: var(--color-rose-900);
-    --color-diff-removed-ink: var(--color-rose-100);
-    --color-dot-danger: var(--color-rose-400);
-    --color-code-error: var(--color-rose-950);
-    --color-code-error-ink: var(--color-rose-300);
-    --color-warning-ink: var(--color-amber-300);
-    --color-warning-line: var(--color-amber-400);
-    --color-callout-warning: var(--color-amber-950);
-    --color-callout-warning-line: var(--color-amber-900);
-    --color-callout-warning-title: var(--color-amber-300);
-    --color-badge-warning: var(--color-amber-950);
-    --color-badge-warning-raised: var(--color-amber-900);
-    --color-search-hit-ink: var(--color-amber-100);
-    --color-dot-warning: var(--color-amber-400);
-    --color-success: var(--color-emerald-400);
-    --color-success-hover: var(--color-emerald-300);
-    --color-success-strong: var(--color-emerald-400);
-    --color-callout-success: var(--color-emerald-950);
-    --color-callout-success-line: var(--color-emerald-900);
-    --color-callout-success-body: var(--color-emerald-300);
-    --color-diff-added: var(--color-emerald-900);
-    --color-diff-added-ink: var(--color-emerald-100);
-    --color-status-connected: var(--color-emerald-950);
-    --color-dot-success: var(--color-emerald-400);
     --color-chart-empty: var(--color-slate-600);
     --color-chart-target: var(--color-slate-300);
 
@@ -331,8 +137,6 @@
     --color-prose-th-borders: var(--color-slate-600);
     --color-prose-td-borders: var(--color-slate-700);
 
-    --color-root-ink: #f1f5f9; /* slate-100 */
-    --color-root-canvas: #020618; /* slate-950 */
     --color-editor-code-bg: #1d293d; /* slate-800 */
     --color-editor-pre-bg: #020618; /* slate-950 */
     --color-editor-quote-line: #45556c; /* slate-600 */
@@ -345,160 +149,8 @@
   }
 }
 
-/* Dispatch has no theme toggle: every surface follows the OS `prefers-color-scheme`, and the dark
-   scheme's `:root` above gives each token its dark value. The document's own ink and canvas are
-   the root's two tokens, the swatches of the primary text and the canvas, so the document edge
-   draws before React mounts the scheme it keeps after, and never flashes the other one. */
-:root {
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-  color: var(--color-root-ink);
-  background: var(--color-root-canvas);
-  color-scheme: light dark;
-}
-
-body {
-  margin: 0;
-}
-
-button,
-a {
-  transition:
-    color 150ms ease,
-    background-color 150ms ease,
-    border-color 150ms ease;
-}
-
-/* The new issue page's typeface: Inter, the face every width of that page's spec and pictures
-   is measured in (dispatch://INFRA-1196 R36), shipped in the bundle so that no reader of it is
-   drawn in whatever face their machine happens to hold. It is declared under a family name of
-   its own, `Dispatch Inter`, which only that page's stack names (the rule after the palette,
-   below): every other page keeps the root's stack, whose `Inter` can only be a face the reader's
-   machine holds, and requests no font file. `fonts/inter/subset.sh` cuts the file from
-   rsms/inter's release 4.1 to the weights 400 to 700 and to the characters `unicode-range`
-   lists, and the two lists are one list: change both, and record the new file's SHA-256 in the
-   script, which holds what it writes to it. `fonts/inter/package.json`, beside the release's
-   LICENSE.txt, is what lists it under the SIL Open Font License 1.1 in the build's
-   THIRD_PARTY_NOTICES.txt.
-
-   `font-display: swap` draws the text at once in the fallback below and redraws it in Inter
-   when the file arrives, so a reader on a slow network reads straight away and still ends on the
-   page the pictures show. `block` would hide the text for up to 3 s, and `optional` would keep a
-   first visit in the fallback for as long as that page stays open. The swap changes neither a
-   family's name nor a box's width, so what measures words in script and not in layout measures
-   them again on the document's `loadingdone`. */
-@font-face {
-  font-family: "Dispatch Inter";
-  font-style: normal;
-  font-weight: 400 700;
-  font-display: swap;
-  src: url("./fonts/inter/InterVariable-subset.woff2") format("woff2");
-  unicode-range:
-    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
-    U+2000-206F, U+20AC, U+2122, U+2190-21FF, U+2212, U+2215, U+2248, U+2298, U+2318, U+2325,
-    U+25B2, U+25BC, U+25C6, U+25CB, U+25CF, U+26A0, U+2713, U+2717, U+FEFF, U+FFFD;
-}
-
-/* What the issue page is drawn in while Inter has not loaded, or when it never does: a face the
-   reader's machine holds, scaled to Inter's widths and given Inter's ascent and descent, so the
-   header keeps its lines and the page its reflow (R36) and the swap to Inter moves almost
-   nothing. The values are next/font's and Fontaine's, computed from the fonts' own tables:
-   `size-adjust` is Inter's average character width over the local face's, each weighted by
-   Capsize's English character frequencies, and each override is Inter's ascent, descent or line
-   gap (1984, 494 and 0 of 2048 units per em) over that scaled em. Inter's widths are read at
-   each weight the app draws, at the optical size of its 14 px text, against the local regular
-   face for 400 and 500 and its bold face for 600 and 700, so no weight is synthesized. "Inter
-   fallback" is Arial, or Liberation Sans or Arimo, which are drawn to Arial's widths (its values
-   were read from Liberation Sans 2.1.5); "Inter fallback DejaVu" is DejaVu Sans 2.37, which the
-   browser suite's machines answer for `sans-serif` and which, unscaled, drew the issue page's
-   strings up to a quarter wider than Inter. A machine that holds none of them draws the next
-   family of the stack. */
-@font-face {
-  font-family: "Inter fallback";
-  font-weight: 400;
-  src:
-    local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"),
-    local("Arimo"), local("Arimo-Regular");
-  size-adjust: 107.12%;
-  ascent-override: 90.44%;
-  descent-override: 22.52%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback";
-  font-weight: 500;
-  src:
-    local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"),
-    local("Arimo"), local("Arimo-Regular");
-  size-adjust: 108.21%;
-  ascent-override: 89.52%;
-  descent-override: 22.29%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback";
-  font-weight: 600;
-  src:
-    local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"),
-    local("LiberationSans-Bold"), local("Arimo Bold"), local("Arimo-Bold");
-  size-adjust: 101.53%;
-  ascent-override: 95.42%;
-  descent-override: 23.76%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback";
-  font-weight: 700;
-  src:
-    local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"),
-    local("LiberationSans-Bold"), local("Arimo Bold"), local("Arimo-Bold");
-  size-adjust: 102.54%;
-  ascent-override: 94.47%;
-  descent-override: 23.52%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback DejaVu";
-  font-weight: 400;
-  src: local("DejaVu Sans"), local("DejaVuSans");
-  size-adjust: 93.95%;
-  ascent-override: 103.12%;
-  descent-override: 25.67%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback DejaVu";
-  font-weight: 500;
-  src: local("DejaVu Sans"), local("DejaVuSans");
-  size-adjust: 94.91%;
-  ascent-override: 102.07%;
-  descent-override: 25.42%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback DejaVu";
-  font-weight: 600;
-  src: local("DejaVu Sans Bold"), local("DejaVuSans-Bold");
-  size-adjust: 84.86%;
-  ascent-override: 114.15%;
-  descent-override: 28.42%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback DejaVu";
-  font-weight: 700;
-  src: local("DejaVu Sans Bold"), local("DejaVuSans-Bold");
-  size-adjust: 85.71%;
-  ascent-override: 113.02%;
-  descent-override: 28.14%;
-  line-gap-override: 0%;
-}
+/* biome-ignore lint/correctness/noInvalidPositionAtImportRule: Tailwind expands this import in place to preserve cascade order. */
+@import "@legion/design/css/base.css";
 
 @theme {
   /* The issue page's palette (dispatch://INFRA-1196), the approved prototype's own colours
@@ -817,90 +469,10 @@ html:has([data-issue-page]) {
   }
 }
 
-/* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
-   `min-h-11` and `md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md` (Tailwind's own
-   `md:` query), and below `xl` (1280 px at a 16 px default font), where a pointer of the device
-   is coarse, the 44 px floor above, in the floor's own query, which is in no cascade layer and
-   so replaces the box's own layered rem height at every default font size, rather than adding a
-   minimum beside it. An ask header's
-   first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this
-   height and centres its words on it, so the kind, who asked, the time and the label share one
-   baseline beside the box whatever its height. A change to the box's classes or to the floor
-   changes this with them. */
-:root {
-  --copy-box: 2.75rem;
-}
-
-@media (min-width: 48rem) {
-  :root {
-    --copy-box: 2rem;
-  }
-}
-
-@media (width < 80rem) and (any-pointer: coarse) {
-  :root {
-    --copy-box: 44px;
-  }
-}
-
-/* The primary pointer sets the bar's painted height. A coarse pointer, even a secondary
-   one, needs a 44 px hit target. Portaled panels and the Inbox reading strip are outside
-   the line. */
-:is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-  --bar-control-height: 28px;
-  --bar-control-target: var(--bar-control-height);
-  height: var(--bar-control-height);
-  min-height: 0;
-  min-width: 0;
-  padding-block: 0;
-  position: relative;
-}
-
-/* The native input is the target, but its wrapper paints the field. Inputs cannot
-   extend their own hit areas with a pseudo-element. */
-.bar-control > input.bar-search-input {
-  position: absolute;
-  inset-inline: -1px;
-  top: 50%;
-  translate: 0 -50%;
-  width: calc(100% + 2px);
-  height: var(--bar-control-target);
-  min-height: 0;
-  min-width: 0;
-  padding-block: 0;
-}
-
-@media (pointer: coarse) {
-  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-    --bar-control-height: 36px;
-  }
-}
+/* biome-ignore lint/correctness/noInvalidPositionAtImportRule: Tailwind expands this import in place to preserve cascade order. */
+@import "@legion/design/css/controls.css";
 
 @media (any-pointer: coarse) {
-  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-    --bar-control-target: 44px;
-    /* Reserve the width so adjacent targets never cover each other. */
-    min-width: var(--bar-control-target);
-  }
-
-  [data-control="control-row"] :is(button, a[href])::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    translate: -50% -50%;
-    width: max(100%, var(--bar-control-target));
-    height: var(--bar-control-target);
-  }
-
-  /* Leave room at the shared edges for hit-test rounding on a fractional-pixel row. */
-  [data-control="control-row"] [data-control="segmented-control"] {
-    column-gap: 2px;
-  }
-  [data-control="control-row"] [data-control="segmented-control"] button:not([hidden]) {
-    min-width: calc(var(--bar-control-target) + 2px);
-  }
-
   /* The first Inbox row's checkbox label reaches one pixel into the phone bar. */
   [data-inbox-phone-bar] {
     position: relative;

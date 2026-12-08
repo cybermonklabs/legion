@@ -1,6 +1,6 @@
+import { successText, textMutedOnCanvas } from "@legion/design/theme/classes";
+import { dangerText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-import { successText, textMutedOnCanvas } from "../theme/classes";
-import { dangerText } from "../theme/shell-classes";
 
 /** Which side of its target a reading has to be on to meet it: a score is held to a floor, a
  *  cost or a failure rate to a ceiling. */

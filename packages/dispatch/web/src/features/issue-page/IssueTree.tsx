@@ -1,3 +1,4 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -9,10 +10,8 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";

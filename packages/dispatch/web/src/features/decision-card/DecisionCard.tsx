@@ -1,7 +1,19 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import {
+  focusBorder,
+  primaryButton,
+  textMutedOnSelectedCard,
+  textPrimaryOnSurface,
+} from "@legion/design/theme/classes";
+import {
+  dangerText,
+  linkHoverText,
+  linkText,
+  secondaryButtonCompact,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
-
 import type { Actor, DisplayTree } from "../../api/types";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -9,27 +21,18 @@ import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
   decisionUnsureText,
-  focusBorder,
   pageFailedText,
   pageHairBorder,
   pageKindBullet,
   pageKindTag,
   pagePaperBg,
   pageWordsText,
-  primaryButton,
-  textMutedOnSelectedCard,
-  textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  dangerText,
-  linkHoverText,
-  linkText,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  secondaryButtonCompact,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";

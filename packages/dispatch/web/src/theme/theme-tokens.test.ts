@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { findColors } from "@legion/design/checks/css-colors";
+import { topLevelBlocks } from "@legion/design/checks/css-source";
+import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "@legion/design/checks/raw-color-pattern";
+import { stripComments } from "@legion/design/checks/strip-comments";
+import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
 import * as ts from "typescript";
-
-import { stripComments } from "../__tests__/strip-comments";
-import { findColors } from "./css-colors";
-import { topLevelBlocks } from "./css-source";
-import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "./raw-color-pattern";
 
 /**
  * Each colour the web app draws comes from a `@theme` token of `styles.css`:
@@ -436,7 +436,11 @@ describe("the web app's source holds no dark: variant and no literal colour", ()
   });
 
   test("no literal colour in styles.css outside @theme and dark :root token declarations", () => {
-    const hits = cssColourHits(readFileSync(STYLES_CSS_PATH, "utf8"));
+    const hits = cssColourHits(
+      stylesheetSources(STYLES_CSS_PATH)
+        .map(({ text }) => text)
+        .join("\n")
+    );
     const selectors = [...groupBy(hits, ({ selector }) => selector)].map(
       ([selector, inRule]) => `\n  ${selector}: ${inRule.length}`
     );

@@ -1,11 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
+import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
+import { readColorToken, useColorTokens } from "@legion/design/theme/color-tokens";
 import { act, renderHook } from "@testing-library/react";
 import { useLayoutEffect } from "react";
-
-import { themeTokenDeclarations } from "./built-css-tokens";
-import { readColorToken, useColorTokens } from "./color-tokens";
 
 // happy-dom loads no style sheet: the preload (`__tests__/setup.ts`) sets each token of
 // `styles.css`'s `@theme static` block on the root element's own style, with its light value. A
@@ -19,7 +18,11 @@ const NAMES = [AXIS, PRESENCE] as const;
 
 /** The value the dark scheme's `:root` of `styles.css` gives each token it changes. */
 const DARK_VALUES: ReadonlyMap<string, string> = new Map(
-  themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
+  themeTokenDeclarations(
+    stylesheetSources(join(import.meta.dir, "..", "styles.css"))
+      .map(({ text }) => text)
+      .join("\n")
+  )
     .filter(({ block }) => block === "dark :root")
     .map(({ property, value }) => [property, value])
 );
@@ -72,16 +75,6 @@ afterEach(() => {
     else root.setProperty(name, value);
   }
   heldBefore.clear();
-});
-
-test("readColorToken reads a token set on the root element, trimmed", () => {
-  setRootToken("--color-test-token", "  rebeccapurple ");
-  expect(readColorToken("--color-test-token")).toBe("rebeccapurple");
-});
-
-test("readColorToken reads an empty string for a token nothing sets", () => {
-  expect(root.getPropertyValue("--color-no-such-token")).toBe("");
-  expect(readColorToken("--color-no-such-token")).toBe("");
 });
 
 test("readColorToken reads a token of @theme static that the preload set", () => {

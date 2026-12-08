@@ -1,14 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
+import { scrollFadeTrailing } from "@legion/design/theme/classes";
 // biome-ignore lint/style/noRestrictedImports: the table's own scroll events below, which user-event has no form for
 import { fireEvent, screen, within } from "@testing-library/react";
-
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { installResizeObserver, layOutScrollBox } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type { IssueSteps } from "../../api/types";
-import { scrollFadeTrailing } from "../../theme/classes";
 import { StepsTab } from "./StepsTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
 

@@ -1,3 +1,4 @@
+import { borderTransparent, focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { DisplayMenu } from "../../components/DisplayMenu";
@@ -9,13 +10,7 @@ import {
   pageInkBorder,
   pagePaperBg,
 } from "../../theme/classes";
-import {
-  borderTransparent,
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";

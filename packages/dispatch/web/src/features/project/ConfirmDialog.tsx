@@ -1,6 +1,4 @@
-import { type ReactNode, useRef } from "react";
-
-import { textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
   borderDefault,
@@ -11,7 +9,8 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useRef } from "react";
 import { useDialog } from "../shell/useDialog";
 
 /**

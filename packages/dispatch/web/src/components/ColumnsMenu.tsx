@@ -1,6 +1,6 @@
+import { checkboxAccent, surfaceMutedHoverBg } from "@legion/design/theme/classes";
 import type { Column } from "@tanstack/react-table";
 import { type ReactNode, useState } from "react";
-import { checkboxAccent, surfaceMutedHoverBg } from "../theme/classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 

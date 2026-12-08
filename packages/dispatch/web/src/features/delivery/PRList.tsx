@@ -1,3 +1,13 @@
+import { inlineWarningText, successText, surfaceMutedHoverBg } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  linkText,
+  surfaceBg,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import type {
   ColumnDef,
   ColumnFiltersState,
@@ -9,7 +19,6 @@ import type {
   SortingState,
 } from "@tanstack/react-table";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
-
 import type { DeliveryPR, DeliverySessionGroup } from "../../api/types";
 import {
   DataTable,
@@ -19,16 +28,6 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
-import { inlineWarningText, successText, surfaceMutedHoverBg } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  linkText,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { useKeymapScope } from "../shell/keymap";
 import {
   type ColorFacet,

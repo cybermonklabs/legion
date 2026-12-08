@@ -1,7 +1,20 @@
+import {
+  dragHandleBg,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+  textPrimaryOnSurfaceMuted,
+} from "@legion/design/theme/classes";
+import {
+  borderStrong,
+  linkText,
+  surfaceBg,
+  surfaceMutedBg,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnFiltersState, OnChangeFn, SortingState } from "@tanstack/react-table";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-
 import { isDeliveryNotConfigured } from "../../api/client";
 import { queryString } from "../../api/paths";
 import { deliveryMeasuresQuery, deliveryTimelineQuery } from "../../api/queries";
@@ -19,23 +32,7 @@ import {
   useAddressUpdate,
   useRepeatableAddressParams,
 } from "../../lib/page-address";
-import {
-  dragHandleBg,
-  switchOffBg,
-  switchOnBg,
-  switchThumbBg,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-  textPrimaryOnSurfaceMuted,
-} from "../../theme/classes";
-import {
-  borderStrong,
-  linkText,
-  surfaceBg,
-  surfaceMutedBg,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { DeliverySettingsForm } from "./DeliverySettingsForm";
 import { DrillDown } from "./DrillDown";

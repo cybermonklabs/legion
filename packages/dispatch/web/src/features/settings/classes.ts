@@ -1,10 +1,10 @@
-import { textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   inputClasses,
   primaryButtonBg,
   primaryButtonHoverBg,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
 
 /** The recipes every Settings section's form shares, so the sections stay in step. The table
  *  each section draws is `components/TableShell.tsx`, which owns its box, head and rows. */

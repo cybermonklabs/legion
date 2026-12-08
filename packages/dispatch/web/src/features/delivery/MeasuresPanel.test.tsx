@@ -1,11 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import { borderDefault } from "@legion/design/theme/shell-classes";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import type { DeliveryDailyPoint, DeliveryMeasuresResponse } from "../../api/types";
-import { borderDefault } from "../../theme/shell-classes";
 import { MeasuresPanel } from "./MeasuresPanel";
 
 afterEach(cleanup);

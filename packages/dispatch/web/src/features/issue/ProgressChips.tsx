@@ -1,9 +1,9 @@
+import { surfaceMutedStrongBg } from "@legion/design/theme/classes";
+import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
 import type { IssueProgress, ProgressCount } from "../../api/types";
 import { pillClassName } from "../../components/Pill";
-import { progressBarFill, surfaceMutedStrongBg } from "../../theme/classes";
-import { textSecondaryOnSurface } from "../../theme/shell-classes";
+import { progressBarFill } from "../../theme/classes";
 
 /** The noun a count is written with: `1/1 task`, `3/7 tasks`, `0/1 child`, `2/5 children`. */
 function countNoun(total: number, noun: "tasks" | "children"): string {

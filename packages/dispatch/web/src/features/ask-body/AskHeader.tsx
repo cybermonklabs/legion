@@ -1,26 +1,17 @@
+import { askBlockPill, badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
+import {
+  badgeBlocking,
+  surfaceBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+} from "@legion/design/theme/shell-classes";
 import { type ReactNode, useContext, useState } from "react";
-
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
-import {
-  askBlockPill,
-  badgeHigh,
-  badgeLow,
-  badgeMed,
-  pageFailedText,
-  pageLabelChip,
-  pagePaperBg,
-  pageStateText,
-} from "../../theme/classes";
-import {
-  badgeBlocking,
-  pageQuietText,
-  surfaceBg,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
+import { pageFailedText, pageLabelChip, pagePaperBg, pageStateText } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askUrgency } from "../inbox/ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";

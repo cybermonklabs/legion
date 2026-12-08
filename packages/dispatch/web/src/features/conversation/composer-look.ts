@@ -1,25 +1,16 @@
 import type { DispatchWriting } from "@legion/contracts/dispatch-writing-boxes";
-import type { MutationKey } from "@tanstack/react-query";
-import type { Agent } from "../../api/types";
-import {
-  calloutInfoBg,
-  calloutInfoBorder,
-  focusBorder,
-  pageComposer,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-} from "../../theme/classes";
+import { calloutInfoBg, calloutInfoBorder, focusBorder } from "@legion/design/theme/classes";
 import {
   borderDefault,
   dangerText,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
   surfaceBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { MutationKey } from "@tanstack/react-query";
+import type { Agent } from "../../api/types";
+import { pageComposer, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";

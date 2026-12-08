@@ -1,8 +1,7 @@
+import { disclosureButtonText, textSecondaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
 import type { Agent } from "../../../api/types";
 import { ChevronIcon } from "../../../components/DisclosureToggle";
-import { disclosureButtonText, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { AGENT_GROUP_LABELS, type AgentGroup } from "../agent-groups";
 import { groupCountLabel } from "../selection";
 

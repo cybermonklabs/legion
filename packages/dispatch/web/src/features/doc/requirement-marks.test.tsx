@@ -1,18 +1,21 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  ruleDeclarations,
+  topLevelBlocks,
+  withoutComments,
+} from "@legion/design/checks/css-source";
+import { isRawColorUtility } from "@legion/design/checks/raw-color-pattern";
+import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
 import type { EditorView, NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
 import { collectClassTokens } from "../../theme/classes-in-build-css";
-import { ruleDeclarations, topLevelBlocks, withoutComments } from "../../theme/css-source";
-import { isRawColorUtility } from "../../theme/raw-color-pattern";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installTypedBlocks, type RequirementBlockHost } from "./ask-block";
 import { RequirementMarks } from "./requirement-marks";
@@ -45,7 +48,9 @@ afterEach(() => {
 /** The name of each `--color-*` token an `@theme` block of `styles.css` declares, without its
  *  `--color-`. */
 function themeColorTokens(): Set<string> {
-  const styles = readFileSync(join(import.meta.dir, "..", "..", "styles.css"), "utf8");
+  const styles = stylesheetSources(join(import.meta.dir, "..", "..", "styles.css"))
+    .map(({ text }) => text)
+    .join("\n");
   return new Set(
     topLevelBlocks(withoutComments(styles))
       .filter((block) => /^@theme(?:\s|$)/.test(block.prelude))

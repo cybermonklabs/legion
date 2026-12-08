@@ -1,22 +1,15 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
-
-import { QueryError } from "../../components/QueryError";
-import { type PageWords, usePageWords } from "../../components/tooltips";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  focusBorder,
-  pageHairBorder,
-  pagePaperBg,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
+import { focusBorder, textSecondaryHoverToPrimary } from "@legion/design/theme/classes";
 import {
   focusVisibleRing,
   inputClasses,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { QueryError } from "../../components/QueryError";
+import { type PageWords, usePageWords } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { DUE_DATE_REFUSAL_WORDS, type DueDateRefusalWords } from "./due-date-words";
 import { useDetailsRefusal } from "./HeaderDetails";

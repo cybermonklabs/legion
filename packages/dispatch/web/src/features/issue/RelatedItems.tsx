@@ -1,17 +1,16 @@
 import { relatedCheckFormOf, relatedCheckSearchWords } from "@legion/contracts/related-forms";
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
-
-import { api } from "../../api/client";
-import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
-import { QueryError } from "../../components/QueryError";
-import { badgeLow } from "../../theme/classes";
+import { badgeLow } from "@legion/design/theme/classes";
 import {
   linkHoverText,
   linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useState } from "react";
+import { api } from "../../api/client";
+import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
 import { statusText } from "../project/board-model";
 import { kindLabel, searchResultKind } from "../search/search-model";
 import { RELATED_DEBOUNCE_MS, RELATED_TITLE_MIN } from "./related-timing";

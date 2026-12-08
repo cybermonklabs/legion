@@ -4,11 +4,11 @@
  *  server's, so it runs against a recording (packages/dispatch/e2e/stub/README.md, "The stubbed
  *  layer").
  */
-import { expect, type Locator } from "@playwright/test";
 
-import * as C from "../web/src/theme/classes";
-import { oklchToSrgb8 } from "../web/src/theme/contrast";
-import type { Swatch } from "../web/src/theme/palette";
+import * as C from "@legion/design/theme/classes";
+import { oklchToSrgb8 } from "@legion/design/theme/contrast";
+import type { Swatch } from "@legion/design/theme/palette";
+import { expect, type Locator } from "@playwright/test";
 import { createAsk, createComment, createIssue, createProject } from "./api";
 import { conversationThreadScope } from "./editor";
 import { stubbed } from "./stub/stub-test";

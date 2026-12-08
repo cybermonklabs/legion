@@ -1,8 +1,8 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { MouseEvent, ReactNode } from "react";
-
 import type { MyReplyRow } from "../../api/types";
-import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { unreadDotBg } from "../../theme/classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";

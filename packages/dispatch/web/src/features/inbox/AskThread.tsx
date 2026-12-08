@@ -1,8 +1,14 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { textPrimaryOnSurfaceMuted } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  surfaceMutedBg,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
-
 import { type ArtifactOwner, api, type WriteBounds, type WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type {
@@ -19,16 +25,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
-import { textPrimaryOnSurfaceMuted } from "../../theme/classes";
-import {
-  borderDefault,
-  pageInkText,
-  pageLineBorder,
-  pageQuietText,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { pageInkText, pageLineBorder, pageQuietText } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";

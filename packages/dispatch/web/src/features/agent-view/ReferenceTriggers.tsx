@@ -6,6 +6,8 @@ import {
   unstable_useTriggerPopoverScopeContext,
 } from "@assistant-ui/react";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "@legion/design/theme/classes";
+import { card } from "@legion/design/theme/shell-classes";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -17,10 +19,7 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
-import { card } from "../../theme/shell-classes";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
