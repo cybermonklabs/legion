@@ -35,14 +35,17 @@ func BenchmarkReap(b *testing.B) {
 
 // benchmarkReap seeds n live sessions and stopped rows past the grace allowance but within their
 // retention. It checks the copy has all rows before timing the pass and requires an empty sweep.
+// The bus client and every store it opens wait for each JetStream answer until the shared wait
+// gives up (answeredRequests, untilGiveUp), not for the bus's and the stores' own waits, which one
+// late answer among the setup's tens of thousands of writes and its cache reads could pass.
 func benchmarkReap(b *testing.B, n, stopped int) {
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(b)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(b)}, bus.WithReplicas(1), answeredRequests(b))
 	if err != nil {
 		b.Fatalf("connect bus: %v", err)
 	}
 	b.Cleanup(func() { bustest.Close(b, client) })
 	quiet := slog.New(slog.DiscardHandler)
-	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet))
+	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)))
 	if err != nil {
 		b.Fatalf("open registry: %v", err)
 	}
@@ -50,7 +53,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	// Every session stays live through every pass on a clock that stands still, however long the
 	// benchmark runs, so each pass reaps nothing.
 	sessions, err := session.OpenSessionRegistry(b.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(quiet),
-		session.WithSessionClock(clocktest.New(time.Now()).Now))
+		session.WithSessionClock(clocktest.New(time.Now()).Now), session.WithSessionRequestWait(untilGiveUp(b)))
 	if err != nil {
 		b.Fatalf("open session registry: %v", err)
 	}
@@ -132,7 +135,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	}
 	// Complete a scan so the benchmark does not measure a pass over only a fraction of the rows.
 	if stopped != 0 {
-		observer, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet))
+		observer, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)))
 		if err != nil {
 			b.Fatalf("open a registry over the seeded rows: %v", err)
 		}

@@ -173,11 +173,13 @@ func consumerRegistration(sessionID, epoch string, topics ...string) string {
 	return string(body)
 }
 
-// storeEvent stores a new envelope on subject and returns it with its stream sequence.
+// storeEvent stores a new envelope on subject and returns it with its stream sequence. The publish
+// waits for the stream's acknowledgement until the shared wait gives up (testnats.Context), not for
+// the bus's own ten seconds.
 func (rig *relayRig) storeEvent(t *testing.T, subject string) (contracts.Envelope, uint64) {
 	t.Helper()
 	item := listenerTestEnvelope(subject, "relay-test-"+id.New())
-	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
+	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", subject, err)
 	}

@@ -151,7 +151,7 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 		t.Fatalf("stand-in %s subscribe: %v", sessionID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("stand-in %s flush: %v", sessionID, err)
 	}
 	return frames

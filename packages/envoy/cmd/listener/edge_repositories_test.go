@@ -1141,6 +1141,11 @@ func TestAnEdgeRegistrationRelaysTheBrokersRetryAfter(t *testing.T) {
 			if !rig.edgeOn() {
 				t.Fatal("this row tests an edge listener: ENVOY_EDGE_PROJECTS is set empty")
 			}
+			// The routes run on the harness's session clock, which no row here moves (onStillClock),
+			// set before the registration: the 503 is the broker's answer relayed, never the end of
+			// the registration's budget or of the share of it the repository read gets
+			// (edgeTopicHold.answer).
+			onStillClock(rig.deps, rig.harness.sessionClock)
 			const sessionID = "ses_edge_retry_after"
 			rig.repositories.replay(keySetOutage(t, row.retryAfter))
 			recorder := rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID, "notifications.github.acme.pub.>")

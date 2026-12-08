@@ -86,11 +86,14 @@ func waitForKeptRoleMessage(t *testing.T, client *bus.Client, role, eventID stri
 
 // awaitKeptHandoversIdle waits until no handover of role is under way on the listener whose
 // configuration cfg is (roleKeepGuards.idle): a claim's handover, or a keep's, has then made every
-// forward it makes, each one stored by the stream before the handover went on.
+// forward it makes, each one stored by the stream before the handover went on. The wait has no
+// bound of its own (testwait.Until): a handover a loaded machine slows ends it later, and one that
+// never ends fails it at the shared give-up, naming the role.
 func awaitKeptHandoversIdle(t *testing.T, cfg *listenerDeliveryHandlerConfig, role string) {
 	t.Helper()
-	testwait.Eventually(t, "no handover of role "+role+" under way on the listener", func() bool {
-		return cfg.roleKeepDrains.idle(role)
+	testwait.Until(t, "no handover of role "+role+" under way on the listener", func() (bool, bool) {
+		idle := cfg.roleKeepDrains.idle(role)
+		return idle, idle
 	})
 }
 

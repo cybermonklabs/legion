@@ -2210,6 +2210,11 @@ func TestASoftClaimFallsBackToTheClaimantsInstanceTheRefreshReadNotATrailingCach
 		bucketInstance = "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
 	)
 	claimant, observer := trailingListeners(t)
+	// Both listeners' routes run on a fake nothing moves (onStillClock), set before the first
+	// request: POST /v1/roles/set's budget and its read bounds end neither claim because the machine
+	// is slow.
+	onStillClock(claimant, clocktest.New(time.Now()))
+	onStillClock(observer, clocktest.New(time.Now()))
 	claimRole(t, claimant, "ses_pred", "trailing-claimant")
 	registerInstance(t, claimant.sessions, "ses_pred", bucketInstance)
 	registerInstance(t, observer.sessions, "ses_claimant", cachedInstance)
