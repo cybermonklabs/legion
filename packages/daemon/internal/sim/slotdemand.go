@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -76,7 +75,7 @@ func recordedDemand(w window.Window, rules map[string]slotRule, in *window.Issue
 	if !rule.keepsSlot(inPhase) || (rule.releaseAtReady && inPhase == phase.Merging && recordedReady(in, stood, at)) {
 		return SlotExempt, root
 	}
-	if rule.bindsPastReview && record.PastReviewSlotPhase(inPhase) {
+	if rule.bindsPastReview && pastReviewSlotPhase(inPhase) {
 		return SlotBindingUnknown, root
 	}
 	return SlotRequired, root

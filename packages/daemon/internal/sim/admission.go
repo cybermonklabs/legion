@@ -119,6 +119,14 @@ const (
 	alwaysVerifyingChildClosed = true
 )
 
+// pastReviewSlotPhase says whether a slot at at needs a live binding under a rule that binds
+// past the review: accepting, retro and merging (record.PastReviewSlotPhase). The simulator
+// holds this set itself, beside the other fixed choices, so those phases stay the same whatever
+// the daemon's helper later names.
+func pastReviewSlotPhase(at phase.Phase) bool {
+	return at == phase.Accepting || at == phase.Retro || at == phase.Merging
+}
+
 // priorityP0 is the priority an issue admission starts outside the cap stands at, the one
 // Dispatch resolved for it where the window holds one and its own otherwise (IssueState.Priority,
 // record.Issue.StartsNow).
@@ -235,7 +243,7 @@ func (r slotRule) keepsSlotAt(state IssueState) bool {
 	if !r.keepsSlot(state.Phase) {
 		return false
 	}
-	if !r.bindsPastReview || !record.PastReviewSlotPhase(state.Phase) {
+	if !r.bindsPastReview || !pastReviewSlotPhase(state.Phase) {
 		return true
 	}
 	return state.Bound && !state.HeldForChildren
@@ -246,7 +254,7 @@ func (r slotRule) keepsSlotAt(state IssueState) bool {
 // (blockers' waitsOf). Past admitted, run.waitingOn also requires linkWaitGivesBack: a rule that
 // keeps the slot counts no link wait of a started issue, so it holds no later phase start.
 func (r slotRule) linkWaitHolds(at phase.Phase) bool {
-	return !r.bindsPastReview || !record.PastReviewSlotPhase(at)
+	return !r.bindsPastReview || !pastReviewSlotPhase(at)
 }
 
 // WaitStopsPhase answers whether a wait of the kind wait stops the work under way under r. An

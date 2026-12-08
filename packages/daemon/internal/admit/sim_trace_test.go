@@ -2,6 +2,7 @@ package admit
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
@@ -1241,6 +1242,9 @@ func startedWindow(at phase.Phase) window.Window {
 // parent standing there among the started parents an open child holds exactly where the
 // simulator's run under the daemon's own rule holds the parent's start in that phase for its
 // child.
+// The daemon must also name no parent in every other phase but awaiting_children, where the
+// parent already stands stopped for the very wait. Those excluded phases get no simulator run:
+// other rules decide their starts, as startedPhases says, and would hide a widened native set.
 //
 // The run's times, from the window: the root's first piece starts at hour 0, when no child stands
 // under it, and runs out at hour 1, as the child's link begins, so the child cuts nothing of it
@@ -1284,11 +1288,266 @@ func TestTheSimulatorHoldsAStartedParentForAnOpenChildWhereTheDaemonDoes(t *test
 				record.MainRule.Name, simulatorSays)
 		})
 	}
+	for _, at := range phase.All {
+		if at == phase.AwaitingChildren || slices.Contains(startedPhases, at) {
+			continue
+		}
+		t.Run(string(at), func(t *testing.T) {
+			if startedDaemonHolds(at) {
+				t.Errorf("the daemon names a parent standing at %s among the started parents an open child "+
+					"holds, outside the simulator's fixed phases: the native set has widened", at)
+			}
+		})
+	}
 	// The comparison above proves nothing unless the daemon holds the parent in some of these
 	// phases and not in others (today step is the one it does not): a simulator that never held
 	// it, or always did, would pass it.
 	if held == 0 || held == len(startedPhases) {
 		t.Fatalf("the daemon names the parent among the started parents an open child holds in %d of the %d "+
 			"phases; the comparison needs a phase it holds the parent in and one it does not", held, len(startedPhases))
+	}
+}
+
+// R13 holds the past-review phases in which a slot needs a live binding, which the simulator
+// keeps for itself (sim's pastReviewSlotPhase), to the daemon's present ones
+// (record.PastReviewSlotPhase, read through record.MainRule.KeepsSlotAt): for every phase of
+// record.MainRule.KeepsSlotIn, an issue with no live binding keeps its slot exactly where the
+// simulator's pass under the daemon's own rule leaves an unbound holder its slot. With no wait,
+// stopped tree or ready mark, only the phase and its binding requirement can give the slot back.
+func TestTheSimulatorKeepsAnUnboundSlotWhereTheDaemonDoes(t *testing.T) {
+	t.Parallel()
+	main, err := sim.Pick[sim.AdmissionRule](sim.Rules, sim.Admission, record.MainRule.Name)
+	if err != nil {
+		t.Fatalf("pick the simulator's reading of the daemon's own admission rule: %v", err)
+	}
+	const key = "ACME-1"
+	kept := 0
+	for _, at := range record.MainRule.KeepsSlotIn {
+		t.Run(string(at), func(t *testing.T) {
+			holder := lineIssue(key, key, workflow.PhaseStatus(at), at, "A")
+			if holder.LiveSlotBinding() != nil {
+				t.Fatalf("the comparison needs an issue with no live slot binding; got %+v", holder)
+			}
+			daemon := record.MainRule.KeepsSlotAt(holder, at)
+			if daemon {
+				kept++
+			}
+			decision := main.Pass(sim.Pass{
+				At:      fixedNow,
+				Cap:     1,
+				Holding: []sim.IssueState{{Key: key, Phase: at, Slot: true}},
+			})
+			simulated := !slices.Contains(decision.Release, key)
+			if daemon == simulated {
+				return
+			}
+			daemonSays, simulatorSays := "gives the slot back", "gives the slot back"
+			if daemon {
+				daemonSays = "keeps the slot"
+			}
+			if simulated {
+				simulatorSays = "keeps the slot"
+			}
+			t.Errorf("with an unbound holder standing at %s, the daemon %s and the simulator's pass under %s %s: "+
+				"the two must decide alike, so the simulator's past-review binding phases no longer read as "+
+				"the daemon's do", at, daemonSays, record.MainRule.Name, simulatorSays)
+		})
+	}
+	// The comparison above proves nothing unless the daemon keeps the slot in some of these
+	// phases and not in others: a simulator that never kept it, or always did, would pass it.
+	if kept == 0 || kept == len(record.MainRule.KeepsSlotIn) {
+		t.Fatalf("the daemon keeps an unbound holder's slot in %d of the %d phases; the comparison needs "+
+			"a phase it keeps the slot in and one it does not", kept, len(record.MainRule.KeepsSlotIn))
+	}
+}
+
+// R13 holds the recorded word criteria, which the simulator keeps for itself
+// (sim's gateStepCriteria), to the daemon's gate behavior (record.TreeGate.Open): a closed row
+// registered under that word holds a member's first start where the native gate stays closed.
+// The row's step is saved input, not record.DesignStepCriteria, so changing the daemon's word
+// changes neither side's input. An open row and a closed row of another step also compare.
+func TestTheSimulatorReadsARecordedCriteriaRowAsTheDaemonsGateDoes(t *testing.T) {
+	t.Parallel()
+	const rootKey, memberKey = "LEGION-87", "LEGION-88"
+	open := 0
+	cases := []struct {
+		name string
+		step string
+		open bool
+	}{
+		{"criteria registered closed", "criteria", false},
+		{"criteria registered open", "criteria", true},
+		{"another step registered closed", "notes", false},
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			root := traceRoot(rootKey, "A", "", 0, window.IssueTimeline{
+				Entries: []window.Entry{{At: traceAt(0), Tree: rootKey, Generation: 1}},
+			})
+			root.Gates = []window.GateEvent{
+				{At: traceAt(0), Kind: "registered", Artifact: "criteria-word-document", Step: row.step, Version: 1, Open: row.open},
+				{At: traceAt(0), Kind: "registered", Artifact: "criteria-word-spec", Step: "spec", Version: 1, Open: true},
+			}
+			gate := record.TreeGate{Steps: []record.DesignStep{"spec"}, Rows: map[record.DesignStep]record.DesignGate{}}
+			for _, event := range root.Gates {
+				step := record.DesignStep(event.Step)
+				native := record.DesignGate{Issue: rootKey, Step: step, ArtifactID: event.Artifact, LatestVersion: event.Version}
+				if event.Open {
+					native.ApprovedVersion = new(event.Version)
+				}
+				gate.Rows[step] = native
+			}
+			daemon := gate.Open()
+			if daemon {
+				open++
+			}
+			root.Gates = append(root.Gates, window.GateEvent{
+				At: traceAt(3), Kind: "opened", Artifact: "criteria-word-document", Version: 1,
+			})
+			member := &window.Issue{
+				Key: memberKey, Project: testProject,
+				Status:  []window.StatusAt{{At: traceAt(1), Status: "todo"}},
+				Parents: []window.ParentLink{{Parent: rootKey, From: traceAt(0)}},
+				Timeline: window.IssueTimeline{
+					Entries:  []window.Entry{{At: traceAt(1), Tree: rootKey, Generation: 1}},
+					Segments: []window.WorkSegment{traceWork(phase.Planning, 1, 2)},
+					Leaves:   []window.Leave{{At: traceAt(2), Status: "done"}},
+				},
+			}
+			w := window.Window{
+				Format: window.Format, Project: testProject, From: traceAt(0), To: traceAt(8),
+				GateSteps: []string{"spec"},
+				Caps:      []window.CapAt{{At: traceAt(-1), Cap: 2}},
+				Issues:    map[string]*window.Issue{rootKey: root, memberKey: member},
+			}
+			result, err := sim.Run(w, traceRun)
+			if err != nil {
+				t.Fatalf("run the recorded gate rows through the simulator under %+v: %v", traceRun, err)
+			}
+			start := result.Issues[memberKey].FirstStart
+			if !start.Equal(traceAt(1)) && !start.Equal(traceAt(3)) {
+				t.Fatalf("the member starts at %v, neither its arrival %v nor the row's opening %v: "+
+					"the comparison reads another hold", start, traceAt(1), traceAt(3))
+			}
+			simulated := start.Equal(traceAt(1))
+			if daemon != simulated {
+				t.Errorf("with %s, the daemon's gate is open: %t; the simulator starts the member at its arrival: %t; "+
+					"the recorded criteria word no longer reads as the daemon's does", row.name, daemon, simulated)
+			}
+		})
+	}
+	if open == 0 || open == len(cases) {
+		t.Fatalf("the daemon opens %d of the %d gates; the comparison needs one open and one closed", open, len(cases))
+	}
+}
+
+// approvalWordLengths gives the answer comparison its fixed draws: an hour for the architect,
+// planning and the answer, six hours for an unbound person piece, and no rework. Its window
+// holds no pull request, so the queue distributions are empty.
+type approvalWordLengths struct{}
+
+func (approvalWordLengths) Segment(at phase.Phase, _ *rand.Rand) sim.Work {
+	if at == phase.AwaitingPerson {
+		return sim.Work{Length: 6 * time.Hour}
+	}
+	return sim.Work{Length: time.Hour}
+}
+
+func (approvalWordLengths) SendBack(phase.Phase, *rand.Rand) (string, phase.Phase) {
+	return "", ""
+}
+
+func (approvalWordLengths) Stay(string, bool, *rand.Rand) (time.Duration, bool) {
+	return 0, false
+}
+
+func (approvalWordLengths) GroupRun(string, *rand.Rand) (time.Duration, bool) {
+	return 0, false
+}
+
+func (approvalWordLengths) Removal(string, *rand.Rand) string { return "" }
+
+func (approvalWordLengths) ReEnter(string, *rand.Rand) time.Duration { return 0 }
+
+func (approvalWordLengths) Answer(*rand.Rand) time.Duration { return time.Hour }
+
+func (approvalWordLengths) From(sim.Drawn) string {
+	return "the approval-word comparison's fixed draws"
+}
+
+// R13 holds the recorded approval word, which the simulator keeps for itself (sim's
+// askApproval), to the daemon's classification of a document's approval request
+// (record.RootAsk.GateRequestOf): the simulator binds an otherwise unambiguous person piece
+// naming that document to its ask's sampled answer exactly where the daemon names an approval
+// request of the document. Both sides read the same literal saved kind and artifact, not a
+// kind drawn from record.AskApproval, so a renamed native word changes no input.
+//
+// The architect runs from hour 0 to hour 1; the recorded wait begins then, as the ask opens.
+// Its sampled answer is hour 2, and planning takes one hour, ending at hour 3. A piece that
+// binds no answer takes the six-hour person draw instead and ends planning at hour 8. The spec
+// opens at hour 1.5, before either planning start, so it adds no other hold.
+func TestTheSimulatorReadsARecordedApprovalAsTheDaemonDoes(t *testing.T) {
+	t.Parallel()
+	const key, artifact = "LEGION-89", "approval-word-document"
+	approvals := 0
+	cases := []struct {
+		name     string
+		kind     string
+		artifact string
+	}{
+		{"approval of the waited document", "approval", artifact},
+		{"question", "question", ""},
+		{"approval of another document", "approval", "another-document"},
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			ask := window.Ask{ID: "approval-word-ask", Kind: row.kind, Artifact: row.artifact,
+				Opened: traceAt(1), Answered: traceAt(10), State: "answered"}
+			daemon := (record.RootAsk{Kind: ask.Kind, Artifact: ask.Artifact}).GateRequestOf(artifact)
+			if daemon {
+				approvals++
+			}
+			root := traceRoot(key, "A", "", 0, window.IssueTimeline{
+				Entries: []window.Entry{{At: traceAt(0), Tree: key, Generation: 1}},
+				Segments: []window.WorkSegment{
+					traceWork(phase.Admitted, 0, 1),
+					traceWork(phase.AwaitingPerson, 1, 2),
+					traceWork(phase.Planning, 2, 3),
+				},
+				Waits:  []window.Wait{{Kind: window.WaitPerson, Start: traceAt(1), End: traceAt(2), Artifact: artifact, Version: 1}},
+				Leaves: []window.Leave{{At: traceAt(3), Status: "done"}},
+			})
+			root.Asks = []window.Ask{ask}
+			root.Gates = []window.GateEvent{{
+				At: traceAt(1).Add(30 * time.Minute), Kind: "registered", Artifact: artifact, Step: "spec", Version: 1, Open: true,
+			}}
+			w := window.Window{
+				Format: window.Format, Project: testProject, From: traceAt(0), To: traceAt(12),
+				GateSteps: []string{"spec"},
+				Caps:      []window.CapAt{{At: traceAt(-1), Cap: 1}},
+				Issues:    map[string]*window.Issue{key: root},
+			}
+			opts := traceRun
+			opts.Lengths = approvalWordLengths{}
+			result, err := sim.Run(w, opts)
+			if err != nil {
+				t.Fatalf("run the recorded ask through the simulator under %+v: %v", opts, err)
+			}
+			done := result.Issues[key].Done
+			if !done.Equal(traceAt(3)) && !done.Equal(traceAt(8)) {
+				t.Fatalf("planning ends at %v, neither %v after the sampled answer nor %v after the person draw: "+
+					"the comparison reads another wait", done, traceAt(3), traceAt(8))
+			}
+			simulated := done.Equal(traceAt(3))
+			if daemon != simulated {
+				t.Errorf("with %s, the daemon names an approval request of the document: %t; the simulator binds "+
+					"the wait to the sampled answer: %t; the recorded approval word no longer reads as the daemon's does",
+					row.name, daemon, simulated)
+			}
+		})
+	}
+	if approvals == 0 || approvals == len(cases) {
+		t.Fatalf("the daemon names %d of the %d asks as approval requests of the document; "+
+			"the comparison needs one it names and one it does not", approvals, len(cases))
 	}
 }

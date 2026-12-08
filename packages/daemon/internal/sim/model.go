@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -959,10 +958,11 @@ func heldSince(in *window.Issue, at time.Time) (time.Time, bool) {
 // gate requires a row of where the deployment gates no step (record.TreeGate.Required:
 // "the empty list requires the spec step's record"). gateStepCriteria is the step a root's
 // registration joins to the steps a deployment gates where the daemon's rule says it does
-// (record.JoinsByRegistration).
+// (record.JoinsByRegistration, record.DesignStepCriteria). The simulator holds the recorded word
+// criteria itself, so a later daemon word changes no reading of the same saved input.
 const (
 	gateStepSpec     = raw.DesignStepSpec
-	gateStepCriteria = string(record.DesignStepCriteria)
+	gateStepCriteria = "criteria"
 )
 
 // gateRow is one required step's row of a tree's design gate as gateAt reads it: whether its

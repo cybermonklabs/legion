@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -202,6 +201,11 @@ func reworkOf(path []phase.Phase, to, sent phase.Phase) []phase.Phase {
 	return nil
 }
 
+// askApproval is the recorded kind of a document's approval request (record.AskApproval). The
+// simulator holds this word itself, so a later daemon word changes no reading of the same saved
+// input when a person wait names a document but no ask.
+const askApproval = "approval"
+
 // personAnswer binds a recorded person piece to its wait by start alone. An explicit ask ID
 // wins; without one, an exact artifact with one eligible approval is enough. Ask records hold
 // no version, so none is inferred. Ambiguous or missing identity retains the Segment model.
@@ -222,7 +226,7 @@ func (r *run) personAnswer(in *window.Issue, start time.Time) time.Time {
 				if ask.ID != wait.Ask {
 					continue
 				}
-			} else if wait.Artifact == "" || ask.Kind != record.AskApproval || ask.Artifact != wait.Artifact {
+			} else if wait.Artifact == "" || ask.Kind != askApproval || ask.Artifact != wait.Artifact {
 				continue
 			}
 			if match >= 0 {

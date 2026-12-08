@@ -50,6 +50,15 @@ body: |-
     the accepted phases or the `children` reason differ from the daemon's. Another compares a
     started parent in each of those worker phases and in `step` with the daemon's judgement of the
     started parents an open child holds, and fails where the simulator's list differs from it.
+    Every other phase but `awaiting_children` must also name no native started parent.
+    The past-review binding phases are also the simulator's own list, and a third test compares
+    its release of an unbound holder in every phase the daemon's rule can keep a slot in, so
+    adding a binding phase outside the working line also fails it.
+    The recorded criteria step `criteria` and document-approval kind `approval` are the simulator's
+    own words too. Two native parity tests compare whether a registered row holds a member's
+    first start and whether a document's ask supplies a person wait's sampled answer.
+    A native word change leaves the simulator's reading of identical saved inputs unchanged.
+    The native behavior comparison fails instead.
     Saved input has no next-change identity, so assumption 7 discloses the unavailable
     `OnNextChange` exemption instead of claiming full native parity. Opaque caller rules keep
     their existing ancestor-hold behavior. The ancestor-hold fixture corrects only native
