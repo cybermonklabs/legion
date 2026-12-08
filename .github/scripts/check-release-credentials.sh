@@ -135,10 +135,23 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
+<<<<<<< 840eca3303e3b9fca3306b744fac13a8f8a258a0
+# Scope: the three release workflows, dispatch-grant-backfill.yaml, which puts a file on releases
+# already published, and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
+# steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
+# names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
+# workflow.
+||||||| e1d913cca477f8dc94e99aa99fec09691b0d4e78
+# Scope: the three release workflows and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3
+# and 6 read jobs with steps, not reusable workflow calls such as release.yaml's worker_image.
+# Rule 4 reads the job it names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every
+# job of a workflow_run workflow.
+=======
 # Scope: the three release workflows, image-candidate.yaml and browser-image-publish.yaml, listed
 # in WORKFLOWS. Rules 1-3 and 6 read jobs with steps, not reusable workflow calls such as
 # release.yaml's worker_image or the publisher's build. Rule 4 reads the job it names. Rule 5
 # reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run workflow.
+>>>>>>> 0cb9f0a26a4bc900a5d0d5252e3e066d2bd9505b
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
 # CI runs it in ci.yaml's lint job.
@@ -182,7 +195,12 @@ RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
+<<<<<<< 840eca3303e3b9fca3306b744fac13a8f8a258a0
+BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
+||||||| e1d913cca477f8dc94e99aa99fec09691b0d4e78
+=======
 BROWSER_PUBLISH = Path(".github/workflows/browser-image-publish.yaml")
+>>>>>>> 0cb9f0a26a4bc900a5d0d5252e3e066d2bd9505b
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -210,7 +228,13 @@ TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 PUSH_COMMANDS = ("push-tag", "push-pin")
 PUSH_COMMAND = "release-push.sh push-tag or push-pin"
 # The workflows this check reads, in this order: a workflow joins the check here.
+<<<<<<< 840eca3303e3b9fca3306b744fac13a8f8a258a0
+WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
+||||||| e1d913cca477f8dc94e99aa99fec09691b0d4e78
+WORKFLOWS = [RELEASE, LISTENER, INFRA, CANDIDATE]
+=======
 WORKFLOWS = [RELEASE, LISTENER, INFRA, CANDIDATE, BROWSER_PUBLISH]
+>>>>>>> 0cb9f0a26a4bc900a5d0d5252e3e066d2bd9505b
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,

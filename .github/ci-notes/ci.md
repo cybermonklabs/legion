@@ -1665,6 +1665,29 @@ bound and the auth service's storm, alone", on a runner nothing else loads.
 
 ## The real-process memory tests, and why they are a job of their own
 
+<<<<<<< 840eca3303e3b9fca3306b744fac13a8f8a258a0
+The real-process memory tests (packages/envoy/cmd/dispatch, LEGION-481) start Dispatch processes,
+drive them over HTTP or the document websocket and measure resident memory from /proc or live
+heap from the collector's trace. The suite once took envoy-go red at go test's default ten-minute
+deadline (run 37116639565). The tests build only under the `memory` tag,
+which the step sets with `--config=memory`, so envoy-go's unit run leaves them out and this job runs them
+with a deadline of its own (`--test_timeout`). It runs only the tests the tag adds: the tagged
+build of the package's test target holds its untagged tests too, which envoy-go's unit has run
+already, so the step's `--test_filter` comes from .github/scripts/go-tagged-tests.sh, which reads
+the names off the source at run time. The assignment is a line of its own: under bash -e it
+carries the script's exit status, so an empty or refused list fails the step before Bazel runs.
+||||||| e1d913cca477f8dc94e99aa99fec09691b0d4e78
+The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
+row starts a Dispatch server, drives it over HTTP and the document websocket and reads its
+resident memory from /proc, and together they run past go test's default ten-minute deadline,
+which took envoy-go red at 600 s (run 37116639565). They build only under the `memory` tag,
+which the step sets with `--config=memory`, so envoy-go's unit run leaves them out and this job runs them
+with a deadline of its own (`--test_timeout`). It runs only the tests the tag adds: the tagged
+build of the package's test target holds its untagged tests too, which envoy-go's unit has run
+already, so the step's `--test_filter` comes from .github/scripts/go-tagged-tests.sh, which reads
+the names off the source at run time. The assignment is a line of its own: under bash -e it
+carries the script's exit status, so an empty or refused list fails the step before Bazel runs.
+=======
 The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
 row starts a Dispatch server, drives it over HTTP and the document websocket and reads its
 resident memory from /proc, and together they run past go test's default ten-minute deadline,
@@ -1677,6 +1700,7 @@ envoy-go's unit has run already, so the configuration's `tag` (arm64-memory in
 the tag adds, read off the source when the plan runs (taggedFilter,
 tools/bazelci/cmd/bazel-shards/tagged.go). The plan fails where the tag adds no test, so no run
 takes an empty filter, which would run every test.
+>>>>>>> 0cb9f0a26a4bc900a5d0d5252e3e066d2bd9505b
 
 The same configuration runs the CI store's memory test the same way, under the same tag and with
 its names in the same filter. The test, in packages/envoy/internal/cistore/heap_bound_test.go,
