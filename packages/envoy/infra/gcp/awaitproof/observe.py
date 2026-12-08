@@ -12,9 +12,15 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.parse
 
 
-RESOURCES = ("pods", "replicasets")
+NAMESPACE = "dispatch-await-proof"
+# Each resource's namespaced list and watch endpoint, and the kind a list item omits.
+RESOURCES = {
+    "pods": (f"/api/v1/namespaces/{NAMESPACE}/pods", "Pod"),
+    "replicasets": (f"/apis/apps/v1/namespaces/{NAMESPACE}/replicasets", "ReplicaSet"),
+}
 
 
 def record(stream, *, received_at=None, **fields):
@@ -27,13 +33,13 @@ def record(stream, *, received_at=None, **fields):
     stream.flush()
 
 
-def object_record(obj):
+def object_record(obj, kind=None):
     metadata = obj.get("metadata", {})
     spec = obj.get("spec", {})
     pod = spec.get("template", {}).get("spec", spec)
     status = obj.get("status", {})
     return {
-        "kind": obj.get("kind"),
+        "kind": obj.get("kind", kind),
         "name": metadata.get("name"),
         "namespace": metadata.get("namespace"),
         "uid": metadata.get("uid"),
@@ -76,23 +82,24 @@ def save_identity(path, process):
     temporary.replace(path)
 
 
-def kubectl(args):
+def kubectl_raw(args, path, timeout):
     return [
         args.kubectl,
         "--kubeconfig", args.kubeconfig,
         "--context", args.context,
-        "--namespace", "dispatch-await-proof",
+        f"--request-timeout={timeout}",
+        "get", "--raw", path,
     ]
 
 
 def start(args):
     args.directory.mkdir(parents=True, exist_ok=True)
     result = 0
-    for resource in RESOURCES:
+    for resource, (path, kind) in RESOURCES.items():
         prefix = args.directory / resource
         with prefix.with_suffix(".stderr.log").open("w") as errors:
             listed = subprocess.run(
-                kubectl(args) + ["get", resource, "--request-timeout=5s", "--chunk-size=0", "-o", "json"],
+                kubectl_raw(args, path, "5s"),
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, check=False,
             )
             received = time.time_ns()
@@ -101,10 +108,22 @@ def start(args):
                     record(history, received_at=received, event="LIST_ERROR", exitCode=listed.returncode)
                     result = 1
                     continue
-                snapshot = json.loads(listed.stdout)
-                version = snapshot["metadata"]["resourceVersion"]
+                try:
+                    snapshot = json.loads(listed.stdout)
+                    version = snapshot["metadata"]["resourceVersion"]
+                except (ValueError, KeyError, TypeError) as error:
+                    record(history, received_at=received, event="LIST_ERROR", exitCode=0,
+                           error=f"unreadable list: {error}")
+                    result = 1
+                    continue
                 record(history, received_at=received, event="LIST", resourceVersion=version,
-                       objects=[object_record(item) for item in snapshot.get("items", [])])
+                       objects=[object_record(item, kind) for item in snapshot.get("items") or []])
+                if not version:
+                    # A watch without a version would replay the current state, not continue the List.
+                    record(history, received_at=received, event="LIST_ERROR", exitCode=0,
+                           error="the List carries no resourceVersion, so no watch follows it")
+                    result = 1
+                    continue
             process = subprocess.Popen(
                 [sys.executable, str(Path(__file__).resolve()), "watch",
                  "--directory", str(args.directory), "--resource", resource,
@@ -128,6 +147,7 @@ def start(args):
 
 
 def watch(args):
+    path, _kind = RESOURCES[args.resource]
     prefix = args.directory / args.resource
     process = None
     stopping = False
@@ -147,10 +167,9 @@ def watch(args):
         try:
             if stopping:
                 return 0
+            query = urllib.parse.urlencode({"watch": "true", "resourceVersion": args.resource_version})
             process = subprocess.Popen(
-                kubectl(args) + ["get", args.resource, "--watch-only", "--output-watch-events",
-                                 "--resource-version", args.resource_version,
-                                 "--request-timeout=0", "-o", "json"],
+                kubectl_raw(args, f"{path}?{query}", "0"),
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             )
             save_identity(prefix.with_suffix(".kubectl.json"), process)

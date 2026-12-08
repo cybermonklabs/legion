@@ -11,6 +11,11 @@ on:
         options:
           - '4.34.2'
           - '4.35.0'
+      app-update-delay-seconds:
+        description: Seconds Apply 2 holds the app Deployment's registration while the listener's healthy update starts (0 to 120)
+        type: number
+        required: true
+        default: 15
 
 permissions:
   contents: read
@@ -22,6 +27,7 @@ jobs:
     timeout-minutes: 45
     env:
       SDK_VERSION: ${{ inputs.kubernetes-sdk }}
+      APP_UPDATE_DELAY_SECONDS: ${{ inputs.app-update-delay-seconds }}
       GOPROXY: https://proxy.golang.org|direct
       GOFLAGS: -p=2
       GOMAXPROCS: '2'
@@ -93,7 +99,7 @@ jobs:
       - name: Start pod and ReplicaSet history before Apply 2
         continue-on-error: true
         run: bash .github/scripts/dispatch-await-proof.sh start-history-never-ready
-      - name: Apply 2 - new pods never Ready
+      - name: Apply 2 - app pods never Ready after the listener update
         run: bash .github/scripts/dispatch-await-proof.sh apply-never-ready
       - name: Stop the Apply 2 observers by exact PID
         continue-on-error: true

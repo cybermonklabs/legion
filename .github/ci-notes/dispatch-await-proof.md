@@ -7,12 +7,13 @@ There are no recorded results in this change.
 ## Dispatch inputs
 
 The workflow is `.github/workflows/dispatch-await-proof.yaml`.
-Its only trigger is `workflow_dispatch`, and its only input is `kubernetes-sdk`, with choices `4.34.2` and `4.35.0`.
-Run both versions at the same fixture ref:
+Its only trigger is `workflow_dispatch`.
+Its inputs are `kubernetes-sdk`, with choices `4.34.2` and `4.35.0`, and `app-update-delay-seconds`, a whole number from 0 to 120 with default 15.
+Run both versions at the same fixture ref and delay:
 
 ```sh
-gh workflow run dispatch-await-proof.yaml --repo cybermonklabs/legion --ref <fixture-ref> -f kubernetes-sdk=4.34.2
-gh workflow run dispatch-await-proof.yaml --repo cybermonklabs/legion --ref <fixture-ref> -f kubernetes-sdk=4.35.0
+gh workflow run dispatch-await-proof.yaml --repo cybermonklabs/legion --ref <fixture-ref> -f kubernetes-sdk=4.34.2 -f app-update-delay-seconds=15
+gh workflow run dispatch-await-proof.yaml --repo cybermonklabs/legion --ref <fixture-ref> -f kubernetes-sdk=4.35.0 -f app-update-delay-seconds=15
 ```
 
 GitHub must first know the workflow on the default branch before it accepts a manual dispatch.
@@ -71,7 +72,16 @@ A test-only stack transform expresses generic consumer settings independently of
 - The app carries `minReadySeconds: 60` to exercise the additional availability delay used by an entrance that waits for new endpoints.
 There is no load balancer in this fixture.
 
-The transform does not change `spec.replicas`, strategies, pod templates, probes, sidecars, checksums, anti-affinity, topology spread or `skipAwait`.
+- Both pod templates carry `await-proof/step`, set to the Apply's phase (`apply-1` or `apply-2`).
+
+- The listener's `envoy-listener` container runs the healthy image at both Applies, through the program's `listenerImage` setting.
+The constructor's `envoyImage` still sets the app's container.
+
+- At Apply 2 the app's `await-proof/step` value resolves only after `app-update-delay-seconds`.
+The transform's result is marshaled after that value resolves, so the app Deployment's registration reaches the engine after the delay while the listener's registration is not held.
+
+The transform does not change `spec.replicas`, strategies, probes, sidecars, checksums, anti-affinity, topology spread or `skipAwait`.
+Its pod-template changes are the step annotation and the listener's image.
 The fixture uses the real resource-size resolver with smaller app and proxy requests, totaling `500m` CPU and `512Mi` per app pod.
 The listener keeps its constructor sizes.
 
@@ -108,27 +118,38 @@ The digest references and Docker image IDs are saved in the artifacts.
 It must succeed before the normal workflow sequence reaches Apply 2.
 The provider alone decides when that Apply is complete.
 
-`Apply 2 - new pods never Ready` changes the shared `EnvoyImage` input to the never-Ready image and runs a second actual `pulumi up`.
-The app's RollingUpdate can keep its old Ready ReplicaSet while the replacement never becomes Ready.
-The one-replica listener is intentionally different: Recreate stops its old pod before starting the replacement.
-Both shapes receive the update in the same Apply; resource diagnostics and state distinguish them, not two independent workflow verdicts.
+`Apply 2 - app pods never Ready after the listener update` changes the app's image to the never-Ready image and runs a second actual `pulumi up`.
+The listener keeps the healthy image, and its changed step annotation rolls it through Recreate to a new healthy pod.
+The app's RollingUpdate keeps its old Ready ReplicaSet while its replacement never becomes Ready.
+
+The delay orders the two updates on the component's one Kubernetes provider.
+The listener's update starts first, and its await of the namespace's Deployments subscribes the provider's shared Deployment informer while the app Deployment is still at its Apply 1 generation, with every old pod Ready.
+The app's update follows, raising its generation, and its await subscribes the same informer.
+The provider source this fixture targets checks that the cached generation equals the cached `observedGeneration`, not that the cached generation reaches the generation of the update it sent.
+So the app's await can accept the Apply 1 object from the cache and report the update complete while the new ReplicaSet has no Ready pod.
+That reading of the provider source is the hypothesis; this change records no run of it.
 
 Each step returns `pulumi up`'s own exit status, also saved in `apply-1.exit` or `apply-2.exit`.
 Neither Apply has an expected-failure assertion, `continue-on-error`, custom readiness poll, post-Apply guard or extra rollout gate.
 The observer steps alone use `continue-on-error`; they save command failures beside their output rather than affecting an Apply verdict.
 
-The hypothesis to test is a green Apply 2 at `4.34.2` and a red Apply 2 at `4.35.0`.
+The hypothesis to test is a green Apply 2 at both `4.34.2` and `4.35.0` with the default delay, while the history shows the app's new ReplicaSet without a Ready pod and its old pods still present when the Apply returns.
 That result has not been observed here.
-In particular, the old provider may already reject the two-replica RollingUpdate.
-A red baseline for the app refutes the simple provider-version explanation for that shape; it is not a reason to reduce the app to one replica, remove the real pods or turn the failed Apply into a passing test.
+A red Apply 2 refutes this ordering explanation for that run; it is not a reason to reduce the app to one replica, remove the real pods or turn the failed Apply into a passing test.
+A delay of 0 sends both registrations without the added hold, as a comparison of the same shape; it does not restore an Apply in which both workloads take the never-Ready image.
+The delay holds a registration only; it does not wait for the listener's rollout, so it orders the two updates by time rather than by a recorded event.
+Check the order the history and the Apply log record before attributing a run's verdict to the informer.
 A whole-Apply failure can also prevent a separate conclusion about a concurrently updating resource; read its own diagnostics before assigning it a verdict.
 Neither arm proves what a released component or a production Apply does.
 
 ## Pod and ReplicaSet history
 
-Before each Apply, a separate observer setup step makes one bounded List of pods and one of ReplicaSets, then starts watches from those Lists' resourceVersions.
+Before each Apply, a separate observer setup step reads one bounded List of pods and one of ReplicaSets from the Kubernetes API, then starts watches from those Lists' resourceVersions.
+Each List is `kubectl get --raw` of the namespaced collection (`/api/v1/namespaces/dispatch-await-proof/pods` and `/apis/apps/v1/namespaces/dispatch-await-proof/replicasets`) with a five-second request timeout.
+Each watch is `kubectl get --raw` of the same collection with `watch=true` and that List's `resourceVersion`, with no request timeout.
 The Lists capture the initial UIDs and images; the watches retain changes after each List even while the observer process starts.
-There is no readiness predicate, retry, sleep or wait for a pod condition.
+A List that returns no resourceVersion starts no watch and records `LIST_ERROR`.
+The observer has no readiness predicate, retry, sleep or wait for a pod condition.
 A List error records `LIST_ERROR` and its exit status without suppressing the subsequent Apply.
 A watch error, premature exit or missing stream is an observation coverage gap, not a successful rollout.
 
@@ -161,7 +182,7 @@ As with any hosted-runner workflow, a hard VM loss or the job's outer timeout ca
 The artifact name is `dispatch-await-proof-kubernetes-<version>-<run_id>-<run_attempt>`, retained for seven days.
 It contains:
 
-- `apply-1.log`, `apply-2.log`, their `.exit` files, and start/finish timestamps for steps that ran.
+- `apply-1.log`, `apply-2.log`, their `.exit` files, and start/finish timestamps for steps that ran; `inputs.txt` records the Apply 2 delay.
 
 - `kubernetes-sdk.json`, `pulumi-sdk.txt`, `program-go.mod`, `program-build.txt`, `program-sha256.txt`, `pulumi-cli.txt` and `installed-plugins.json`.
 
@@ -191,8 +212,9 @@ Go package compilation is capped at two packages concurrently.
 The kind create command has its standard 180-second setup bound.
 Each observer List has a five-second API request bound; that bound does not test or wait for readiness.
 The fixture sets create, update and delete resource timeouts to three minutes on its Deployments, which the Kubernetes provider owns.
-There is no new timeout input or production timeout policy.
+The Apply 2 delay, at most 120 seconds, holds the app's registration before the provider receives it and is outside that resource timeout.
+There is no new component timeout input or production timeout policy.
 Those bounds are configured limits, not timing or cost results.
 
 All formatting, workflow and shell checks, compilation and real Apply runs belong to the operator of this change.
-Before those runs, remaining factual questions include successful language-host program discovery, SDK/provider installation, scheduling and local digest-reference resolution on the pinned kind image, the healthy control completing inside the provider timeout, both version arms' actual await outcomes, and cleanup after a failed Apply.
+Before those runs, remaining factual questions include the shared informer's lifetime between the two awaits, the order in which the engine sends the two registrations, the transform callback running while another registration's transform is held, both version arms' actual await outcomes, and cleanup after the second Apply.

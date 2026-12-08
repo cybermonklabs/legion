@@ -7,6 +7,7 @@ module=$repo/packages/envoy/infra
 fixture=$module/gcp/awaitproof
 : "${PROOF_WORK:?the workflow must set PROOF_WORK under RUNNER_TEMP}"
 : "${SDK_VERSION:?the workflow must select SDK_VERSION}"
+: "${APP_UPDATE_DELAY_SECONDS:?the workflow must set APP_UPDATE_DELAY_SECONDS}"
 : "${GITHUB_RUN_ID:?}"
 : "${GITHUB_RUN_ATTEMPT:?}"
 work=$PROOF_WORK
@@ -39,6 +40,10 @@ prepare() {
     4.34.2|4.35.0) ;;
     *) printf 'SDK_VERSION must be 4.34.2 or 4.35.0\n' >&2; exit 2 ;;
   esac
+  if [[ ! "$APP_UPDATE_DELAY_SECONDS" =~ ^[0-9][0-9]?[0-9]?$ ]] || (( 10#$APP_UPDATE_DELAY_SECONDS > 120 )); then
+    printf 'APP_UPDATE_DELAY_SECONDS must be a whole number from 0 to 120\n' >&2
+    exit 2
+  fi
   mkdir -m 700 "$work"
   mkdir -p "$evidence" "$work/bin" "$work/image" "$PULUMI_HOME" "$work/backend"
   cd "$module"
@@ -53,8 +58,8 @@ prepare() {
   sha256sum "$fixture/dispatch-await-proof.test" >"$evidence/program-sha256.txt"
   CGO_ENABLED=0 go build -o "$work/image/fixture" "$fixture/image/main.go"
   cp "$fixture/kind.yaml" "$evidence/kind.yaml"
-  printf 'revision=%s\nrequested_sdk=%s\ncluster=%s\n' \
-    "$GITHUB_SHA" "$SDK_VERSION" "$cluster" >"$evidence/inputs.txt"
+  printf 'revision=%s\nrequested_sdk=%s\napp_update_delay_seconds=%s\ncluster=%s\n' \
+    "$GITHUB_SHA" "$SDK_VERSION" "$APP_UPDATE_DELAY_SECONDS" "$cluster" >"$evidence/inputs.txt"
   pulumi version >"$evidence/pulumi-cli.txt"
 }
 
@@ -123,13 +128,16 @@ history_stop() {
 }
 
 apply() {
-  local phase=$1 image=$2 status
+  local phase=$1 image=$2 delay=$3 status
   cd "$fixture"
   date -u +%Y-%m-%dT%H:%M:%S.%NZ >"$evidence/$phase.started.txt"
   set +e
   pulumi up --stack "$stack" --yes --skip-preview --non-interactive --color never --diff \
     --config "dispatch-await-proof:envoyImage=$(cat "$work/$image-image.txt")" \
     --config "dispatch-await-proof:proxyImage=$(cat "$work/proxy-image.txt")" \
+    --config "dispatch-await-proof:listenerImage=$(cat "$work/healthy-image.txt")" \
+    --config "dispatch-await-proof:phase=$phase" \
+    --config "dispatch-await-proof:appUpdateDelaySeconds=$delay" \
     2>&1 | tee "$evidence/$phase.log"
   status=${PIPESTATUS[0]}
   set -e
@@ -232,8 +240,8 @@ case "${1:-}" in
     history_stop apply-1
     history_stop apply-2
     ;;
-  apply-healthy) apply apply-1 healthy ;;
-  apply-never-ready) apply apply-2 never-ready ;;
+  apply-healthy) apply apply-1 healthy 0 ;;
+  apply-never-ready) apply apply-2 never-ready "$((10#$APP_UPDATE_DELAY_SECONDS))" ;;
   observe-healthy) observe after-apply-1 ;;
   observe-never-ready) observe after-apply-2 ;;
   cleanup-pulumi) cleanup_pulumi ;;
