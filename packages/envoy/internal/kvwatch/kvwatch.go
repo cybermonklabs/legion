@@ -77,13 +77,14 @@ type Cache interface {
 	// has passed its barrier: once the scan has ended the read writes a delete marker on the
 	// reserved key bus.BarrierKey (bus.KeyValue.WriteBarrier), its own consumer delivers a record
 	// at or past that marker's stream sequence (settling), and the stream's leader answers for
-	// every key Unmarked names (finishSettle, verifyUnmarked). A read that times out or ends
-	// before its end marker never completes, and neither does one whose barrier is not written,
-	// whose consumer does not reach the barrier within the idle timeout, or whose key list or
-	// leader reads fail (settleFailed): none removes anything. A watcher whose holder writes no
-	// key of its bucket (WithoutWrites) writes no barrier: it calls this once the scan has ended
-	// and the stream's leader has answered for every key the stream lists and every key Unmarked
-	// names (settleWithoutBarrier, verifyStored).
+	// every key Unmarked names and every key the answers need; a Dependent cache's answers are
+	// applied in stream sequence order (finishSettle, verifyUnmarked). A read that times out or
+	// ends before its end marker never completes, and neither does one whose barrier is not
+	// written, whose consumer does not reach the barrier within the idle timeout, or whose key
+	// list, leader reads or dependency resolution fail (settleFailed): none removes anything. A
+	// watcher whose holder writes no key of its bucket (WithoutWrites) writes no barrier: it
+	// calls this once the scan has ended and the stream's leader has answered for every key the
+	// stream lists and every key Unmarked names (settleWithoutBarrier, verifyStored).
 	CompleteRead(read Read)
 	// Unmarked names the keys the read has no evidence of among the entries the cache holds,
 	// which CompleteRead would remove now, and among stored, the keys the bucket's stream holds a
@@ -91,8 +92,9 @@ type Cache interface {
 	// The watcher asks once the read's own consumer has delivered a record at or past the read's
 	// barrier (bus.KeyValue.WriteBarrier), with stored listed from the stream's leader once it has
 	// stored through the barrier (bus.KeyValue.StoredKeys). It reads each named key from the
-	// stream's leader (bus.KeyValue.HeldFromLeader) before the read completes and applies each
-	// record found through Apply, so the completed read holds every key the bucket held at the
+	// stream's leader (bus.KeyValue.HeldFromLeader), resolves the answers' needs (Dependent), and
+	// applies every answer through Apply before the read completes, in stream sequence order
+	// for a Dependent cache. Thus the completed read holds every key the bucket held at the
 	// read's barrier, and CompleteRead removes only a row whose key the leader answered it holds
 	// no record of (verifyUnmarked). A watcher whose holder writes no key of its bucket asks once
 	// its scan has ended with stored nil, about the entries the cache holds alone: it reads every

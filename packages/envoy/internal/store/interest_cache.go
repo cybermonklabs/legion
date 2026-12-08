@@ -70,9 +70,9 @@ func (c interestCache) BeginRead(read kvwatch.Read) {
 
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered): a chunk into the copy of the
 // chunks, and anything else into the copy of the interests, which joins a manifest from the
-// chunks delivered before it (decodeStoredLocked). It logs a value it could not decode, which
-// evicted the interest. The revision fence keeps a delayed local write-through and a watcher
-// update from undoing each other.
+// chunks the consumer delivered first or leader verification resolved first (decodeStoredLocked).
+// It logs a value it could not decode, which evicted the interest. The revision fence keeps a
+// delayed local write-through and a watcher update from undoing each other.
 func (c interestCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	r := c.r
 	r.mu.Lock()
@@ -106,13 +106,34 @@ func (c interestCache) CompleteRead(kvwatch.Read) {
 // stream's keys, for the watcher to read from the stream's leader before the read completes
 // (kvwatch.Copy.Unmarked). Each copy is asked about its own keys of stored (kvchunk.SplitKeys):
 // the copy of the chunks about the chunk keys, and the copy of the interests about the rest, so no
-// chunk key is read as an interest and no chunk is removed without the leader's answer.
+// chunk key is read as an interest and no chunk is removed without the leader's answer. This order
+// names interests first; the watcher resolves their Needs and applies answers in stream order.
 func (c interestCache) Unmarked(stored []string) []string {
 	records, chunks := kvchunk.SplitKeys(stored)
 	r := c.r
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return append(r.cache.Unmarked(records), r.chunks.Unmarked(chunks)...)
+}
+
+// Needs names the chunks a put manifest needs that this registry's copy does not hold
+// (kvwatch.Dependent). A chunk, marker or record stored whole needs no other key. Each cursor
+// call takes the registry's read lock and releases it before the watcher can read a needed key.
+func (c interestCache) Needs(entry kvwatch.Entry) func() (key string, more bool) {
+	c.r.mu.RLock()
+	defer c.r.mu.RUnlock()
+	if entry.Op != kvwatch.OpPut || kvchunk.IsChunkKey(entry.Key) {
+		return nil
+	}
+	next := c.r.chunks.Needs(entry.Value)
+	if next == nil {
+		return nil
+	}
+	return func() (string, bool) {
+		c.r.mu.RLock()
+		defer c.r.mu.RUnlock()
+		return next()
+	}
 }
 
 // WaitForCacheReady blocks until both views answer, or until ctx is done. The interest watcher is

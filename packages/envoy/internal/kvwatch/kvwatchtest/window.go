@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -30,6 +31,8 @@ type WindowWatch struct {
 	jetstream.KeyValue
 	made, released, through            chan struct{}
 	madeOnce, releaseOnce, throughOnce sync.Once
+	barrier, passBarrier               chan struct{}
+	barrierOnce, passBarrierOnce       sync.Once
 }
 
 // NewWindowWatch is a WindowWatch over kv, a bucket's jetstream handle, that holds every watch made
@@ -41,6 +44,26 @@ func NewWindowWatch(kv jetstream.KeyValue) *WindowWatch {
 		released: make(chan struct{}),
 		through:  make(chan struct{}),
 	}
+}
+
+// NewBarrierWindowWatch is a WindowWatch that also hands over post-scan deliveries through the
+// first barrier. It holds that barrier before delivery until PassBarrier, and every delivery
+// after it until LetThrough. A test waits on Barrier, writes after the barrier was stored, then
+// calls PassBarrier: only the read's leader verification can apply those later writes.
+func NewBarrierWindowWatch(kv jetstream.KeyValue) *WindowWatch {
+	k := NewWindowWatch(kv)
+	k.barrier = make(chan struct{})
+	k.passBarrier = make(chan struct{})
+	return k
+}
+
+// Barrier is closed when a post-scan barrier has reached the forwarding goroutine, before that
+// barrier is delivered to the watcher. Only NewBarrierWindowWatch provides it.
+func (k *WindowWatch) Barrier() <-chan struct{} { return k.barrier }
+
+// PassBarrier lets the held barrier reach the watcher, leaving every later delivery held.
+func (k *WindowWatch) PassBarrier() {
+	k.passBarrierOnce.Do(func() { close(k.passBarrier) })
 }
 
 // Made is closed once the first watch made through the handle has made its consumer: the read
@@ -79,8 +102,8 @@ func (k *WindowWatch) WatchFiltered(ctx context.Context, keys []string, opts ...
 
 // hold holds watcher, a watch whose consumer the server has made, until Release, and returns it
 // with its updates forwarded: those up to its scan's end at once, every later one only after
-// LetThrough. ctx is the watch's own, whose end ends its subscription (nats.go), so a watch whose
-// ctx ends while it is held returns that end, and the forwarding ends with it.
+// LetThrough, except the deliveries through a barrier NewBarrierWindowWatch lets pass. ctx is the
+// watch's own, whose end ends its subscription, so forwarding ends with it.
 func (k *WindowWatch) hold(ctx context.Context, watcher jetstream.KeyWatcher) (jetstream.KeyWatcher, error) {
 	k.madeOnce.Do(func() { close(k.made) })
 	select {
@@ -92,12 +115,26 @@ func (k *WindowWatch) hold(ctx context.Context, watcher jetstream.KeyWatcher) (j
 	go func() {
 		defer close(updates)
 		ended := false
+		passedBarrier := false
 		for entry := range watcher.Updates() {
 			if ended {
-				select {
-				case <-k.through:
-				case <-ctx.Done():
-					return
+				if k.barrier != nil && !passedBarrier {
+					if entry != nil && entry.Key() == bus.BarrierKey {
+						k.barrierOnce.Do(func() { close(k.barrier) })
+						select {
+						case <-k.passBarrier:
+						case <-k.through:
+						case <-ctx.Done():
+							return
+						}
+						passedBarrier = true
+					}
+				} else {
+					select {
+					case <-k.through:
+					case <-ctx.Done():
+						return
+					}
 				}
 			}
 			select {

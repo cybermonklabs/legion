@@ -1,0 +1,308 @@
+package session
+
+import (
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The consumer's barrier is held before delivery. Another listener then writes a chunked record,
+// and only the barrier is released: the leader's answers must apply the chunks before the
+// manifest, even though Unmarked names the record first. No later consumer delivery can repair it.
+func TestAKnownSessionWrittenAfterTheReadBarrierIsHeldWholeFromTheLeader(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_known_leader_chunks"
+	known, other, kv := knownLeaderStores(t)
+	logs := &logtest.Recorder{}
+	window := kvwatchtest.NewBarrierWindowWatch(kv.WatchHandle())
+	known.watchOptions = append(known.watchOptions, kvwatch.WithLogger(slog.New(logs)))
+	known.startWatch(bus.NewKeyValue(kv.Legacy(), window, kv.Streams()))
+	t.Cleanup(window.LetThrough)
+	window.Release()
+	testwait.Receive(t, "the read's stored barrier before its delivery", window.Barrier())
+
+	topics := kvchunktest.Topics("leader", 600)
+	if err := other.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Title: "written after the barrier", Topics: topics}); err != nil {
+		t.Fatalf("record the session through the other listener: %v", err)
+	}
+	kvchunktest.HeadLayout(t, kv.Legacy(), sessionID)
+	if _, held := known.cached(sessionID); held {
+		t.Fatal("the consumer delivered the post-barrier record while its deliveries were held")
+	}
+	window.PassBarrier()
+	waitKnownLeaderRead(t, known, logs)
+
+	record, held := known.Get(sessionID)
+	if !held || record.Title != "written after the barrier" || !slices.Equal(record.Topics, topics) {
+		t.Fatalf("the completed leader verification holds %s = (held %t, title %q, %d topics), want the whole post-barrier record with %d topics while consumer deliveries remain held", sessionID, held, record.Title, len(record.Topics), len(topics))
+	}
+	var matched []string
+	known.MatchEach(topics[len(topics)-1], func(record KnownSession) { matched = append(matched, record.SessionID) })
+	if !slices.Equal(matched, []string{sessionID}) {
+		t.Fatalf("the completed leader verification matches %v for the last topic, want %s alone", matched, sessionID)
+	}
+}
+
+// A filtered read lists the manifest, then its leader read is held on a real connection. Another
+// listener replaces that chunk generation before the read reaches the server. The new chunks
+// were written after the list and are outside the watch's filter; only dependency reads can bring
+// them into the copy. Every consumer delivery after the barrier remains held.
+func TestAKnownSessionReplacedAfterTheKeyListIsHeldWholeFromTheLeader(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_known_leader_replaced"
+	known, other, kv := knownLeaderStores(t)
+	relay, leaderConn := knownLeaderRelay(t, kv)
+	release := make(chan struct{})
+	var once sync.Once
+	let := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	relay.HoldNext(release)
+
+	logs := &logtest.Recorder{}
+	window := kvwatchtest.NewBarrierWindowWatch(kv.WatchHandle())
+	known.watchOptions = append(known.watchOptions, kvwatch.WithLogger(slog.New(logs)), kvwatch.WithKeys(sessionID))
+	known.startWatch(bus.NewKeyValue(kv.Legacy(), window, knownLeaderReadsOn{JetStream: kv.Streams(), conn: leaderConn}))
+	t.Cleanup(window.LetThrough)
+	window.Release()
+	testwait.Receive(t, "the read's stored barrier before its delivery", window.Barrier())
+	if err := other.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Title: "listed generation", Topics: kvchunktest.Topics("listed", 600)}); err != nil {
+		t.Fatalf("record the generation the read will list: %v", err)
+	}
+	listed := kvchunktest.HeadLayout(t, kv.Legacy(), sessionID)
+	window.PassBarrier()
+	testwait.Until(t, "the manifest's leader read after the key list to reach the relay", func() (int, bool) {
+		kvwatchtest.RequireNoSettleFailure(t, logs, "the held manifest's read")
+		sent := relay.Sent()
+		return sent, sent > 0
+	})
+
+	topics := kvchunktest.Topics("replacement", 600)
+	if err := other.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Title: "replacement generation", Topics: topics}); err != nil {
+		t.Fatalf("replace the manifest while its leader read is held: %v", err)
+	}
+	replacement := kvchunktest.HeadLayout(t, kv.Legacy(), sessionID)
+	if replacement.Generation == listed.Generation {
+		t.Fatal("the replacement kept the listed chunk generation")
+	}
+	if _, held := known.cached(sessionID); held {
+		t.Fatal("the consumer delivered the record while its post-barrier deliveries were held")
+	}
+	let()
+	waitKnownLeaderRead(t, known, logs)
+
+	record, held := known.Get(sessionID)
+	if !held || record.Title != "replacement generation" || !slices.Equal(record.Topics, topics) {
+		t.Fatalf("the completed leader verification holds %s = (held %t, title %q, %d topics), want the whole replacement with %d topics whose chunks were written after the key list", sessionID, held, record.Title, len(record.Topics), len(topics))
+	}
+}
+
+// The leader answers a manifest, and its chunks are deleted before the leader is asked for them:
+// another listener rewrote the record in between, as a rewrite deletes the chunks it replaced. The
+// first chunk read is held on a real connection while the rewrite lands. The missing chunk makes
+// the read ask for the manifest again, which now names the rewrite's chunks, and those are read
+// too. Every consumer delivery after the barrier stays held, so only the leader's reads fill the
+// copy.
+func TestAKnownSessionRewrittenBetweenItsManifestAndChunkReadsIsHeldWholeFromTheLeader(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_known_leader_moved"
+	known, other, kv := knownLeaderStores(t)
+	relay, leaderConn := knownLeaderRelay(t, kv)
+	release := make(chan struct{})
+	var once sync.Once
+	let := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	// The first leader read, the listed manifest's, passes, and the second, a chunk's, is held.
+	relay.HoldNext(release)
+	relay.PassThenDrop(1, 0)
+
+	logs := &logtest.Recorder{}
+	window := kvwatchtest.NewBarrierWindowWatch(kv.WatchHandle())
+	known.watchOptions = append(known.watchOptions, kvwatch.WithLogger(slog.New(logs)), kvwatch.WithKeys(sessionID))
+	known.startWatch(bus.NewKeyValue(kv.Legacy(), window, knownLeaderReadsOn{JetStream: kv.Streams(), conn: leaderConn}))
+	t.Cleanup(window.LetThrough)
+	window.Release()
+	testwait.Receive(t, "the read's stored barrier before its delivery", window.Barrier())
+	if err := other.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Title: "first generation", Topics: kvchunktest.Topics("first", 600)}); err != nil {
+		t.Fatalf("record the generation the leader answers first: %v", err)
+	}
+	first := kvchunktest.HeadLayout(t, kv.Legacy(), sessionID)
+	window.PassBarrier()
+	testwait.Until(t, "a chunk read after the manifest's to reach the relay, or the read to complete without one", func() (int, bool) {
+		kvwatchtest.RequireNoSettleFailure(t, logs, "the held chunk's read")
+		sent := relay.Sent()
+		return sent, sent >= 2 || known.watch().Following()
+	})
+
+	topics := kvchunktest.Topics("rewrite", 600)
+	if err := other.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Title: "rewritten generation", Topics: topics}); err != nil {
+		t.Fatalf("rewrite the record while a chunk read is held: %v", err)
+	}
+	if slices.Contains(kvchunktest.Generations(kvchunktest.LiveChunkKeys(t, kv.Legacy())), first.Generation) {
+		t.Fatal("the rewrite left the first generation's chunks in the bucket: the order this row forces did not hold")
+	}
+	let()
+	waitKnownLeaderRead(t, known, logs)
+
+	record, held := known.Get(sessionID)
+	if !held || record.Title != "rewritten generation" || !slices.Equal(record.Topics, topics) {
+		t.Fatalf("the completed leader verification holds %s = (held %t, title %q, %d topics), want the whole rewrite with %d topics, read in place of the manifest whose chunks it deleted", sessionID, held, record.Title, len(record.Topics), len(topics))
+	}
+}
+
+// A manifest that passes layout validation can still claim far more chunks than the bucket holds,
+// here 2^50, with its first chunk missing. The read pulls one batch of needed chunks, at most
+// unmarkedReads, finds them missing, and asks for the manifest again; the leader answers the same
+// revision, so the manifest is damaged, as kvchunk.Read judges it, and is applied as a delivery of
+// it would be: the copy evicts it. The read still completes, with an unrelated record the leader
+// answered beside it, and no allocation or read is sized by the claimed count.
+func TestADamagedManifestClaimingHugeChunkCountCostsBoundedLeaderReadsAndTheReadCompletes(t *testing.T) {
+	t.Parallel()
+	const sessionID, validID = "ses_known_huge_manifest", "ses_known_valid_answer"
+	generation := strings.Repeat("A", 26)
+	known, other, kv := knownLeaderStores(t)
+	relay, leaderConn := knownLeaderRelay(t, kv)
+	logs := &logtest.Recorder{}
+	window := kvwatchtest.NewBarrierWindowWatch(kv.WatchHandle())
+	known.watchOptions = append(known.watchOptions, kvwatch.WithLogger(slog.New(logs)))
+	known.startWatch(bus.NewKeyValue(kv.Legacy(), window, knownLeaderReadsOn{JetStream: kv.Streams(), conn: leaderConn}))
+	t.Cleanup(window.LetThrough)
+	window.Release()
+	testwait.Receive(t, "the read's stored barrier before its delivery", window.Barrier())
+
+	manifest, err := json.Marshal(map[string]any{"chunked": kvchunk.Layout{
+		Generation: generation, Chunks: 1 << 50, Bytes: 1 << 50, SHA256: strings.Repeat("0", 64),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kvchunk.ReadLayout(manifest); err != nil {
+		t.Fatalf("the huge-count manifest must pass layout validation: %v", err)
+	}
+	if _, err := kv.Put(sessionID, manifest); err != nil {
+		t.Fatalf("store the manifest with a huge chunk count: %v", err)
+	}
+	if err := other.RecordWithin(testwait.Context(t), KnownSession{SessionID: validID, Title: "valid leader answer"}); err != nil {
+		t.Fatalf("record an unrelated valid answer: %v", err)
+	}
+	observer := kv.Streams().Conn()
+	requests, err := observer.SubscribeSync(relay.Subject())
+	if err != nil {
+		t.Fatalf("observe the leader reads: %v", err)
+	}
+	t.Cleanup(func() { _ = requests.Unsubscribe() })
+	if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the leader-read observer: %v", err)
+	}
+	window.PassBarrier()
+	waitKnownLeaderRead(t, known, logs)
+
+	if _, held := known.cached(sessionID); held {
+		t.Fatalf("the copy holds %s, whose manifest names chunks the bucket does not hold", sessionID)
+	}
+	if record, held := known.cached(validID); !held || record.Title != "valid leader answer" {
+		t.Fatalf("the completed read holds %s = (held %t, title %q), want the unrelated record the leader answered beside the damaged manifest", validID, held, record.Title)
+	}
+	// Every request the read sent reached the server before its answer, and the read completed
+	// after its answers, so a flush of the observer's connection puts every one in its queue.
+	if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the leader-read observer: %v", err)
+	}
+	queued, _, err := requests.Pending()
+	if err != nil {
+		t.Fatalf("count the observed leader reads: %v", err)
+	}
+	manifestReads, chunkReads := 0, 0
+	for range queued {
+		msg, err := requests.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read an observed leader request: %v", err)
+		}
+		var request struct {
+			Subject string `json:"last_by_subj"`
+		}
+		if err := json.Unmarshal(msg.Data, &request); err != nil {
+			t.Fatalf("decode an observed leader request: %v", err)
+		}
+		switch {
+		case strings.HasSuffix(request.Subject, "."+sessionID):
+			manifestReads++
+		case strings.Contains(request.Subject, "."+kvchunk.Prefix+generation+"."):
+			chunkReads++
+		}
+	}
+	const batch = 16 // kvwatch's unmarkedReads: the most needed keys one pull reads at once.
+	if manifestReads != 2 || chunkReads < 1 || chunkReads > batch {
+		t.Fatalf("the damaged manifest cost %d reads of itself and %d of its chunks, want 2 (the listed read and one read again at the same revision) and 1 to %d", manifestReads, chunkReads, batch)
+	}
+	if sent := relay.Sent(); sent > 2+batch+1 {
+		t.Fatalf("the read sent %d leader reads, want at most %d: the listed manifest and record, one batch of chunks and the manifest's read again", sent, 2+batch+1)
+	}
+}
+
+func knownLeaderRelay(t *testing.T, kv bus.KeyValue) (*testnats.UnansweredRelay, *nats.Conn) {
+	t.Helper()
+	relay := testnats.StartUnansweredRelayOn(t, kv.Streams().Conn().ConnectedUrl(), "$JS.API.STREAM.MSG.GET.KV_"+kv.Bucket())
+	var options []bus.ConnectOption
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		options = append(options, bus.WithBucketReadTimeout(time.Until(end)))
+	}
+	client, err := bus.Connect([]string{relay.URL()}, options...)
+	if err != nil {
+		t.Fatalf("connect the leader reader through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return relay, client.Connection()
+}
+
+// knownLeaderReadsOn keeps watch and stream operations on the bucket's connection, while the key
+// list and leader reads use conn, whose relay can hold a request without holding the consumer.
+type knownLeaderReadsOn struct {
+	jetstream.JetStream
+	conn *nats.Conn
+}
+
+func (s knownLeaderReadsOn) Conn() *nats.Conn { return s.conn }
+
+func knownLeaderStores(t *testing.T) (*KnownSessions, *KnownSessions, bus.KeyValue) {
+	t.Helper()
+	conn := kvchunktest.SmallPayloadNATS(t)
+	open := func() *KnownSessions {
+		s, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1))
+		if err != nil {
+			t.Fatalf("open the known-session store: %v", err)
+		}
+		t.Cleanup(s.StopWatch)
+		testwait.Until(t, "the known-session store's first read to complete", func() (bool, bool) {
+			opened := s.Opened()
+			return opened, opened
+		})
+		return s
+	}
+	known, other := open(), open()
+	known.watch().End(testwait.Context(t))
+	return known, other, known.watch().KV()
+}
+
+func waitKnownLeaderRead(t *testing.T, known *KnownSessions, logs *logtest.Recorder) {
+	t.Helper()
+	testwait.Until(t, "the known-session read to complete while post-barrier deliveries remain held", func() (bool, bool) {
+		kvwatchtest.RequireNoSettleFailure(t, logs, "the known-session leader read")
+		following := known.watch().Following()
+		return following, following
+	})
+}

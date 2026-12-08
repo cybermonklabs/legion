@@ -1,10 +1,12 @@
 package kvwatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -170,6 +172,13 @@ func (w *Watcher) settleWithoutBarrier(generation uint64, read Read) {
 // once.
 const unmarkedReads = 16
 
+// RewrittenReadAttempts bounds how many times a record is read again after a rewrite deleted, under
+// the read, a key the record needs: resolveNeeds reads a leader's answer whose needed key the
+// leader holds no record of again up to this many times while each read answers another revision,
+// and kvchunk.Read reads a record whose chunk it could not find by the same bound. It lives here
+// because kvchunk imports kvwatch.
+const RewrittenReadAttempts = 5
+
 // verifyUnmarked reads from the stream's leader each key generation's read has no evidence of
 // (Cache.Unmarked): each row of the copy, which CompleteRead would remove, and each key of the
 // watcher's keys (WithKeys) the bucket's stream holds a message on (bus.KeyValue.StoredKeys, asked
@@ -248,14 +257,19 @@ func (w *Watcher) verifyStored(generation uint64, read Read) error {
 // bucket's stream holds a message on, from a leader that has stored through sequence through
 // (bus.KeyValue.StoredKeys), asks the cache which keys the read has no evidence of
 // (Cache.Unmarked), and reads those from the stream's leader, and every listed key too when every
-// is set, at most unmarkedReads at once, then applies each record the leader answers through
-// Cache.Apply. With every set the cache is asked about its own rows alone (stored nil), since
-// every listed key is read whatever the cache answers for it, and a key's newest message is read
-// and applied whatever it is (bus.KeyValue.NewestHeldFromLeader); without it the cache is asked
-// about its rows and the listed keys, and a key whose newest message is a marker reads as one
-// holding no record (bus.KeyValue.HeldFromLeader) and is left for CompleteRead. The first failure
-// ends the rest and is returned, and nothing is applied then. A read that may no longer complete,
-// or a generation replaced or stopped meanwhile, reads and applies nothing.
+// is set, at most unmarkedReads at once. For a Dependent cache it then resolves each answer's
+// needs before applying anything (resolveNeeds): it reads from the leader each needed key no read
+// of this verification has read, and an answer whose needed key the leader holds no record of is
+// read again as kvchunk.Read reads such a record. A Dependent cache's answers are applied through
+// Cache.Apply in ascending stream sequence, the order its consumer delivers them in, so a manifest
+// follows its chunks; other caches' answers are applied in the order their keys were read.
+// With every set the cache is asked about its own rows alone (stored nil), since every listed key
+// is read whatever the cache answers for it, and a key's newest message is read and applied
+// whatever it is (bus.KeyValue.NewestHeldFromLeader); without it the cache is asked about its rows
+// and the listed keys, and a key whose newest message is a marker reads as one holding no record
+// (bus.KeyValue.HeldFromLeader) and is left for CompleteRead. The first failure ends the rest and
+// is returned, and nothing is applied then. A read that may no longer complete, or a generation
+// replaced or stopped meanwhile, reads and applies nothing.
 func (w *Watcher) verifyFromLeader(generation uint64, read Read, through uint64, every bool) error {
 	w.mu.RLock()
 	completes := w.completes(generation)
@@ -288,32 +302,53 @@ func (w *Watcher) verifyFromLeader(generation uint64, read Read, through uint64,
 	if every {
 		newest = kv.NewestHeldFromLeader
 	}
-	held := make([]nats.KeyValueEntry, len(keys))
-	reads, ctx := errgroup.WithContext(context.Background())
-	reads.SetLimit(unmarkedReads)
-	for i, key := range keys {
-		reads.Go(func() error {
-			if !w.current(generation) {
+	readKeys := func(keys []string) ([]nats.KeyValueEntry, error) {
+		held := make([]nats.KeyValueEntry, len(keys))
+		reads, ctx := errgroup.WithContext(context.Background())
+		reads.SetLimit(unmarkedReads)
+		for i, key := range keys {
+			reads.Go(func() error {
+				if !w.current(generation) {
+					return nil
+				}
+				entry, err := newest(ctx, key)
+				switch {
+				case err == nil:
+					held[i] = entry
+				case errors.Is(err, nats.ErrKeyNotFound):
+				default:
+					return err
+				}
 				return nil
-			}
-			entry, err := newest(ctx, key)
-			switch {
-			case err == nil:
-				held[i] = entry
-			case errors.Is(err, nats.ErrKeyNotFound):
-			default:
-				return err
-			}
-			return nil
-		})
+			})
+		}
+		if err := reads.Wait(); err != nil {
+			return nil, fmt.Errorf("read from the stream's leader a key of KV bucket %s before the read completes: %w", w.bucket, err)
+		}
+		return held, nil
 	}
-	if err := reads.Wait(); err != nil {
-		return fmt.Errorf("read from the stream's leader a key of KV bucket %s before the read completes: %w", w.bucket, err)
+	held, err := readKeys(keys)
+	if err != nil {
+		return err
+	}
+	dependent, hasNeeds := w.cache.(Dependent)
+	if hasNeeds {
+		var resolved bool
+		held, resolved, err = w.resolveNeeds(generation, dependent, keys, held, readKeys)
+		if err != nil || !resolved {
+			return err
+		}
 	}
 	w.applyMu.Lock()
 	defer w.applyMu.Unlock()
 	if !w.current(generation) {
 		return nil
+	}
+	if hasNeeds {
+		held = slices.DeleteFunc(held, func(entry nats.KeyValueEntry) bool { return entry == nil })
+		slices.SortFunc(held, func(a, b nats.KeyValueEntry) int {
+			return cmp.Compare(a.Revision(), b.Revision())
+		})
 	}
 	for _, entry := range held {
 		if entry != nil {
@@ -321,6 +356,121 @@ func (w *Watcher) verifyFromLeader(generation uint64, read Read, through uint64,
 		}
 	}
 	return nil
+}
+
+// resolveNeeds resolves the needs of each answer in held, the leader's answers to keys, before any
+// is applied, and returns held with the answers of every needed key it read appended. It reports
+// false, with nothing to apply, once the read may no longer complete. For each answer it reads the
+// keys the answer needs (readNeeds). An answer one of whose needed keys the leader holds no record
+// of is read again, as kvchunk.Read reads a record one of whose chunks it could not find: an
+// answer at the same revision is damaged, and is kept for Apply to evict and fence as a delivery of
+// it would; none at all leaves the key for CompleteRead; one at another revision is resolved in
+// its place, up to RewrittenReadAttempts reads, past which the verification fails naming the key.
+func (w *Watcher) resolveNeeds(generation uint64, dependent Dependent, keys []string, held []nats.KeyValueEntry,
+	readKeys func([]string) ([]nats.KeyValueEntry, error)) ([]nats.KeyValueEntry, bool, error) {
+	positions := make(map[string]int, len(keys))
+	for i, key := range keys {
+		positions[key] = i
+	}
+	// held grows as readNeeds appends the answers of needed keys, whose own needs it resolves too.
+	for i := 0; i < len(held); i++ {
+		for attempt := 1; held[i] != nil; attempt++ {
+			var missing, completes bool
+			var err error
+			held, missing, completes, err = w.readNeeds(generation, dependent, held, i, positions, readKeys)
+			if err != nil || !completes {
+				return nil, false, err
+			}
+			if !missing {
+				break
+			}
+			answers, err := readKeys([]string{held[i].Key()})
+			if err != nil {
+				return nil, false, err
+			}
+			latest := answers[0]
+			if latest != nil && latest.Revision() == held[i].Revision() {
+				break
+			}
+			if latest != nil && attempt == RewrittenReadAttempts {
+				return nil, false, fmt.Errorf("resolve key %s of KV bucket %s before the read completes: it was rewritten under each of %d reads from the stream's leader",
+					held[i].Key(), w.bucket, attempt)
+			}
+			held[i] = latest
+		}
+	}
+	return held, true, nil
+}
+
+// readNeeds reads from the stream's leader the keys held[owner] needs (Dependent.Needs) that no
+// read of this verification has read, and appends their answers to held, positions naming where
+// in held each key read so far stands. It pulls at most unmarkedReads keys from the cursor before
+// it reads them, the cursor only under applyMu and every read under no lock, and it stops at the
+// first needed key the leader holds no record of (missing), so neither an allocation nor a read
+// is sized by what an answer claims to need. completes is false, with nothing read, once the read
+// may no longer complete.
+func (w *Watcher) readNeeds(generation uint64, dependent Dependent, held []nats.KeyValueEntry, owner int, positions map[string]int,
+	readKeys func([]string) ([]nats.KeyValueEntry, error)) (_ []nats.KeyValueEntry, missing, completes bool, err error) {
+	if !w.lockApplyWhileCompletes(generation) {
+		return held, false, false, nil
+	}
+	next := dependent.Needs(LegacyEntry(held[owner]))
+	w.applyMu.Unlock()
+	for done := next == nil; !done; {
+		if !w.lockApplyWhileCompletes(generation) {
+			return held, false, false, nil
+		}
+		var needed []string
+		for !done && !missing && len(needed) < unmarkedReads {
+			key, more := next()
+			at, read := positions[key]
+			switch {
+			case !more:
+				done = true
+			case !read:
+				positions[key] = len(held) + len(needed)
+				needed = append(needed, key)
+			case at >= len(held):
+				// Already among needed.
+			case held[at] == nil || held[at].Operation() != nats.KeyValuePut:
+				missing = true
+			}
+		}
+		w.applyMu.Unlock()
+		if missing {
+			for _, key := range needed {
+				delete(positions, key)
+			}
+			return held, true, true, nil
+		}
+		if len(needed) == 0 {
+			break
+		}
+		answers, err := readKeys(needed)
+		if err != nil {
+			return nil, false, false, err
+		}
+		held = append(held, answers...)
+		for _, entry := range answers {
+			if entry == nil || entry.Operation() != nats.KeyValuePut {
+				return held, true, true, nil
+			}
+		}
+	}
+	return held, false, true, nil
+}
+
+// lockApplyWhileCompletes takes applyMu, as a hook is called, and reports true while generation's
+// read may complete; otherwise it lets applyMu go again and reports false.
+func (w *Watcher) lockApplyWhileCompletes(generation uint64) bool {
+	w.applyMu.Lock()
+	w.mu.RLock()
+	completes := w.completes(generation)
+	w.mu.RUnlock()
+	if !completes {
+		w.applyMu.Unlock()
+	}
+	return completes
 }
 
 // listedAndUnmarked is listed, the keys the stream lists, followed by every key of unmarked, the

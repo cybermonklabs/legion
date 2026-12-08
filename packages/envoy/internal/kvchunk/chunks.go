@@ -95,10 +95,10 @@ func SplitKeys(keys []string) (records, chunks []string) {
 
 // Join is the record value, a value under a record's key that the watcher delivered, stores, with
 // its layout: value itself for a record stored whole, and for a manifest the chunks it names,
-// joined from the copy. The watcher delivers each key's last message in stream order, and a write
-// stores a manifest's chunks before the manifest, so the copy holds every chunk a manifest names
-// by the time the watcher delivers the manifest; one it does not hold, and chunks that do not join
-// into what the manifest names, are ErrDamaged.
+// joined from the copy. The consumer delivers in stream order, and leader verification resolves
+// missing chunks (Needs) before applying its answers in that order too. A write stores a
+// manifest's chunks first, so both paths apply them before its manifest. A chunk the copy does
+// not hold, and chunks that do not join into what the manifest names, are ErrDamaged.
 func (c *Chunks) Join(value []byte) ([]byte, Layout, error) {
 	layout, err := ReadLayout(value)
 	if err != nil || !layout.Chunked() {
@@ -111,6 +111,29 @@ func (c *Chunks) Join(value []byte) ([]byte, Layout, error) {
 		return nil, fmt.Errorf("%w: the copy holds no %s", ErrDamaged, key)
 	})
 	return record, layout, err
+}
+
+// Needs returns a cursor over the chunks value's manifest needs that this copy does not hold,
+// or nil for a value stored whole or a layout that cannot be read (Join reports that error).
+// Each call checks one key at a time, stopping at the next missing chunk, so no allocation is
+// sized by a manifest's unverified count. The caller holds the cache's lock both here and at each
+// call of the cursor, never between calls.
+func (c *Chunks) Needs(value []byte) func() (key string, more bool) {
+	layout, err := ReadLayout(value)
+	if err != nil || !layout.Chunked() {
+		return nil
+	}
+	index := 0
+	return func() (string, bool) {
+		for index < layout.Chunks {
+			key := layout.key(index)
+			index++
+			if _, held := c.copy.Get(key); !held {
+				return key, true
+			}
+		}
+		return "", false
+	}
 }
 
 // Unnamed is every chunk of the copy whose generation named does not report and that the copy took
