@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 )
 
 // CensusTableLimit is the largest pg_total_relation_size (table, indexes and TOAST) of an
@@ -229,13 +230,13 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //     (tableSizeExemption), or it is a marked single concurrent index build, or every statement
 //     of it that touches the table is a bounded write of that table (boundedWrites); or a table
 //     the census cannot read within l's Timeout or the statement timeout;
-//   - a lock holder on a touched table that would hold the migration past its lock bound, l's
-//     firstLockTimeout (FirstLockTimeout) on a transactional migration's first-locked tables, l's
-//     IndexBuildTimeout on a non-transactional migration's, and otherwise l's Timeout or the
-//     migration's own SET LOCAL lock_timeout (lockBounds, holderRefusal): a transaction at least
-//     LongTransaction old, one whose age Postgres hides from the census's role or does not record
-//     (track_activities off), or an autovacuum Postgres will not cancel or may not; each such
-//     refusal carries the holder's diagnosis (holderDiagnosis);
+//   - a lock holder that can block the migration: a transaction at least LongTransaction old,
+//     one whose age Postgres hides or does not record, or an autovacuum Postgres may not cancel.
+//     The bound is l's firstLockTimeout (FirstLockTimeout) on a transactional migration's
+//     first-locked tables and l's IndexBuildTimeout on a non-transactional migration's table.
+//     Otherwise it is l's Timeout or the migration's own SET LOCAL lock_timeout, including for
+//     conflicting locks on a TOAST table that ALTER TABLE locks to set or reset storage options
+//     (lockBounds, holderRefusal). Each refusal carries the holder's diagnosis (holderDiagnosis);
 //   - a census that answers non-zero, or that fails or answers anything but one integer - one that
 //     names a table or column the database does not have included, even behind an earlier pending
 //     migration that may create it, since the census cannot tell that from a typo without applying
@@ -441,8 +442,10 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		} else if kinds != "" {
 			entry.exemptionVoided = fmt.Sprintf("its statements are only %s, which would exempt it from the limit, but %s them", kinds, runsCode)
 		}
+		// A marked concurrent drop is exempt as catalog-only work instead (TableSizeExemption,
+		// catalogOnlyDrop), so only a build takes this exception.
 		if migration.NonTransactional {
-			if _, err := concurrentIndexOf(classified.statements); err == nil {
+			if statement, err := concurrentIndexOf(classified.statements); err == nil && !statement.Drop {
 				if runsCode == "" {
 					entry.ConcurrentIndex = true
 				} else {
@@ -487,6 +490,9 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 			if err := l.censusTable(ctx, tx, table, options, bounds, &entry, writes); err != nil {
 				return nil, err
 			}
+		}
+		if err := censusToastLocks(ctx, tx, p.statements, bounds.statements, options.LongTransaction, &entry); err != nil {
+			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
 		}
 		// A concurrent index build (ConcurrentIndex) is a single non-unique index: it changes none of
 		// the keys, the rules, the row-level security, the children and the triggers a later
@@ -652,11 +658,12 @@ func (l Locking) lockBoundsOf(ctx context.Context, tx pgx.Tx, entry *MigrationCe
 // inside a lock_timeout longer than deadlock_timeout, or none (0). Each lock_timeout the migration
 // waits under is set in a savepoint, so Postgres reads it as the migration's own SET would and the
 // census keeps its own: for a non-transactional migration, l's IndexBuildTimeout, under which
-// ExecNonTransactional runs the build and the drop of its leftover, and which no SET of the
-// migration's can replace, since ExecNonTransactional refuses any text but the one build; for a
-// transactional one, each of migrationLockTimeouts. A value set_config refuses - one the
-// migration would fail on, or SET syntax such as DEFAULT that set_config does not take - is
-// refused: the census cannot judge the migration's lock holders against it.
+// ExecNonTransactional runs its concurrent build or drop and the drop of a build's leftover, and
+// which no SET of the migration's can replace, since ExecNonTransactional refuses any text but
+// that one build or drop; for a transactional one, each of migrationLockTimeouts. A value
+// set_config refuses - one the migration would fail on, or SET syntax such as DEFAULT that
+// set_config does not take - is refused: the census cannot judge the migration's lock holders
+// against it.
 func (l Locking) lockBoundOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus) (lockBound, error) {
 	var settings []string
 	if entry.Migration.NonTransactional {
@@ -822,7 +829,7 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 		return fmt.Errorf("census: look for %s: %w", name, err)
 	}
 	table.Exists = true
-	holders, err := lockHolders(ctx, tx, oid)
+	holders, err := lockHolders(ctx, tx, oid, lockHoldersQuery)
 	if err != nil {
 		return fmt.Errorf("census: read lock holders of %s: %w", name, err)
 	}
@@ -909,12 +916,73 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 // would not find it without one, so a table the migration names with its schema (other.things) is
 // counted, where quoting the touched name as one identifier would name no table.
 const tableQuery = `
-	select c.oid, c.oid::regclass::text,
-		age(c.relfrozenxid) >= least(current_setting('autovacuum_freeze_max_age')::bigint, coalesce(
+	select c.oid, c.oid::regclass::text, ` + pastFreezeAgeSQL + `
+	from pg_class c where c.oid = to_regclass($1)`
+
+const pastFreezeAgeSQL = `age(c.relfrozenxid) >= least(current_setting('autovacuum_freeze_max_age')::bigint, coalesce(
 			(select option_value::bigint from pg_options_to_table(c.reloptions) where option_name = 'autovacuum_freeze_max_age'), 2147483647))
 		or mxid_age(c.relminmxid) >= least(current_setting('autovacuum_multixact_freeze_max_age')::bigint, coalesce(
-			(select option_value::bigint from pg_options_to_table(c.reloptions) where option_name = 'autovacuum_multixact_freeze_max_age'), 2147483647))
-	from pg_class c where c.oid = to_regclass($1)`
+			(select option_value::bigint from pg_options_to_table(c.reloptions) where option_name = 'autovacuum_multixact_freeze_max_age'), 2147483647))`
+
+// censusToastLocks checks the attached TOAST relations a storage-option ALTER TABLE can lock.
+// Even changing only the heap's fillfactor takes SHARE UPDATE EXCLUSIVE on TOAST. The runner's
+// first lock does not, so judge TOAST holders under the statements' bound.
+func censusToastLocks(ctx context.Context, tx pgx.Tx, statements []statement, bound lockBound, long time.Duration, entry *MigrationCensus) error {
+	var names []string
+	for _, s := range statements {
+		alter := s.tree.GetAlterTableStmt()
+		if alter.GetObjtype() != pg_query.ObjectType_OBJECT_TABLE {
+			continue
+		}
+		for _, item := range alter.GetCmds() {
+			subtype := item.GetAlterTableCmd().GetSubtype()
+			if subtype == pg_query.AlterTableType_AT_SetRelOptions || subtype == pg_query.AlterTableType_AT_ResetRelOptions {
+				names = append(names, rangeVarOf(alter.GetRelation()).sanitized())
+				break
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	type toastRelation struct {
+		oid           uint32
+		toast, parent string
+		pastFreezeAge bool
+	}
+	rows, err := tx.Query(ctx, toastRelationsQuery, names)
+	if err != nil {
+		return fmt.Errorf("read attached TOAST relations: %w", err)
+	}
+	relations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (toastRelation, error) {
+		var r toastRelation
+		err := row.Scan(&r.oid, &r.toast, &r.parent, &r.pastFreezeAge)
+		return r, err
+	})
+	if err != nil {
+		return fmt.Errorf("read attached TOAST relations: %w", err)
+	}
+	for _, r := range relations {
+		name := "TOAST relation " + r.toast + " (parent " + r.parent + ")"
+		holders, err := lockHolders(ctx, tx, r.oid, toastLockHoldersQuery)
+		if err != nil {
+			return fmt.Errorf("read lock holders of %s: %w", name, err)
+		}
+		for _, holder := range holders {
+			if reason := holderRefusal(holder, name, r.pastFreezeAge, bound, long); reason != "" {
+				entry.Refusals = append(entry.Refusals, reason+"; "+holderDiagnosis(ctx, tx, holder.PID))
+			}
+		}
+	}
+	return nil
+}
+
+// Match each parent once, even if several statements or different spellings name it.
+const toastRelationsQuery = `
+	select c.oid, c.oid::regclass::text, parent.oid::regclass::text, ` + pastFreezeAgeSQL + `
+	from pg_class parent join pg_class c on c.oid = parent.reltoastrelid
+	where parent.oid in (select to_regclass(name) from unnest($1::text[]) as names(name))
+	order by parent.oid`
 
 // lockHolder is a session holding a lock on a touched table. antiWraparound says whether an
 // autovacuum holder's activity text marks it as run to prevent wraparound, which autovacuum writes
@@ -930,14 +998,14 @@ type lockHolder struct {
 // pg_locks, rather than taken from a copy an earlier read in the transaction left. One is an autovacuum worker when
 // pg_stat_activity says so, or, to a role without pg_read_all_stats, which sees no other role's
 // backend_type, when it runs as no role (a client session of another role shows its role); either
-// way only while every lock it holds on the table is the SHARE UPDATE EXCLUSIVE a vacuum or an
+// way only while every lock it reads for that holder is the SHARE UPDATE EXCLUSIVE a vacuum or an
 // analyze takes. A transaction's age is measured at the read (clock_timestamp()), not at the
 // census's own start, which can be minutes earlier.
-func lockHolders(ctx context.Context, tx pgx.Tx, oid uint32) ([]lockHolder, error) {
+func lockHolders(ctx context.Context, tx pgx.Tx, oid uint32, query string) ([]lockHolder, error) {
 	if err := freshActivity(ctx, tx); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, lockHoldersQuery, oid)
+	rows, err := tx.Query(ctx, query, oid)
 	if err != nil {
 		return nil, err
 	}
@@ -952,7 +1020,14 @@ func lockHolders(ctx context.Context, tx pgx.Tx, oid uint32) ([]lockHolder, erro
 // one row a session, in the order of a lockHolder's fields: pid, user, application, state, the
 // transaction's age, whether it is an autovacuum, and whether its activity marks it
 // anti-wraparound.
-const lockHoldersQuery = `
+const lockHoldersQuery = lockHoldersSelect + lockHoldersGroup
+
+// These are the relation lock modes that conflict with SHARE UPDATE EXCLUSIVE. Ordinary access
+// and row locks on TOAST cannot block a storage-option change.
+const toastLockHoldersQuery = lockHoldersSelect + `
+		and l.mode in ('ShareUpdateExclusiveLock', 'ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')` + lockHoldersGroup
+
+const lockHoldersSelect = `
 	select a.pid, coalesce(a.usename, ''), coalesce(a.application_name, ''), coalesce(a.state, ''),
 		clock_timestamp() - a.xact_start,
 		coalesce(a.backend_type = 'autovacuum worker', a.usesysid is null) and bool_and(l.mode = 'ShareUpdateExclusiveLock'),
@@ -960,7 +1035,9 @@ const lockHoldersQuery = `
 	from pg_locks l join pg_stat_activity a on a.pid = l.pid
 	where l.granted and l.locktype = 'relation' and l.relation = $1
 		and l.database = (select oid from pg_database where datname = current_database())
-		and l.pid <> pg_backend_pid()
+		and l.pid <> pg_backend_pid()`
+
+const lockHoldersGroup = `
 	group by a.pid, a.usename, a.application_name, a.state, a.xact_start, a.backend_type, a.usesysid, a.query
 	order by 5 desc nulls last, 1`
 
