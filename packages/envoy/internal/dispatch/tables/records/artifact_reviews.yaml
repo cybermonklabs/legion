@@ -4,6 +4,9 @@ class: log
 lifecycle: lasting
 as_of: shadowed
 triggers:
+  - name: artifact_reviews_carries_version
+    function: artifact_reviews_carries_version
+    owner: documents
   - name: artifact_reviews_content_sha256_insert
     function: artifact_review_content_sha256_insert
     owner: documents
@@ -16,8 +19,11 @@ triggers:
     writes:
       - artifact_reviews
 functions:
+  - artifact_review_carried_version
   - artifact_review_content_sha256_insert
   - artifact_review_content_sha256_update
+  - artifact_review_named_version
+  - artifact_reviews_carries_version
   - artifact_reviews_event_seq
   - artifact_reviews_own_row
   - artifact_version_text_sha256

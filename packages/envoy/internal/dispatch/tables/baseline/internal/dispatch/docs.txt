@@ -186,7 +186,6 @@ place func Service.writeObjectNodesAnotherBuildWrote sites=1 writes=block_index_
 place func StoredOrderDocuments sites=1 writes=
 place func addressOfDocument sites=1 writes=
 place func answerDroppedAnsweredAsks sites=1 writes=
-place func approvalOrigin sites=1 writes=
 place func approvedVersion sites=1 writes=
 place func askAnswers sites=1 writes=
 place func askHistories sites=1 writes=

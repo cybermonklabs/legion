@@ -1,0 +1,11 @@
+table: word_records_cursor
+owner: platform
+class: cursor
+lifecycle: lasting
+lifecycle_reason: >-
+  The event-classification cursor reserved by migration 20261119050003 tracks the highest event
+  read across passes; no writer advances it at this head, and it is not a one-time backfill.
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

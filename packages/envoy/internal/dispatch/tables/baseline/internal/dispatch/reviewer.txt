@@ -1,0 +1,8 @@
+place func AskSubject sites=1 writes=
+place func BuildRecord sites=1 writes=
+place func askThread sites=1 writes=
+place func commentThread sites=1 writes=
+place func messageThread sites=1 writes=
+place func readDocument sites=1 writes=
+place func readIssue sites=2 writes=
+place func writerTexts sites=1 writes=

@@ -1,0 +1,8 @@
+table: writing_check_events
+owner: platform
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []
