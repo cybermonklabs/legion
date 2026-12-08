@@ -1,8 +1,8 @@
 package textcheck
 
-//ci:reads docs/rollbacks/README.md `shippedText` reads the canonical rollback order for TestRollbackOrderList
-//ci:reads docs/kubernetes.md `shippedPages` reads the targets of rollback-order links for TestRollbackOrderList
-//ci:reads docs/rollbacks/*.md `shippedPages` reads the targets of rollback-order links for TestRollbackOrderList
+//ci:reads docs/rollbacks/README.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads the canonical rollback order for TestRollbackOrderList
+//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads the targets of rollback-order links for TestRollbackOrderList
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads the targets of rollback-order links for TestRollbackOrderList
 
 import (
 	"fmt"
@@ -80,6 +80,7 @@ func TestRollbackOrderList(t *testing.T) {
 			sections[section.entry] = section.heading
 		}
 	}
+	linked := newRollbackOrderPages(pages)
 
 	seen := make(map[string]bool)
 	versions := make([]int, len(units))
@@ -102,12 +103,12 @@ func TestRollbackOrderList(t *testing.T) {
 			case !withWayBack[entry.Name] && !entry.NotWayBack:
 				t.Errorf("%s: migrations.WayBack(%d) refuses this migration, so its entry needs %q", where, migration.Version, notWayBackMark)
 			}
-			if err := rollbackOrderEntryLink(pages, sections, entry, migration, unit.Group != ""); err != nil {
+			if err := rollbackOrderEntryLink(linked, sections, entry, migration, unit.Group != ""); err != nil {
 				t.Errorf("%s: %v", where, err)
 			}
 		}
 		if unit.Group != "" {
-			if err := rollbackOrderGroupBlock(pages, unit); err != nil {
+			if err := rollbackOrderGroupBlock(linked, unit); err != nil {
 				t.Errorf("%s:%d: %v", rollbackReadme, unit.Line, err)
 			}
 		}
@@ -150,12 +151,14 @@ func TestRollbackOrderList(t *testing.T) {
 // declaration naming it, or its migration file where the header deletes its own version row. A
 // member of a group that migrations.WayBack returns links its migration file, the way back a
 // rollback that crosses only some members runs. Each other entry links its rollback section where
-// the migration list names one, else its page, else the guide or its migration file.
-func rollbackOrderEntryLink(pages, sections map[string]string, entry rollbackOrderEntry, migration migrations.Migration, member bool) error {
+// the migration list names one, else its page, else the guide or its migration file. A link to the
+// guide names the anchor of a heading outside a fenced block: a link with no anchor, or with an
+// empty one after its "#", reaches no section of the guide.
+func rollbackOrderEntryLink(pages *rollbackOrderPages, sections map[string]string, entry rollbackOrderEntry, migration migrations.Migration, member bool) error {
 	path, anchor, hasAnchor := strings.Cut(entry.Link, "#")
 	page := linkedPage(rollbackReadme, path)
 	if page == migrationsDir+"/"+migration.Name {
-		_, hasRollbackPage := pages[rollbackFile(entry.Name)]
+		_, hasRollbackPage := pages.text[rollbackFile(entry.Name)]
 		switch {
 		case hasAnchor:
 			return fmt.Errorf("link %q: a migration file has no anchor", entry.Link)
@@ -169,22 +172,21 @@ func rollbackOrderEntryLink(pages, sections map[string]string, entry rollbackOrd
 	if member && !entry.NotWayBack {
 		return fmt.Errorf("link %q must name %s, the header way back of this member", entry.Link, migrationsDir+"/"+migration.Name)
 	}
-	text, exists := pages[page]
-	if !exists {
+	if _, exists := pages.text[page]; !exists {
 		return fmt.Errorf("link %q names %s, which is no page of %s or %s and not its migration file", entry.Link, page, wayBackGuide, rollbackDir)
 	}
-	if page == wayBackGuide && !hasAnchor {
+	if page == wayBackGuide && anchor == "" {
 		return fmt.Errorf("link %q needs the anchor of a section of %s", entry.Link, wayBackGuide)
 	}
-	scope, found := rollbackOrderScope(text, anchor)
-	if !found {
+	reach := pages.reach(page, anchor)
+	if !reach.found {
 		return fmt.Errorf("link %q names no visible heading on %s", entry.Link, page)
 	}
-	if !namesMigration(scope, migration) {
+	if !namesMigration(reach.text, migration) {
 		return fmt.Errorf("link %q: the text it reaches on %s does not name %s", entry.Link, page, entry.Name)
 	}
 	if entry.NotWayBack {
-		if !slices.ContainsFunc(declaredBlocks(scope), func(names []string) bool { return slices.Contains(names, entry.Name) }) {
+		if !slices.ContainsFunc(reach.blocks, func(names []string) bool { return slices.Contains(names, entry.Name) }) {
 			return fmt.Errorf("link %q: the text it reaches on %s holds no fenced SQL block directly under a `Way back of` line naming %s", entry.Link, page, entry.Name)
 		}
 		return nil
@@ -193,7 +195,7 @@ func rollbackOrderEntryLink(pages, sections map[string]string, entry rollbackOrd
 		return nil
 	}
 	if heading, exists := sections[entry.Name]; exists {
-		wantPage, err := sectionPage(pages, heading)
+		wantPage, err := sectionPage(pages.text, heading)
 		if err != nil {
 			return err
 		}
@@ -202,95 +204,232 @@ func rollbackOrderEntryLink(pages, sections map[string]string, entry rollbackOrd
 		}
 		return nil
 	}
-	if _, hasRollbackPage := pages[rollbackFile(entry.Name)]; hasRollbackPage && page != rollbackFile(entry.Name) {
+	if _, hasRollbackPage := pages.text[rollbackFile(entry.Name)]; hasRollbackPage && page != rollbackFile(entry.Name) {
 		return fmt.Errorf("link %q must name rollback page %s", entry.Link, rollbackFile(entry.Name))
 	}
 	return nil
 }
 
 // rollbackOrderGroupBlock is nil where the section or page a group links holds a fenced SQL block
-// directly under a declaration that names the group's members, all of them and in their order.
-func rollbackOrderGroupBlock(pages map[string]string, unit rollbackOrderUnit) error {
+// directly under a declaration that names the group's members, all of them and in their order. A
+// link to the guide names the anchor of a section, as an entry's link does.
+func rollbackOrderGroupBlock(pages *rollbackOrderPages, unit rollbackOrderUnit) error {
 	path, anchor, _ := strings.Cut(unit.Group, "#")
 	page := linkedPage(rollbackReadme, path)
-	text, exists := pages[page]
-	if !exists {
+	if _, exists := pages.text[page]; !exists {
 		return fmt.Errorf("group link %q names %s, which is no page of %s or %s", unit.Group, page, wayBackGuide, rollbackDir)
 	}
-	scope, found := rollbackOrderScope(text, anchor)
-	if !found {
+	if page == wayBackGuide && anchor == "" {
+		return fmt.Errorf("group link %q needs the anchor of a section of %s", unit.Group, wayBackGuide)
+	}
+	reach := pages.reach(page, anchor)
+	if !reach.found {
 		return fmt.Errorf("group link %q names no visible heading on %s", unit.Group, page)
 	}
 	var members []string
 	for _, entry := range unit.Entries {
 		members = append(members, entry.Name)
 	}
-	if !slices.ContainsFunc(declaredBlocks(scope), func(names []string) bool { return slices.Equal(names, members) }) {
+	if !slices.ContainsFunc(reach.blocks, func(names []string) bool { return slices.Equal(names, members) }) {
 		return fmt.Errorf("group link %q: the text it reaches on %s holds no fenced SQL block directly under a `Way back of` line naming %s, in that order",
 			unit.Group, page, strings.Join(members, ", "))
 	}
 	return nil
 }
 
-// rollbackOrderScope is the text a link reaches, as a reader sees it: the lines of the section its
-// anchor opens, from that heading to the next heading of its level or above, or the whole page
-// where the link names no anchor. found is false where no visible heading has that anchor.
-func rollbackOrderScope(text, anchor string) (scope []string, found bool) {
-	lines := strings.Split(visibleMarkdown(text), "\n")
-	if anchor == "" {
-		return lines, true
-	}
-	start, level, fenced := -1, 0, false
-	for i, line := range lines {
-		if strings.HasPrefix(line, "```") {
-			fenced = !fenced
-			continue
-		}
-		heading := markdownHeading.FindStringSubmatch(line)
-		switch {
-		case fenced || heading == nil:
-		case start >= 0 && len(heading[1]) <= level:
-			return lines[start:i], true
-		case start < 0 && sectionAnchor(heading[2]) == anchor:
-			start, level = i, len(heading[1])
-		}
-	}
-	if start < 0 {
-		return nil, false
-	}
-	return lines[start:], true
+// rollbackOrderPages is the pages that rollback-order links name, by their paths from the
+// repository root (shippedPages). A check run reads each page as a reader sees it (readShownPage),
+// and the text that each page and anchor reach (reach), once, however many links name them.
+type rollbackOrderPages struct {
+	text  map[string]string
+	shown map[string]shownPage
+	// reaches is keyed by the page and the anchor as a link joins them: page#anchor.
+	reaches map[string]rollbackOrderReach
 }
 
-// declaredBlocks is, for each fenced block of lines that holds an SQL statement and stands directly
-// under a wayBackDeclaration, the migrations that line names, in its order.
-func declaredBlocks(lines []string) [][]string {
-	var declared [][]string
-	for i := 0; i < len(lines); i++ {
-		if !strings.HasPrefix(strings.TrimSpace(lines[i]), "```") {
+// newRollbackOrderPages holds text, each page's text by its path, with nothing of it read yet.
+func newRollbackOrderPages(text map[string]string) *rollbackOrderPages {
+	return &rollbackOrderPages{text: text, shown: make(map[string]shownPage), reaches: make(map[string]rollbackOrderReach)}
+}
+
+// rollbackOrderReach is the text that a link reaches, as a reader sees it: the section that its
+// anchor's heading opens, from that heading to the next heading of its level or above, or the
+// whole page where the link names no anchor. found is false where no heading outside a fenced
+// block has that anchor. text is its lines joined, which namesMigration reads, and blocks its
+// declared blocks (declaredBlocks).
+type rollbackOrderReach struct {
+	found  bool
+	text   string
+	blocks [][]string
+}
+
+// reach is the text that a link to page, one of the pages, and to anchor reaches.
+func (p *rollbackOrderPages) reach(page, anchor string) rollbackOrderReach {
+	key := page + "#" + anchor
+	if reach, read := p.reaches[key]; read {
+		return reach
+	}
+	shown, read := p.shown[page]
+	if !read {
+		shown = readShownPage(p.text[page])
+		p.shown[page] = shown
+	}
+	lines, found := shown.lines, true
+	if anchor != "" {
+		at := slices.IndexFunc(shown.headings, func(heading shownHeading) bool { return sectionAnchor(heading.words) == anchor })
+		if found = at >= 0; found {
+			lines = shown.section(at)
+		}
+	}
+	reach := rollbackOrderReach{found: found}
+	if found {
+		reach.text, reach.blocks = strings.Join(lines, "\n"), declaredBlocks(lines)
+	}
+	p.reaches[key] = reach
+	return reach
+}
+
+// shownPage is a Markdown page as a reader sees it: its lines (shownLines), and each heading among
+// them that stands outside a fenced block (codeFence), in page order.
+type shownPage struct {
+	lines    []string
+	headings []shownHeading
+}
+
+// shownHeading is a heading of a shownPage: the index of its line, its level and its words.
+type shownHeading struct {
+	line, level int
+	words       string
+}
+
+// readShownPage reads text, a Markdown page, as a reader sees it.
+func readShownPage(text string) shownPage {
+	page := shownPage{lines: shownLines(text)}
+	var fence codeFence
+	for i, line := range page.lines {
+		if fence.read(line) != outsideFence {
 			continue
 		}
-		var names []string
-		if i > 0 {
-			if line := wayBackDeclaration.FindStringSubmatch(strings.TrimSpace(lines[i-1])); line != nil {
-				for _, name := range backquoted.FindAllStringSubmatch(line[1], -1) {
-					names = append(names, name[1])
+		if heading := markdownHeading.FindStringSubmatch(line); heading != nil {
+			page.headings = append(page.headings, shownHeading{line: i, level: len(heading[1]), words: heading[2]})
+		}
+	}
+	return page
+}
+
+// section is the lines of the section that heading at of the page opens: from that heading to the
+// next heading of its level or above, or to the end of the page.
+func (p shownPage) section(at int) []string {
+	heading, end := p.headings[at], len(p.lines)
+	for _, next := range p.headings[at+1:] {
+		if next.level <= heading.level {
+			end = next.line
+			break
+		}
+	}
+	return p.lines[heading.line:end]
+}
+
+// shownLines is text's lines as the rendered page shows them, each at its own number. It is
+// visibleMarkdown's reading, read a second time with the lines of each fenced block (codeFence)
+// blanked. visibleMarkdown takes only a line that opens "```" for a fence line. So after a block
+// of tildes, or of a longer run of backticks, that holds such a line, it reads the lines that
+// follow as a block, and shows a comment among them. The second reading holds no fence line, so
+// it hides that comment. The lines of each block stay as the first reading shows them.
+func shownLines(text string) []string {
+	lines := strings.Split(visibleMarkdown(text), "\n")
+	outside := make([]string, len(lines))
+	var fence codeFence
+	for i, line := range lines {
+		if fence.read(line) == outsideFence {
+			outside[i] = line
+		}
+	}
+	for i, line := range strings.Split(visibleMarkdown(strings.Join(outside, "\n")), "\n") {
+		if line != outside[i] {
+			lines[i] = line
+		}
+	}
+	return lines
+}
+
+// fenceLine is what a line of a Markdown text is to the text's fenced blocks (codeFence).
+type fenceLine int
+
+const (
+	outsideFence fenceLine = iota // a line of no fenced block
+	openingFence                  // the fence line that opens a block
+	insideFence                   // a line between a block's fence lines
+	closingFence                  // the fence line that closes a block
+)
+
+// codeFence reads the fenced blocks of a Markdown text one line at a time. A fence line is a run
+// of three or more backticks, or of three or more tildes, after any indent. A fence line opens a
+// block, whatever follows its run. The block closes at the next line that holds only a run of the
+// same character, at least as long, or at the end of the text. A shorter run, a run of the other
+// character, and a run with text after it are lines of the block. CommonMark allows an indent of
+// at most three spaces outside a list item, and a run of backticks that a backtick follows on its
+// line opens no block there. This reader allows any indent, so it reads a block inside a list
+// item. It takes every run for a fence line, so no line that opens "```" stands outside a block
+// (shownLines).
+type codeFence struct {
+	opening string // the run of the open block's opening fence line, empty where no block is open
+}
+
+// read reads the text's next line.
+func (f *codeFence) read(line string) fenceLine {
+	trimmed := strings.TrimSpace(line)
+	if f.opening != "" {
+		if strings.HasPrefix(trimmed, f.opening) && strings.TrimLeft(trimmed, f.opening[:1]) == "" {
+			f.opening = ""
+			return closingFence
+		}
+		return insideFence
+	}
+	for _, char := range []string{"`", "~"} {
+		if run := len(trimmed) - len(strings.TrimLeft(trimmed, char)); run >= 3 {
+			f.opening = trimmed[:run]
+			return openingFence
+		}
+	}
+	return outsideFence
+}
+
+// declaredBlocks is, for each fenced block of lines (codeFence) that holds an SQL statement and
+// stands directly under a wayBackDeclaration, the migrations that line names, in its order. A block
+// that lines never close runs to their end.
+func declaredBlocks(lines []string) [][]string {
+	var declared [][]string
+	var names []string
+	var fence codeFence
+	statement := false
+	for i, line := range lines {
+		switch fence.read(line) {
+		case openingFence:
+			names, statement = nil, false
+			if i > 0 {
+				if declaration := wayBackDeclaration.FindStringSubmatch(strings.TrimSpace(lines[i-1])); declaration != nil {
+					for _, name := range backquoted.FindAllStringSubmatch(declaration[1], -1) {
+						names = append(names, name[1])
+					}
 				}
 			}
+		case insideFence:
+			statement = statement || sqlStatementLine.MatchString(strings.TrimSpace(line))
+		case closingFence:
+			if names != nil && statement {
+				declared = append(declared, names)
+			}
 		}
-		statement := false
-		for i++; i < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[i]), "```"); i++ {
-			statement = statement || sqlStatementLine.MatchString(strings.TrimSpace(lines[i]))
-		}
-		if names != nil && statement {
-			declared = append(declared, names)
-		}
+	}
+	if fence.opening != "" && names != nil && statement {
+		declared = append(declared, names)
 	}
 	return declared
 }
 
-// namesMigration is whether lines name migration: its name, or its version as a number of its own.
-func namesMigration(lines []string, migration migrations.Migration) bool {
-	text := strings.Join(lines, "\n")
+// namesMigration is whether text names migration: its name, or its version as a number of its own.
+func namesMigration(text string, migration migrations.Migration) bool {
 	name := strings.TrimSuffix(migration.Name, ".up.sql")
 	prefix, _, _ := strings.Cut(name, "_")
 	version := regexp.MustCompile(`\b(` + regexp.QuoteMeta(prefix) + `|` + strconv.Itoa(migration.Version) + `)\b`)
@@ -300,48 +439,48 @@ func namesMigration(lines []string, migration migrations.Migration) bool {
 // headerDeletesItsVersion is whether the header of migration holds the delete of its own version
 // row, which a way back of the header runs.
 func headerDeletesItsVersion(migration migrations.Migration) bool {
-	statement := regexp.MustCompile(`delete from schema_version where version = ` + strconv.Itoa(migration.Version) + `;`)
+	statement := "delete from schema_version where version = " + strconv.Itoa(migration.Version) + ";"
 	for _, line := range strings.Split(migration.SQL, "\n") {
 		comment, isComment := strings.CutPrefix(line, "--")
 		if !isComment {
 			break
 		}
-		if statement.MatchString(comment) {
+		if strings.Contains(comment, statement) {
 			return true
 		}
 	}
 	return false
 }
 
-// Only numbered items in the visible section are units. Commented examples, fenced examples and
-// other sections cannot fill a missing migration's place. An indented line belongs to the item
-// above it, and to a group's member where it is indented past that member's bullet.
+// Only numbered items in the visible section are units. Commented examples, fenced examples of
+// either fence character and other sections cannot fill a missing migration's place, and a heading
+// inside a fenced block ends no section. An indented line belongs to the item above it, and to a
+// group's member where it is indented past that member's bullet.
 func readRollbackOrderList(text string) ([]rollbackOrderUnit, error) {
 	const heading = "Rollback order"
 	if err := sectionHeadingIn(text, heading); err != nil {
 		return nil, fmt.Errorf("%s: %w", rollbackReadme, err)
 	}
-	visible := visibleMarkdown(text)
-	start := headingLines(visible, heading)[0] - 1
-	lines := strings.Split(visible, "\n")
-	level := len(markdownHeading.FindStringSubmatch(lines[start])[1])
+	page := readShownPage(text)
+	at := slices.IndexFunc(page.headings, func(shown shownHeading) bool { return shown.words == heading })
+	if at < 0 {
+		return nil, fmt.Errorf("%s: %q: the rendered page shows no heading of it outside a fenced block", rollbackReadme, heading)
+	}
+	start, lines := page.headings[at].line, page.section(at)
 	var units []rollbackOrderUnit
 	current, bullet := -1, -1
-	fenced := false
-	for i := start + 1; i < len(lines); i++ {
-		line, number := lines[i], i+1
+	var fence codeFence
+	for i := 1; i < len(lines); i++ {
+		line, number := lines[i], start+i+1
+		if fence.read(line) != outsideFence {
+			current = -1
+			continue
+		}
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			fenced, current = !fenced, -1
+		if trimmed == "" {
 			continue
 		}
-		if fenced || trimmed == "" {
-			continue
-		}
-		if next := markdownHeading.FindStringSubmatch(line); next != nil {
-			if len(next[1]) <= level {
-				break
-			}
+		if markdownHeading.MatchString(line) {
 			current = -1
 			continue
 		}
@@ -430,7 +569,17 @@ func TestRollbackOrderListReadsVisibleEntries(t *testing.T) {
 		{name: "visible", text: "## Rollback order\n" + entry, units: 1, entries: 1},
 		{name: "comment", text: "## Rollback order\n<!--\n" + entry + "-->\n"},
 		{name: "fence", text: "## Rollback order\n```md\n" + entry + "```\n"},
+		{name: "tilde fence", text: "## Rollback order\n~~~md\n" + entry + "~~~\n"},
+		{name: "indented fence", text: "## Rollback order\n   ```md\n" + entry + "   ```\n"},
+		{name: "shorter fence inside a fence", text: "## Rollback order\n````md\n```\n" + entry + "````\n"},
+		{name: "backtick fence inside a tilde fence", text: "## Rollback order\n~~~md\n```\n```\n" + entry + "~~~\n"},
+		{name: "closing fence with text after it", text: "## Rollback order\n```md\n```sql\n" + entry + "```\n"},
+		{name: "entry after a tilde fence that holds a backtick fence", text: "## Rollback order\n~~~md\n```\n~~~\n" + entry, units: 1, entries: 1},
+		{name: "comment after a tilde fence that holds a backtick fence", text: "## Rollback order\n~~~md\n```\n~~~\n<!--\n" + entry + "-->\n"},
+		{name: "comment after a fence that holds a shorter fence", text: "## Rollback order\n````md\n```\n````\n<!--\n" + entry + "-->\n"},
 		{name: "other section", text: "## Rollback order\n## Example\n" + entry},
+		{name: "heading in a fence", text: "## Rollback order\n~~~md\n## Example\n~~~\n" + entry, units: 1, entries: 1},
+		{name: "list heading only in a fence", text: "~~~md\n## Rollback order\n" + entry + "~~~\n", wantErr: true},
 		{name: "hidden example beside entry", text: "## Rollback order\n<!--\n" + entry + "-->\n" + entry, units: 1, entries: 1},
 		{name: "subsection", text: "## Rollback order\n### The list\n" + entry, units: 1, entries: 1},
 		{name: "group", text: "## Rollback order\n" + group, units: 1, entries: 2, notWayBack: 1},
@@ -482,12 +631,81 @@ func TestRollbackOrderListReadsDeclaredBlocks(t *testing.T) {
 		{name: "no declaration", text: "Run this:\n" + block},
 		{name: "comment alone", text: "Way back of `20990101000001_example`:\n```sql\n-- delete from schema_version where version = 20990101000001;\n```"},
 		{name: "another line form", text: "The way back of `20990101000001_example`:\n" + block},
+		{name: "tilde fence", text: "Way back of `20990101000001_example`:\n~~~sql\ndelete from outbox where kind = 'example';\n~~~",
+			want: [][]string{{"20990101000001_example"}}},
+		{name: "example in a tilde fence", text: "~~~md\nWay back of `20990101000001_example`:\n" + block + "\n~~~"},
+		{name: "example in a longer fence", text: "````md\n```\nWay back of `20990101000001_example`:\n" + block + "\n````"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := declaredBlocks(strings.Split(tt.text, "\n")); !slices.EqualFunc(got, tt.want, slices.Equal[[]string]) {
 				t.Fatalf("declared %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// A heading inside a fenced block is a line of the block and opens no section, whatever the fence:
+// backticks or tildes, indented or not, with a shorter run or the other character inside it, or
+// with a run inside it that text follows, which closes nothing. So is a heading in a block that
+// the text never closes, and one in a comment after a block that visibleMarkdown reads otherwise.
+func TestRollbackOrderListReadsHeadingsOutsideFencedBlocks(t *testing.T) {
+	for _, tt := range []struct{ name, text string }{
+		{name: "backticks", text: "```sh\n# a shell comment\n```\n## Shown"},
+		{name: "tildes", text: "~~~md\n## Example\n~~~\n## Shown"},
+		{name: "indented", text: "   ```md\n## Example\n   ```\n## Shown"},
+		{name: "longer closing run", text: "```md\n## Example\n````\n## Shown"},
+		{name: "shorter run inside", text: "````md\n```\n## Example\n```\n````\n## Shown"},
+		{name: "other character inside", text: "~~~md\n```\n```\n## Example\n~~~\n## Shown"},
+		{name: "closing run with text after it", text: "```md\n```sql\n## Example\n```\n## Shown"},
+		{name: "never closed", text: "## Shown\n```\n## Example"},
+		{name: "comment after a tilde fence that holds a backtick fence", text: "~~~md\n```\n~~~\n<!--\n## Example\n-->\n## Shown"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, heading := range readShownPage(tt.text).headings {
+				got = append(got, heading.words)
+			}
+			if !slices.Equal(got, []string{"Shown"}) {
+				t.Fatalf("read headings %q, want only %q", got, "Shown")
+			}
+		})
+	}
+}
+
+// A link to the guide names the anchor of a heading outside a fenced block. A link with no anchor,
+// or with an empty one, names no heading and is refused for an entry and for a group, as is the
+// anchor of a heading that only a fenced block holds. A heading inside a fenced block ends no
+// section. A link to a rollback page may name no anchor.
+func TestRollbackOrderListLinksAGuideHeading(t *testing.T) {
+	const (
+		one   = "20990101000002_one"
+		two   = "20990101000001_two"
+		block = "Way back of `" + one + "` and `" + two + "`:\n```sql\ndelete from outbox where kind = 'example';\n```\n"
+	)
+	pages := newRollbackOrderPages(map[string]string{
+		wayBackGuide:      "## Rolling back the example\n\n~~~md\n## Inside a fence\n\n" + block + "~~~\n\n" + block + "\n## Another section\n\nText.\n",
+		rollbackFile(one): "# Rolling back one\n\n" + block,
+	})
+	migration := migrations.Migration{Version: 20990101000002, Name: one + ".up.sql"}
+	for _, tt := range []struct {
+		link    string
+		refused bool
+	}{
+		{link: "../kubernetes.md#rolling-back-the-example"},
+		{link: one + ".md"},
+		{link: "../kubernetes.md#", refused: true},
+		{link: "../kubernetes.md", refused: true},
+		{link: "../kubernetes.md#inside-a-fence", refused: true},
+		{link: "../kubernetes.md#another-section", refused: true},
+	} {
+		entry := rollbackOrderEntry{Name: one, Link: tt.link, NotWayBack: true}
+		if err := rollbackOrderEntryLink(pages, nil, entry, migration, false); (err != nil) != tt.refused {
+			t.Errorf("entry link %q: %v, want refused %t", tt.link, err, tt.refused)
+		}
+		unit := rollbackOrderUnit{Group: tt.link, Entries: []rollbackOrderEntry{{Name: one}, {Name: two}}}
+		if err := rollbackOrderGroupBlock(pages, unit); (err != nil) != tt.refused {
+			t.Errorf("group link %q: %v, want refused %t", tt.link, err, tt.refused)
+		}
 	}
 }
 
