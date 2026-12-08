@@ -103,7 +103,7 @@ func TestACallRunsUnderTheCheckAKubernetesDaemonInstalled(t *testing.T) {
 	runs, record := filepath.Join(t.TempDir(), "help-runs"), filepath.Join(t.TempDir(), "leak-check-record")
 	source := servedSource(t, servedCheck(runs, record))
 	stateDir := t.TempDir()
-	check, err := installLeakCheck(context.Background(), source, tag, source.manifest, stateDir, slog.New(slog.DiscardHandler))
+	check, _, err := installLeakCheck(context.Background(), source, tag, source.manifest, stateDir, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("installLeakCheck: %v", err)
 	}
@@ -155,13 +155,13 @@ func TestACallRunsUnderTheCheckAKubernetesDaemonInstalled(t *testing.T) {
 func TestAFailedInstallIsItsCauseSentenceAndAFailedReadIsTheReadsOwn(t *testing.T) {
 	const tag = "leak-check-v18"
 	silent := servedSource(t, checkFiles("#!/bin/sh\nexit 2\n"))
-	_, err := installLeakCheck(context.Background(), silent, tag, silent.manifest, t.TempDir(), slog.New(slog.DiscardHandler))
+	_, _, err := installLeakCheck(context.Background(), silent, tag, silent.manifest, t.TempDir(), slog.New(slog.DiscardHandler))
 	if want := leakguard.RefusalPrefix + "the served check did not answer: its --help names no check-public-text shape"; err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("the install of a check whose --help fails = %v, want the cause sentence %q…", err, want)
 	}
 
 	read := errors.New(leakguard.RefusalPrefix + "GitHub answered the read of example-org/deployment at " + tag + " with HTTP 502")
-	_, err = installLeakCheck(context.Background(), refusingSource{err: read}, tag, silent.manifest, t.TempDir(), slog.New(slog.DiscardHandler))
+	_, _, err = installLeakCheck(context.Background(), refusingSource{err: read}, tag, silent.manifest, t.TempDir(), slog.New(slog.DiscardHandler))
 	if !errors.Is(err, read) || err.Error() != read.Error() {
 		t.Fatalf("an install whose read failed = %v, want the read's own error %q", err, read)
 	}
@@ -211,7 +211,7 @@ func TestACallBeforeTheInstallLandsIsRefusedAndTheNextAfterItRuns(t *testing.T) 
 	if checked := f.checked(); !strings.Contains(checked, checkedCall(argv[:4])) {
 		t.Errorf("the installed check recorded %q, want the call after the install", checked)
 	}
-	if check, err := pending.Check(); err != nil || check != filepath.Join(stateDir, "leak-check", leakguardtest.CheckName) {
+	if check, _, err := pending.Check(); err != nil || check != filepath.Join(stateDir, "leak-check", leakguardtest.CheckName) {
 		t.Errorf("the check after the install = %q, %v; want the copy under %s", check, err, stateDir)
 	}
 }
@@ -247,7 +247,7 @@ func TestACallAfterTheInstallStoppedIsRefusedSayingTheNextBootTriesAgain(t *test
 // answers (LeakChecker).
 type noCheck struct{}
 
-func (noCheck) Check() (string, error) { return "", nil }
+func (noCheck) Check() (path, bytecodeEnv string, err error) { return "", "", nil }
 
 // A call whose host answers an empty check, and no setup failure, is refused before the guard
 // runs, with the setup failure naming the empty check, recorded and logged as the guard's own
@@ -358,7 +358,7 @@ func TestTheMachinesCheckIsResolvedInTheDaemonsEnvironmentAndNotTheGuards(t *tes
 		leakguard.CheckVar + "=" + named}
 	f.answer.host.LeakCheck, f.answer.host.Environ = MachineLeakCheck{Environ: environ}, environ
 	// Resolved in the guard's environment, the check would be the one in gh's directory.
-	if resolved, err := leakguard.New(leakguard.Options{Env: f.answer.guardEnv(t.TempDir())}).Resolve(); err != nil || filepath.Dir(resolved) != f.stand {
+	if resolved, err := leakguard.New(leakguard.Options{Env: f.answer.guardEnv(t.TempDir(), "")}).Resolve(); err != nil || filepath.Dir(resolved) != f.stand {
 		t.Fatalf("the guard's environment resolves %q, %v; want the check in gh's directory %s", resolved, err, f.stand)
 	}
 	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
@@ -388,11 +388,11 @@ func TestAnInstallAtANewPinReplacesTheOneBefore(t *testing.T) {
 	stateDir := t.TempDir()
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
-	first, err := installLeakCheck(context.Background(), source, "leak-check-v18", source.manifest, stateDir, log)
+	first, _, err := installLeakCheck(context.Background(), source, "leak-check-v18", source.manifest, stateDir, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := installLeakCheck(context.Background(), source, "leak-check-v19", source.manifest, stateDir, log)
+	second, _, err := installLeakCheck(context.Background(), source, "leak-check-v19", source.manifest, stateDir, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +438,7 @@ func TestTheGuardIsHeldToTheDeploymentsDigestOnlyWhereItNamesOne(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f.answer.host.LeakCheckManifestSHA256 = tc.manifest
 			var told []string
-			for _, pair := range f.answer.guardEnv(t.TempDir()) {
+			for _, pair := range f.answer.guardEnv(t.TempDir(), "") {
 				if value, ok := strings.CutPrefix(pair, leakguard.CheckerVar+"="); ok {
 					told = append(told, value)
 				}
@@ -508,4 +508,147 @@ func TestACallUnderTheDigestRunsTheCheckFromACopyUnderTheStateDirectory(t *testi
 	if _, err := os.Lstat(from); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the copy %s is still there once the call answered (%v)", from, err)
 	}
+}
+
+const installedBytecodeFile = "__pycache__/public_leak_check.cpython-313.pyc"
+
+// servedBytecodeCheck adds the optional build to servedCheck's stand-in: a synthetic pair whose
+// hash file is valid for its module and bytecode, as leakguard's bytecode install tests construct.
+// A guarded run records whether the pair was copied beside it; it still clears calls without the
+// pair, so the refusal regressions depend on the real install and guard validation, not this script.
+func servedBytecodeCheck(runs, record string) map[string]leakguardtest.Member {
+	return checkFiles("#!/bin/sh\nhere=\"$(dirname \"$0\")\"\n" +
+		"if [ \"$1\" = --help ]; then\n" +
+		"echo '# --build-bytecode builds the bytecode.'\n" + leakguardtest.AnswersHelp(runs) + "fi\n" +
+		"if [ \"$1\" = --build-bytecode ]; then\n" +
+		"printf '%s\\n' \"$here\" >>'" + runs + "'\n" +
+		"mkdir \"$here/__pycache__\"\n" +
+		"printf 'synthetic checked bytecode\\n' >\"$here/" + installedBytecodeFile + "\"\n" +
+		"(cd \"$here\" && sha256sum " + leakguardtest.ProgramName + " " + installedBytecodeFile +
+		" >__pycache__/public_leak_check.cpython-313.sha256)\nexit $?\nfi\n" +
+		recordsIn(record, "if [ -f \"$here/"+installedBytecodeFile+"\" ]; then\n"+
+			"echo 'ran beside bytecode' >>\"$LEAK_CHECK_RECORD\"\nfi\n"+checkPasses))
+}
+
+func tamperInstalledBytecode(t *testing.T, check string) {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(check), installedBytecodeFile)
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("changed bytecode\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type installLogWriter func([]byte) (int, error)
+
+func (w installLogWriter) Write(p []byte) (int, error) { return w(p) }
+
+// Both reads must hold the installed cache to the pair the build returned: the read immediately
+// after the rename and the guard of every call. The replacement log is the existing synchronous
+// boundary between rename and Installed, so no timing condition or production hook is needed.
+func TestAnInstalledBytecodePairIsHeldThroughValidationAndEveryCall(t *testing.T) {
+	const tag = "leak-check-v18"
+	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
+	install := func(t *testing.T) (*fixture, *standInSource, *LeakCheck, string, string) {
+		t.Helper()
+		f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
+		runs, state := filepath.Join(t.TempDir(), "build-runs"), filepath.Join(t.TempDir(), "state")
+		source := servedSource(t, servedBytecodeCheck(runs, f.record))
+		check := NewLeakCheck(tag, source.manifest)
+		if err := check.Install(context.Background(), source, state, slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatalf("install the bytecode check: %v", err)
+		}
+		f.answer.host.LeakCheck, f.answer.host.LeakCheckManifestSHA256 = check, source.manifest
+		f.answer.host.Environ = daemonEnviron(t, leakguard.BytecodeCheckerVar+"=not-the-installed-pair")
+		return f, source, check, state, runs
+	}
+
+	t.Run("a call runs beside the installed pair", func(t *testing.T) {
+		f, _, installed, state, runs := install(t)
+		check, bytecodeEnv, err := installed.Check()
+		if err != nil || check != filepath.Join(state, leakCheckDir, leakguardtest.CheckName) ||
+			!strings.HasPrefix(bytecodeEnv, leakguard.BytecodeCheckerVar+"=cpython-313:") {
+			t.Fatalf("the installed snapshot = %q, %q, %v; want the installed path and built pair", check, bytecodeEnv, err)
+		}
+		recorded, err := os.ReadFile(runs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(recorded)), "\n")
+		build := filepath.Join(state, leakCheckBuildDir)
+		if len(lines) != 2 || lines[0] != "help" || filepath.Dir(filepath.Dir(lines[1])) != build {
+			t.Fatalf("the install ran from %q; want help and one build on its private copy under %s", recorded, build)
+		}
+		if info, err := os.Stat(build); err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("the build directory = %v, %v; want 0700", info, err)
+		}
+		if entries, err := os.ReadDir(build); err != nil || len(entries) != 0 {
+			t.Fatalf("the build directory holds %v, %v; want nothing after cleanup", entries, err)
+		}
+		if got := f.run(1, argv...); !got.Ran || got.Exit != 0 || got.Output != "posted\n" {
+			t.Fatalf("the call under the installed pair = %+v; want gh to run successfully", got)
+		}
+		if checked := f.checked(); !strings.Contains(checked, "ran beside bytecode\n"+checkedCall(argv[:4])) {
+			t.Fatalf("the check recorded %q; want it run from the guard's copy beside the installed pair", checked)
+		}
+	})
+
+	t.Run("the immediate installed read refuses a tampered pair", func(t *testing.T) {
+		f, source, installed, state, _ := install(t)
+		path, _, err := installed.Check()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tampered := false
+		log := slog.New(slog.NewTextHandler(installLogWriter(func(p []byte) (int, error) {
+			if strings.Contains(string(p), " replaced ") {
+				tamperInstalledBytecode(t, path)
+				tampered = true
+			}
+			return len(p), nil
+		}), nil))
+		pending := NewLeakCheck(tag, source.manifest)
+		err = pending.Install(context.Background(), source, state, log)
+		if !tampered {
+			t.Fatal("the replacement log never changed the landed pair before Installed")
+		}
+		var setup *leakguard.SetupFailure
+		if !errors.As(err, &setup) || !strings.Contains(err.Error(), "holds no bytecode pair of "+leakguard.BytecodeCheckerVar+"=") ||
+			!strings.Contains(err.Error(), "has the digest") {
+			t.Fatalf("the install-time read accepted a tampered pair or returned another failure: %v", err)
+		}
+		f.answer.host.LeakCheck = pending
+		if got := f.run(1, argv...); got.Ran || got.Exit != -1 || !strings.Contains(got.Output, err.Error()) {
+			t.Fatalf("the call after the refused install = %+v; want that install's refusal before gh runs", got)
+		}
+		if ran := f.invocations(true); len(ran) != 0 {
+			t.Fatalf("gh ran after the install-time read refused the pair: %+v", ran)
+		}
+	})
+
+	t.Run("each call refuses a tampered pair", func(t *testing.T) {
+		f, _, installed, _, _ := install(t)
+		if got := f.run(1, argv...); !got.Ran || got.Exit != 0 {
+			t.Fatalf("the call before tampering = %+v; want it to run", got)
+		}
+		path, _, err := installed.Check()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tamperInstalledBytecode(t, path)
+		got := f.run(2, argv...)
+		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: LEAK CHECK SETUP ERROR: ") ||
+			!strings.Contains(got.Output, leakguard.BytecodeCheckerVar+"=") ||
+			!strings.Contains(got.Output, "bytecode pair of the check at") || !strings.Contains(got.Output, "has the digest") {
+			t.Fatalf("the per-call guard accepted a tampered pair or returned another failure: %+v", got)
+		}
+		if ran := f.invocations(false); len(ran) != 1 {
+			t.Fatalf("gh ran after the pair changed: %+v; want only the call before tampering", ran)
+		}
+		if checked := f.checked(); strings.Count(checked, checkedCall(argv[:4])) != 1 {
+			t.Fatalf("the check ran after its pair changed: %q; want only the call before tampering", checked)
+		}
+	})
 }

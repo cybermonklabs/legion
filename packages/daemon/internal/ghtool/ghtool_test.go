@@ -2230,7 +2230,8 @@ func TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment(t *testing.T)
 		"XDG_CONFIG_HOME": t.TempDir(), "XDG_CACHE_HOME": t.TempDir(), "XDG_DATA_HOME": t.TempDir(), "XDG_STATE_HOME": t.TempDir(),
 	}
 	keptOut := map[string]string{"LEGION_TEST_DAEMON_SECRET": "the daemon's own secret", "SSL_CERT_FILE": "/the/daemons/ca.pem",
-		leakguard.CheckVar: f.path, leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir())}
+		leakguard.CheckVar: f.path, leakguard.BytecodeCheckerVar: "cpython-313:" + strings.Repeat("0", 64),
+		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir())}
 	daemon := []string{"PATH=" + os.Getenv("PATH")}
 	for name, value := range allowed {
 		daemon = append(daemon, name+"="+value)
@@ -2247,7 +2248,7 @@ func TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment(t *testing.T)
 	for name, value := range allowed {
 		want = append(want, name+"="+value)
 	}
-	if got := slices.Sorted(slices.Values(f.answer.guardEnv(configDir))); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+	if got := slices.Sorted(slices.Values(f.answer.guardEnv(configDir, ""))); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
 		t.Errorf("the guard is given\n%q\nwant exactly\n%q", got, slices.Sorted(slices.Values(want)))
 	}
 
@@ -2309,7 +2310,7 @@ func TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused(t *testin
 		if copied, err := os.ReadFile(f.answer.rules); err != nil || string(copied) != leakguardtest.Rules || info.Mode().Perm() != 0o600 {
 			t.Errorf("the answer's copy of the rule file is %q (mode %v), %v; want the host's bytes, 0600", copied, info.Mode().Perm(), err)
 		}
-		if env := f.answer.guardEnv(t.TempDir()); !slices.Contains(env, leakguard.RulesFileVar+"="+f.answer.rules) {
+		if env := f.answer.guardEnv(t.TempDir(), ""); !slices.Contains(env, leakguard.RulesFileVar+"="+f.answer.rules) {
 			t.Errorf("the guard's environment %q names no %s=%s", env, leakguard.RulesFileVar, f.answer.rules)
 		}
 		got := f.run(1, argv...)
@@ -2340,7 +2341,7 @@ func TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused(t *testin
 		if f.answer.rules != "" {
 			t.Errorf("the answer holds a rule file %s, want none", f.answer.rules)
 		}
-		for _, pair := range f.answer.guardEnv(t.TempDir()) {
+		for _, pair := range f.answer.guardEnv(t.TempDir(), "") {
 			if strings.HasPrefix(pair, leakguard.RulesFileVar+"=") {
 				t.Errorf("the guard's environment names a rule file, %q, want none", pair)
 			}

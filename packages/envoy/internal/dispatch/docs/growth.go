@@ -229,10 +229,12 @@ func anchorText(tree *pmdoc.Node) int {
 			default:
 				continue
 			}
-			id, _ := mark.Attrs["id"].(string)
+			id := mark.Attrs.ID().Value()
 			if key := mark.Type + "\x00" + id; !seen[key] {
 				seen[key] = true
-				text += textIn(map[string]any(mark.Attrs))
+				for value := range mark.Strings() {
+					text += len(value)
+				}
 			}
 		}
 		return true
@@ -311,8 +313,9 @@ func elements(size pmdoc.DocumentSize) string {
 // structs in one update, and each struct takes at least one clock tick, so a state whose clocks sum
 // to no more than that is not decoded. A state past the cap is refused whether or not the write
 // grew the document: storing it would leave every read unable to load it. An upload's state past
-// the cap is stored as a fresh history instead, unless a room of the document may be open in a
-// case holdRoomForRebuild names (recordLiveOperation, rebuildUpload).
+// the cap, or the decisions step's own write (applyDecisionsStep), is stored as a fresh history
+// instead, unless a room of the document may be open in a case holdRoomForRebuild names
+// (recordLiveOperation, rebuildUpload).
 func refuseUndecodable(fork *crdt.Doc) error {
 	var clocks uint64
 	for _, clock := range fork.StateVector() {

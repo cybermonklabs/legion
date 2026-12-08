@@ -1,0 +1,75 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "answer",
+    srcs = [
+        "answer.go",
+        "command.go",
+        "fallback.go",
+        "host.go",
+        "prompt.go",
+        "restart.go",
+        "run.go",
+        "tools.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/answer",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/bootprobe",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/dispatchtool",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/omprpc",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/websearch",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "answer_test",
+    srcs = [
+        "bounds_test.go",
+        "command_test.go",
+        "contract_test.go",
+        "fallback_test.go",
+        "peer_test.go",
+        "restart_lease_linux_test.go",
+        "restart_test.go",
+        "rig_test.go",
+        "tools_test.go",
+    ],
+    embed = [":answer"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/dispatchtool",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/omprpc",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/websearch",
+        "//packages/envoy/testexec",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)

@@ -1,0 +1,73 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# Job sessions-script: the session message-wait script's
+# test (`bun test scripts/sessions` from the root). The suite creates a session-store database on
+# the server LEGION_TEST_PG_DSN names
+# (the job's postgres service; --config=ci passes it) and refuses without one, and spawns
+# message-wait.ts. Both import node: builtins and bun alone, so the job installs nothing and this
+# target runs with no install: a change to bun.lock or a manifest does not reach it.
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    bun_args = ["scripts/sessions"],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ),
+    directory = "",
+    install = False,
+    script = None,
+    tags = ["requires-network"],
+)
+
+# Job tooling-checks: the session message-wait script's lint
+# (`bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none
+# scripts/sessions` from the root).
+bun_script_test(
+    name = "lint",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/sessions",
+    ],
+    data = glob(["**"]) + ["//:biome_config"],
+    directory = "",
+)
+
+# Job tooling-checks: the session message-wait script's
+# typecheck (`bunx tsc --noEmit -p scripts/sessions` from the root).
+bun_script_test(
+    name = "typecheck",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/sessions",
+    ],
+    data = glob(["**"]),
+    directory = "",
+)
+
+# The archive reader and the bucket stand-in imported by pi-legion's rebuild and its tests.
+filegroup(
+    name = "archive_reader",
+    srcs = [
+        "__tests__/archive-stand-in.ts",
+        "archive.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

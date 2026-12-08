@@ -156,10 +156,10 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The block hosts the shared ask card for its indexed row: it names the asker and reads
-    // the thread the Inbox card would.
-    const hosted = await block.findByRole("article", { name: "Urgency: High" });
-    expect(within(hosted).getByText("Architect for CORE-1")).toBeDefined();
+    // The block hosts the shared ask card for its indexed row: it names the asker, in the
+    // block's own header, and reads the thread the Inbox card would.
+    await block.findByRole("article", { name: "Urgency: High" });
+    expect(await block.findByText("Architect for CORE-1")).toBeDefined();
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
     await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
     await user.click(block.getByLabelText("Your answer"));
@@ -250,7 +250,13 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    expect((await block.findByTestId("turn-ask-1")).textContent).toBe("Waiting on you");
+    // The reader's own question names no turn: it is waiting on them wherever it is drawn.
+    await block.findByRole("radio", { name: "Ship Release it" });
+    expect(block.queryByTestId("turn-ask-1")).toBeNull();
+    // Ask back is the card's menu's; it puts the answer box to asking back, which the action
+    // then sends.
+    await user.click(block.getByRole("button", { name: "More actions" }));
+    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
     await user.click(block.getByLabelText("Your answer"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));
@@ -339,7 +345,7 @@ test("a closed issue's current document shows a withdrawn block's record from it
 });
 
 test("a copy on a saved version that records no answer state finds its source as the live card does", async () => {
-  // The source is on the issue's plan; the issue's asks list carries it under the same block id.
+  // The live text identifies the source. An ask with the same block id is not enough.
   const source: Ask = {
     ...blockAsk,
     answer: {
@@ -353,10 +359,26 @@ test("a copy on a saved version that records no answer state finds its source as
     state: "answered",
   };
   const queryClient = createQueryClient();
-  queryClient.setQueryData(["asks", "CORE-1"], [source]);
-  issueAskRows = [{ ...source, last_reply: null }];
+  const decoy: Ask = {
+    ...blockAsk,
+    block_artifact: { id: "artifact-notes", primary: false, slug: "notes-md" },
+    id: "ask-decoy",
+  };
+  queryClient.setQueryData(["asks", "CORE-1"], [decoy, source]);
+  issueAskRows = [decoy, source].map((ask) => ({ ...ask, last_reply: null }));
+  queryClient.setQueryData(["artifact", "artifact-1", "text"], {
+    asks: [
+      {
+        block_id: "b-1",
+        copied_from: source.id,
+        copied_from_document: "dispatch://CORE-1/artifact/plan",
+        state: "answered",
+      },
+    ],
+    markdown: ':::ask{#b-1 urgency="high" multiple="false"}\nShould we ship?\n:::\n',
+  });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  // A version this release wrote: the copy's opening line records no state and no source.
+  // An older saved version carries no state or source on its opening line.
   queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",

@@ -1,0 +1,101 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pgmigrate",
+    srcs = [
+        "bounded_writes.go",
+        "census.go",
+        "censuscheck.go",
+        "edits.go",
+        "exempt.go",
+        "exempt_first_pass.go",
+        "identity.go",
+        "lock.go",
+        "nontransactional.go",
+        "parse_tree.go",
+        "scan.go",
+        "scanl.go",
+        "set.go",
+        "touched.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/pgmigrate",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/migrationid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_test(
+    name = "pgmigrate_test",
+    srcs = [
+        "bounded_writes_test.go",
+        "catalog_only_test.go",
+        "census_read_bound_test.go",
+        "census_test.go",
+        "context_cut_test.go",
+        "counts_in_documents_test.go",
+        "edits_test.go",
+        "exempt_helpers_test.go",
+        "exempt_test.go",
+        "identity_test.go",
+        "lock_test.go",
+        "nontransactional_test.go",
+        "parse_tree_test.go",
+        "redaction_differential_test.go",
+        "scan_test.go",
+        "scanl_test.go",
+        "set_test.go",
+        "size_test.go",
+        "testmain_test.go",
+    ],
+    # testdata/trapchild: the program TestTheTypedReaderRefusesEveryTextAfterATrap builds with
+    # cmdtest from its main.go and this package. The migrations: the typed walk's and the
+    # constants' rows over real migrations (parse_tree_test.go).
+    data = glob(["testdata/**"]) + [
+        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
+        "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],  # keep
+    embed = [":pgmigrate"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/docnumbers",
+        "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//parser",
+        "@org_golang_google_protobuf//encoding/protowire",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protodesc",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//reflect/protoregistry",
+        "@org_golang_google_protobuf//types/descriptorpb",
+        "@org_golang_google_protobuf//types/dynamicpb",
+    ],
+)
+
+# The census limit e2e/acceptance's census check of //packages/dispatch reads (its harness lane
+# runs that check's script).
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["census.go"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
