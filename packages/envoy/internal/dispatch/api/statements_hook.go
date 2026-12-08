@@ -302,18 +302,17 @@ func bodyRefusalCode(body []byte) string {
 	return refusal.Code
 }
 
-// liveReplayFrame is one subscribe frame a socket replay sends: its text as the page sent it, its
-// sub, and the type of the frame that answers that subscription's first read (answeredBy).
+// liveReplayFrame is one events subscribe frame a socket replay sends: its text as the page sent
+// it and its sub.
 type liveReplayFrame struct {
-	text       string
-	sub        string
-	answeredBy string
+	text string
+	sub  string
 }
 
-// liveReplayFrames reads each frame of frames as a subscribe frame whose first answer has a frame
-// that ends it: events_start for the events view, which is written once the subscription has read
-// what it replays (feedEvents), and snapshot for a delivery view. An agent view's replay has no
-// such frame, so the hook refuses it, as it refuses any other frame and a sub named twice.
+// liveReplayFrames admits events subscribe frames with distinct subs: feedEvents reads on the
+// subscription's context and marks its first answer with events_start. The hook refuses every
+// other kind before opening a socket. A delivery snapshot has a terminal frame, but its SQL runs
+// on the shared hub's lifetime, outside the replay's recorder.
 func liveReplayFrames(frames []string) ([]liveReplayFrame, string) {
 	read := make([]liveReplayFrame, 0, len(frames))
 	for index, text := range frames {
@@ -330,16 +329,10 @@ func liveReplayFrames(frames []string) ([]liveReplayFrame, string) {
 		if slices.ContainsFunc(read, func(earlier liveReplayFrame) bool { return earlier.sub == frame.Sub }) {
 			return nil, fmt.Sprintf("frames[%d] names the sub %q a frame before it names", index, frame.Sub)
 		}
-		answeredBy := ""
-		switch _, delivery := deliveryLiveKinds[frame.View.Kind]; {
-		case frame.View.Kind == liveEventsView:
-			answeredBy = "events_start"
-		case delivery:
-			answeredBy = "snapshot"
-		default:
-			return nil, fmt.Sprintf("frames[%d] subscribes to a %q view, which no frame marks the first answer of: the hook replays the events view and the delivery views", index, frame.View.Kind)
+		if frame.View.Kind != liveEventsView {
+			return nil, fmt.Sprintf("frames[%d] subscribes to a %q view, which the hook cannot replay completely. The hook supports only events subscriptions", index, frame.View.Kind)
 		}
-		read = append(read, liveReplayFrame{text: text, sub: frame.Sub, answeredBy: answeredBy})
+		read = append(read, liveReplayFrame{text: text, sub: frame.Sub})
 	}
 	return read, ""
 }
@@ -415,17 +408,16 @@ func (s *server) replayLiveSocket(base context.Context, replay statementsReplay,
 	return status, code, err
 }
 
-// awaitFirstAnswers sends frames on conn and reads what it answers until each subscription's first
-// answer has ended (liveReplayFrame.answeredBy), and answers the code of the first error frame that
-// refuses one of them, which ends the wait. Every other frame (a heartbeat, an event the replay
-// sends after its events_start, a freshness) is read past.
+// awaitFirstAnswers sends frames on conn and reads what it answers until each events subscription
+// sends events_start. It answers the code of the first error frame that refuses one of them,
+// which ends the wait. Every other frame (a heartbeat or an event after events_start) is read past.
 func awaitFirstAnswers(conn *gws.Conn, frames []liveReplayFrame) (string, error) {
-	pending := map[string]string{}
+	pending := make(map[string]struct{}, len(frames))
 	for _, frame := range frames {
 		if err := conn.WriteMessage(gws.TextMessage, []byte(frame.text)); err != nil {
 			return "", fmt.Errorf("send the subscribe frame of %q on the live socket's replay: %w", frame.sub, err)
 		}
-		pending[frame.sub] = frame.answeredBy
+		pending[frame.sub] = struct{}{}
 	}
 	if err := conn.SetReadDeadline(time.Now().Add(liveReplayWait)); err != nil {
 		return "", fmt.Errorf("bound the live socket's replay: %w", err)
@@ -443,12 +435,12 @@ func awaitFirstAnswers(conn *gws.Conn, frames []liveReplayFrame) (string, error)
 		if json.Unmarshal(data, &frame) != nil {
 			continue
 		}
-		answeredBy, waiting := pending[frame.Sub]
+		_, waiting := pending[frame.Sub]
 		switch {
 		case frame.Type == "error" && (waiting || frame.Sub == ""):
 			return frame.Code, nil
 		case !waiting:
-		case frame.Type == answeredBy:
+		case frame.Type == "events_start":
 			delete(pending, frame.Sub)
 		case frame.Type == "ended":
 			return "", errors.New("the live socket's replay ended the subscription " + frame.Sub + " before its first answer")
