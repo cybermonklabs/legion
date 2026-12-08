@@ -1,0 +1,73 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# The deploy scripts' harnesses that envoy-go-checks runs, each
+# a harness_test that holds this directory's scripts (:files) and the compose files its lines
+# name. They are targets because envoy-go-checks runs them.
+
+# The scripts of this directory, which the harnesses here source and run: every file but the two
+# harnesses (compose-2.12.2_test.sh is the library both source, and the job's pull step too).
+filegroup(
+    name = "files",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "autodeploy_test.sh",
+            "up-dispatch_test.sh",
+        ],
+    ),
+)
+
+# Job envoy-go-checks: autodeploy.sh's rollback and
+# credential cases (fakes docker/jj/curl and a libpq client; the runner's Compose plugin resolves
+# the compose file; no Postgres): harness.sh runs each group that --groups prints, over two
+# shards. The real docker CLI and its Compose plugin resolve the compose file, and the
+# cases run the Compose 2.12.2 image the job pulls first, through the runner's Docker: no-sandbox,
+# requires-network. The job also sets up the en_US.UTF-8 locale the cases read. A case reads what
+# git ignores in packages/envoy/deploy/compose, from the checkout (autodeploy_test_env.sh): the two
+# .gitignore files whose rules reach that directory are in its data.
+harness_test(
+    name = "autodeploy_test",
+    src = "autodeploy_test.sh",
+    data = [
+        ":files",
+        "//:.gitignore",
+        "//packages/envoy:.gitignore",
+        "//packages/envoy:deploy_compose",
+    ],
+    parts = "--groups",
+    shard_count = 2,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job envoy-go-checks: up-dispatch.sh's identity check
+# (fakes docker but for the runner's docker compose, which resolves the compose file): no-sandbox,
+# requires-network, as above.
+harness_test(
+    name = "up_dispatch_test",
+    src = "up-dispatch_test.sh",
+    data = [
+        ":files",
+        "//packages/envoy:deploy_compose",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "autodeploy.sh",
+        "autodeploy_test.sh",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()

@@ -83,24 +83,24 @@ async function census(repo: string): Promise<{ code: number; lines: string[] }> 
 test(
   "CP1: a tree whose every tracked TypeScript file is a root of exactly one program passes and prints each program's count",
   async () => {
-    expect(await census(committed(scratch, clean))).toEqual({
+    expect(await census(await committed(scratch, clean))).toEqual({
       code: 0,
       lines: [...cleanPrograms, counts(4, 4)],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
   "CP2: a tracked file no program holds is named and fails the census",
   async () => {
     const tree = { ...clean, "packages/dispatch/web/orphan.ts": "export const orphan = 1;\n" };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [...cleanPrograms, counts(5, 4), "in no program: packages/dispatch/web/orphan.ts"],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -110,7 +110,7 @@ test(
       ...clean,
       "packages/dispatch/e2e/tsconfig.json": json({ include: ["**/*.ts", "../web/src/app.ts"] }),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -122,7 +122,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The parse keeps the `.ts` of two files whose names differ only in their extension and drops the
@@ -135,7 +135,7 @@ test(
       "packages/dispatch/web/src/view.ts": "export const view = 2;\n",
       "packages/proof-editor/src/editor.d.ts": "export declare const editor: number;\n",
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -147,7 +147,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -159,7 +159,7 @@ test(
         cleanTable.filter(([, project]) => project !== "packages/dispatch/e2e/tsconfig.json")
       ),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -168,7 +168,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The directory `packages/dispatch` names the solution, which is no program once it has
@@ -183,7 +183,7 @@ test(
         ["dispatch_ui", "packages/dispatch"],
       ]),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -192,7 +192,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -205,7 +205,7 @@ test(
         ["dispatch_ui", "packages/dispatch/web/tsconfig.app.json"],
       ]),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -214,7 +214,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -241,7 +241,7 @@ test(
         ["dispatch_ui", "packages/dispatch/web/tsconfig.test.json"],
       ]),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -252,7 +252,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // Both trees hold the editor's `tsconfig.json` beside its `tsconfig.check.json`, so a census that
@@ -268,7 +268,7 @@ test(
         scripts: { typecheck: "bunx tsc --noEmit --project tsconfig.check.json" },
       }),
     };
-    expect(await census(committed(scratch, named))).toEqual({
+    expect(await census(await committed(scratch, named))).toEqual({
       code: 0,
       lines: [...cleanPrograms, counts(4, 4)],
     });
@@ -280,7 +280,7 @@ test(
         ["dispatch_ui", "packages/proof-editor"],
       ]),
     };
-    expect(await census(committed(scratch, unnamed))).toEqual({
+    expect(await census(await committed(scratch, unnamed))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -290,7 +290,7 @@ test(
       ],
     });
   },
-  rowLimit("short", "short")
+  rowLimit("short", "short", "short", "short", "short", "short", "short", "short")
 );
 
 test(
@@ -300,7 +300,7 @@ test(
       ...clean,
       "packages/dispatch/e2e/tsconfig.json": json({ include: ["**/*.tsx"] }),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -315,7 +315,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // One `tsconfig.json` that includes every file, and a CI table that names it.
@@ -336,7 +336,7 @@ test(
         ["dispatch_ui", "packages/proof-editor/tsconfig.check.json"],
       ]),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/tsconfig.json, root files: 3",
@@ -345,7 +345,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // `tsc --showConfig` leaves `web/scripts/today.ts` out of the `files` it prints for these
@@ -374,7 +374,7 @@ test(
         ["dispatch_ui", "packages/dispatch/web/tsconfig.scripts.json"],
       ]),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -385,7 +385,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The app program also lists a JSON file and a file of the repository's own `scripts`, as the
@@ -404,7 +404,7 @@ test(
       "packages/dispatch/web/src/data.json": json({ data: 1 }),
       "scripts/notices.ts": "export const notices = 1;\n",
     };
-    const repo = committed(scratch, tree);
+    const repo = await committed(scratch, tree);
     expect(parseProgram(join(repo, "packages/dispatch/web/tsconfig.app.json")).roots).toEqual(
       expect.arrayContaining([
         join(repo, "packages/dispatch/web/src/data.json"),
@@ -413,7 +413,7 @@ test(
     );
     expect(await census(repo)).toEqual({ code: 0, lines: [...cleanPrograms, counts(4, 4)] });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -429,10 +429,10 @@ test(
         )
       ),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 0,
       lines: [...cleanPrograms, counts(4, 4)],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );

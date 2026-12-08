@@ -114,13 +114,34 @@ const DSNSetting = "DATABASE_URL"
 // URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
 // since Dispatch logs it.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	return OpenSized(ctx, databaseURL, sharedPoolSize)
+	return open(ctx, databaseURL, productionPoolSizes)
 }
 
-// OpenSized is Open with a caller-selected shared pool limit. Like Open, it refuses a DSN's
-// pool_max_conns rather than silently overriding it, installs the store's tracers, and verifies
-// the database is reachable. Minimum connection counts cannot exceed the selected limit.
+// OpenSized is Open with a caller-selected shared pool limit; every separate pool keeps
+// production's size. Like Open, it refuses a DSN's pool_max_conns rather than silently overriding
+// it, installs the store's tracers, and verifies the database is reachable. Minimum connection
+// counts cannot exceed the selected limit.
 func OpenSized(ctx context.Context, databaseURL string, maxConns int32) (*Store, error) {
+	sizes := productionPoolSizes
+	sizes.Shared = maxConns
+	return open(ctx, databaseURL, sizes)
+}
+
+// OpenWithin is Open for a test process that may open budget connections to Postgres in all: each
+// pool PoolSizes names is sized to fit it (ScaledPoolSizes), so the Dispatch processes a test suite
+// starts fit a test server too small for production's sizes. cmd/dispatch calls it only under
+// DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET set, which no deployment sets. A budget
+// below MinBudget is refused.
+func OpenWithin(ctx context.Context, databaseURL string, budget int) (*Store, error) {
+	sizes, err := ScaledPoolSizes(budget)
+	if err != nil {
+		return nil, err
+	}
+	return open(ctx, databaseURL, sizes)
+}
+
+// open is Open with each pool PoolSizes names at sizes.
+func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -131,13 +152,13 @@ func OpenSized(ctx context.Context, databaseURL string, maxConns int32) (*Store,
 	if declared {
 		return nil, fmt.Errorf(
 			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code. Remove the parameter",
-			poolSizeParam, maxConns)
+			poolSizeParam, sizes.Shared)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = maxConns
+	config.MaxConns = sizes.Shared
 	config.MinConns = min(config.MinConns, config.MaxConns)
 	config.MinIdleConns = min(config.MinIdleConns, config.MaxConns)
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
@@ -149,7 +170,7 @@ func OpenSized(ctx context.Context, databaseURL string, maxConns int32) (*Store,
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: NewPool(pool)}, nil
+	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in

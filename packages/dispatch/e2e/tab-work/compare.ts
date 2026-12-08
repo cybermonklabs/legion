@@ -13,7 +13,13 @@ import {
   TAB_WORK_GROUPS,
   type TabWorkGroup,
 } from "./bounds";
-import { LINE_PREFIX, type PageTotalsInput, pageTotalsLine, unknownLines } from "./line";
+import {
+  LINE_PREFIX,
+  type PageTotalsInput,
+  pageTotalsLine,
+  unknownLines,
+  unknownSizesPart,
+} from "./line";
 import { isTabWorkPage } from "./pages";
 import { plainObject } from "./reads";
 import { exitOf, type TabWorkRun, type TabWorkVerdict } from "./report";
@@ -87,6 +93,19 @@ function numberField(obj: Record<string, unknown>, key: string, what: string): n
   return value;
 }
 
+/** The byte counts of a line's read or load: its bytes, its requests and, where the line names
+ *  any, how many requests' bytes are UNKNOWN, which a line written before that count never
+ *  names. */
+function byteCounts(obj: Record<string, unknown>, what: string): PageTotalsInput["load"] {
+  return {
+    bytes: numberField(obj, "bytes", what),
+    requests: numberField(obj, "requests", what),
+    ...unknownSizesPart(
+      obj.unknownSizes === undefined ? undefined : numberField(obj, "unknownSizes", what)
+    ),
+  };
+}
+
 function nullableStringField(
   obj: Record<string, unknown>,
   key: string,
@@ -126,10 +145,7 @@ export function parseVerdictPages(verdict: TabWorkVerdict): ParsedPageLine[] {
         const readObj = plainObject(readEntry);
         const readWhat = `${what}.classes[${classAt}].reads[${readAt}]`;
         if (readObj === undefined) throw new Error(`${readWhat} is no object`);
-        return {
-          bytes: numberField(readObj, "bytes", readWhat),
-          requests: numberField(readObj, "requests", readWhat),
-        };
+        return byteCounts(readObj, readWhat);
       });
       return { reads };
     });
@@ -139,10 +155,7 @@ export function parseVerdictPages(verdict: TabWorkVerdict): ParsedPageLine[] {
       entryChunk: nullableStringField(parsed, "entryChunk", what),
       entryChunkHash: nullableStringField(parsed, "entryChunkHash", what),
       liveSockets: numberField(parsed, "liveSockets", what),
-      load: {
-        bytes: numberField(load, "bytes", `${what}.load`),
-        requests: numberField(load, "requests", `${what}.load`),
-      },
+      load: byteCounts(load, `${what}.load`),
       page: parsed.page,
     };
   });

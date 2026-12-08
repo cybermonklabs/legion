@@ -1,5 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
+import { turn as nextTurn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 
+import { createComment, getInbox, withRequestTimeout } from "../api";
 import {
   BROAD_RULES,
   broadRuleLines,
@@ -7,10 +9,12 @@ import {
   crashWords,
   cutByCrash,
   eventOwnerOf,
+  type GroupUnknown,
   type GroupVerdict,
   type HiddenTab,
   isOwnersRead,
   issueOfOwnerAnswer,
+  judgeBytes,
   judgeCrash,
   judgeHidden,
   judgeLists,
@@ -19,7 +23,9 @@ import {
   judgePolls,
   judgeRequests,
   judgeSignIn,
+  judgeSkipped,
   judgeSockets,
+  judgeStop,
   LIST_FAMILIES,
   type ListRead,
   type LiveTab,
@@ -32,17 +38,22 @@ import {
   ownerOfRead,
   type RendererCrash,
   type RequestsWindow,
+  type RunStop,
   readJudgment,
   SIGNED_OUT_CLOCK_MS,
+  type StepCompletion,
+  type StopJudgment,
   TAB_WORK_GROUPS,
   type TabCrash,
   unansweredPages,
   unreadAnswer,
   withCrashes,
   withinBound,
+  withinDeadline,
 } from "../tab-work/bounds";
 import type { TabWorkPage } from "../tab-work/pages";
 import { API_OPERATIONS } from "../tab-work/reads";
+import { exitOf, type TabWorkVerdict } from "../tab-work/report";
 import type { EventReading } from "../tab-work/window";
 
 const onA = (type: string): EventReading => ({
@@ -1457,7 +1468,333 @@ describe("a renderer crash", () => {
       crashWords(`${log}[7:7:1204/225041.1:FATAL:v8/src/heap/heap.cc:9] Check failed: heap.\n`)
     ).toBe("Check failed: heap.");
     expect(crashWords("[1204/225001.000001:WARNING:x.cc:1] nothing of a crash\n")).toBeNull();
+    expect(
+      crashWords(
+        "[1208/202916.000001:ERROR:content/browser/child_process_launcher_helper_linux.cc:123] Failed to adjust OOM score of renderer with pid 10622: Permission denied (13)\n"
+      )
+    ).toBeNull();
     expect(crashWords("")).toBeNull();
+  });
+});
+
+describe("a stop of the measured run", () => {
+  const pages: readonly TabWorkPage[] = ["issue", "inbox", "board", "agents", "spec"];
+  const planned: readonly CrashWhere[] = [
+    "the load",
+    "the quiet step",
+    "the calibration",
+    "architecture.sync_failed",
+    "comment.created",
+    "issue.created",
+    "the hidden step",
+  ];
+  const beforeWindows: readonly CrashWhere[] = ["the load", "the quiet step", "the calibration"];
+  const clockStop: RunStop = {
+    error: "no answer in 600 s, and every tab the context holds open answered a probe in 120 s",
+    page: null,
+    what: "context.clock.runFor for comment.created's settle",
+    where: "comment.created",
+  };
+  const verdict = (judgments: readonly GroupVerdict[], stopped: StopJudgment): TabWorkVerdict => ({
+    breaches: judgments.flatMap((item) => item.breaches),
+    broadRules: [],
+    checked: TAB_WORK_GROUPS,
+    leftOut: [],
+    lines: [],
+    shape: "production-10x",
+    summary: [],
+    unknowns: [
+      ...stopped.unknowns.filter((item) => item.group === "run"),
+      ...judgments.flatMap((item) => item.unknowns),
+    ],
+    verdictVersion: 1,
+  });
+
+  /** One UNKNOWN by its group, its page and its class. */
+  type Placed = readonly [GroupUnknown["group"], GroupUnknown["page"], GroupUnknown["classType"]];
+
+  const completedSteps = (...steps: readonly CrashWhere[]) =>
+    new Map<CrashWhere, StepCompletion>(
+      steps.map((step): [CrashWhere, StepCompletion] => [step, { state: "completed" }])
+    );
+
+  test("a clock stop keeps an earlier crash separate and leaves every incomplete planned window UNKNOWN", () => {
+    const crash: TabCrash & { readonly cause: "crash" } = {
+      cause: "crash",
+      page: "board",
+      where: "architecture.sync_failed",
+      words: "V8 javascript OOM (MarkCompactCollector: young object promotion failed).",
+    };
+    const crashed = judgeCrash(crash, planned);
+    const completion = completedSteps(...beforeWindows, "architecture.sync_failed");
+    const stopped = judgeStop(clockStop, pages, planned, completion, [crash], true);
+    const measured = judgeRequests([
+      window({
+        classType: "architecture.sync_failed",
+        event: onA("architecture.sync_failed"),
+        page: "issue",
+        reads: [{ answer: "unchanged", key: INBOX, requests: 1 }],
+      }),
+    ]);
+    const judgments = withCrashes([measured], [crashed, stopped]);
+    expect(judgments.flatMap((item) => item.breaches)).toEqual([
+      ...measured.breaches,
+      crashed.breach,
+    ]);
+    expect(measured.breaches).toHaveLength(1);
+    expect(
+      judgments.flatMap((item) => item.unknowns).filter((item) => item.page === "board")
+    ).toEqual([...crashed.unknowns]);
+    expect(crashed.unknowns.map((item) => [item.group, item.classType, item.crashOf])).toEqual([
+      ["requests", "architecture.sync_failed", { page: "board", where: crash.where }],
+      ["requests", "comment.created", { page: "board", where: crash.where }],
+      ["requests", "issue.created", { page: "board", where: crash.where }],
+      ["hidden", null, { page: "board", where: crash.where }],
+      ["lists", null, { page: "board", where: crash.where }],
+      ["live", null, { page: "board", where: crash.where }],
+      ["sockets", null, { page: "board", where: crash.where }],
+    ]);
+    for (const page of pages.filter((page) => page !== "board")) {
+      expect(
+        stopped.unknowns
+          .filter((item) => item.page === page)
+          .map((item) => [item.group, item.classType, item.crashOf])
+      ).toEqual([
+        ["requests", "comment.created", undefined],
+        ["requests", "issue.created", undefined],
+        ["hidden", null, undefined],
+        ["lists", null, undefined],
+        ["live", null, undefined],
+        ["sockets", null, undefined],
+      ]);
+    }
+    expect(stopped.unknowns.filter((item) => item.page === "board")).toEqual([]);
+    expect(stopped.unknowns.filter((item) => item.group === "polls")).toEqual([]);
+    expect(stopped.unknowns.filter((item) => item.group === "sign-in")).toEqual([
+      { classType: null, group: "sign-in", page: null, why: stopped.why },
+    ]);
+    expect(stopped.unknowns.filter((item) => item.group === "run")).toEqual([
+      { classType: null, group: "run", page: null, why: stopped.why },
+    ]);
+    expect(stopped.why).toContain(clockStop.what);
+    expect(stopped.why).toContain(clockStop.where);
+    expect(stopped.why).toContain("no page is attributed");
+    expect(stopped.why).toContain(clockStop.error);
+    expect(stopped.unknowns.every((item) => item.crashOf === undefined)).toBe(true);
+    expect(exitOf(verdict(judgments, stopped))).toBe(2);
+  });
+
+  test("a load stop attributes its operation to one page and leaves not-yet-loaded pages UNKNOWN, never crashed", () => {
+    const stop: RunStop = {
+      error: "locator.click: Timeout 600000ms exceeded.",
+      page: "issue",
+      what: "the issue page's open-issue-details step",
+      where: "the load",
+    };
+    const stopped = judgeStop(stop, pages, planned, completedSteps(), [], true);
+    for (const page of pages) {
+      const unknowns = stopped.unknowns.filter((item) => item.page === page);
+      expect(unknowns.map((item) => [item.group, item.classType])).toEqual([
+        ["requests", "architecture.sync_failed"],
+        ["requests", "comment.created"],
+        ["requests", "issue.created"],
+        ["polls", null],
+        ["hidden", null],
+        ["lists", null],
+        ["live", null],
+        ["sockets", null],
+      ]);
+      expect(unknowns.every((item) => item.crashOf === undefined)).toBe(true);
+      expect(new Set(unknowns.map((item) => item.why))).toEqual(new Set([stopped.why]));
+    }
+    expect(stopped.why).toContain("the operation was on the issue page");
+    expect(stopped.why).toContain(stop.what);
+    expect(stopped.why).toContain(stop.where);
+    expect(stopped.why).toContain(stop.error);
+    const judgments = withCrashes([], [stopped]);
+    expect(judgments.flatMap((item) => item.breaches)).toEqual([]);
+    expect(exitOf(verdict(judgments, stopped))).toBe(2);
+  });
+
+  test("a stop in the quiet step keeps earlier silence and hang causes on all their never-run windows", () => {
+    const lost: readonly LostTab[] = [
+      { cause: "silent", missed: "heartbeat", page: "inbox", where: "the quiet step" },
+      { cause: "hung", page: "agents", where: "the quiet step" },
+    ];
+    const stopped = judgeStop(
+      { ...clockStop, where: "the quiet step" },
+      pages,
+      planned,
+      completedSteps("the load"),
+      lost,
+      false
+    );
+    const judgments = lost.map((item) => judgeLost(item, planned));
+    for (const judgment of judgments) {
+      expect(judgment.breach).toBeNull();
+      expect(judgment.unknowns.map((item) => [item.group, item.classType])).toEqual([
+        ["requests", "architecture.sync_failed"],
+        ["requests", "comment.created"],
+        ["requests", "issue.created"],
+        ["hidden", null],
+        ["polls", null],
+        ["lists", null],
+        ["live", null],
+        ["sockets", null],
+      ]);
+      expect(judgment.unknowns.every((item) => item.crashOf === undefined)).toBe(true);
+      expect(judgment.unknowns.some((item) => item.why === stopped.why)).toBe(false);
+    }
+    expect(
+      stopped.unknowns.filter((item) => item.group === "polls").map((item) => item.page)
+    ).toEqual(["issue", "board", "spec"]);
+    expect(stopped.unknowns.filter((item) => item.group === "sign-in")).toEqual([]);
+    expect(
+      stopped.unknowns.filter((item) => item.page === "inbox" || item.page === "agents")
+    ).toEqual([]);
+    const grouped = withCrashes([], [...judgments, stopped]);
+    expect(exitOf(verdict(grouped, stopped))).toBe(2);
+  });
+
+  test("a stop in the final captures leaves completed windows, polls and hidden measurements intact", () => {
+    const stopped = judgeStop(
+      {
+        ...clockStop,
+        what: "the original answers of the tabs' list reads",
+        where: "the hidden step",
+      },
+      pages,
+      planned,
+      completedSteps(...planned),
+      [],
+      true
+    );
+    expect(stopped.unknowns.map((item): Placed => [item.group, item.page, item.classType])).toEqual(
+      [
+        ["run", null, null],
+        ...pages.flatMap((page): Placed[] => [
+          ["lists", page, null],
+          ["live", page, null],
+          ["sockets", page, null],
+        ]),
+        ["sign-in", null, null],
+      ]
+    );
+    const grouped = withCrashes([], [stopped]);
+    expect(exitOf(verdict(grouped, stopped))).toBe(2);
+  });
+
+  test("a class window refused before it opens, and each after it, keeps the refusal as its cause beside a later hidden-step stop", () => {
+    const reason = "the timer read issue GET /api/v1/agents falls inside every window";
+    const refused = `the window was refused: ${reason}`;
+    const notRun = `not run after comment.created's window was refused: ${reason}`;
+    const completion = completedSteps(...beforeWindows, "architecture.sync_failed");
+    completion.set("comment.created", { state: "skipped", why: refused });
+    completion.set("issue.created", { state: "skipped", why: notRun });
+    const crash: LostTab = {
+      cause: "crash",
+      page: "board",
+      where: "architecture.sync_failed",
+      words: null,
+    };
+    const lost: readonly LostTab[] = [
+      crash,
+      { cause: "hung", page: "agents", where: "the hidden step" },
+    ];
+    const hiddenStop: RunStop = {
+      ...clockStop,
+      what: "setHidden of the issue tab to hidden",
+      where: "the hidden step",
+    };
+    const stopped = judgeStop(hiddenStop, pages, planned, completion, lost, true);
+    const passedOver = judgeSkipped(completion, pages, planned, lost);
+    // Each page the refusal kept from both windows, the one lost after them included, keeps it.
+    for (const page of ["issue", "inbox", "agents", "spec"] as const) {
+      expect(passedOver.filter((item) => item.page === page)).toEqual([
+        { classType: "comment.created", group: "requests", page, why: refused },
+        { classType: "issue.created", group: "requests", page, why: notRun },
+      ]);
+    }
+    // The board crashed before the refusal, so its skipped windows keep that crash.
+    expect(passedOver.filter((item) => item.page === "board")).toEqual([]);
+    expect(
+      judgeLost(crash, planned)
+        .unknowns.filter((item) => item.group === "requests")
+        .map((item): Placed => [item.group, item.page, item.classType])
+    ).toEqual([
+      ["requests", "board", "architecture.sync_failed"],
+      ["requests", "board", "comment.created"],
+      ["requests", "board", "issue.created"],
+    ]);
+    // The stop names only what it left unmeasured, never a skipped window.
+    expect(stopped.unknowns.some((item) => item.group === "requests")).toBe(false);
+    for (const page of ["issue", "inbox", "spec"] as const) {
+      expect(
+        stopped.unknowns
+          .filter((item) => item.page === page)
+          .map((item): Placed => [item.group, item.page, item.classType])
+      ).toEqual([
+        ["hidden", page, null],
+        ["lists", page, null],
+        ["live", page, null],
+        ["sockets", page, null],
+      ]);
+    }
+    expect(stopped.why).toContain(hiddenStop.what);
+    expect(passedOver.every((item) => item.crashOf === undefined)).toBe(true);
+    // With no stop at all, the same windows are still each UNKNOWN with the refusal, and a
+    // skipped calibration holds no page's class window.
+    expect(judgeSkipped(completion, pages, planned, [])).toHaveLength(pages.length * 2);
+    const calibration = new Map<CrashWhere, StepCompletion>([
+      ["the calibration", { state: "skipped", why: refused }],
+    ]);
+    expect(judgeSkipped(calibration, pages, planned, [])).toEqual([]);
+  });
+
+  test("a read whose response sizes could not all be read is the run's own UNKNOWN, placed by page and class, with no crash as its cause, and exits 2 alone", () => {
+    const reads = [
+      { key: INBOX, requests: 3, unknownSizes: 2 },
+      { key: ISSUE_A, requests: 1 },
+    ];
+    const inWindow = judgeBytes("inbox", "comment.created", reads);
+    expect(inWindow).toEqual([
+      {
+        classType: "comment.created",
+        group: "run",
+        page: "inbox",
+        why: `${INBOX}: the response size of 2 of its 3 requests in its class window could not be read, so those bytes are UNKNOWN`,
+      },
+    ]);
+    expect(
+      judgeBytes("issue", "the load", reads).map(
+        (item): Placed => [item.group, item.page, item.classType]
+      )
+    ).toEqual([["run", "issue", null]]);
+    expect(judgeBytes("issue", "the quiet step", [{ key: ISSUE_A, requests: 2 }])).toEqual([]);
+    // No stop, no crash and no breach: the unreadable bytes alone leave the run UNKNOWN.
+    expect(exitOf(verdict([], { breach: null, unknowns: inWindow, why: "" }))).toBe(2);
+  });
+
+  test("live keeps an observed breach before the stop without inventing an end count or a crash", () => {
+    const judged = judgeLive([
+      {
+        classFrames: [],
+        liveSocketsOpened: 2,
+        lostBy: "stop",
+        mostOpenAtOnce: 2,
+        openAtEnd: null,
+        page: "issue",
+        subscribedEventsView: false,
+      },
+    ]);
+    expect(judged.breaches).toHaveLength(1);
+    expect(judged.breaches[0]).toMatchObject({
+      count: 2,
+      group: "live",
+      page: "issue",
+      why: "/ws/live sockets: 2 open at once; the run stopped before the end",
+    });
+    expect(judged.breaches[0]?.crash).toBeUndefined();
   });
 });
 
@@ -1475,6 +1812,30 @@ describe("a call's bound, and the probe of each page once it passes", () => {
     expect(await withinBound(never(), 1)).toEqual({ settled: false });
   });
 
+  test("an absolute deadline answers work that settles in time, throws its failure, and ends work that keeps progressing by aborting its signal", async () => {
+    const signals: AbortSignal[] = [];
+    const answering = async (signal: AbortSignal) => {
+      signals.push(signal);
+      return 7;
+    };
+    expect(await withinDeadline(1, answering)).toEqual({ settled: true, value: 7 });
+    const failing = () => Promise.reject(new Error("Target crashed"));
+    await expect(withinDeadline(1, failing)).rejects.toThrow("Target crashed");
+    // Work that keeps making progress, a turn of the event loop at a time, as a body that keeps
+    // arriving does, is still ended at the deadline, 20 ms of real time: nothing it does restarts
+    // the deadline.
+    const progressing = async (signal: AbortSignal) => {
+      signals.push(signal);
+      while (!signal.aborted) {
+        await nextTurn();
+      }
+      throw signal.reason;
+    };
+    expect(await withinDeadline(20, progressing)).toEqual({ settled: false });
+    expect(signals.map((signal) => signal.aborted)).toEqual([false, true]);
+    expect(String(signals[1]?.reason)).toContain("no answer in 0.02 s");
+  });
+
   test("the pages that stopped answering are those whose probe has no answer within its bound; a probe that fails is an answer", async () => {
     const probes: Readonly<Record<string, () => Promise<unknown>>> = {
       inbox: never,
@@ -1485,5 +1846,283 @@ describe("a call's bound, and the probe of each page once it passes", () => {
     expect(await unansweredPages(["issue", "inbox", "spec"], probe, 1)).toEqual(["inbox"]);
     expect(await unansweredPages(["issue", "spec"], probe, 1)).toEqual([]);
     expect(await unansweredPages([], probe, 1)).toEqual([]);
+  });
+});
+
+describe("withRequestTimeout", () => {
+  test.each(["headers", "JSON body", "error body"] as const)(
+    "a stalled %s rejects at the absolute per-call deadline",
+    async (part) => {
+      const pending = Promise.withResolvers<Response>();
+      const requested = Promise.withResolvers<void>();
+      let serverSignal: AbortSignal | undefined;
+      const headers = Promise.withResolvers<{ original: Response; copy: Response }>();
+      const signals: AbortSignal[] = [];
+      const encoder = new TextEncoder();
+      let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+      let observer: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+          serverSignal = req.signal;
+          requested.resolve();
+          if (part === "headers") return pending.promise;
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                body = controller;
+                controller.enqueue(encoder.encode("["));
+              },
+            }),
+            { status: part === "error body" ? 503 : 200 }
+          );
+        },
+      });
+      const realFetch = globalThis.fetch;
+      function observe(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+        const signal = init?.signal;
+        if (signal === undefined || signal === null) throw new Error("the request has no signal");
+        signals.push(signal);
+        return realFetch(input, init).then((response) => {
+          headers.resolve({ copy: response.clone(), original: response });
+          return response;
+        });
+      }
+      observe.preconnect = () => {};
+      const fetch = spyOn(globalThis, "fetch").mockImplementation(observe);
+      jest.useFakeTimers();
+      try {
+        const reading = withRequestTimeout(50, () =>
+          getInbox({ as: "agent", baseUrl: server.url.origin })
+        );
+        void reading.catch(() => undefined);
+        // The server's request signal is captured before the deadline can fire.
+        await requested.promise;
+        if (part !== "headers") {
+          const { copy, original } = await headers.promise;
+          if (copy.body === null) throw new Error("the response has no body to observe");
+          observer = copy.body.getReader();
+          await nextTurn();
+          expect(original.bodyUsed).toBe(true);
+          expect(await observer.read()).toEqual({ done: false, value: encoder.encode("[") });
+          for (let chunk = 0; chunk < 2; chunk++) {
+            jest.advanceTimersByTime(20);
+            if (body === undefined) throw new Error("the server never started its response body");
+            body.enqueue(encoder.encode(" "));
+            // The clone observes real network progress while the original body is being read.
+            expect(await observer.read()).toEqual({ done: false, value: encoder.encode(" ") });
+            await nextTurn();
+          }
+          expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+          // Chunks at 20 and 40 ms did not move the original 50 ms deadline.
+          jest.advanceTimersByTime(10);
+        } else {
+          jest.advanceTimersByTime(50);
+        }
+        expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+        await expect(reading).rejects.toThrow("GET /api/v1/inbox: no answer in 0.05 s");
+        if (part === "headers") {
+          await turnsUntil(() => serverSignal?.aborted === true, "the server to observe the abort");
+          expect(serverSignal?.aborted).toBe(true);
+        }
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        fetch.mockRestore();
+        jest.useRealTimers();
+        pending.resolve(Response.json([]));
+        await server.stop(true);
+        await observer?.cancel().catch(() => undefined);
+      }
+    }
+  );
+
+  test("a POST preserves its payload and options and rejects at its deadline", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const requested = Promise.withResolvers<unknown>();
+    let serverSignal: AbortSignal | undefined;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        serverSignal = req.signal;
+        requested.resolve({
+          authorization: req.headers.get("Authorization"),
+          body: await req.json(),
+          contentType: req.headers.get("Content-Type"),
+          idempotencyKey: req.headers.get("Idempotency-Key"),
+          method: req.method,
+          path: new URL(req.url).pathname,
+          proof: req.headers.get("X-Request-Proof"),
+        });
+        return pending.promise;
+      },
+    });
+    jest.useFakeTimers();
+    try {
+      const reading = withRequestTimeout(50, () =>
+        createComment(
+          "SHAPE-1",
+          { body: "a bounded write" },
+          {
+            actor: { id: "deadline-writer", kind: "session" },
+            as: "agent",
+            baseUrl: server.url.origin,
+            headers: { "X-Request-Proof": "kept" },
+            idempotencyKey: "deadline-comment",
+            token: "deadline-post-token",
+          }
+        )
+      );
+      void reading.catch(() => undefined);
+      expect(await requested.promise).toEqual({
+        authorization: "Bearer deadline-post-token",
+        body: { actor: { id: "deadline-writer", kind: "session" }, body: "a bounded write" },
+        contentType: "application/json",
+        idempotencyKey: "deadline-comment",
+        method: "POST",
+        path: "/api/v1/issues/SHAPE-1/comments",
+        proof: "kept",
+      });
+      jest.advanceTimersByTime(50);
+      await expect(reading).rejects.toThrow(
+        "POST /api/v1/issues/SHAPE-1/comments: no answer in 0.05 s"
+      );
+      await turnsUntil(
+        () => serverSignal?.aborted === true,
+        "the server to observe the POST abort"
+      );
+      expect(serverSignal?.aborted).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      pending.resolve(Response.json({}));
+      jest.useRealTimers();
+      await server.stop(true);
+    }
+  });
+
+  test("a fast response returns normally and clears its deadline timer", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => Response.json([]),
+    });
+    jest.useFakeTimers();
+    try {
+      await expect(
+        withRequestTimeout(500, () => getInbox({ as: "agent", baseUrl: server.url.origin }))
+      ).resolves.toEqual([]);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+      await server.stop(true);
+    }
+  });
+
+  test("an explicit signal keeps its own bound without a second deadline timer", async () => {
+    const requested = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Response>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        requested.resolve();
+        return pending.promise;
+      },
+    });
+    const controller = new AbortController();
+    const reason = new Error("the caller ended its request");
+    jest.useFakeTimers();
+    try {
+      const reading = withRequestTimeout(50, () =>
+        getInbox({ as: "agent", baseUrl: server.url.origin, signal: controller.signal })
+      );
+      reading.catch(() => undefined);
+      await requested.promise;
+      expect(jest.getTimerCount()).toBe(0);
+      jest.advanceTimersByTime(50);
+      controller.abort(reason);
+      await expect(reading).rejects.toBe(reason);
+    } finally {
+      controller.abort();
+      pending.resolve(Response.json([]));
+      jest.useRealTimers();
+      await server.stop(true);
+    }
+  });
+
+  test("each request in a multi-call helper gets a fresh deadline", async () => {
+    const calls = Array.from({ length: 2 }, () =>
+      Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    );
+    let next = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        const call = calls[next++];
+        if (call === undefined) return new Response("unexpected request", { status: 500 });
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("["));
+              call.resolve(controller);
+            },
+          })
+        );
+      },
+    });
+    jest.useFakeTimers();
+    try {
+      const options = { as: "agent", baseUrl: server.url.origin } as const;
+      const reading = withRequestTimeout(50, async () => [
+        await getInbox(options),
+        await getInbox(options),
+      ]);
+      reading.catch(() => undefined);
+      for (const call of calls) {
+        const body = await call.promise;
+        expect(jest.getTimerCount()).toBe(1);
+        jest.advanceTimersByTime(49);
+        body.enqueue(new TextEncoder().encode("]"));
+        body.close();
+      }
+      expect(await reading).toEqual([[], []]);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+      await server.stop(true);
+    }
+  });
+
+  test("requests outside the timeout context acquire no deadline", async () => {
+    const requested = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("["));
+              requested.resolve(controller);
+            },
+          })
+        );
+      },
+    });
+    jest.useFakeTimers();
+    try {
+      await withRequestTimeout(50, async () => undefined);
+      const reading = getInbox({ as: "agent", baseUrl: server.url.origin });
+      const body = await requested.promise;
+      expect(jest.getTimerCount()).toBe(0);
+      body.enqueue(new TextEncoder().encode("]"));
+      body.close();
+      expect(await reading).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+      await server.stop(true);
+    }
   });
 });

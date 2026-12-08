@@ -490,6 +490,44 @@ describe("the state table", () => {
     expect(account.events.map((item) => item.eventId)).toEqual(["21"]);
   });
 
+  test("byte accounting retains known sizes, a failed request's reported size included, and counts missing metadata as UNKNOWN beside the known request count", () => {
+    const log: TabLogEntry[] = [0, 1, 2, 3, 4, 5].map(
+      (requestId): TabLogEntry => ({
+        entry: "request",
+        method: "GET",
+        page: "issue",
+        requestHeaders: {},
+        requestId,
+        seq: requestId,
+        url: `${ORIGIN}/api/v1/issues/SHAPE-1`,
+      })
+    );
+    const finished = (requestId: number, responseBytes: number | null, failed = false) => {
+      const seq = log.length;
+      log.push({ entry: "finished", failed, page: "issue", requestId, responseBytes, seq });
+    };
+    finished(0, 100);
+    finished(1, null);
+    finished(2, 200);
+    // A failed request's size is what `request.sizes()` reported for it, never 0 by its failure.
+    finished(3, 40, true);
+    finished(4, null, true);
+    // The original request belongs to this span even though its metadata arrived after the end.
+    // Unreadable metadata, of a failed request or any other, and a request with no recorded end
+    // leave their bytes UNKNOWN.
+    expect(accountSpan(log, "issue", 0, 6, ORIGIN).reads).toEqual([
+      {
+        bytes: 340,
+        key: "GET /api/v1/issues/SHAPE-1",
+        kind: "dispatch",
+        pathWithQuery: "/api/v1/issues/SHAPE-1",
+        requestHeaders: {},
+        requests: 6,
+        unknownSizes: 3,
+      },
+    ]);
+  });
+
   test("any | a tab receives the frame of an event other than the class event and the marker → UNKNOWN on that page", () => {
     const state = windowAt("class-seen");
     expect(

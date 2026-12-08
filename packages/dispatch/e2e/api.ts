@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
@@ -65,6 +67,10 @@ interface ApiOptions {
   /** Headers the call sends beside the harness's own: a text read's `Dispatch-Asks`
    *  (`asTheDashboardReadsIt`). */
   headers?: Readonly<Record<string, string>>;
+  /** Ends the call's own request, its body included, once it aborts. The sign-in the call may
+   *  wait on is shared by every call of its login (`sessionCookie`), so the signal never reaches
+   *  it: the caller's own bound covers that wait. */
+  signal?: AbortSignal;
 }
 
 /** The name of the session cookie the server issues at sign-in, dev or GitHub. */
@@ -249,6 +255,15 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
+const requestTimeoutMs = new AsyncLocalStorage<number>();
+
+/** Gives each request started by `run` its own absolute deadline, including shared sign-in waits
+ *  and response bodies. Explicit signals keep their caller's bound; the shared sign-in is never
+ *  aborted, and a helper making several requests gets a fresh deadline for each one. */
+export function withRequestTimeout<T>(ms: number, run: () => Promise<T>): Promise<T> {
+  return requestTimeoutMs.run(ms, run);
+}
+
 /** `answer`, when given, reads the server's answer whatever its status, in place of the refusal
  *  on a status that is not ok and the JSON body: `readAsTheTab` keeps a refusal as an answer. */
 async function request<T>(
@@ -258,38 +273,62 @@ async function request<T>(
   options: ApiOptions = {},
   answer?: (response: Response) => Promise<T>
 ): Promise<T> {
-  const as = options.as ?? "user";
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  const payload =
-    body === undefined
-      ? undefined
-      : as === "agent"
-        ? { ...body, actor: options.actor ?? seedActor }
-        : body;
+  const boundMs = requestTimeoutMs.getStore();
+  if (options.signal !== undefined || boundMs === undefined) return run(options.signal);
 
-  if (as === "agent") {
-    headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
-  } else {
-    Object.assign(headers, await userHeaders(options.login, options.process));
-  }
-  if (options.idempotencyKey !== undefined) {
-    headers["Idempotency-Key"] = options.idempotencyKey;
-  }
-  if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
-  if (options.headers !== undefined) Object.assign(headers, options.headers);
-
-  const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
-    body: payload === undefined ? undefined : JSON.stringify(payload),
-    headers,
-    method,
-  });
-
-  if (answer !== undefined) return answer(response);
-  if (!response.ok) {
-    throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
+  const controller = new AbortController();
+  const deadline = Promise.withResolvers<never>();
+  // Bound the entire request, including shared authentication and complete response body reads.
+  const timer = setTimeout(() => {
+    // Reject first so fetch's abort rejection cannot replace the named deadline error.
+    deadline.reject(new Error(`${method} ${path}: no answer in ${boundMs / 1000} s`));
+    controller.abort();
+  }, boundMs);
+  const inner = run(controller.signal);
+  try {
+    return await Promise.race([inner, deadline.promise]);
+  } finally {
+    clearTimeout(timer);
   }
 
-  return (response.status === 204 ? undefined : await response.json()) as T;
+  async function run(signal: AbortSignal | undefined): Promise<T> {
+    const as = options.as ?? "user";
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const payload =
+      body === undefined
+        ? undefined
+        : as === "agent"
+          ? { ...body, actor: options.actor ?? seedActor }
+          : body;
+
+    if (as === "agent") {
+      headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
+    } else {
+      Object.assign(headers, await userHeaders(options.login, options.process));
+    }
+    if (options.idempotencyKey !== undefined) {
+      headers["Idempotency-Key"] = options.idempotencyKey;
+    }
+    if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
+    if (options.headers !== undefined) Object.assign(headers, options.headers);
+    // A request may have reached its deadline while waiting on the shared session mint.
+    // Do not start its target request after that wait, or abort a mint another request may need.
+    signal?.throwIfAborted();
+
+    const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+      headers,
+      method,
+      signal,
+    });
+
+    if (answer !== undefined) return answer(response);
+    if (!response.ok) {
+      throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
+    }
+
+    return (response.status === 204 ? undefined : await response.json()) as T;
+  }
 }
 
 /** An answer as a tab's viewer reads it: its status, and its body parsed where it is JSON and kept
@@ -310,12 +349,15 @@ const TAB_READ_HEADERS = ["Dispatch-Trees", DISPATCH_ASKS_HEADER] as const;
  * header of the tab's: not its conditional `If-None-Match`, which the server would answer 304 with
  * no body, and not its cookie, which `login`'s own replaces. It answers whatever the server
  * answered, a refusal included, and does not throw on one. The tab-work measure reads each shown
- * read of a tab so, before and after each window (`e2e/tab-work/reads.ts`).
+ * read of a tab so, before and after each window (`e2e/tab-work/reads.ts`). `signal`, where given,
+ * ends the read and the wait for its body once it aborts, as the measure's final reads' deadline
+ * does (`withinDeadline`, `e2e/tab-work/bounds.ts`).
  */
 export function readAsTheTab(
   pathWithQuery: string,
   login: string,
-  tabHeaders: Readonly<Record<string, string>>
+  tabHeaders: Readonly<Record<string, string>>,
+  signal?: AbortSignal
 ): Promise<TabAnswer> {
   const headers: Record<string, string> = {};
   for (const name of TAB_READ_HEADERS) {
@@ -324,7 +366,7 @@ export function readAsTheTab(
     );
     if (sent !== undefined) headers[name] = sent[1];
   }
-  return request(pathWithQuery, "GET", undefined, { headers, login }, async (response) => {
+  return request(pathWithQuery, "GET", undefined, { headers, login, signal }, async (response) => {
     const text = await response.text();
     let body: unknown = text;
     try {

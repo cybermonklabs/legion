@@ -483,8 +483,10 @@ export type TabLogEntry =
       readonly page: TabWorkPage;
       readonly entry: "finished";
       readonly requestId: number;
-      /** `(await request.sizes()).responseBodySize`; 0 for a request that failed. */
-      readonly responseBytes: number;
+      /** `(await request.sizes()).responseBodySize`, of a failed request as of any other; null
+       *  where the size could not be read, which leaves the request's bytes UNKNOWN
+       *  (`accountSpan`). */
+      readonly responseBytes: number | null;
       readonly failed: boolean;
     }
   | {
@@ -586,7 +588,11 @@ export interface SpanRead {
   readonly kind: RequestKind;
   readonly pathWithQuery: string;
   readonly requests: number;
+  /** The bytes of the requests whose response size the log holds. */
   readonly bytes: number;
+  /** How many of the requests have no response size in the log, whose bytes are UNKNOWN rather
+   *  than 0: absent where every request has one. */
+  readonly unknownSizes?: number;
   /** The headers of the read's first request in the span. */
   readonly requestHeaders: Readonly<Record<string, string>>;
 }
@@ -615,7 +621,8 @@ function firstAtOrPast(log: readonly TabLogEntry[], seq: number): number {
 /** What `page` did in the log from `fromSeq` (inclusive) to `toSeq` (exclusive), the requests by
  *  the read they started, against the app's origin `origin`. A request that started in the span
  *  counts in it, wherever it finished. A request finishes after it starts, so no entry before the
- *  span counts in it, and the walk starts at `fromSeq`. */
+ *  span counts in it, and the walk starts at `fromSeq`. A request the log holds no end of, or whose
+ *  response size could not be read, adds no byte: it counts in its read's `unknownSizes`. */
 export function accountSpan(
   log: readonly TabLogEntry[],
   page: TabWorkPage,
@@ -625,7 +632,7 @@ export function accountSpan(
 ): SpanAccount {
   const started = new Map<number, string>();
   const reads = new Map<string, { -readonly [K in keyof SpanRead]: SpanRead[K] }>();
-  const bytes = new Map<number, number>();
+  const bytes = new Map<number, number | null>();
   const events: EventReading[] = [];
   let framesReceived = 0;
   for (let at = firstAtOrPast(log, fromSeq); at < log.length; at += 1) {
@@ -661,7 +668,10 @@ export function accountSpan(
   }
   for (const [requestId, key] of started) {
     const read = reads.get(key);
-    if (read !== undefined) read.bytes += bytes.get(requestId) ?? 0;
+    if (read === undefined) continue;
+    const size = bytes.get(requestId);
+    if (size === undefined || size === null) read.unknownSizes = (read.unknownSizes ?? 0) + 1;
+    else read.bytes += size;
   }
   return {
     events,
