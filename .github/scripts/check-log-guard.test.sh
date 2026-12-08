@@ -1034,4 +1034,17 @@ for body in \
     "$(contains "$out" 'ci_log_guard_stderr blocks only stderr')"
 done
 
+echo "case: builtin printers do not retain a stderr-only guard's stdout"
+for body in \
+  'builtin echo "$(ci_log_guard_stderr curl -sS https://example.invalid)"' \
+  'builtin printf "%s\n" "$(ci_log_guard_stderr curl -sS https://example.invalid)"'; do
+  name=builtin-echo
+  [[ "$body" == "builtin printf"* ]] && name=builtin-printf
+  root=$(fixture "$name" $'. .github/scripts/ci-log-guard.sh\n'"$body")
+  run_check "$root"
+  check "$name refuses captured stdout copied to the log" "$(is "$status" 1)"
+  check "$name names the stderr-only guard whose stdout reaches the log" \
+    "$(contains "$out" 'ci_log_guard_stderr blocks only stderr')"
+done
+
 summary "check-log-guard.sh"
