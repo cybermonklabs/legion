@@ -476,9 +476,8 @@ func readSavedTrace(t *testing.T, path string) modelreplay.Trace {
 	if err != nil {
 		t.Fatalf("model replay unavailable: %v", err)
 	}
-	defer file.Close()
 	trace, err := modelreplay.ReadITF(file)
-	if err != nil {
+	if err := errors.Join(err, file.Close()); err != nil {
 		t.Fatalf("model replay unavailable: %s: %v", path, err)
 	}
 	trace.Name = filepath.Base(path)

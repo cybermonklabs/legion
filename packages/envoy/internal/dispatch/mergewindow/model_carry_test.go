@@ -706,7 +706,7 @@ func (d *carryDriver) build(taken carryTaken) string {
 func (d *carryDriver) approveAt(n int, sha string) {
 	d.t.Helper()
 	d.windowDriver.approveAt(n, sha)
-	d.rememberReview(n, "reviewer-"+strconv.Itoa(d.windowDriver.reviews), sha)
+	d.rememberReview(n, "reviewer-"+strconv.Itoa(d.reviews), sha)
 }
 
 func (d *carryDriver) rememberReview(n int, reviewer, sha string) {

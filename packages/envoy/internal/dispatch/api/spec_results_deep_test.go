@@ -119,3 +119,24 @@ func TestDeepResultsTokenRefusesUntrustedCommitsAndWorkflows(t *testing.T) {
 		})
 	}
 }
+
+// TestDeepResultsTokenRefusesAnAncestorsCheckOfAnotherJob: the files at the checked ancestor say
+// whose check it is, so where they give the check another job than reconcile, a deep run's check run
+// of reconcile is refused it, 409 CHECK_NOT_THIS_JOBS, though the files at the reporting commit
+// still give it reconcile, and nothing is stored.
+func TestDeepResultsTokenRefusesAnAncestorsCheckOfAnotherJob(t *testing.T) {
+	t.Parallel()
+	for _, event := range []string{"schedule", "workflow_dispatch"} {
+		t.Run(event, func(t *testing.T) {
+			rig := newDeepResultsRig(t)
+			rig.github.mu.Lock()
+			rig.github.files[actionsOtherCommit]["deep.yaml"] = deepResultsTestSpec + resultsActionCheck(deepResultsTestCheck, "nightly-proof", "example.com/m/p TestP")
+			rig.github.mu.Unlock()
+			token := rig.actionsToken(t, actionsProbeOwnClaims, deepResultsRun(event, "refs/heads/main"))
+			rig.refusedWith(t, rig.postBearer(t, actionsProject, token, actionsPassOf(deepResultsTestCheck, actionsOtherCommit)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
+			if got := rig.stored(t); got != 0 {
+				t.Fatalf("refusal stored %d results, want none", got)
+			}
+		})
+	}
+}

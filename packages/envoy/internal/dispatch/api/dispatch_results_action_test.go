@@ -42,6 +42,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -632,11 +633,14 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The binaries the stand-in go copies: cmdtest's builds of this tree's spec-check and ci-report,
+	// from packages/envoy, each linked into bin under its command's name.
 	bin := t.TempDir()
-	build := exec.Command("go", "build", "-o", bin+string(filepath.Separator), "./cmd/spec-check", "./cmd/ci-report")
-	build.Dir = filepath.Join("..", "..", "..")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build spec-check and ci-report: %v\n%s", err, out)
+	for _, name := range []string{"spec-check", "ci-report"} {
+		built := cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Dir: filepath.Join("..", "..", ".."), Target: "./cmd/" + name})
+		if err := os.Symlink(built, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	fakes := t.TempDir()
 	for name, content := range map[string]string{"go": resultsActionFakeGo, "bun": resultsActionFakeBun} {
