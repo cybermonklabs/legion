@@ -1163,6 +1163,15 @@ A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
 Only a selected in-repository branch defines each lower layer.
 Members of a valid stack do not hold one another.
+Each completed pass stores the lending it computed in `merge_window_stack_lending`, in the same transaction that records the repository's completed input (`mergewindow`'s `finishPass` and `storeStackLending`).
+It replaces the repository's rows with every eligible ready upper layer that lends to each open lower pull request.
+The answer selects one readable lender per lower pull request using the caller's effective rank, with unreadable issues absent even from transitive rank inputs; equal ranks tie to the lower lender pull-request number.
+A row names the lower layer's pull request and issue, the lender's pull request and issue, the lender's stack number and trunk as the pass read them, and the pass's completion time.
+A pull request with no issue, or whose rank the pass did not read, is in no row, and an upper layer of the lower layer's own issue lends that issue nothing a row names.
+`POST /api/v2/delivery-rank` answers those rows as `stack_lending` (Routes, below), as old as the pass that stored them, and sends no GitHub request.
+An incomplete pass preserves the last completed pass's rows.
+A failed completion write rolls back both the lending and the completed input, leaves the input incomplete, and runs again after the pass backoff.
+The version of the verdict rules (`verdictRules`, 12) counts the write, so the release that adds it judges each repository once and stores its lending, whatever the repository's input.
 
 A repository with a queue cap gets one more rule, after every other one.
 A pull request that every other rule frees takes a place in the merge queue, and the queue has as many places as its cap leaves beside the entries its last read found: every entry counts, one a client put in against a held verdict and one GitHub names no pull request for included.
@@ -4251,6 +4260,11 @@ An existing row gets the migration's time, which only delays a give-way.
 Migration `20261206125702_merge_window_passes_mint_retry` adds `merge_window_passes.mint_retry_at` and `merge_window_passes.mint_give_way_since`, both `timestamptz`, nullable and with no default: when the evaluator may mint a repository's check token again, which every replica reads, and the start of the unread gap whose one give-way mint was tried (Merge window, above).
 It is additive: the release before names its columns of the table and reads neither, so the two roll side by side, a row that release writes leaves both as they were, and rolling back past it is an image rollback alone.
 A nullable column with no default is a catalog change that rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
+
+Migration `20261208135834_merge_window_stack_lending` creates `merge_window_stack_lending`, the candidate lending each completed pass stores for each repository it judges (Merge window, above), keyed by the repository, lower pull request and lender pull request.
+Its index on `lower_issue` serves `POST /api/v2/delivery-rank`, which reads the lending to the issues it ranks.
+It declares no foreign key, so a pass's write takes no lock on `issues` or `projects`, and the read answers a row only where the caller reads both of its issues.
+The release before neither reads nor writes the table, so the two roll side by side, and rolling back past it is an image rollback alone; its census answers `0`.
 
 Migration `20261206010000_priority_tuples_priority_members_exclusive` creates `priority_members_mark_exclusive`, the function of every twin of a trigger that takes the lock of `priority_members` exclusive, and `priority_tuples_priority_members_exclusive`, the immediate twin of `priority_tuples_priority_members` (`20261203101733`); the paragraphs of the lock below say why.
 It takes `SHARE ROW EXCLUSIVE` on `priority_tuples` alone, under a 500 ms `lock_timeout`, and its census answers `0`.
@@ -8541,12 +8555,37 @@ Each item below names a path with its method and identity, then its purpose.
 
   Read the delivery rank of exact issues of any projects from one snapshot, by the rule of the project route above, which the merge window ranks by too (Merge window, above).
   The body is `{"issues": [<key>, ...]}`: a missing or null `issues`, a key that is not an issue key and a key named twice are `400 INVALID_BODY`, and more than 2,000 keys is `400 CAP_EXCEEDED`.
-  The answer is `{order, read_at}`, where `order` lists every issue the body names, highest first: by delivery rank, then by own rank, each `{issue, inherits, rank_source}`.
-  `inherits` says whether the issue's delivery rank is the own rank of another issue, one it blocks through unfinished `blocked_by` links, and `rank_source` names that issue, and is left out otherwise.
+  The answer is `{order, stack_lending, read_at}`, where `order` lists every issue the body names, highest first: by delivery rank, then by own rank.
+
+  - Each order entry holds `issue`, `inherits`, optional `rank_source`, `rank_chain`, `rank_inputs` and `done_boundary`.
+    `inherits` says whether the issue's delivery rank is another issue's own rank.
+    When it is true, `rank_source` names that ultimate source, an issue blocked by the requested issue through unfinished `blocked_by` links.
+    Otherwise, `rank_source` is absent.
+    `rank_chain` is a deterministic path from `rank_source` to the requested issue, each link `{issue, blocked_by}`.
+    An issue that keeps its own rank has an empty chain.
+    `rank_inputs` lists every distinct readable unfinished dependent in the dependency closure, including those that do not supply the winning rank, excluding the requested issue.
+    `done_boundary` lists the distinct readable `done` issues blocked by the requested issue or a `rank_inputs` issue through a stored link.
+    The dependency walk stops at those done issues until they reopen.
+    `rank_inputs` and `done_boundary` use key byte order.
+    All three arrays are present and non-null, with `[]` when empty.
+
+  - `stack_lending` lists one entry per open lower pull request of a requested issue to which the repository's last completed merge-window pass lent a rank (Merge window, above), each `{issue, pull_request, lender, lender_pull_request, stack, pass_at}`.
+    `issue` names the lower layer; `lender` names the stored readable upper layer the caller ranks highest, using the same readable-project scope for every transitive rank input.
+    The read resolves candidate lenders' ranks in the same snapshot as the requested issues, separately from their explanation graph.
+    Equal-ranked lenders tie to the lower lender pull-request number; a cycle or closure-bound refusal in any candidate rank refuses the whole answer rather than selecting from a partial order.
+    `pull_request` and `lender_pull_request` each hold `{"repository": "<owner>/<name>", "number": <int>}`.
+    `stack` holds `{"repository": "<owner>/<name>", "number": <int>, "trunk": "<branch>"}`, the lender's GitHub stack as that pass read it.
+    `pass_at` is the pass's RFC 3339 completion time; `read_at` stays the time of the read.
+    An issue with several lower pull requests can have several entries, including entries from different repositories.
+    The list is ordered by `issue`, `pull_request.repository` and `pull_request.number`, keys and repositories in byte order.
+    It is never null, is `[]` where no lending is stored, and changes no entry of `order`.
+    An incomplete pass preserves the previous completed pass's lending.
+    An entry is absent when its lower issue or every stored lender is unreadable.
+
   The read uses only projects that the caller may read, by the same project access rule as the per-project route.
-  An unreadable issue lends no rank through any link and appears in no explanation or count.
+  An unreadable issue lends no rank through any link and appears in no explanation, count or `stack_lending`.
   A requested key of an unreadable issue answers as a missing key, in words that name neither.
-  A key no issue holds, or an issue the caller cannot read, answers `200` with `{unread, read_at}` in place of an order, `unread` `RANK_INPUT_MISSING`, and so does a dependency closure of more than 5,000 issues or one that holds a cycle, with `RANK_BOUND`.
+  A key no issue holds, or an issue the caller cannot read, answers `200` with `{unread, read_at}` in place of an order and with no `stack_lending`, `unread` `RANK_INPUT_MISSING`, and so does a dependency closure of more than 5,000 issues or one that holds a cycle, with `RANK_BOUND`.
   The route writes no row, appends no event and uses no `Idempotency-Key`.
 
 - `/api/v1/projects/{key}/results` (GET, POST; cookie, trusted header, or bearer)

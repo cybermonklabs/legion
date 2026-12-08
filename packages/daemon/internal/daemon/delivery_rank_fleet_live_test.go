@@ -29,36 +29,35 @@ import (
 // branch's Dispatch rolls in beside it or replaces it. The cutover is the branch's own
 // (api.DeliveryRankCutover), made by the startup announcer when every live server process serves
 // the branch's stamped commit, so every branch process of these steps is a stamped build.
-// rankBuilds builds each of them once per run, on the first step that needs it.
+// c-scope-expiry reuses the earlier Dispatch release alone, beside the branch's daemon, as the
+// release that still answers hidden_inputs (scopeExpiry). rankBuilds builds each of them once per
+// run, on the first step that needs it.
 
 // rankEarlierDaemonCommit is the reader release's merge commit, the release of the daemons
 // production runs.
 const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 
-// rankEarlierDispatchDefault is the earlier Dispatch release when
-// DELIVERY_RANK_EARLIER_DISPATCH_COMMIT names none: a commit of main that carries the release
-// before this change whole, as both of that release's merge commits are its ancestors (the merge
-// that stores the setting in a table, and the earlier merge that makes the window stand down on a
-// setting it cannot read), with the per-project rank route the earlier daemon reads. It is main's
-// commit that edits the migration 20261204150510_reference_excerpt_freshness in place, not the
-// setting's table merge: the branch's database records the text that edit gave the migration,
-// which the table merge has never seen and refuses. This branch holds it, as
-// build-dispatch-build.sh builds only an ancestor of HEAD. It holds every text of an edited
-// migration the branch's database records, since a release refuses a text it has never seen
-// (cmd/dispatch/README.md, "The limit"): an edit main makes in place moves it to a later commit of
-// main that holds the edit.
-const rankEarlierDispatchDefault = "418472b6fa26e85c7c43f3f8dd131553e1924216"
+// rankEarlierDispatchDefault selects the earlier Dispatch release when
+// DELIVERY_RANK_EARLIER_DISPATCH_COMMIT is unset. The selected commit must be an ancestor of HEAD
+// and carry the reader's per-project rank route, project_rank_orders and the merge window's
+// stand-down on an unreadable setting. It must hold every migration file of HEAD except this
+// change's additions, byte-for-byte in HEAD's text, since a release refuses a database whose
+// migration it holds in another text (cmd/dispatch/README.md, "The limit").
+// build-dispatch-build.sh also requires a commit no older than rankFloorTag.
+const rankEarlierDispatchDefault = "50dd8299199091f54a5d714b1222d6d88d530593"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
 const rankFloorTag = "legion-envoy-v30.11.0"
 
 // rankSigningKey is the one DISPATCH_SIGNING_KEY every Dispatch process of a c-no-setting step
-// carries: two processes of one database refuse each other's registration unless their keys are
+// carries, as the earlier release does wherever it serves (earlierServer), c-scope-expiry
+// included: two processes of one database refuse each other's registration unless their keys are
 // shared (cmd/dispatch/README.md, "Running more than one process").
 const rankSigningKey = "DISPATCH_SIGNING_KEY=delivery-rank-proof-signing-key"
 
-// rankBuilds holds the builds of the c-no-setting steps, each made on its first use and kept for
-// the run's later steps: the work directory is the whole run's, not a step's.
+// rankBuilds holds the builds of the c-no-setting steps, the earlier Dispatch release among them,
+// which c-scope-expiry reuses, each made on its first use and kept for the run's later steps: the
+// work directory is the whole run's, not a step's.
 type rankBuilds struct {
 	root, work string
 	history    bool
