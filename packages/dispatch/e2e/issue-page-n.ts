@@ -513,7 +513,7 @@ export const INVENTORY_RENAMES: Readonly<Record<string, string>> = {
   'region "Steps empty state"': 'region "History"',
   'tab "Conversation"': 'button "Conversation" | menuitem "Conversation"',
   'region "Conversation"': 'button "Conversation" | menuitem "Conversation"',
-  'tab "Artifacts 7"': 'button "Documents" | menuitem "Documents"',
+  'tab "Artifacts 6"': 'button "Documents" | menuitem "Documents"',
   'tab "Activity"': 'region "History"',
   'region "Activity"': 'region "History"',
   'tab "Decisions"': 'button "Decisions" | menuitem "Decisions" | radio "Decisions"',
@@ -522,8 +522,8 @@ export const INVENTORY_RENAMES: Readonly<Record<string, string>> = {
   'button "Open"': 'button "Filter"',
   'button "Closed"': 'button "Filter"',
   'button "Show fields"': 'button "Hide fields"',
-  'button "Referenced by (1)"': 'button "What references this row" | button "Referenced by"',
-  'button "Referenced by (14)"': 'button "Referenced by"',
+  'button "Referenced by (2)"': 'button "What references this row" | button "Referenced by"',
+  'button "Referenced by (13)"': 'button "Referenced by"',
   'button "Write a reply"': 'button "Reply"',
   'form "Comment composer"': 'form "Draft"',
   'button "Copy reference dispatch://LAY-2/comment/<id>"': 'button "Copy reference"',
@@ -595,7 +595,7 @@ export const INVENTORY_RENAME_REASONS: Readonly<Record<string, string>> = {
     "The Conversation tab is Conversation, the control of the view row that turns every view off (R2).",
   'region "Conversation"':
     "The Conversation tab's panel is Conversation, the control of the view row that turns every view off (R2).",
-  'tab "Artifacts 7"':
+  'tab "Artifacts 6"':
     "The Artifacts tab is Documents (root version 183, R2): the view row's control for the issue's documents and files.",
   'tab "Activity"': "The Activity tab is Details' History (part M, root version 183).",
   'region "Activity"': "The Activity tab's list is Details' History (part M, root version 183).",
@@ -607,8 +607,8 @@ export const INVENTORY_RENAME_REASONS: Readonly<Record<string, string>> = {
   'button "Closed"': FILTER_REASON,
   'button "Show fields"':
     "The conversation's handoff cards are the history's handoff lines, whose fields are drawn open until the reader folds them, so the toggle reads Hide fields (R15, `HistoryHandoff`).",
-  'button "Referenced by (1)"': DETAILS_FACTS_REASON,
-  'button "Referenced by (14)"': DETAILS_FACTS_REASON,
+  'button "Referenced by (2)"': DETAILS_FACTS_REASON,
+  'button "Referenced by (13)"': DETAILS_FACTS_REASON,
   'button "Write a reply"':
     "A collapsed thread's Write a reply is the Reply of the row that takes a reply, which sets the line of the box at the foot of the page (R16, part L's `IssueComposer`).",
   'form "Comment composer"':
@@ -664,6 +664,17 @@ export const INVENTORY_PARENT_ROWS: Readonly<Record<string, ParentRowMapping>> =
 /** Why a link to a node of the old page's lists is the node's row on the new page. */
 const NODE_ROW_REASON =
   "A link to a node's own block in its document is the node's row in the outline, which focus reaches (the Design's table 'Where each thing goes').";
+
+/** Why the heading link of an agent's decision that no statement rests on is its row. */
+const AGENTS_DECISION_ROW_REASON =
+  "Today's Decisions tab draws each decision's heading as a link to its block of the spec. On the new page the margin's decision cards carry that link only for a decision beside the statement it shaped (`DecisionList`), so an agent's decision that no statement rests on is its own row at the Decisions view's foot, drawn when the view opens (R26), which holds the address of that block (`issue-page-n-inventory.e2e.ts`'s `expectFootRowsAddressTheirBlocks`).";
+
+/** The headings of R7's seed's two agent's decisions that no statement rests on, which today's
+ *  Decisions tab draws as links and the new page draws as rows of the Decisions view's foot. */
+export const INVENTORY_FOOT_DECISIONS: readonly string[] = [
+  "Fold to the frontier and not to a depth",
+  "Name every state with a word and a shape",
+];
 
 /** Why a thread's header is the comment's row on the new page. */
 const THREAD_ROW_REASON =
@@ -784,6 +795,12 @@ export const INVENTORY_ROWS: Readonly<Record<string, CarriedByRow>> = {
     reason: NODE_ROW_REASON,
     words: "Task 9 of the redesign is one step of the build.",
   },
+  ...Object.fromEntries(
+    INVENTORY_FOOT_DECISIONS.map((heading) => [
+      `link "${heading}"`,
+      { reason: AGENTS_DECISION_ROW_REASON, words: heading },
+    ])
+  ),
 };
 
 /**

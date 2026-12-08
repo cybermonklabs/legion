@@ -20,7 +20,9 @@ import {
   PRESET_NAMES,
   PRESET_ORDER,
 } from "../web/src/features/issue-page/page-words";
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { blockNodeId, nodeIdOf } from "../web/src/features/issue-page/statement-rules";
+import { parseBlockReference } from "../web/src/features/refs/block-reference";
+import { parseIssuePath } from "../web/src/features/refs/page-routes";
 import { getUnsubscribeCalls } from "./agents";
 import {
   getArtifact,
@@ -64,6 +66,7 @@ import {
   AWAITING_THREADS,
   assertInventoryCarried,
   expectDocumentConnected,
+  INVENTORY_FOOT_DECISIONS,
   INVENTORY_PARENT_ROWS,
   INVENTORY_RENAMES,
   INVENTORY_ROWS,
@@ -88,6 +91,7 @@ import { commentWithBody } from "./margin-helpers";
 import type { InventoryEntry } from "./page-inventory";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { asUser } from "./users";
 
 /** The fixture `e2e/record-page-inventory.e2e.ts` wrote: what today's page offered, by state.
  *  What the new page offers in its place is `e2e/issue-page-n.ts`'s rename table. */
@@ -164,8 +168,13 @@ function inventoryOutline(
     }
     const parent = nodeRows(page).filter({ hasText: mapping.parent }).first();
     // The page's reads went quiet above, so the tree is drawn whole and one count says whether
-    // the parent's row draws a twisty, which is what a branch has.
-    if ((await parent.getByRole("button", { name: CONTROL_LABELS.unfold }).count()) > 0) {
+    // the parent's row draws a twisty, which is what a branch has, folded (Unfold) or open (Fold).
+    const twisties = await Promise.all(
+      [CONTROL_LABELS.unfold, CONTROL_LABELS.fold].map((name) =>
+        parent.getByRole("button", { exact: true, name }).count()
+      )
+    );
+    if (twisties.some((count) => count > 0)) {
       // A twisty opens a branch in place at every width; the zoom is the row's own key.
       await parent.focus();
       await page.keyboard.press(".");
@@ -561,6 +570,87 @@ async function openDocumentsFrom(page: Page, path: string): Promise<void> {
 }
 
 /**
+ * The links of today's Decisions tab that the inventory carries by a row of the Decisions view's
+ * foot (`INVENTORY_FOOT_DECISIONS`, `INVENTORY_ROWS`). Today's page, loaded in the same state by
+ * alice in a context of her own, which the new page's option is not set in (`withIssuePage`),
+ * draws each heading as a link to a block of the issue; the block its `href` names is the one
+ * the row must address. The row carries that link only where, as the Decisions view draws it when
+ * it opens (R26), it holds the address of that block - the `data-node-id` the tree writes for a
+ * block (`blockNodeId`). A row the foot does not draw, a row with no address and a row that
+ * addresses another block each fail, and so does a decisions read whose `ref` names another
+ * block than today's link (`nodeIdOf`), which the row's address is built from.
+ */
+async function expectFootRowsAddressTheirBlocks(
+  browser: Browser,
+  page: Page,
+  key: string,
+  state: InventoryState
+): Promise<void> {
+  const issue = await getIssue(key);
+  const specSlug = (await getArtifact(issue.primary_artifact_id ?? "")).slug;
+  const linked = new Map<string, string | undefined>();
+  const today = await asUser(browser, "alice");
+  try {
+    const old = await today.newPage();
+    await old.setViewportSize(page.viewportSize() ?? DESKTOP);
+    await old.goto(`/issues/${key}/decisions`);
+    for (const heading of INVENTORY_FOOT_DECISIONS) {
+      const links = old.getByRole("link", { exact: true, name: heading });
+      await expect(
+        links.first(),
+        `${state}: today's Decisions tab draws no link "${heading}"`
+      ).toBeVisible({ timeout: 30_000 });
+      const hrefs = [
+        ...new Set(await links.evaluateAll((all) => all.map((one) => one.getAttribute("href")))),
+      ];
+      expect(hrefs, `${state}: today's links "${heading}" go to more than one place`).toHaveLength(
+        1
+      );
+      const href = new URL(hrefs[0] ?? "", old.url());
+      const route = parseIssuePath(href.pathname, href.search);
+      const block = parseBlockReference(href.pathname, href.hash.slice(1))?.block;
+      const slug =
+        route?.kind === "spec" ? specSlug : route?.kind === "artifact" ? route.slug : undefined;
+      linked.set(
+        heading,
+        slug === undefined || block === undefined ? undefined : blockNodeId(slug, block)
+      );
+      expect(
+        linked.get(heading),
+        `${state}: today's link "${heading}" goes to ${href.pathname}${href.hash}, which is no block of ${key}`
+      ).toBeDefined();
+    }
+    await expect(
+      old.locator("[data-issue-page]"),
+      "the page read as today's drew the new page's mark"
+    ).toHaveCount(0);
+  } finally {
+    await today.close();
+  }
+  const addressOf = nodeIdOf(issue);
+  const entries = (await getIssueDecisions(key)).entries ?? [];
+  await gotoIssue(page, presetPath(key, "decisions"));
+  const foot = page.locator('[data-decisions-part="agents"]');
+  for (const heading of INVENTORY_FOOT_DECISIONS) {
+    const block = linked.get(heading);
+    const read = entries.find((entry) => entry.text.includes(heading));
+    expect(
+      read === undefined ? undefined : addressOf(read.ref),
+      `${state}: the decisions read holds "${heading}" at another block than today's link`
+    ).toBe(block);
+    const row = foot.getByRole("treeitem").filter({ hasText: heading });
+    await expect(
+      row,
+      `${state}: the Decisions view's foot draws no row of "${heading}" when it opens`
+    ).toHaveCount(1, { timeout: 30_000 });
+    await expect(
+      row,
+      `${state}: the foot's row of "${heading}" does not address the block today's heading links to`
+    ).toHaveAttribute("data-node-id", block ?? "");
+  }
+}
+
+/**
  * One row of "the new page carries every element of the old one" (R7, c-inventory): the fixture's
  * `state` read against the new page at that state's width, and then the writes of that state
  * (`writes`), each made through the page and read back from Dispatch (c-nothing-lost). The
@@ -593,7 +683,7 @@ async function carryEveryElement(
     if (state.startsWith("closed")) {
       // Closing settles the issue's documents: Dispatch saves the spec's open question resolved,
       // as the spec's next version (`docs/settlement.go`), and the old page was recorded after it,
-      // so the fixture's closed states hold "Version 3" and its open states do not. The close
+      // so the fixture's closed states offer one version more than its open states. The close
       // drops the spec's room (`closeRoomForIssue`); where a page holds the room open, its socket
       // reconnects, read-only, and the room's load arms the settlement the spec owes
       // (`onLoadDocument`), which runs 250 ms on in this harness (`DISPATCH_TEST_SETTLE_DELAY`,
@@ -604,11 +694,12 @@ async function carryEveryElement(
       // edited (`IssuePresetPanels.tsx`) - so a second page of the same reader holds it: the spec
       // at its own address, whose editor joins the room, connected before the close and open
       // through the wait, and closed after it. It draws nothing the row reads. The row's own page
-      // then opens the Spec view, and the row reads once the version exists, as the recording
-      // did, so the page's own read of the versions finds the same three.
+      // then opens the Spec view, and the row reads once that version exists, as the recording
+      // did, so the page's own read of the versions finds the same ones.
       const holder = await page.context().newPage();
       await gotoIssue(holder, await specAddress(seeded.key));
       await expectDocumentConnected(holder);
+      const before = ((await getArtifact(seeded.specArtifactId)).versions ?? []).length;
       await patchIssue(seeded.key, { status: "done" });
       await gotoIssue(page, presetPath(seeded.key, "spec"));
       await expect
@@ -616,9 +707,10 @@ async function carryEveryElement(
           message: "Dispatch wrote no settlement version of the closed issue's spec",
           timeout: 180_000,
         })
-        .toBe(3);
+        .toBe(before + 1);
       await holder.close();
     }
+    await expectFootRowsAddressTheirBlocks(browser, page, seeded.key, state);
     await assertInventoryCarried(page, fixture[state], {
       awaiting: [...AWAITING_THE_BOX, ...AWAITING_THREADS],
       outline: inventoryOutline(page, seeded.key, size.width),
