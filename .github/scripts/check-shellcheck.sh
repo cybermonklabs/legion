@@ -2,9 +2,9 @@
 # ShellCheck at error severity over each `shell`-class file (the root .gitattributes' quality-class)
 # that the change adds or edits: `git diff --no-renames --diff-filter=d` from the base commit to
 # HEAD, through the pathspec `:(attr:quality-class=shell)`. When the change edits .gitattributes,
-# .github/ci-tools.yaml (whose shellcheck rows pin the ShellCheck this runs) or this file, it reads
-# every `shell`-class file instead, because a reclassified file or another ShellCheck then reaches
-# files the diff does not list. `--norc` and no `-x` make the result for each file depend on that
+# this file or the shellcheck rows of .github/ci-tools.yaml, it reads every `shell`-class file
+# instead, because a reclassified file or another ShellCheck then reaches files the diff does
+# not list. `--norc` and no `-x` make the result for each file depend on that
 # file alone, so once main holds no error, the changed files are the whole set that can hold a new
 # one. When the class lists no tracked file it fails UNKNOWN: an edit of .gitattributes that leaves
 # the class empty would leave this nothing to read and a pass.
@@ -39,8 +39,52 @@ fi
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 scope=(diff -z --name-only --no-renames --diff-filter=d "$base" HEAD)
-if [ -n "$(git diff --name-only "$base" HEAD -- .gitattributes .github/ci-tools.yaml .github/scripts/check-shellcheck.sh)" ]; then
+if [ -n "$(git diff --name-only "$base" HEAD -- .gitattributes .github/scripts/check-shellcheck.sh)" ]; then
   scope=(ls-files -z)
+elif [ -n "$(git diff --name-only "$base" HEAD -- .github/ci-tools.yaml)" ]; then
+  # Only the ShellCheck rows change which executable reads the selected files. An unreadable
+  # manifest or an empty selection cannot establish that the executable stayed the same.
+  if ! PYTHONDONTWRITEBYTECODE=1 python3 - "$base" <<'PY'
+import pathlib
+import subprocess
+import sys
+
+import yaml
+
+
+def shellcheck_rows(raw):
+    document = yaml.safe_load(raw)
+    if not isinstance(document, dict):
+        raise ValueError("the tool manifest is not a mapping")
+    rows = []
+    for section in ("pins", "tools"):
+        entries = document.get(section, [])
+        if not isinstance(entries, list):
+            raise ValueError("the tool rows are not a list")
+        for row in entries:
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                raise ValueError("a tool row has no name")
+            name = row["name"]
+            if name == "shellcheck" or name.startswith("shellcheck-"):
+                rows.append((section, row))
+    if not rows:
+        raise ValueError("the tool manifest has no ShellCheck rows")
+    return rows
+
+
+try:
+    before = subprocess.run(
+        ["git", "show", f"{sys.argv[1]}:.github/ci-tools.yaml"],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ).stdout
+    after = pathlib.Path(".github/ci-tools.yaml").read_bytes()
+    sys.exit(shellcheck_rows(before) != shellcheck_rows(after))
+except (OSError, subprocess.CalledProcessError, ValueError, yaml.YAMLError):
+    sys.exit(1)
+PY
+  then
+    scope=(ls-files -z)
+  fi
 fi
 git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$scratch/shell-files"
 echo "ShellCheck $(shellcheck --version | sed -n 's/^version: //p') reads $(tr -cd '\0' < "$scratch/shell-files" | wc -c) shell-class files"
