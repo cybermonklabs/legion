@@ -18,12 +18,28 @@ const (
 	InventoryDocument    = "ci-inventory.md"
 )
 
-// Summarize builds the inventory and writes its three files. The public-shaped JSON is
-// refused unless it matches the schema; the private map and the document name real
-// repositories and stay on the issue volume and in Dispatch.
+// Summarize finishes immutable distribution and source-evidence parts before
+// hashing the inventory. The private map binds those exact final manifest bytes.
 func Summarize(o SummaryOptions) (*Summary, error) {
 	s, err := BuildInventory(o)
 	if err != nil {
+		return nil, err
+	}
+	out := o.Out
+	if out == "" {
+		out = o.Dir
+	}
+	if err = os.MkdirAll(out, 0700); err != nil {
+		return nil, err
+	}
+	for _, key := range slices.Sorted(maps.Keys(s.Inventory.StoredSizeDistributions)) {
+		d := s.Inventory.StoredSizeDistributions[key]
+		if err = writeDistribution(out, "ci-stored-raw-"+key, &d, DefaultPartBytes); err != nil {
+			return nil, err
+		}
+		s.Inventory.StoredSizeDistributions[key] = d
+	}
+	if err = s.writeInputEvidence(out, DefaultPartBytes); err != nil {
 		return nil, err
 	}
 	raw, err := encodeIndented(s.Inventory)
@@ -40,13 +56,6 @@ func Summarize(o SummaryOptions) (*Summary, error) {
 	}
 	private, err := encodeIndented(s.Private)
 	if err != nil {
-		return nil, err
-	}
-	out := o.Out
-	if out == "" {
-		out = o.Dir
-	}
-	if err = os.MkdirAll(out, 0700); err != nil {
 		return nil, err
 	}
 	for name, body := range map[string][]byte{InventoryFile: raw, PrivateInventoryFile: private, InventoryDocument: []byte(s.Document())} {
@@ -234,13 +243,16 @@ func (s *Summary) Document() string {
 	if inv.Evidence.UsedInputs == nil {
 		line("This archival inventory has no used-input evidence. Missing information does not mean unused; re-summarize its saved uploaded parts with the previous private key before projecting from it.")
 	} else {
-		line("The [inventory JSON](%s) retains each source part's opaque name and SHA-256, answer sequence and record id. The private map resolves part and record names. References are deduplicated, never expanded by message weight.", InventoryFile)
+		line("The [inventory JSON](%s) defines each logical use once. Metrics reference its stable id; derived uses reference their dependencies. Bounded source-evidence parts retain each exact opaque part/hash/answer/record identity once with its use edges. The private map resolves parts; its key reproduces each source record's id from the retained answer. References are never expanded by message weight.", InventoryFile)
 		line("")
 		line("| Input | Purpose | Count use | Timing use | Size/weight use | Mark | Source references | Reason |")
 		line("| --- | --- | --- | --- | --- | --- | --- | --- |")
 		for _, use := range inv.Evidence.UsedInputs {
-			line("| %s | %s | %t | %t | %t | %s | %d | %s |", use.ID, use.Purpose, use.CountUse, use.TimingUse, use.SizeOrWeightUse, use.Mark, len(use.Sources), use.Reason)
+			line("| %s | %s | %t | %t | %t | %s | %d | %s |", use.ID, use.Purpose, use.CountUse, use.TimingUse, use.SizeOrWeightUse, use.Mark, use.SourceCount, use.Reason)
 		}
+	}
+	for _, part := range inv.Evidence.InputSources {
+		line("- [Source evidence](%s): %d rows, %d bytes, sha256 `%s`.", part.Path, part.Rows, part.Bytes, part.SHA256)
 	}
 	line("")
 	line("## By repository")
@@ -308,6 +320,27 @@ func (s *Summary) Document() string {
 	line("")
 	line("Stored sizes: %s", StoredBasis)
 	line("Distinct subjects: %s (%s; %s).", number(inv.DistinctSubjects.Value), inv.DistinctSubjects.Mark, inv.DistinctSubjects.Basis)
+	if inv.StoredSizeDistributions != nil {
+		line("")
+		line("Count-weighted raw stored distributions; sample n above is not a message weight. Weighted p50 is the smallest size reaching half the positive mass.")
+		line("")
+		line("| Population | Messages | Actual unique source records | Weighted mean bytes | Weighted p50 | Weighted max | Mark | Distribution parts |")
+		line("| --- | --- | --- | --- | --- | --- | --- | --- |")
+		for _, key := range slices.Sorted(maps.Keys(inv.StoredSizeDistributions)) {
+			d := inv.StoredSizeDistributions[key]
+			links := []string{}
+			for i, part := range d.Parts {
+				links = append(links, fmt.Sprintf("[part %d](%s)", i+1, part.Path))
+			}
+			line("| %s | %.6g | %d | %s | %s | %s | %s | %s |", key, d.Messages, d.SourceRecords, number(d.Stats.Mean), whole(d.Stats.P50), whole(d.Stats.Max), d.Mark, strings.Join(links, ", "))
+		}
+		line("")
+		for _, kind := range []string{"workflow_job", "check_run", "workflow_run"} {
+			for _, omission := range inv.StoredSizeDistributions[kind].Omissions {
+				line("- `%s` omission/coverage boundary: %s", kind, omission)
+			}
+		}
+	}
 	line("")
 	line("## The CI stream's 72-hour retained population")
 	line("")

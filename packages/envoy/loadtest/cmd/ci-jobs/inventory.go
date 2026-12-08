@@ -35,7 +35,7 @@ func summarizeCommand(args []string, stdout, stderr io.Writer) int {
 	sweep := f.String("sweep", "", "sweep-readings.json of the inventory's window")
 	sweepHour := f.String("sweep-hour", "", "optional sweep-readings.json of the combined busiest hour")
 	proof := f.String("producer-proof", "", "the operator's JSON record of the deployed complete-list producer's check pass and image")
-	out := f.String("out", "", "directory for ci-inventory.json, ci-inventory-private.json and ci-inventory.md; default -dir")
+	out := f.String("out", "", "directory for the inventory, private map, Markdown and bounded raw-distribution/source-evidence files; default -dir")
 	keyFrom := f.String("key-from", "", "an earlier ci-inventory-private.json whose opaque ids to keep; default the one in -out")
 	if err := f.Parse(args[1:]); err != nil {
 		if err == flag.ErrHelp {
@@ -77,6 +77,9 @@ func summarizeCommand(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, s.Inventory.FirstLine())
 	for _, name := range []string{cijobs.InventoryFile, cijobs.PrivateInventoryFile, cijobs.InventoryDocument} {
 		fmt.Fprintln(stdout, filepath.Join(*out, name))
+	}
+	for _, part := range s.Inventory.ReferencedFiles() {
+		fmt.Fprintln(stdout, filepath.Join(*out, part.Path))
 	}
 	return 0
 }

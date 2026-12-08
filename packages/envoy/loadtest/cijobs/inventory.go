@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -40,24 +41,26 @@ var CIAxes = []string{
 // Inventory is the public-shaped document: repositories, installations, runs and environments
 // appear only as stable opaque ids. ci-inventory-private.json maps each id to its real name.
 type Inventory struct {
-	Schema              string                `json:"schema"`
-	Status              string                `json:"status"`
-	SupportsEnablement  bool                  `json:"supports_enablement"`
-	Statement           string                `json:"statement"`
-	Causes              []Cause               `json:"causes"`
-	Window              InventoryWindow       `json:"window"`
-	PercentileRule      string                `json:"percentile_rule"`
-	DeliveryBasis       string                `json:"delivery_basis"`
-	Command             []string              `json:"command"`
-	Population          InventoryPopulation   `json:"population"`
-	Axes                map[string]Axis       `json:"axes"`
-	CombinedBusiestHour *Period               `json:"combined_busiest_hour"`
-	Repositories        []RepositoryInventory `json:"repositories"`
-	Sizes               []SizeEntry           `json:"sizes"`
-	DistinctSubjects    ValueStatement        `json:"distinct_subjects"`
-	Retained            []RetainedKind        `json:"retained_72h"`
-	Sweep               *SweepInventory       `json:"sweep"`
-	Evidence            InventoryEvidence     `json:"evidence"`
+	Schema                  string                            `json:"schema"`
+	Status                  string                            `json:"status"`
+	SupportsEnablement      bool                              `json:"supports_enablement"`
+	Statement               string                            `json:"statement"`
+	Causes                  []Cause                           `json:"causes"`
+	Window                  InventoryWindow                   `json:"window"`
+	PercentileRule          string                            `json:"percentile_rule"`
+	DeliveryBasis           string                            `json:"delivery_basis"`
+	Command                 []string                          `json:"command"`
+	Population              InventoryPopulation               `json:"population"`
+	Axes                    map[string]Axis                   `json:"axes"`
+	CombinedBusiestHour     *Period                           `json:"combined_busiest_hour"`
+	Repositories            []RepositoryInventory             `json:"repositories"`
+	Sizes                   []SizeEntry                       `json:"sizes"`
+	DistinctSubjects        ValueStatement                    `json:"distinct_subjects"`
+	Retained                []RetainedKind                    `json:"retained_72h"`
+	Sweep                   *SweepInventory                   `json:"sweep"`
+	Evidence                InventoryEvidence                 `json:"evidence"`
+	StoredSizeDistributions map[string]StoredSizeDistribution `json:"stored_size_distributions,omitempty"`
+	Framing                 *FramingBasis                     `json:"framing,omitempty"`
 }
 
 type Cause struct {
@@ -289,6 +292,7 @@ type InventoryEvidence struct {
 	ProducerProofSHA256 string          `json:"producer_proof_sha256"`
 	States              []StateEvidence `json:"states"`
 	UsedInputs          []UsedInput     `json:"used_inputs"`
+	InputSources        []DataPart      `json:"input_sources"`
 }
 
 type StateEvidence struct {
@@ -305,21 +309,25 @@ type PartEvidence struct {
 	Last   uint64 `json:"seq_to"`
 }
 
-// UsedInput is a logical dependency applied during replay, even when it selected no
-// in-window messages. Count and timing uses are separate from size/weight uses.
+// UsedInput defines one logical dependency, including zero/out-of-window uses.
+// Metric references set only ID; definitions live only in Evidence.UsedInputs.
+// Sources is replay's temporary vector, normalized into bounded evidence rows.
 type UsedInput struct {
 	ID              string        `json:"id"`
-	Purpose         string        `json:"purpose"`
-	CountUse        bool          `json:"count_use"`
-	TimingUse       bool          `json:"timing_use"`
-	SizeOrWeightUse bool          `json:"size_or_weight_use"`
-	Mark            string        `json:"mark"`
-	Reason          string        `json:"reason"`
-	Sources         []InputSource `json:"sources"`
+	Purpose         string        `json:"purpose,omitempty"`
+	CountUse        bool          `json:"count_use,omitempty"`
+	TimingUse       bool          `json:"timing_use,omitempty"`
+	SizeOrWeightUse bool          `json:"size_or_weight_use,omitempty"`
+	Mark            string        `json:"mark,omitempty"`
+	Reason          string        `json:"reason,omitempty"`
+	Inputs          []string      `json:"inputs,omitempty"`
+	SourceCount     int           `json:"source_count,omitempty"`
+	Sources         []InputSource `json:"-"`
 }
 
-// InputSource identifies saved evidence, not a represented message. Part and record
-// names are opaque in the inventory; the private map retains their original names.
+// InputSource identifies saved evidence, not a represented message. The private
+// map resolves the part; its key reproduces the opaque record id from that exact
+// answer's original record, without another per-record name vector.
 type InputSource struct {
 	Part   string `json:"part"`
 	SHA256 string `json:"sha256"`
@@ -355,40 +363,20 @@ func componentMark(uses []UsedInput, timing bool, rule string) string {
 	return mark
 }
 
-// mergeUsedInputs combines logical dependencies without expanding represented weights.
-// Its inputs have already been aggregated by replay; sorting also fixes publication order.
+// mergeUsedInputs merges canonical logical uses. Source slices are immutable after
+// replay publication, so aggregates share them rather than clone and re-sort them.
 func mergeUsedInputs(groups ...[]UsedInput) []UsedInput {
 	byID := map[string]UsedInput{}
 	for _, group := range groups {
 		for _, use := range group {
-			if old, ok := byID[use.ID]; ok {
-				use.Sources = append(slices.Clone(old.Sources), use.Sources...)
-			}
 			byID[use.ID] = use
 		}
 	}
 	out := make([]UsedInput, 0, len(byID))
 	for _, use := range byID {
-		slices.SortFunc(use.Sources, compareInputSource)
-		use.Sources = slices.Compact(use.Sources)
 		out = append(out, use)
 	}
 	slices.SortFunc(out, func(a, b UsedInput) int { return cmp.Compare(a.ID, b.ID) })
-	return out
-}
-
-func inputSources(uses []UsedInput) []InputSource {
-	set := map[InputSource]struct{}{}
-	for _, use := range uses {
-		for _, source := range use.Sources {
-			set[source] = struct{}{}
-		}
-	}
-	out := make([]InputSource, 0, len(set))
-	for source := range set {
-		out = append(out, source)
-	}
-	slices.SortFunc(out, compareInputSource)
 	return out
 }
 
@@ -419,8 +407,9 @@ type PrivateCall struct {
 
 // opaqueIDs are HMAC-SHA256 names: stable for one key, not derivable from a public name.
 type opaqueIDs struct {
-	key   []byte
-	names map[string]PrivateName
+	key       []byte
+	names     map[string]PrivateName
+	sourceIDs map[sourceIdentity]InputSource
 }
 
 func newOpaqueIDs(key []byte) (*opaqueIDs, error) {
@@ -433,16 +422,41 @@ func newOpaqueIDs(key []byte) (*opaqueIDs, error) {
 	if len(key) != 32 {
 		return nil, errors.New("the opaque id key must be 32 bytes")
 	}
-	return &opaqueIDs{key: key, names: map[string]PrivateName{}}, nil
+	return &opaqueIDs{key: key, names: map[string]PrivateName{}, sourceIDs: map[sourceIdentity]InputSource{}}, nil
 }
-func (o *opaqueIDs) id(kind, name string) string {
+
+// hashID also identifies source records without a second per-record private-name
+// vector: the private key and exact saved part/answer reconstruct their names.
+func (o *opaqueIDs) hashID(kind, name string) string {
 	m := hmac.New(sha256.New, o.key)
 	m.Write([]byte(kind + "\x00" + name))
-	id := kind + "-" + hex.EncodeToString(m.Sum(nil)[:6])
+	return kind + "-" + hex.EncodeToString(m.Sum(nil)[:6])
+}
+func (o *opaqueIDs) id(kind, name string) string {
+	id := o.hashID(kind, name)
 	if _, ok := o.names[id]; !ok {
 		o.names[id] = PrivateName{ID: id, Kind: kind, Name: name}
 	}
 	return id
+}
+
+type sourceIdentity struct {
+	repository string
+	source     InputSource
+}
+
+func (o *opaqueIDs) publicSource(repository string, source InputSource) InputSource {
+	key := sourceIdentity{repository, source}
+	if saved, ok := o.sourceIDs[key]; ok {
+		return saved
+	}
+	source.Part = o.id("part", source.Part)
+	source.Record = o.hashID("record", repository+"#"+source.Record)
+	if o.sourceIDs == nil {
+		o.sourceIDs = map[sourceIdentity]InputSource{}
+	}
+	o.sourceIDs[key] = source
+	return source
 }
 
 //go:embed testdata/ci-inventory-v1.schema.json
@@ -474,7 +488,11 @@ func ValidateInventory(raw []byte) error {
 	if err = schema.Validate(inst); err != nil {
 		return fmt.Errorf("the inventory does not match %s: %w", InventorySchema, err)
 	}
-	return nil
+	var inventory Inventory
+	if err := json.Unmarshal(raw, &inventory); err != nil {
+		return err
+	}
+	return inventory.validateInputReferences()
 }
 
 // ReadInventory loads an archival or extended inventory only if it matches the schema.
@@ -488,7 +506,20 @@ func ReadInventory(path string) (Inventory, []byte, error) {
 	if err = ValidateInventory(raw); err != nil {
 		return inventory, raw, err
 	}
-	return inventory, raw, json.Unmarshal(raw, &inventory)
+	if err = json.Unmarshal(raw, &inventory); err != nil {
+		return inventory, raw, err
+	}
+	for key, d := range inventory.StoredSizeDistributions {
+		if err = WalkStoredSizeDistribution(filepath.Dir(path), d, nil); err != nil {
+			return inventory, raw, fmt.Errorf("%s distribution: %w", key, err)
+		}
+	}
+	if inventory.Evidence.UsedInputs != nil {
+		if err = WalkInputEvidence(filepath.Dir(path), inventory, nil); err != nil {
+			return inventory, raw, err
+		}
+	}
+	return inventory, raw, nil
 }
 
 func encodeIndented(v any) ([]byte, error) {

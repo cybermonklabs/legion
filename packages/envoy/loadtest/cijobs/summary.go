@@ -31,12 +31,17 @@ type SummaryOptions struct {
 
 // Summary is a built inventory with what only its private readers may see.
 type Summary struct {
-	Inventory  Inventory
-	Private    PrivateInventory
-	Population Population
-	evidence   map[string]*installationEvidence
-	sweep      *SweepReadings
-	ids        *opaqueIDs
+	Inventory     Inventory
+	Private       PrivateInventory
+	Population    Population
+	evidence      map[string]*installationEvidence
+	sweep         *SweepReadings
+	ids           *opaqueIDs
+	inputEvidence []InputEvidenceRow
+	// subjectInputs are the representation and derivation inputs of distinct_subjects beyond its
+	// count uses; modelTopics are the counted messages whose record is not collected.
+	subjectInputs []UsedInput
+	modelTopics   float64
 }
 
 var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -72,7 +77,7 @@ func publicArgv(argv []string) []string {
 	out := slices.Clone(argv)
 	for i := 1; i < len(out); i++ {
 		switch strings.TrimLeft(out[i-1], "-") {
-		case "dir", "out", "parts", "state", "sweep", "sweep-hour", "producer-proof", "key-file", "inventory", "private", "reread":
+		case "dir", "out", "parts", "state", "sweep", "sweep-hour", "producer-proof", "key-file", "key-from", "inventory", "private", "reread":
 			if strings.HasPrefix(out[i-1], "-") {
 				out[i] = "<path>"
 			}
@@ -189,6 +194,7 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 	inv := &s.Inventory
 	inv.Schema, inv.PercentileRule, inv.DeliveryBasis, inv.Command = InventorySchema, PercentileRule, DeliveryBasis, publicArgv(o.Command)
 	inv.Causes, inv.Repositories, inv.Sizes, inv.Retained = []Cause{}, []RepositoryInventory{}, []SizeEntry{}, []RetainedKind{}
+	inv.StoredSizeDistributions = map[string]StoredSizeDistribution{}
 	cause := func(c Cause) { inv.Causes = append(inv.Causes, c) }
 	slices.SortFunc(population.Installations, func(a, b Installation) int { return cmp.Compare(a.ID, b.ID) })
 	pairs := []string{}
@@ -450,6 +456,14 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 				inv.Repositories = append(inv.Repositories, out)
 				continue
 			}
+			if err := s.addRepositoryDistributions(repo.Name, counts); err != nil {
+				return nil, err
+			}
+			for subject := range counts.subjects {
+				subjects[subject] = true
+			}
+			s.modelTopics += counts.modelTopics
+			s.subjectInputs = mergeUsedInputs(s.subjectInputs, counts.subjectUses.public(ids, repo.Name))
 			for _, axis := range CIAxes {
 				merged := map[int]float64{}
 				repoAxis := RepoAxis{Components: map[string]RepoPart{}, UsedInputs: []UsedInput{}}
@@ -479,7 +493,11 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 				stats := periodStats(w, merged)
 				repoAxis.Total, repoAxis.Daily, repoAxis.MeanPerSecond, repoAxis.PeakHour, repoAxis.BusiestMinute = stats.total, stats.daily, stats.total/seconds, stats.peak, stats.minute
 				out.Axes[axis] = repoAxis
-				sizeInputs[axis] = mergeUsedInputs(sizeInputs[axis], counts.sizeUses[axis].public(ids, repo.Name))
+				for _, spec := range componentSpecs {
+					if spec.Axis == axis {
+						sizeInputs[axis] = mergeUsedInputs(sizeInputs[axis], counts.sizeUses[countKey{axis, spec.Name}].public(ids, repo.Name))
+					}
+				}
 				if sample := counts.sizes[axis]; sample != nil {
 					if samples[axis] == nil {
 						samples[axis] = &sizeSample{}
@@ -546,7 +564,6 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 	}
 
 	// Sizes, distinct subjects and the 72-hour retained population.
-	storedMean := map[string]*float64{}
 	for _, axis := range CIAxes {
 		kind, action, _ := strings.Cut(axis, ".")
 		template, err := templateFor(axis)
@@ -566,30 +583,47 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 		}
 		sample := samples[axis]
 		if sample == nil && inv.Axes[axis].Total > 0 {
-			sample = &sizeSample{body: []int{template.whole}, stored: []int{template.whole + storedHeaderBytes + len("notifications.ci.owner.repository.") + len(kind)}}
-			entry.Basis += " No collected record could be rebuilt for this action, so the one sample is the example's own bytes."
+			// Preserve the old unweighted example sample, but frame it with this
+			// repository's real topic. Weighted populations are reconciled separately.
+			for _, repository := range inv.Repositories {
+				if repository.Axes[axis].Total <= 0 {
+					continue
+				}
+				repoName := ids.names[repository.ID].Name
+				subject, err := StoredTopic(repoName, kind, template.routing, action)
+				if err != nil {
+					return nil, err
+				}
+				sample = &sizeSample{body: []int{template.whole}, stored: []int{template.whole + len(subject) + StoredHeaderBytes(subject)}}
+				break
+			}
+			entry.Basis += " No collected record could be rebuilt for this action, so the one unweighted sample is the example's own bytes."
 		}
 		if sample != nil {
 			entry.Body, entry.Stored = sizeTriple(sample.body), sizeTriple(sample.stored)
-			storedMean[axis] = entry.Stored.Mean
 		}
 		entry.UsedInputs = mergeUsedInputs(inv.Axes[axis].UsedInputs, sizeInputs[axis])
 		entry.UsedInputs = mergeUsedInputs(entry.UsedInputs, []UsedInput{
-			{ID: ids.id("input", axis+"#raw-body-basis"), Purpose: "raw-body representation", SizeOrWeightUse: true, Mark: Model, Reason: entry.Basis, Sources: inputSources(entry.UsedInputs)},
-			{ID: ids.id("input", axis+"#stored-basis"), Purpose: "stored-framing", SizeOrWeightUse: true, Mark: Model, Reason: StoredBasis, Sources: inputSources(entry.UsedInputs)},
+			{ID: ids.id("input", axis+"#raw-body-basis"), Purpose: "raw-body representation", SizeOrWeightUse: true, Mark: Model, Reason: entry.Basis, Inputs: inputIDs(entry.UsedInputs)},
+			{ID: ids.id("input", axis+"#stored-basis"), Purpose: "stored-framing", SizeOrWeightUse: true, Mark: Model, Reason: StoredBasis, Inputs: inputIDs(entry.UsedInputs)},
 		})
 		entry.Mark, entry.StoredMark = inputMark(entry.UsedInputs, true, true, true), inputMark(entry.UsedInputs, true, true, true)
 		inv.Sizes = append(inv.Sizes, entry)
 	}
-	inv.DistinctSubjects = ValueStatement{Value: new(float64(len(subjects))), Mark: Model, Basis: "subjects notifications.ci.<owner>.<repo>.<kind> with at least one counted delivery in the window; the subject form is INFRA-8063's contract"}
+	inv.DistinctSubjects = ValueStatement{Value: new(float64(len(subjects)) + s.modelTopics), Mark: Model, Basis: "Distinct full sanitized topics of every counted message: owner/repository, kind, record routing id and action, under the common ForwardMsgID framing. A topic is exact where the message's record is collected (a job, a run, a joined waiting, and an Actions check-run copy by the id its own job's check_run_url names); a message whose record is not collected (an H/S-expanded other-App check run, an unjoined approval's waiting, template-filled mass, or a job with no parseable check_run_url) counts as one distinct MODEL topic for each represented message."}
 	inv.DistinctSubjects.UsedInputs = []UsedInput{}
 	for _, axis := range CIAxes {
 		inv.DistinctSubjects.UsedInputs = mergeUsedInputs(inv.DistinctSubjects.UsedInputs, inv.Axes[axis].UsedInputs)
 	}
-	inv.DistinctSubjects.UsedInputs = mergeUsedInputs(inv.DistinctSubjects.UsedInputs, []UsedInput{{ID: ids.id("input", "distinct-subjects#subject-form"), Purpose: "subject form", SizeOrWeightUse: true, Mark: Model, Reason: inv.DistinctSubjects.Basis, Sources: inputSources(inv.DistinctSubjects.UsedInputs)}})
+	inv.DistinctSubjects.UsedInputs = mergeUsedInputs(inv.DistinctSubjects.UsedInputs, s.subjectInputs)
+	inv.DistinctSubjects.UsedInputs = mergeUsedInputs(inv.DistinctSubjects.UsedInputs, []UsedInput{{ID: ids.id("input", "distinct-subjects#subject-form"), Purpose: "subject form", SizeOrWeightUse: true, Mark: Model, Reason: inv.DistinctSubjects.Basis, Inputs: inputIDs(inv.DistinctSubjects.UsedInputs)}})
+	if err := s.finishDistributions(); err != nil {
+		return nil, err
+	}
+	inv.Framing = &FramingBasis{Version: CommonFraming, Mark: Model, GUIDCharacters: 36, HeaderFixedBytes: 71, Basis: StoredBasis, UsedInputs: inv.DistinctSubjects.UsedInputs}
 	for _, kind := range []string{"workflow_job", "check_run", "workflow_run"} {
 		retained := RetainedKind{Kind: kind}
-		messages, bytes, known := 0.0, 0.0, true
+		messages, bytes := 0.0, 0.0
 		countUses, byteUses := []UsedInput{}, []UsedInput{}
 		for _, axis := range CIAxes {
 			if !strings.HasPrefix(axis, kind+".") {
@@ -603,20 +637,14 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 			}
 			rate := inv.Axes[axis].MeanPerSecond
 			messages += 259200 * rate
-			if rate == 0 {
-				continue
-			}
-			if storedMean[axis] == nil {
-				known = false
-				continue
-			}
-			bytes += 259200 * rate * *storedMean[axis]
 		}
 		retained.Messages = ValueStatement{Value: new(messages), Mark: inputMark(countUses, true, true, false), Basis: "259,200 seconds times the kind's 7-day mean rate", UsedInputs: countUses}
-		retained.Bytes = ValueStatement{Mark: inputMark(byteUses, true, true, true), Basis: "259,200 seconds times each action's 7-day mean rate times its mean stored size; " + StoredBasis, UsedInputs: byteUses}
-		if known {
-			retained.Bytes.Value = new(bytes)
+		distribution := inv.StoredSizeDistributions[kind]
+		byteUses = mergeUsedInputs(byteUses, distribution.UsedInputs)
+		if distribution.Stats.Mean != nil {
+			bytes = messages * *distribution.Stats.Mean
 		}
+		retained.Bytes = ValueStatement{Value: new(bytes), Mark: inputMark(byteUses, true, true, true), Basis: "The kind's 72-hour message count times its count-weighted raw stored mean; " + StoredBasis, UsedInputs: byteUses}
 		inv.Retained = append(inv.Retained, retained)
 	}
 
@@ -659,10 +687,11 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 		inv.Sweep = sweep
 	}
 
-	inv.Evidence.UsedInputs = mergeUsedInputs(inv.DistinctSubjects.UsedInputs)
-	for _, entry := range inv.Sizes {
-		inv.Evidence.UsedInputs = mergeUsedInputs(inv.Evidence.UsedInputs, entry.UsedInputs)
+	// Each cause marks only the CI-stream actions and kinds it affects.
+	if err := s.applyCauseOmissions(); err != nil {
+		return nil, err
 	}
+	s.normalizeInputEvidence()
 	slices.SortFunc(inv.Causes, func(a, b Cause) int {
 		return cmp.Or(cmp.Compare(a.Code, b.Code), cmp.Compare(a.Installation, b.Installation), cmp.Compare(a.Repository, b.Repository), cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.Detail, b.Detail))
 	})

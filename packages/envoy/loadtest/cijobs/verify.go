@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -112,6 +113,9 @@ func Verify(o VerifyOptions) ([]Finding, error) {
 	for _, n := range built.Private.Names {
 		v.names[n.ID] = n.Name
 	}
+	if got.Framing == nil && got.StoredSizeDistributions == nil {
+		restoreArchivalSizes(built)
+	}
 	want := built.Inventory
 	v.population(o, built, got)
 	v.states(o, built)
@@ -119,7 +123,17 @@ func Verify(o VerifyOptions) ([]Finding, error) {
 	v.window(want, got)
 	v.repositories(built, want, got)
 	v.axes(want, got)
+	v.distributions(filepath.Dir(o.Inventory), built, got)
 	v.rest(want, got)
+	if got.Framing != nil {
+		wf, gf := *want.Framing, *got.Framing
+		if !v.useEvidence {
+			wf.UsedInputs, gf.UsedInputs = nil, nil
+		}
+		if !reflect.DeepEqual(wf, gf) {
+			v.fail("framing", "the common full-topic framing differs from the rebuilt input basis")
+		}
+	}
 	v.sweepModel(got)
 	for _, path := range o.Rereads {
 		v.reread(path, got)
@@ -542,6 +556,62 @@ func (v *verifier) usedInputs(where string, want, got []UsedInput) {
 	v.fail("used-inputs", "%s: the inventory has extra used inputs not applied by replay", where)
 }
 
+func (v *verifier) distributions(dir string, built *Summary, got Inventory) {
+	if got.StoredSizeDistributions == nil {
+		return
+	} // Archival absence is not a zero distribution.
+	if len(got.StoredSizeDistributions) != 12 {
+		v.fail("distribution-weight", "the inventory must name nine action and three kind distributions")
+	}
+	for key, want := range built.Inventory.StoredSizeDistributions {
+		d, ok := got.StoredSizeDistributions[key]
+		if !ok {
+			v.fail("distribution-weight", "missing %s distribution", key)
+			continue
+		}
+		n := 0
+		err := WalkStoredSizeDistribution(dir, d, func(b WeightedSizeBin) error {
+			if n >= len(want.bins) || b.SizeBytes != want.bins[n].SizeBytes || !massAgrees(b.Messages, want.bins[n].Messages) {
+				return fmt.Errorf("%s bin %d differs from replayed record/H/S/template weights", key, n+1)
+			}
+			n++
+			return nil
+		})
+		if err != nil || n != len(want.bins) {
+			v.fail("distribution-weight", "%s distribution: %v (read %d of %d rebuilt bins)", key, err, n, len(want.bins))
+		}
+		d.Parts, want.Parts = nil, nil
+		d.bins, want.bins = nil, nil
+		d.records, want.records = nil, nil
+		if !v.useEvidence {
+			d.UsedInputs, want.UsedInputs = nil, nil
+			for i := range want.Populations {
+				want.Populations[i].UsedInputs = nil
+			}
+			for i := range d.Populations {
+				d.Populations[i].UsedInputs = nil
+			}
+		}
+		if !reflect.DeepEqual(d, want) {
+			v.fail("distribution-weight", "%s distribution population, statistics, marks or used inputs differ from replayed evidence", key)
+		}
+	}
+	if !v.useEvidence {
+		return
+	}
+	index := 0
+	err := WalkInputEvidence(dir, got, func(row InputEvidenceRow) error {
+		if index >= len(built.inputEvidence) || !reflect.DeepEqual(row, built.inputEvidence[index]) {
+			return errors.New("source identities or logical-use edges differ from replayed evidence")
+		}
+		index++
+		return nil
+	})
+	if err != nil || index != len(built.inputEvidence) {
+		v.fail("used-inputs", "source evidence: %v (read %d of %d rebuilt identities)", err, index, len(built.inputEvidence))
+	}
+}
+
 // sweepModel holds the document's own sweep values to P12's rule: each failed sweep counts the
 // production sweep's request cap, and the profile's axis is the summary upper end plus that model.
 func (v *verifier) sweepModel(got Inventory) {
@@ -581,5 +651,71 @@ func (v *verifier) reread(path string, got Inventory) {
 		if !c.Agree {
 			v.fail("reread", "%s %s on %s: the re-read counts %.6g and the inventory %.6g, past 5%%", v.name(c.Repository), c.Axis, r.Day.Format(time.DateOnly), c.Reread, c.Inventory)
 		}
+	}
+}
+
+// restoreArchivalSizes checks immutable pre-extension inventories on their
+// original byte basis. New writers never select this historical interpretation.
+func restoreArchivalSizes(built *Summary) {
+	const basis = "MODEL from INFRA-8063's contract: the rebuilt body, the subject notifications.ci.<owner>.<repo>.<kind> and a header block that carries the delivery GUID as Nats-Msg-Id. The CI-lane envelope's own fields and JetStream's per-message record are not in it until the stored bytes are measured on the CI stream."
+	inv := &built.Inventory
+	subjects := map[string]bool{}
+	means := map[string]*float64{}
+	for i, e := range inv.Sizes {
+		axis := e.Kind + "." + e.Action
+		sample := &sizeSample{}
+		for _, ev := range built.evidence {
+			for index, c := range ev.repos {
+				repo := ev.derived.Repositories[index]
+				if repo.Unreadable || repo.Excluded != "" {
+					continue
+				}
+				subject := "notifications.ci." + strings.ReplaceAll(repo.Name, "/", ".") + "." + e.Kind
+				if c.sizes[axis] != nil {
+					for _, body := range c.sizes[axis].body {
+						sample.add(body, len(subject)+63)
+					}
+				}
+				for _, r := range inv.Repositories {
+					if r.ID == built.ids.id("repository", repo.Name) && r.Axes[axis].Total > 0 {
+						subjects[subject] = true
+					}
+				}
+			}
+		}
+		if len(sample.body) == 0 && inv.Axes[axis].Total > 0 {
+			t, _ := templateFor(axis)
+			sample.add(t.whole, 63+len("notifications.ci.owner.repository.")+len(e.Kind))
+			e.Basis = strings.Replace(e.Basis, "the one unweighted sample", "the one sample", 1)
+		}
+		e.Body, e.Stored = sizeTriple(sample.body), sizeTriple(sample.stored)
+		e.StoredBasis = basis
+		e.UsedInputs = nil
+		inv.Sizes[i] = e
+		means[axis] = e.Stored.Mean
+	}
+	inv.DistinctSubjects = ValueStatement{Value: new(float64(len(subjects))), Mark: Model, Basis: "subjects notifications.ci.<owner>.<repo>.<kind> with at least one counted delivery in the window; the subject form is INFRA-8063's contract"}
+	for i, r := range inv.Retained {
+		bytes := 0.0
+		known := true
+		for _, axis := range CIAxes {
+			if !strings.HasPrefix(axis, r.Kind+".") {
+				continue
+			}
+			rate := inv.Axes[axis].MeanPerSecond
+			if rate == 0 {
+				continue
+			}
+			if means[axis] == nil {
+				known = false
+				continue
+			}
+			bytes += 259200 * rate * *means[axis]
+		}
+		r.Bytes = ValueStatement{Mark: Model, Basis: "259,200 seconds times each action's 7-day mean rate times its mean stored size; " + basis}
+		if known {
+			r.Bytes.Value = new(bytes)
+		}
+		inv.Retained[i] = r
 	}
 }

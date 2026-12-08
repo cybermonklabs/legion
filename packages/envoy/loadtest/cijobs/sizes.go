@@ -24,6 +24,8 @@ type payloadTemplate struct {
 	// fixed is the encoded template without the event object, with and without its repository;
 	// whole is the example's own encoded length.
 	fixed, fixedWithRepository, whole int
+	members                           map[string]json.RawMessage
+	routing                           int64
 }
 
 var templateFiles = map[string]struct {
@@ -74,6 +76,18 @@ var payloadTemplates = sync.OnceValues(func() (map[string]payloadTemplate, error
 		if err != nil {
 			return nil, err
 		}
+		saved := make(map[string]json.RawMessage, len(members))
+		for key, value := range members {
+			saved[key] = value
+		}
+		var record struct {
+			ID    int64 `json:"id"`
+			RunID int64 `json:"run_id"`
+		}
+		if err := json.Unmarshal(members[event], &record); err != nil {
+			return nil, err
+		}
+		routing := record.ID
 		delete(members, event)
 		with, err := compactJSON(members)
 		if err != nil {
@@ -84,7 +98,7 @@ var payloadTemplates = sync.OnceValues(func() (map[string]payloadTemplate, error
 		if err != nil {
 			return nil, err
 		}
-		out[name] = payloadTemplate{path: "payload-examples/api.github.com/" + spec.file, derived: spec.derived, fixed: len(without), fixedWithRepository: len(with), whole: len(whole)}
+		out[name] = payloadTemplate{path: "payload-examples/api.github.com/" + spec.file, derived: spec.derived, fixed: len(without), fixedWithRepository: len(with), whole: len(whole), members: saved, routing: routing}
 	}
 	return out, nil
 })
@@ -173,20 +187,55 @@ func sizeTriple(values []int) SizeTriple {
 	return out
 }
 
-// storedHeaderBytes is the JetStream header block that carries a delivery GUID as the
-// message id: "NATS/1.0\r\nNats-Msg-Id: " + a 36-character GUID + "\r\n\r\n".
-const storedHeaderBytes = 10 + 13 + 36 + 4
+// StoredBasis applies equally to rebuilt raw bodies and later compact records.
+const StoredBasis = "MODEL: record bytes plus the full sanitized notifications.ci.<owner>.<repository>.<kind>.<routing-id>.<action> subject and Nats-Msg-Id-only headers. ForwardMsgID(\"github.\" + a modelled 36-character GUID, subject) gives 71 + len(subject) header bytes. One logical stream copy is present on each replica; JetStream storage overhead and the harness fill header are excluded."
 
-// StoredBasis says what the first inventory's stored size is and is not.
-const StoredBasis = "MODEL from INFRA-8063's contract: the rebuilt body, the subject notifications.ci.<owner>.<repo>.<kind> and a header block that carries the delivery GUID as Nats-Msg-Id. The CI-lane envelope's own fields and JetStream's per-message record are not in it until the stored bytes are measured on the CI stream."
+var topicSanitizer = strings.NewReplacer(".", "_", " ", "_", "\t", "_", "\r", "_", "\n", "_", "*", "_", ">", "_")
 
-// ciSubject is INFRA-8063's CI-lane subject for one repository and kind.
-func ciSubject(repo, kind string) (string, error) {
+// StoredTopic is the pinned candidate's topic function. Every kind routes by its
+// record id. Callers supply the original integer, never a float64.
+func StoredTopic(repo, kind string, routing int64, action string) (string, error) {
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok || owner == "" || name == "" {
 		return "", errors.New("the repository is not owner/name")
 	}
-	return "notifications.ci." + owner + "." + name + "." + kind, nil
+	return "notifications.ci." + topicSanitizer.Replace(owner) + "." + topicSanitizer.Replace(name) + "." + kind + "." + strconv.FormatInt(routing, 10) + "." + topicSanitizer.Replace(action), nil
+}
+
+// StoredHeaderBytes is the NATS/1.0 Nats-Msg-Id-only block with the common GUID model.
+func StoredHeaderBytes(subject string) int { return 71 + len(subject) }
+
+// RebuildPayload replaces only the record and supplied repository in the pinned
+// example. RawMessage preserves integer identifiers and absent/null fields.
+// Queued and waiting jobs omit steps, as the length-only model does.
+func RebuildPayload(axis string, record, repository json.RawMessage) ([]byte, error) {
+	t, err := templateFor(axis)
+	if err != nil {
+		return nil, err
+	}
+	members := make(map[string]json.RawMessage, len(t.members))
+	for key, value := range t.members {
+		members[key] = value
+	}
+	kind, action, _ := strings.Cut(axis, ".")
+	if len(record) != 0 {
+		if kind == "workflow_job" && (action == "queued" || action == "waiting") {
+			var job map[string]json.RawMessage
+			if err := json.Unmarshal(record, &job); err != nil {
+				return nil, err
+			}
+			delete(job, "steps")
+			record, err = compactJSON(job)
+			if err != nil {
+				return nil, err
+			}
+		}
+		members[kind] = record
+	}
+	if len(repository) != 0 {
+		members["repository"] = repository
+	}
+	return compactJSON(members)
 }
 
 func templateFor(axis string) (payloadTemplate, error) {

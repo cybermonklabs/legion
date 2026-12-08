@@ -84,7 +84,11 @@ func TestTheRereadComparesOneDayOfTwoRepositories(t *testing.T) {
 	t.Run("an archival inventory keeps the numerical reread comparison", func(t *testing.T) {
 		dir := copyDir(t, r.dir)
 		path := filepath.Join(dir, InventoryFile)
-		editJSON(t, path, func(d map[string]any) { archivalInventory(d) })
+		editJSON(t, path, func(d map[string]any) {
+			archivalInventory(d)
+			delete(d, "stored_size_distributions")
+			delete(d, "framing")
+		})
 		archive, _, err := ReadInventory(path)
 		if err != nil {
 			t.Fatal(err)

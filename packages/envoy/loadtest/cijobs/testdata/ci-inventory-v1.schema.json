@@ -102,6 +102,23 @@
     "combined_busiest_hour": {"$ref": "#/$defs/optional_period"},
     "repositories": {"type": "array", "items": {"$ref": "#/$defs/repository"}},
     "sizes": {"type": "array", "minItems": 9, "maxItems": 9, "items": {"$ref": "#/$defs/size"}},
+    "stored_size_distributions": {
+      "type": "object", "additionalProperties": false,
+      "required": ["workflow_job.queued", "workflow_job.waiting", "workflow_job.in_progress", "workflow_job.completed", "check_run.created", "check_run.completed", "workflow_run.requested", "workflow_run.in_progress", "workflow_run.completed", "workflow_job", "check_run", "workflow_run"],
+      "patternProperties": {"^(workflow_job(\\.(queued|waiting|in_progress|completed))?|check_run(\\.(created|completed))?|workflow_run(\\.(requested|in_progress|completed))?)$": {"$ref": "#/$defs/distribution"}}
+    },
+    "framing": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "mark", "guid_characters", "header_fixed_bytes", "basis"],
+      "properties": {
+        "version": {"const": "ci-full-topic-forward-msg-id-v1"},
+        "mark": {"const": "MODEL"},
+        "guid_characters": {"const": 36},
+        "header_fixed_bytes": {"const": 71},
+        "basis": {"type": "string", "minLength": 1},
+        "used_inputs": {"$ref": "#/$defs/used_inputs"}
+      }
+    },
     "distinct_subjects": {"$ref": "#/$defs/statement"},
     "retained_72h": {
       "type": "array",
@@ -124,7 +141,8 @@
       "additionalProperties": false,
       "required": ["population_sha256", "sweep_readings_sha256", "producer_proof_sha256", "states"],
       "properties": {
-        "used_inputs": {"$ref": "#/$defs/used_inputs"},
+        "used_inputs": {"$ref": "#/$defs/input_definitions"},
+        "input_sources": {"$ref": "#/$defs/data_parts"},
         "population_sha256": {"$ref": "#/$defs/sha256"},
         "sweep_readings_sha256": {"$ref": "#/$defs/optional_sha256"},
         "producer_proof_sha256": {"$ref": "#/$defs/optional_sha256"},
@@ -167,40 +185,89 @@
   ],
   "$defs": {
     "used_inputs": {
-      "description": "Applied logical dependencies, including modelled zero and out-of-window decisions. Omission is archival missing information, not unused.",
+      "description": "Stable references to authoritative evidence.used_inputs definitions. Archival omission is missing information, never unused.",
+      "type": "array", "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["id"],
+        "properties": {"id": {"$ref": "#/$defs/input_id"}}
+      }
+    },
+    "input_id": {"type": "string", "pattern": "^input-[0-9a-f]{12}$"},
+    "input_definitions": {
       "type": "array",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "purpose", "count_use", "timing_use", "size_or_weight_use", "mark", "reason", "sources"],
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "purpose", "mark", "reason"],
         "properties": {
-          "id": {"type": "string", "pattern": "^input-[0-9a-f]{12}$"},
+          "id": {"$ref": "#/$defs/input_id"},
           "purpose": {"type": "string", "minLength": 1},
+          "mark": {"$ref": "#/$defs/mark"},
+          "reason": {"type": "string", "minLength": 1},
           "count_use": {"type": "boolean"},
           "timing_use": {"type": "boolean"},
           "size_or_weight_use": {"type": "boolean"},
-          "mark": {"$ref": "#/$defs/mark"},
-          "reason": {"type": "string", "minLength": 1},
-          "sources": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["part", "sha256", "answer_seq", "record_id"],
-              "properties": {
-                "part": {"type": "string", "pattern": "^part-[0-9a-f]{12}$"},
-                "sha256": {"$ref": "#/$defs/sha256"},
-                "answer_seq": {"type": "integer", "minimum": 1},
-                "record_id": {"type": "string", "pattern": "^record-[0-9a-f]{12}$"}
-              }
-            }
-          }
+          "inputs": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/input_id"}},
+          "source_count": {"type": "integer", "minimum": 0}
         },
         "anyOf": [
-          {"properties": {"count_use": {"const": true}}},
-          {"properties": {"timing_use": {"const": true}}},
-          {"properties": {"size_or_weight_use": {"const": true}}}
+          {"required": ["count_use"], "properties": {"count_use": {"const": true}}},
+          {"required": ["timing_use"], "properties": {"timing_use": {"const": true}}},
+          {"required": ["size_or_weight_use"], "properties": {"size_or_weight_use": {"const": true}}}
         ]
+      }
+    },
+    "data_parts": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["path", "bytes", "rows", "sha256"],
+        "properties": {
+          "path": {"type": "string", "pattern": "^[a-zA-Z0-9_.-]+\\.jsonl\\.gz$"},
+          "bytes": {"type": "integer", "minimum": 1, "maximum": 26214400},
+          "rows": {"type": "integer", "minimum": 1},
+          "sha256": {"$ref": "#/$defs/sha256"}
+        }
+      }
+    },
+    "weighted_statistics": {
+      "type": "object", "additionalProperties": false, "required": ["mean", "p50", "max"],
+      "properties": {
+        "mean": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "p50": {"type": ["integer", "null"], "minimum": 1},
+        "max": {"type": ["integer", "null"], "minimum": 1}
+      }
+    },
+    "size_population": {
+      "type": "object", "additionalProperties": false,
+      "required": ["repository", "component", "action", "messages", "source_records", "sampled_messages", "template_messages", "mark", "basis"],
+      "properties": {
+        "repository": {"$ref": "#/$defs/repository_id"},
+        "component": {"type": "string", "minLength": 1},
+        "action": {"type": "string", "minLength": 1},
+        "messages": {"$ref": "#/$defs/count"},
+        "source_records": {"type": "integer", "minimum": 0},
+        "sampled_messages": {"$ref": "#/$defs/count"},
+        "template_messages": {"$ref": "#/$defs/count"},
+        "mark": {"$ref": "#/$defs/mark"},
+        "basis": {"type": "string", "minLength": 1},
+        "used_inputs": {"$ref": "#/$defs/used_inputs"}
+      }
+    },
+    "distribution": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "action", "messages", "source_records", "statistics", "mark", "basis", "populations", "omissions", "parts"],
+      "properties": {
+        "kind": {"enum": ["workflow_job", "check_run", "workflow_run"]},
+        "action": {"type": "string"},
+        "messages": {"$ref": "#/$defs/count"},
+        "source_records": {"type": "integer", "minimum": 0},
+        "statistics": {"$ref": "#/$defs/weighted_statistics"},
+        "mark": {"$ref": "#/$defs/mark"},
+        "basis": {"type": "string", "minLength": 1},
+        "used_inputs": {"$ref": "#/$defs/used_inputs"},
+        "populations": {"type": "array", "items": {"$ref": "#/$defs/size_population"}},
+        "omissions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "parts": {"$ref": "#/$defs/data_parts"}
       }
     },
     "time": {"type": "string", "format": "date-time", "minLength": 20},

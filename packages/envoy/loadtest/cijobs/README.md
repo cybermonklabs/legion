@@ -363,10 +363,13 @@ ci-jobs summarize -dir "$dir" -sweep "$sweep_dir/sweep-readings.json" \
 
 `-dir` holds `population.json`, each installation's `ci-collection-state-<installation>.json` and every part.
 `-state` names the states explicitly instead; `-parts` names another parts directory.
-The command writes `ci-inventory.json`, `ci-inventory-private.json` and `ci-inventory.md` in `-out`.
+The command writes `ci-inventory.json`, `ci-inventory-private.json`, `ci-inventory.md` and every referenced compressed JSON-lines distribution/source-evidence part in `-out`.
+It finishes and hashes all parts before writing the inventory; the private map binds the exact final inventory bytes.
+Copy or upload every path printed by `summarize`, preserving the relative layout and immutable file hashes.
 The JSON must match `testdata/ci-inventory-v1.schema.json`, which the command embeds, and `verify` and `reread` refuse a document that does not.
 Repositories, installations, runs and environments are HMAC-SHA256 opaque ids in the JSON.
-The private map holds the key and every real name.
+The private map holds the key and the real repository, installation, run, environment and source-part names.
+An opaque source-record id is reproduced from its exact saved part, answer and original record using that key, rather than duplicated in a second per-record private-name vector.
 A later `summarize` into the same `-out`, or with `-key-from`, keeps the same ids.
 The private map and the document name real repositories and stay on the issue volume and in Dispatch.
 
@@ -410,8 +413,51 @@ Each body is GitHub's example payload pinned at octokit/webhooks `aa80c24a3f5535
 Its event object is replaced by the collected record and its `repository` object by the run list's own object.
 Queued and waiting job records drop their steps.
 `workflow_run` `in_progress` uses the requested example with its action changed, marked derived.
-Stored sizes add the subject and a `Nats-Msg-Id` header block, as a model of INFRA-8063's contract until the CI stream measures them.
-Sizes and the 72-hour retained population use `NearestRank` and state their basis.
+`RebuildPayload` constructs those actual raw bytes; `payloadSize` keeps the allocation-light length-only path.
+Both preserve integer identifiers.
+`compactJSON` only removes JSON whitespace and controls escaping; it is not the compact CI encoder.
+
+Raw stored sizes use the common full topic `notifications.ci.<sanitized-owner>.<sanitized-repository>.<kind>.<record-id>.<action>`.
+The routing id is the original integer `id` of that kind's record.
+The modelled header is only `Nats-Msg-Id`, using `ForwardMsgID("github." + GUID, subject)` and a 36-character GUID.
+Its NATS header block is `71 + len(subject)` bytes.
+Stored bytes are record bytes plus subject bytes plus header bytes, excluding JetStream overhead and the harness fill header.
+The same framing must apply to later compact records; `framing.version` pins this basis.
+`distinct_subjects` counts distinct full topics with positive represented mass, not repository/kind pairs.
+
+The existing unweighted `sizes` n/mean/p50/p99/max retain their sample meanings and nearest-rank rule.
+`stored_size_distributions` separately names all nine actions and all three kind aggregates.
+Its `{size_bytes, messages}` bins are positive, sorted and unique by size; weights are represented counts, including fractional models.
+Ordinary jobs and runs carry weight 1 at their own action time; other-App checks carry their repository's H/S.
+Collected Actions checks represent that repository/action's Actions-copy population at M/S, or the pinned example carries the full mass when no representative exists.
+Their own action timestamps do not select the represented job-copy population; final-state/action representation remains MODEL.
+Actual representative records remain counted as sources even for a zero represented population, without emitting zero-weight bins.
+Approval-only waiting and other missing samples use their named template for the full remaining component mass.
+No pooled count is added.
+Each repository/component reconciles mass to its count before numeric bins merge, within `1e-9 * max(1, sum(abs(weights)))` for floating-point accumulation only.
+`populations` states the actual source-record count separately from represented mass; templates are zero collected records.
+The kind source-record count deduplicates records reused for several actions.
+Weighted mean is `sum(size * messages) / sum(messages)`; weighted p50 is the smallest size reaching half the positive mass.
+An empty population has empty parts and null statistics, never a positive population of zero-byte messages.
+An unreadable repository leaves these explicit empty entries and retains its incompleteness cause.
+`omissions` also names timer-only waiting, uncounted `check_run.requested_action`/`rerequested` actions and other-App history outside the retained SHA frame.
+These populations are unknown, not invented zeros; they bound any later storage projection.
+The sole raw `retained_72h.bytes` interpretation is the kind's 7-day mean rate times 259,200 seconds times its weighted raw mean.
+This is one logical stream copy present on each replica, not a measurement of internal JetStream allocation.
+
+Distribution and source-evidence parts use compressed JSONL, a conservative 20 MiB uncompressed split target and a 25 MiB compressed hard artifact limit.
+Each ordered reference binds relative path, compressed byte length, row count and raw-file SHA-256.
+Readers stream and verify every part, cross-part ordering, uniqueness, weighted statistics and mass.
+Markdown shows weighted means and resolvable links, not full bins.
+Content-addressed raw files remain immutable when a later calibration writes a separately named distribution.
+
+Each metric's `used_inputs` contains stable id references.
+`evidence.used_inputs` defines each logical use once, including its mark, count/timing/size uses, derived input references and direct source count.
+`evidence.input_sources` points to bounded parts that store each exact source part/hash/answer/opaque-record identity once with all its logical-use edges.
+Used model-zero and out-of-window dependencies remain present even without positive bins; unused catalogue models do not affect unrelated marks.
+`Inventory.ResolveInputs`, `WalkInputEvidence` and `WalkStoredSizeDistribution` are the shared reader interfaces.
+Archival inputs without the extension remain readable for their prior numerical uses; missing extension data is not zero or proof that a model was unused.
+Projection requires re-summarization from the same saved uploaded parts and previous private key when its required distribution/use/framing evidence is absent.
 
 The sweep's values are copied from `sweep-readings.json` of the same window with their sources, commands and marks.
 A reading whose failed sweeps' requests are not failed sweeps × 300, or that names another cap, is a cause.
@@ -438,6 +484,7 @@ ci-jobs verify -inventory "$out/ci-inventory.json" \
 It checks the population against its own source lines and every installation's repository-list answers.
 It replays each state's uploaded parts and compares the saved cursor with the replay.
 It names a COMPLETE mark beside any cause the evidence holds, a cause the document omits, and a count, mark, source, refusal, waiting entry, size or sweep value that differs.
+It also reconstructs weighted H/S, representative and full-template mass, compares canonical source identities/use edges and checks every distribution file.
 It also holds the document's own sweep values to the rule: the cap is 300, the failed sweeps' requests are failed sweeps × 300, and the redelivery-request axis is the summary upper end plus that model.
 Each `-reread` result must agree within 5%.
 It prints one `FAIL <code>: <detail>` line for each failed condition and exits 1, or prints `PASS` and exits 0.

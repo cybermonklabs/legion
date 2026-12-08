@@ -107,8 +107,16 @@ func verifyOptions(dir string) VerifyOptions {
 
 func summarized(t *testing.T, world []synthRepo) (*engineRig, *Summary) {
 	t.Helper()
+	return summarizedReply(t, world, nil)
+}
+
+func summarizedReply(t *testing.T, world []synthRepo, reply func(string) Answer) (*engineRig, *Summary) {
+	t.Helper()
 	r := newSynthRig(t, world)
 	r.synthPopulation()
+	if reply != nil {
+		r.reply = reply
+	}
 	r.finish()
 	if err := r.engine.Upload(t.Context(), UploadOptions{Dir: r.dir, Installation: synthInstallation, Flush: true}); err != nil {
 		t.Fatal(err)
@@ -375,7 +383,7 @@ func TestTheVerifierFailsEachNegativeControl(t *testing.T) {
 						case "clear dependency":
 							c["used_inputs"] = []any{}
 						case "remove source":
-							uses[0].(map[string]any)["sources"] = []any{}
+							removeInputSource(t, dir, uses[0].(map[string]any)["id"].(string), d)
 						case "relabel measured":
 							a["mark"], c["count_mark"] = Measured, Measured
 						}
@@ -396,12 +404,141 @@ func TestTheVerifierFailsEachNegativeControl(t *testing.T) {
 				if control == "relabel measured" {
 					code = "mark"
 				}
-				if !named(f, code, "check_run.completed") || named(f, "schema", "") || named(f, "private-map", "") {
+				text := "check_run.completed"
+				if control == "remove source" {
+					text = ""
+				}
+				if !named(f, code, text) || named(f, "schema", "") || named(f, "private-map", "") {
 					t.Fatalf("no semantic %s rejection:\n%s", code, describeFindings(f))
 				}
 			})
 		}
 	})
+	t.Run("weighted raw distributions", func(t *testing.T) {
+		world := weightedWorld()
+		r, _ := summarizedReply(t, world, weightedReply(world, false))
+		for _, control := range []string{"stored-total", "distribution-weight", "H/S incorrectly weight 1", "template incorrectly weight 1"} {
+			t.Run(control, func(t *testing.T) {
+				dir := copyDir(t, r.dir)
+				editJSON(t, filepath.Join(dir, InventoryFile), func(doc map[string]any) {
+					if control == "stored-total" {
+						for _, raw := range doc["retained_72h"].([]any) {
+							row := raw.(map[string]any)
+							if row["kind"] == "check_run" {
+								v := row["bytes"].(map[string]any)
+								v["value"] = v["value"].(float64) * 1.05
+							}
+						}
+						return
+					}
+					var inv Inventory
+					data, _ := json.Marshal(doc)
+					if err := json.Unmarshal(data, &inv); err != nil {
+						t.Fatal(err)
+					}
+					d := inv.StoredSizeDistributions["check_run.created"]
+					bins := []WeightedSizeBin{}
+					if err := WalkStoredSizeDistribution(dir, d, func(b WeightedSizeBin) error { bins = append(bins, b); return nil }); err != nil {
+						t.Fatal(err)
+					}
+					for i := range bins {
+						if control == "distribution-weight" {
+							bins[i].Messages *= 1.05
+						}
+						if control == "H/S incorrectly weight 1" && bins[i].Messages == 63 {
+							bins[i].Messages = 21
+						}
+						if control == "template incorrectly weight 1" && bins[i].Messages == 7 {
+							bins[i].Messages = 1
+						}
+					}
+					mutated, err := distributionFromBins(bins)
+					if err != nil {
+						t.Fatal(err)
+					}
+					d.Messages, d.Stats, d.bins = mutated.Messages, mutated.Stats, bins
+					if err := writeDistribution(dir, "controlled-distribution", &d, DefaultPartBytes); err != nil {
+						t.Fatal(err)
+					}
+					doc["stored_size_distributions"].(map[string]any)["check_run.created"] = inventoryObject(t, d)
+				})
+				refreshPrivateBinding(t, dir)
+				raw, err := os.ReadFile(filepath.Join(dir, InventoryFile))
+				if err != nil || ValidateInventory(raw) != nil {
+					t.Fatalf("control invalidly shaped: %v", err)
+				}
+				code := "distribution-weight"
+				if control == "stored-total" {
+					code = "retained"
+				}
+				f := findings(t, verifyOptions(dir))
+				if !named(f, code, "") || named(f, "schema", "") || named(f, "private-map", "") {
+					t.Fatalf("no semantic %s rejection: %s", code, describeFindings(f))
+				}
+			})
+		}
+	})
+}
+
+func refreshPrivateBinding(t *testing.T, dir string) {
+	t.Helper()
+	sum, err := fileSHA256(filepath.Join(dir, InventoryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	editJSON(t, filepath.Join(dir, PrivateInventoryFile), func(d map[string]any) { d["inventory_sha256"] = sum })
+}
+
+func removeInputSource(t *testing.T, dir, id string, doc map[string]any) {
+	t.Helper()
+	var inv Inventory
+	raw, _ := json.Marshal(doc)
+	if err := json.Unmarshal(raw, &inv); err != nil {
+		t.Fatal(err)
+	}
+	rows := []InputEvidenceRow{}
+	removed := false
+	if err := WalkInputEvidence(dir, inv, func(row InputEvidenceRow) error {
+		if !removed {
+			for i, use := range row.Inputs {
+				if use == id {
+					row.Inputs = append(row.Inputs[:i:i], row.Inputs[i+1:]...)
+					removed = true
+					break
+				}
+			}
+		}
+		if len(row.Inputs) > 0 {
+			rows = append(rows, row)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !removed {
+		t.Fatal("control found no source edge")
+	}
+	w := newDataParts(dir, "controlled-input-evidence", DefaultPartBytes)
+	for _, row := range rows {
+		if err := w.add(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parts, err := w.finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := doc["evidence"].(map[string]any)
+	data, _ := json.Marshal(parts)
+	var values []any
+	_ = json.Unmarshal(data, &values)
+	evidence["input_sources"] = values
+	for _, raw := range evidence["used_inputs"].([]any) {
+		u := raw.(map[string]any)
+		if u["id"] == id {
+			u["source_count"] = u["source_count"].(float64) - 1
+		}
+	}
 }
 
 func TestTheVerifierHoldsTheFailedSweepModelToTheSweepsCap(t *testing.T) {
