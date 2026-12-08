@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -155,6 +156,15 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	gated := 0
+	for index := range listing.asks {
+		if len(listing.asks[index].ApprovalGate) > 0 {
+			gated++
+		}
+	}
+	accesslog.NoteInboxGated(r.Context(), gated)
+	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
+	accesslog.NoteInboxQuoted(r.Context(), 0)
 	WriteJSON(w, http.StatusOK, listing.asks)
 }
 
