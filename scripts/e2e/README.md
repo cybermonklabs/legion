@@ -584,6 +584,44 @@ Each item below names a script, then what it proves.
   go test's output is kept in a file under `TMPDIR`, whose path the run prints before go test starts.
   The Envoy listener and GitHub are stand-ins that know no session and no installation; no cluster
 
+- `force-start.sh`
+
+  Runs `TestForceStartRunningStack` with `-tags e2e` against one real Dispatch API/web app, broker, JetStream bus and full daemon.
+  It composes the broker fixture above with the existing sandbox runtime, Kubernetes-controller stand-in, real launchers and scripted shimwire agents.
+  The first accepted decision comes from the broker-proven own-project daemon.
+  Every successful surface must also deliver the actual first prompt with a persistent request, act, decision, permit, task and entry.
+  A queued task alone does not pass.
+
+  Run only in an isolated remote build Job.
+  Set `TMPDIR`, `LEGION_TEST_PG_DSN`, `LEGION_E2E_FORCE_START_BROWSER` (an installed Chromium executable) and `LEGION_E2E_FORCE_START_OUT` (non-secret artifacts).
+  Then run `bash scripts/e2e/force-start.sh`.
+  The harness sets `BROKER_TEST_DATABASE_URL` to the isolated test DSN.
+  Dispatch gets a new database from `LEGION_TEST_PG_DSN`, not `DISPATCH_TEST_DATABASE_URL`.
+  The script builds the web app and `legion`, then runs `GOGC=20 GOMAXPROCS=2 go test -p=1 -parallel=1 -tags e2e -count=1 -timeout 45m -v -run '^TestForceStartRunningStack$' ./internal/daemon` from `packages/daemon`.
+  The Go fixture builds the real Dispatch and listener binaries through `internal/testbuild`.
+  There is no model-provider credential or deployed-service input.
+
+  Without external bus settings, the script builds the existing `natsd` fixture and starts it with its own persistent JetStream directory.
+  Otherwise set `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `LEGION_E2E_FORCE_START_NATS_RESTART` together.
+  The restart executable must keep that isolated server's ports and JetStream store.
+  `force-start-nats.sh` implements that lifecycle for a script-owned server.
+  The test pauses the actual durable consumer rather than acknowledging and discarding events.
+  It covers each daemon, Dispatch, broker and bus restart before a decision, after its commit but before publication, and after publication.
+
+  Cookies drive the issue page and API.
+  Each personal or broker token drives the API, `dispatch force-start` and `legion issue force-start`, with or without the scope.
+  The page driver tests both issue-page implementations and the outline page's Conversation route.
+  It opens only the shell with a cookie for agent cases, then continues every real API request with the tested bearer or a fresh method-and-URL-bound DPoP proof.
+  It uses the actual scope endpoint, never a synthetic API response or the browser suite's reset fixture.
+  The signal source is the race-safe test-owned `forceStackSignals.read`, installed through the admission reader, not a production signal collector.
+
+  Upload only `LEGION_E2E_FORCE_START_OUT`.
+  Browser cases write desktop and phone PNGs, post-action PNGs, HTTP traces and the actual result.
+  Other files retain command stdout, stderr and exit codes, first prompts, exact grants, owner boot logs, capacity snapshots, daemon and HTTP traces, intake pauses and restart decisions.
+  Cookies, tokens, private keys and token hashes stay out of those files.
+  Credentials are minted inside the Job in private temporary directories outside the output directory.
+  The older-build row, global List and Board controls, and production observation remain separate proofs.
+
 - `step-records.sh`
 
   each phase of an issue leaves a step record on its Dispatch issue, and a person reads the records back with the real `dispatch steps` command, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, with one issue that walks planning to done with one failed review:

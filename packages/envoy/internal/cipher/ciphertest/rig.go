@@ -135,6 +135,8 @@ const (
 	OtherProjectAccount = "system:serviceaccount:other-ns:other-project-worker"
 	OtherProject        = "OTHER"
 	OtherProjectSession = "other-project-worker"
+	// OtherProjectDaemonAccount proves a daemon, not OtherProjectAccount's worker.
+	OtherProjectDaemonAccount = "system:serviceaccount:other-ns:other-project-daemon"
 )
 
 // The one workflow every Rig's BROKER_EXCHANGE_WORKFLOWS lists and what a run of it may write. It
@@ -155,7 +157,9 @@ const (
 type Rig struct {
 	// URL is the broker's own httptest.Server base URL: every proof's htu and every request
 	// object's aud must check against this one value.
-	URL string
+	URL    string
+	server *httptest.Server
+	owner  *testing.T
 	// EdgeURL is the base URL of the broker's edge, the second httptest.Server WithEdge mounts
 	// api.RegisterEdge on: every request object and proof made there names it in place of URL.
 	// It is "" for a Rig with no edge.
@@ -605,7 +609,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 
 	rig := &Rig{
-		URL: srv.URL, EdgeURL: edgeURL, Operator: operator, OperatorFile: operatorFile,
+		URL: srv.URL, server: srv, owner: t, EdgeURL: edgeURL, Operator: operator, OperatorFile: operatorFile,
 		Store:     st,
 		Secrets:   local,
 		Registry:  registry,
@@ -652,7 +656,8 @@ func newIdentities(t *testing.T, issuer, google *oidctest.Issuer) *identity.Regi
 		"BROKER_EXCHANGE_ACCOUNTS": ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession +
 			" " + ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson +
 			" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
-			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
+			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession +
+			" " + OtherProjectDaemonAccount + "=" + OtherProject + "=" + ExchangePerson + "=legion-daemon:" + OtherProject,
 		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
 	}
 	if google != nil {

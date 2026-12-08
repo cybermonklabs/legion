@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -212,6 +213,9 @@ type overrides struct {
 	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
 	// nil, in production, is the timers.
 	controllerTicks <-chan time.Time
+	// admissionSignals supplies the existing admission signal reader in whole-daemon tests.
+	// Nil leaves production sampling unchanged. Install it before the first fact.
+	admissionSignals func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error)
 	// idleTick is how often the daemon decides every pod of its project and fires the backstops
 	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
 	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
@@ -684,6 +688,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// seams see them and each confirmation of a task. Nothing applies a fact before this line.
 		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
+		if o.admissionSignals != nil {
+			workflow.admission.UseSignals(o.admissionSignals)
+		}
 		// The git identity reads each role's App over plan.deploymentApps, set before the plan
 		// lends it below: nothing asks it while openWorkflow runs.
 		workflow.deployed = plan.deploymentApps

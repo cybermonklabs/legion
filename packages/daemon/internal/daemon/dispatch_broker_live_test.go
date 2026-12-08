@@ -144,6 +144,8 @@ type dispatchBrokerRig struct {
 	documentsOfP map[string]bool
 	// direct is the HTTP client of the rig's own setup, outside the proxy.
 	direct *http.Client
+	// cookie is set only by the integrated browser fixture's real dev sign-in.
+	cookie *http.Cookie
 }
 
 // rigToken is what the broker's introspection answers for one of its access tokens
@@ -170,6 +172,10 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 // newDispatchBrokerRigWithSettings retains the real broker and scratch Dispatch.
 // Callers can enable the actual event bus and seed only the rig's Force start owner.
 func newDispatchBrokerRigWithSettings(t *testing.T, lifetime time.Duration, natsURL string, forceStartOwner bool) *dispatchBrokerRig {
+	return newDispatchBrokerRigConfigured(t, lifetime, natsURL, forceStartOwner, false)
+}
+
+func newDispatchBrokerRigConfigured(t *testing.T, lifetime time.Duration, natsURL string, forceStartOwner, browser bool) *dispatchBrokerRig {
 	t.Helper()
 	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"} {
 		if os.Getenv(name) == "" {
@@ -222,8 +228,35 @@ func newDispatchBrokerRigWithSettings(t *testing.T, lifetime time.Duration, nats
 	if forceStartOwner {
 		settings.env = append(settings.env, "DISPATCH_FORCE_START_OWNER="+r.broker.Operator)
 	}
+	if browser {
+		settings.host = strings.TrimPrefix(r.url, "http://")
+		r.proxy.preserveHost = true
+		settings.env = append(settings.env,
+			"DISPATCH_IDENTITY=cookie", "DISPATCH_IDENTITY_HEADER_TRUSTED=",
+			"DISPATCH_DEV_SIGNIN=1", "DISPATCH_SERVER_URL="+r.url,
+			"DISPATCH_INSECURE_COOKIE=1",
+			"DISPATCH_OIDC_ISSUER="+r.broker.PodIssuerURL(),
+			"DISPATCH_OIDC_AUDIENCE="+r.broker.PodAudience(),
+			"DISPATCH_DEV_SIGNIN_SHARED_KEY="+uuid.NewString())
+	}
 	r.dispatch = startScratchDispatchOn(t, settings)
 	r.proxy.forward(r.dispatch.base)
+	if browser {
+		signin := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		response, err := signin.Get(r.url + "/auth/_dev/signin?login=" + url.QueryEscape(r.broker.Operator))
+		if err != nil {
+			t.Fatal("the fixture's cookie sign-in failed")
+		}
+		response.Body.Close()
+		for _, cookie := range response.Cookies() {
+			if cookie.Name == "dsession" {
+				r.cookie = cookie
+			}
+		}
+		if response.StatusCode != http.StatusFound || r.cookie == nil {
+			t.Fatal("the fixture's real sign-in issued no session cookie")
+		}
+	}
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
 	r.setUp()
 	t.Logf("broker %s; Dispatch %s (DISPATCH_SERVER_URL %s), reached through the proxy %s, which DISPATCH_PROOF_ORIGINS names, and %s, which it does not; issues %s and %s of %s, %s of %s",
@@ -368,9 +401,21 @@ func (r *dispatchBrokerRig) call(method, path string, person bool, body any, wan
 		request.Header.Set("Content-Type", "application/json")
 	}
 	if person {
-		request.Header.Set("X-Dispatch-User", r.broker.Operator)
+		if r.cookie != nil {
+			request.AddCookie(r.cookie)
+			request.Header.Set("Origin", r.url)
+			request.URL, err = url.Parse(r.url + path)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+		} else {
+			request.Header.Set("X-Dispatch-User", r.broker.Operator)
+		}
 	} else {
 		request.Header.Set("Authorization", "Bearer "+r.dispatch.token)
+	}
+	if r.dispatch.host != "" {
+		request.Host = r.dispatch.host
 	}
 	response, err := r.direct.Do(request)
 	if err != nil {
@@ -744,24 +789,28 @@ func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch
 // Every write names that session (dispatch.WritesAs), the one its token proves.
 func (r *dispatchBrokerRig) otherProjectDaemonClient() *dispatch.HTTPClient {
 	r.t.Helper()
-	subject := r.file("other-project-daemon-token", r.broker.MintSubjectToken(r.t, ciphertest.OtherProjectAccount, "rig-pod-other-daemon"))
-	getenv := getenvOf(map[string]string{cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: subject})
+	role := r.newRole("other-project-daemon-client", ciphertest.OtherProjectSession, "rig-pod-other-daemon")
+	role.writeSubject(r.t, r.broker.MintSubjectToken(r.t, ciphertest.OtherProjectAccount, role.pod))
+	client := r.brokerClientFor(role)
+	return dispatch.New(r.url, cipherclient.NewTokenTransport(client, http.DefaultTransport), dispatch.WritesAs(role.session))
+}
+
+// brokerClientFor keeps one real identity/key/exchange path for fixture roles.
+func (r *dispatchBrokerRig) brokerClientFor(role *rigRole) *cipherclient.Client {
+	r.t.Helper()
+	getenv := getenvOf(map[string]string{cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: role.subject})
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	key, err := cipherclient.MachineKey(getenv)
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(r.broker.URL), Key: key, Subject: identity, Session: ciphertest.OtherProjectSession,
+		BrokerURL: cipheraddr.New(r.broker.URL), Key: role.key, Subject: identity, Session: role.session,
 		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: quietLogger(),
 	})
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return dispatch.New(r.url, cipherclient.NewTokenTransport(client, http.DefaultTransport), dispatch.WritesAs(ciphertest.OtherProjectSession))
+	return client
 }
 
 // rigClients is scripts/e2e/dispatch-broker-clients.ts running in a role's environment: the
@@ -936,6 +985,9 @@ type recordingProxy struct {
 	// inFlight is the index in records of each request whose handler has not finished.
 	inFlight map[int]struct{}
 	tokens   map[string]string
+	// preserveHost retains the dev-sign-in fence's public Host in browser proofs.
+	// It is set before requests and is false in the existing broker proofs.
+	preserveHost bool
 	// arrived signals that a request's record has taken its place in records, its token's digest
 	// already set. The handler sends without blocking, and the channel holds one signal, so
 	// signals that come while one is unread fold into it: a reader reads every record from its
@@ -969,6 +1021,9 @@ func (p *recordingProxy) at(address string) http.Handler {
 			target := p.target
 			p.mu.Unlock()
 			out.SetURL(target)
+			if p.preserveHost {
+				out.Out.Host = out.In.Host
+			}
 		},
 		FlushInterval: -1,
 	}

@@ -133,6 +133,10 @@ type idleWakeRig struct {
 	baseline map[string]int
 	// toolsPath holds the rig's `legion` and `omp` stand-ins, made once.
 	toolsPath string
+	// configure and tune compose the same sandbox/launcher fixture with a real Dispatch.
+	// They run on the test goroutine, before boot and before each restart.
+	tune               func(*overrides)
+	dispatchCredential sandbox.DispatchCredential
 
 	// stop ends the running daemon, and done answers when it has.
 	stopMu sync.Mutex
@@ -192,6 +196,11 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 // claim freed within the test.
 type idleRigOptions struct {
 	ListenerEnv []string
+	// NATSURL reuses a server already held by the composing test.
+	NATSURL string
+	// Configure replaces fixture endpoints before the first boot. It seeds no workflow.
+	Configure func(*idleWakeRig)
+	Tune      func(*overrides)
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -201,7 +210,10 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	if _, err := pool.Exec(context.Background(), idleRigSessionTable()); err != nil {
 		t.Fatalf("make the session table the launchers look a resume up in: %v", err)
 	}
-	natsURL := testnats.URL(t)
+	natsURL := opts.NATSURL
+	if natsURL == "" {
+		natsURL = testnats.URL(t)
+	}
 	// The listener owns the notification stream: it creates it with its own subjects before the
 	// daemon binds a consumer on it, which is the order a deployment rolls them in.
 	listener := startIdleRigListener(t, natsURL, "idlerig", opts.ListenerEnv...)
@@ -257,6 +269,10 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.kube.onPodGone = rig.pods.podGone
 	rig.kube.onSecret = rig.pods.project
 	rig.kube.run(t)
+	if opts.Configure != nil {
+		opts.Configure(rig)
+	}
+	rig.tune = opts.Tune
 
 	for i, name := range issues {
 		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
@@ -514,12 +530,14 @@ func (r *idleWakeRig) boot() {
 	// registered after r.stopDaemon and so run before it, printing a log that ends where the
 	// shutdown begins, or none at all when the stop is what failed.
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
-	go func() {
-		done <- run(ctx, r.cfg, logger, overrides{
-			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
-			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
-		})
-	}()
+	o := overrides{
+		listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
+		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
+	}
+	if r.tune != nil {
+		r.tune(&o)
+	}
+	go func() { done <- run(ctx, r.cfg, logger, o) }()
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done
 	r.stopMu.Unlock()
@@ -653,7 +671,11 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	r.built.address = address
 	r.built.mu.Unlock()
 	k := *r.cfg.Runtime.Kubernetes
-	opts, err := sandboxOptions(r.cfg, k, r.project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil), slog.New(slog.NewJSONHandler(r.logs, nil)))
+	credential := r.dispatchCredential
+	if !credential.Broker && credential.Bearer == "" {
+		credential.Bearer = "placeholder-dispatch-token"
+	}
+	opts, err := sandboxOptions(r.cfg, k, r.project, credential, lookup(nil), slog.New(slog.NewJSONHandler(r.logs, nil)))
 	if err != nil {
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
