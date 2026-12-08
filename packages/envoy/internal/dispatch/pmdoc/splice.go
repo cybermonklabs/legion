@@ -17,46 +17,42 @@ func (d ValidDocument) Splice(r Range, with *Node) (*Node, error) {
 	return out, err
 }
 
-// CutRows records the rows a splice cut, as it built them (SpliceCut): the remainders of the rows
-// at its range's start and end, and the empty header row it gives a table whose header row it
-// removed, which stands for that header. Each entry holds the row in the returned tree and how
-// many cells the row it stands for held. Rows copied or inserted whole are not recorded, even when
-// they move into a removed row's position. The zero value records no rows.
+// CutRows records the rows a splice cut and shortened, as it built them (SpliceCut): the
+// remainders of the rows at its range's start and end, and the empty header row it gives a table
+// whose header row it removed, which stands for that header. Each is the row in the returned
+// tree, recorded only where it holds fewer cells than the row it stands for held, and nil
+// otherwise. Rows copied or inserted whole are not recorded, even when they move into a removed
+// row's position. The zero value records no rows.
 type CutRows struct {
-	start, end, header cutRow
+	start, end, header *Node
 }
 
-// cutRow is a row a splice built from a row it cut, and how many cells that row held.
-type cutRow struct {
-	row   *Node
-	cells int
+// holds reports whether rows records row.
+func (rows CutRows) holds(row *Node) bool {
+	return row == rows.start || row == rows.end || row == rows.header
 }
 
-// keep records out, the remainder a splice builds of node, where node is a row: the boundary row
-// at its range's start (CutRows.start) or end (CutRows.end).
-func (c *cutRow) keep(node, out *Node) {
+// keepRow records in row out, the remainder a splice builds of node, where node is a row: the
+// boundary row at its range's start (CutRows.start) or end (CutRows.end). The splice changes out
+// no further once it keeps it, so out is recorded only where it holds fewer cells than node, and
+// row is nil otherwise (shortenedRow).
+func keepRow(row **Node, node, out *Node) {
 	if isTableRow(node) {
-		*c = cutRow{row: out, cells: len(node.Children)}
+		*row = shortenedRow(node, out)
 	}
 }
 
-// shortened is the row the splice built, where it holds fewer cells than the row it was built
-// from held, and nil otherwise.
-func (c cutRow) shortened() *Node {
-	if c.row == nil || len(c.row.Children) >= c.cells {
-		return nil
+// shortenedRow is out, a row a splice built from original, where it holds fewer cells than
+// original held, and nil otherwise.
+func shortenedRow(original, out *Node) *Node {
+	if out != nil && len(out.Children) < len(original.Children) {
+		return out
 	}
-	return c.row
+	return nil
 }
 
 func isTableRow(node *Node) bool {
 	return node.Type == "table_row" || node.Type == "table_header_row"
-}
-
-// keepHeader records the empty header row that stands for original, a header row the splice
-// removed.
-func (rows *CutRows) keepHeader(original, header *Node) {
-	rows.header = cutRow{row: header, cells: len(original.Children)}
 }
 
 // SpliceCut is Splice with the rows it cut recorded for PadTables (CutRows). Each fitting attempt
@@ -746,8 +742,8 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 	}
 	children = append(children, outParent.Children[rightIndex+1:]...)
 	outParent.Children = children
-	cut.start.keep(parent, outParent)
-	cut.end.keep(parent, outParent)
+	keepRow(&cut.start, parent, outParent)
+	keepRow(&cut.end, parent, outParent)
 	if err := out.Validate(); err != nil {
 		return nil, false, err
 	}
@@ -780,7 +776,7 @@ func closeOpenSide(node *Node, path []int, replacement *Node, rows *CutRows) (*N
 	out := cloneNode(node)
 	out.Children = out.Children[:index]
 	out.Children = append(out.Children, child)
-	rows.start.keep(node, out)
+	keepRow(&rows.start, node, out)
 	return out, true
 }
 
@@ -802,7 +798,7 @@ func closeSideRemainder(node *Node, path []int, rows *CutRows) *Node {
 		out.Children = append(out.Children, cloneNode(sibling))
 	}
 	if out = normalizeCut(out, node, rows); out != nil {
-		rows.end.keep(node, out)
+		keepRow(&rows.end, node, out)
 	}
 	return out
 }
@@ -834,7 +830,7 @@ func beforeRange(node *Node, path []int, textblockStart, cut int, rows *CutRows)
 		return nil, nil
 	}
 	out = normalizeCut(out, node, rows)
-	rows.start.keep(node, out)
+	keepRow(&rows.start, node, out)
 	return out, nil
 }
 
@@ -865,7 +861,7 @@ func afterRange(node *Node, path []int, textblockStart, cut int, rows *CutRows) 
 		return nil, nil
 	}
 	out = normalizeCut(out, node, rows)
-	rows.end.keep(node, out)
+	keepRow(&rows.end, node, out)
 	return out, nil
 }
 
@@ -988,7 +984,7 @@ func normalizeCut(out, original *Node, rows *CutRows) *Node {
 		if out.Children[0].Type != "table_header_row" {
 			header := &Node{Type: "table_header_row"}
 			out.Children = append([]*Node{header}, out.Children...)
-			rows.keepHeader(original.Children[0], header)
+			rows.header = shortenedRow(original.Children[0], header)
 		}
 	}
 	return out

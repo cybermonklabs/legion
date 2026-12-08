@@ -393,14 +393,14 @@ func marksInNodes(nodes []*Node) []MarkRef {
 }
 
 // PadTables returns a copy of doc with every table in document-level blocks first through last
-// padded to its widest row. cut records the rows the splice that made doc cut, as it built them
-// (SpliceCut): the remainders of its boundary rows, and the empty header row standing for a header
-// row it removed. Only such a row that now has fewer cells uses prosemirror-tables' bite
-// placement: among those rows that need padding, the last is padded at its start if it is the
-// header or immediately follows the first. All other short rows are padded at their end,
-// including rows already short in the live document, newly inserted rows, and rows moved by
-// removal of a block. This matches the browser editor's repair after an edit, paste, undo or redo
-// (packages/proof-editor/src/table-editing.ts).
+// padded to its widest row. cut records the rows the splice that made doc cut and shortened, as it
+// built them (SpliceCut): the remainders of its boundary rows that hold fewer cells than the rows
+// they were cut from, and the empty header row standing for a header row it removed. Only those
+// rows use prosemirror-tables' bite placement: among those rows that need padding, the last is
+// padded at its start if it is the header or immediately follows the first. All other short rows
+// are padded at their end, including rows already short in the live document, newly inserted
+// rows, and rows moved by removal of a block. This matches the browser editor's repair after an
+// edit, paste, undo or redo (packages/proof-editor/src/table-editing.ts).
 //
 // New cells use their row's cell kind and the default cell attributes, with the alignment of the
 // widest row's cell in their column (emptyTableCell): a held, null or malformed alignment is
@@ -409,11 +409,10 @@ func marksInNodes(nodes []*Node) []MarkRef {
 // budget refuses excessive padding before any empty cells are allocated. Blocks outside first
 // through last are not walked or cloned.
 func PadTables(doc *Node, first, last int, cut CutRows, budget *WriteBudget) (*Node, error) {
-	rows := shortenedRows{cut.start.shortened(), cut.end.shortened(), cut.header.shortened()}
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: append([]*Node(nil), doc.Children...)}
 	for index := first; index <= last && index < len(out.Children); index++ {
-		block := cloneFollowing(out.Children[index], &rows)
-		if err := padTables(block, rows, budget); err != nil {
+		block := cloneNode(doc.Children[index])
+		if err := padTables(doc.Children[index], block, cut, budget); err != nil {
 			return nil, err
 		}
 		out.Children[index] = block
@@ -421,50 +420,31 @@ func PadTables(doc *Node, first, last int, cut CutRows, budget *WriteBudget) (*N
 	return out, nil
 }
 
-// padTables pads node, where it is a table, and else each table inside it, in document order
-// (padTable), and stops at the first refusal. It does not look inside a table, which holds none:
-// each cell of a valid table holds exactly one paragraph (validateNode).
-func padTables(node *Node, rows shortenedRows, budget *WriteBudget) error {
+// padTables pads out, the copy cloneNode made of node, where node is a table, and else each table
+// inside it, in document order (padTable), and stops at the first refusal. It walks node beside
+// out, since cut records rows of node, not their copies. It does not look inside a table, which
+// holds none: each cell of a valid table holds exactly one paragraph (validateNode).
+func padTables(node, out *Node, cut CutRows, budget *WriteBudget) error {
 	if node.Type == "table" {
-		return padTable(node, rows, budget)
+		return padTable(node, out, cut, budget)
 	}
-	for _, child := range node.Children {
-		if err := padTables(child, rows, budget); err != nil {
+	for index, child := range node.Children {
+		if err := padTables(child, out.Children[index], cut, budget); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// cloneFollowing is cloneNode of node, pointing each of rows it copies at its copy.
-func cloneFollowing(node *Node, rows *shortenedRows) *Node {
-	if *rows == (shortenedRows{}) {
-		return cloneNode(node)
-	}
-	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks)}
-	for index, row := range rows {
-		if row == node {
-			rows[index] = out
-		}
-	}
-	for _, child := range node.Children {
-		out.Children = append(out.Children, cloneFollowing(child, rows))
-	}
-	return out
-}
-
-// shortenedRows is the rows of a table a splice cut and shortened (PadTables), nil for each it
-// did not.
-type shortenedRows [3]*Node
-
-// padTable pads table's short rows in place (PadTables). Of the rows shortened holds that need
-// cells, the last takes them at its start when it is the table's first row or follows the first of
-// them, as fixTables places a row it cut; every other row takes its cells at its end.
-func padTable(table *Node, shortened shortenedRows, budget *WriteBudget) error {
-	widths := make([]int, len(table.Children))
+// padTable pads out, a copy of table, in place (PadTables). Of the rows of table that cut holds
+// and whose copies need cells, the copy of the last takes them at its start when it is the
+// table's first row or follows the first of them, as fixTables places a row it cut; every other
+// row takes its cells at its end.
+func padTable(table, out *Node, cut CutRows, budget *WriteBudget) error {
+	widths := make([]int, len(out.Children))
 	width := 0
 	var widest *Node
-	for index, row := range table.Children {
+	for index, row := range out.Children {
 		widths[index] = len(row.Children)
 		if widest == nil || widths[index] > width {
 			widest = row
@@ -481,14 +461,14 @@ func padTable(table *Node, shortened shortenedRows, budget *WriteBudget) error {
 	}
 	firstCut, lastCut := -1, -1
 	for index, row := range table.Children {
-		if widths[index] < width && slices.Contains(shortened[:], row) {
+		if widths[index] < width && cut.holds(row) {
 			if firstCut < 0 {
 				firstCut = index
 			}
 			lastCut = index
 		}
 	}
-	for index, row := range table.Children {
+	for index, row := range out.Children {
 		if widths[index] == width {
 			continue
 		}
