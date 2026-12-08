@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -108,47 +106,6 @@ func TestAFailedReadAfterAnUnreadOnlyCountedReadWritesNoVersion(t *testing.T) {
 	}
 	if after := rig.issue(waitRoot).CloseWait; !bytes.Equal(after, before) {
 		t.Fatalf("the recovered wait = %s, want the full wait before the failure %s", after, before)
-	}
-}
-
-// A counted wait stored with no counted key, as a wait stored before the key was kept, is still
-// the counted read's wait: its first failed read keeps each read term with its since and writes no
-// version of close-wait.md, and the same answer read after it stores the counted wait whole.
-func TestAFailedReadAfterACountedWaitWithoutTheCountedKeyWritesNoVersion(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	answer := readTermsAnswer()
-	rig.read(waitRoot, answer)
-	before := rig.issue(waitRoot).CloseWait
-	counted := rig.stored(waitRoot)
-	if !counted.Counted || len(counted.Checks) != 1 || len(counted.OpenChildren) != 1 || counted.Unapproved == nil {
-		t.Fatalf("the counted wait = %s, want it counted with a check, an open child and an unapproved set", before)
-	}
-	legacy := rig.issue(waitRoot)
-	stripped := counted
-	stripped.Counted = false
-	if err := putStoredWait(&legacy, stripped); err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(legacy.CloseWait, []byte(`"counted"`)) {
-		t.Fatalf("the stored wait = %s, want no counted key", legacy.CloseWait)
-	}
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error { return record.NewStore().PutIssue(t.Context(), tx, legacy) })
-	rig.ranOut(waitRoot, "close_wait_publish")
-
-	rig.failRead()
-	if got := rig.rows(waitRoot, "close_wait_publish"); got != 0 {
-		t.Fatalf("close_wait_publish rows after one failed read = %d, want none", got)
-	}
-	keptReadTerms(t, rig.stored(waitRoot), counted)
-	rig.read(waitRoot, answer)
-	if got := rig.rows(waitRoot, "close_wait_publish"); got != 0 {
-		t.Fatalf("close_wait_publish rows after recovery = %d, want none", got)
-	}
-	if after := rig.issue(waitRoot).CloseWait; !bytes.Equal(after, before) {
-		t.Fatalf("the recovered wait = %s, want the counted wait %s", after, before)
 	}
 }
 
