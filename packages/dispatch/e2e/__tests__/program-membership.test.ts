@@ -286,7 +286,7 @@ test(
         owners: [file.startsWith("packages/design/consumer/") ? projects[1] : projects[0]],
       }))
     );
-    // These entry points keep completeness meaningful before the census has any moved source.
+    // These entry points check package and consumer ownership alongside the moved source.
     expect(roots[0].has(join(repository, "packages/design/tests/config.test.ts"))).toBe(true);
     expect(roots[1].has(join(repository, "packages/design/consumer/families.test.tsx"))).toBe(true);
     expect(roots[1].has(join(repository, "packages/design/consumer/driver.ts"))).toBe(true);

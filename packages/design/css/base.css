@@ -1,7 +1,6 @@
-/* Dispatch has no theme toggle: every surface follows the OS `prefers-color-scheme`, and the dark
-   scheme's `:root` above gives each token its dark value. The document's own ink and canvas are
-   the root's two tokens, the swatches of the primary text and the canvas, so the document edge
-   draws before React mounts the scheme it keeps after, and never flashes the other one. */
+/* Surfaces follow the OS `prefers-color-scheme`; `css/tokens.css` gives each token its dark
+   value. The document's ink and canvas are the root's two tokens, so the document edge draws
+   before React mounts in the scheme it keeps after, without flashing the other one. */
 :root {
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
   color: var(--color-root-ink);
@@ -21,17 +20,14 @@ a {
     border-color 150ms ease;
 }
 
-/* The new issue page's typeface: Inter, the face every width of that page's spec and pictures
-   is measured in, shipped in the bundle so that no reader of it is
-   drawn in whatever face their machine happens to hold. It is declared under a family name of
-   its own, `Dispatch Inter`, which only that page's stack names (the rule after the palette in
-   Dispatch's stylesheet): every other page keeps the root's stack, whose `Inter` can only be a face
-   the reader's machine holds, and requests no font file. `packages/design/fonts/inter/subset.sh` cuts the file from
-   rsms/inter's release 4.1 to the weights 400 to 700 and to the characters `unicode-range`
-   lists, and the two lists are one list: change both, and record the new file's SHA-256 in the
-   script, which holds what it writes to it. `packages/design/fonts/inter/package.json`, beside the release's
-   LICENSE.txt, is what lists it under the SIL Open Font License 1.1 in the build's
-   THIRD_PARTY_NOTICES.txt.
+/* The shared Inter face, shipped so an app's opted-in surfaces use the same typeface on every
+   machine. Its family name is `Dispatch Inter`; an app activates it in its own stylesheet.
+   Dispatch activates it only on its new issue page, and the independent consumer on
+   `[data-consumer]`. Elsewhere the root's `Inter` can only be a face the reader's machine holds
+   and requests no font file. `fonts/inter/subset.sh` cuts the file from rsms/inter's release 4.1
+   to weights 400 to 700 and the characters `unicode-range` lists. Change both lists together
+   and record the new file's SHA-256 in the script. `fonts/inter/package.json`, beside the
+   release's LICENSE.txt, lists it under the SIL Open Font License 1.1 in THIRD_PARTY_NOTICES.txt.
 
    `font-display: swap` draws the text at once in the fallback below and redraws it in Inter
    when the file arrives, so a reader on a slow network reads straight away and still ends on the
@@ -51,10 +47,10 @@ a {
     U+25B2, U+25BC, U+25C6, U+25CB, U+25CF, U+26A0, U+2713, U+2717, U+FEFF, U+FFFD;
 }
 
-/* What the issue page is drawn in while Inter has not loaded, or when it never does: a face the
-   reader's machine holds, scaled to Inter's widths and given Inter's ascent and descent, so the
-   header keeps its lines and the page its reflow (R36) and the swap to Inter moves almost
-   nothing. The values are next/font's and Fontaine's, computed from the fonts' own tables:
+/* The fallback while Inter has not loaded, or when it never does: a local face scaled to
+   Inter's widths and given Inter's ascent and descent, so the header keeps its lines and the
+   swap moves almost nothing. The values are next/font's and Fontaine's, computed from the
+   fonts' own tables:
    `size-adjust` is Inter's average character width over the local face's, each weighted by
    Capsize's English character frequencies, and each override is Inter's ascent, descent or line
    gap (1984, 494 and 0 of 2048 units per em) over that scaled em. Inter's widths are read at

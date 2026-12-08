@@ -74,6 +74,7 @@ import {
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { JSCPD_OPTIONS, MAX_FILE_BYTES } from "@legion/design/checks/clone-options";
 
 /** packages/dispatch, where jscpd and git run; its real path, as git and jscpd print paths. */
 const PACKAGE_DIR = realpathSync(resolve(import.meta.dir, "..", ".."));
@@ -88,31 +89,8 @@ const SCAN_EXTENSIONS: ReadonlySet<string> = new Set([".ts", ".mts", ".cts", ".t
 
 const SCAN_IGNORE = ["**/*.test.*", "**/__tests__/**"] as const;
 
-const MAX_FILE_BYTES = 4 * 1024 * 1024;
-
-/** The options of every jscpd run here, the gate's and `--update-baseline`'s: one list, so the
- *  baseline is recorded with the options it is read with. `--min-lines` is jscpd's default,
- *  written out so it cannot drift. jscpd's default `--max-size` of 1 MiB skips the files of 1 to
- *  2 MiB that Biome's 2 MiB `files.maxSize` admits, so MAX_FILE_BYTES is set above Biome's limit
- *  and `scanFiles` refuses a larger file. `--absolute` gives full paths that `repoPath` turns into
- *  paths below the repository's root. */
-const JSCPD_OPTIONS: readonly string[] = [
-  "--min-tokens",
-  "50",
-  "--min-lines",
-  "5",
-  "--format",
-  "typescript,tsx",
-  "--cross-formats",
-  "typescript,tsx",
-  "--no-colors",
-  "--max-size",
-  String(MAX_FILE_BYTES),
-  "--absolute",
-  "--fail-on-empty",
-  "--baseline",
-  BASELINE,
-];
+// The shared options keep copy search and the baseline scan on the same token/line thresholds,
+// formats and size bound. The baseline belongs only to this gate.
 
 /** The mark that opens a copy kept on purpose; the closing one is `jscpd:ignore-end`. */
 const MARK_START = "jscpd:ignore-start";
@@ -425,7 +403,7 @@ function inRunDirectory(body: (options: readonly string[], dir: string) => void)
   try {
     const config = join(dir, "jscpd.json");
     writeFileSync(config, "{}");
-    body([...JSCPD_OPTIONS, "--config", config], dir);
+    body([...JSCPD_OPTIONS, "--baseline", BASELINE, "--config", config], dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

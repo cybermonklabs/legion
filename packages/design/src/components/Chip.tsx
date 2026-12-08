@@ -19,17 +19,15 @@ import { TruncatedText } from "./TruncatedText";
  *  same quiet outlined pill. */
 type ChipTone = "neutral" | keyof typeof askBlockPill;
 
-/** How much room `Chip`'s own shape takes in its row, inside `NoTooltips` as outside: a
- *  control's size (`controlPadding`), or `narrow-or-short`, a recipient of a composer that
- *  compacts on a narrow or short screen (the Agents page's broadcast, `styles.css`'s
- *  `narrow-or-short`): 32 px tall, and on such a screen the 44 px touch target and at most 10rem
- *  wide, so several share a line. */
+/** How much room `Chip`'s own shape takes, with or without supplied surface looks: a control's
+ *  size (`controlPadding`), or `narrow-or-short` (`css/variants.css`) for a compact composer:
+ *  32 px tall, and on a narrow or short screen a 44 px touch target and at most 10rem wide,
+ *  so several share a line. */
 type ChipSize = ControlSize | "narrow-or-short";
 
-/** One of the issue page's own shapes, which a host inside `NoTooltips` may pick in place of
- *  `Chip`'s own: the page's pill (the prototype's chip), or its composer's kind chip
- *  (`theme/classes.ts`'s `pageComposer`), smaller, outlined in the kind's colour at rest and
- *  filled with it while pressed, and on a phone drawn only while the box holds the caret. */
+/** A shape from the host's `SurfaceLooks`, used under `SurfaceProvider` instead of `Chip`'s
+ *  own: its wrapping pill, or its composer's kind chip. The composer shape is smaller and
+ *  takes its resting and pressed colours from the kind the host supplies. */
 type ChipPageShape = "pill" | { readonly composerKind: string };
 
 /** What a chip of `Chip`'s own shape or the page's pill says by its colours: selected, its tone;
@@ -48,9 +46,8 @@ const chipPadding: Record<ChipSize, string> = {
   "narrow-or-short": "min-h-8 px-2 py-1 narrow-or-short:min-h-11 narrow-or-short:max-w-40",
 };
 
-/** `Chip`'s own colours outside `NoTooltips`, as on `main`: at rest the quiet outlined pill every
- *  tone shares, its words in the danger colour where it warns; selected, the neutral strong
- *  surface or an ask urgency's badge. */
+/** `Chip`'s colours without `SurfaceProvider`: a quiet outline at rest, danger-coloured words
+ *  where it warns, and a neutral strong surface or urgency badge while selected. */
 const chipColours: Record<ChipLook, string> = {
   resting: `${borderDefault} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`,
   warning: `${borderDefault} ${surfaceMutedBg} ${dangerText}`,
@@ -61,10 +58,8 @@ const chipColours: Record<ChipLook, string> = {
   med: `${borderTransparent} ${askBlockPill.med.bg} ${askBlockPill.med.text}`,
 };
 
-/** The class of the page's shape a host picks: the page's pill, in `colours`, the page's colours
- *  of the chip's look, or the composer's kind chip, in its kind's colours at rest or pressed
- *  whatever the chip's tone and whether it warns, since its kind is its tone, and whose words
- *  `pageComposerControl` centres in the box's 24 px target (`styles.css`). */
+/** The host's pill in the chip look's colours, or its composer chip in the selected kind's
+ *  resting or pressed colours. The host supplies the shape, control size and colour strings. */
 function pageShapeClass(
   shape: ChipPageShape,
   colours: string,
@@ -83,24 +78,19 @@ function pageShapeClass(
  * colour of its `tone`; `removable` makes the whole chip the remove control. Removable with
  * `true`, it appends a `×` glyph no screen reader reads, so the host names the action in
  * `aria-label` (`Remove Label: docs filter`); with `{ title }`, the chip is named by its words and
- * the ` ✕` after them, and outside `NoTooltips` its `title` says what a press removes (the Agents
- * broadcast's `Remove Planner from this broadcast`).
+ * the ` ✕` after them, and when `useTooltips()` permits it the title says what a press removes.
  *
- * Its shape is its host's. By default it is `Chip`'s own, inside `NoTooltips` as outside: it
- * carries the 44 px hit area, and `size` buys room back in a crowded row, giving the touch target
- * up only where a mouse is the pointer; its words end in an ellipsis if they do not fit, and
- * outside `NoTooltips` the host can pass the whole text as `title`, or the host has them wrap
- * (`wraps`), where the host's `title` is not drawn. Inside `NoTooltips` the host may pick one of
- * the issue page's own shapes instead (`pageShape`): the page's pill, with the page's padding and
- * type and its words wrapping, or the composer's kind chip. `Chip`'s own shape and the pill are
- * never wider than their row; the composer's kind chip has no such bound.
+ * Its shape is its host's. By default it keeps `Chip`'s own 44 px hit area. `size` buys room
+ * back in a crowded row, giving up that target only where a mouse is the pointer. Its words
+ * end in an ellipsis unless `wraps` asks for wrapping. While `useTooltips()` permits it, the
+ * host can pass the whole text as `title`; a wrapping chip never draws that title.
+ * Under `SurfaceProvider`, `pageShape` can select the host's wrapping pill or composer chip.
+ * `Chip`'s own shape and the pill are bounded by their row; the composer chip has no such bound.
  *
- * Its colours are the page's inside `NoTooltips`, chosen by the page's context as `SearchBox`
- * chooses `pageField`, and `main`'s elsewhere; inside `NoTooltips` it draws no title either.
- * `warns` draws the words of a value the host's act leaves out in the danger colour, the page's
- * failed red inside `NoTooltips`, on the page's pill as on `Chip`'s own shape, and selected the
- * pill takes the colour of its `tone` as that shape does. The composer's kind chip keeps the
- * colours of its kind, whatever the `tone` and `warns`: its kind is its tone. A chip that opens a
+ * `SurfaceProvider` supplies the colours, as it does for `SearchBox`, and suppresses titles.
+ * `warns` selects the supplied warning colour on the own shape or pill. While selected, those
+ * shapes take their tone's colour. A composer chip always takes its kind's colours instead.
+ * A chip that opens a
  * panel - the control row's `+N more` - says so (`aria-expanded`, `aria-haspopup`) and hands the
  * panel its button as the anchor (`ref`). `hooks` are the host's own `data-*` attributes, which
  * its checks find it by (`data-verification-chip`, `data-plan-view`, `data-composer-kind`); the
@@ -144,8 +134,7 @@ export function Chip({
   const surface = useSurface();
   const tooltips = surface === null;
   const named = typeof removable === "object" ? removable : undefined;
-  // The page's shape the host picked, which only `NoTooltips` draws; with none the chip keeps
-  // its own.
+  // A host-supplied shape is used only under SurfaceProvider; otherwise the chip keeps its own.
   const shape = tooltips ? undefined : pageShape;
   const look: ChipLook = selected === true ? tone : warns ? "warning" : "resting";
   const colours = tooltips

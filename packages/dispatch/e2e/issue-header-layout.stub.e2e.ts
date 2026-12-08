@@ -30,7 +30,7 @@ test.use({ locale: "en-US", timezoneId: "UTC" });
 const BELOW_TITLE_MAX: Readonly<Record<number, number>> = { 360: 560, 1280: 360 };
 
 /** Opens the stress issue's Conversation at `width`, a minute after the seed as the layout rows
- *  hold the clock (`@legion/design/layout/check`), and waits for its header and its tabs. */
+ *  hold the clock (`e2e/layout-check.ts`), and waits for its header and its tabs. */
 async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<void> {
   await page.clock.setFixedTime(new Date(Date.parse(scene.seededAt) + 60_000));
   await page.setViewportSize({ height: 900, width });

@@ -1,7 +1,7 @@
 /**
- * The one spelling of Dispatch's search, sort and filter vocabulary. Each control writes its name
+ * The one spelling of the shared search, sort and filter vocabulary. Each control writes its name
  * into `data-control`, so a browser row, a page and a reviewer all name the same thing the same
- * way, and a second control built by hand anywhere under `web/src` is a thing a check can find.
+ * way, and a second control built by hand in an app's source is a thing its check can find.
  * The values are the attribute's, not the code's: renaming one renames every selector that reads
  * it, so they are fixed.
  */

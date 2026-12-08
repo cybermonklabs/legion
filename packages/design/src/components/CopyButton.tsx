@@ -47,12 +47,10 @@ export function CopyButton({
 }): ReactNode {
   const surface = useSurface();
   const tooltips = surface === null;
-  // Inside `NoTooltips` each colour is one of the new issue page's: the control is that page's
-  // quiet act, muted words that turn ink and underline under the pointer, and its confirmation
-  // is the page's passed green or failed red.
+  // SurfaceProvider supplies the control's resting, copied and failed colours.
   const look = tooltips ? `${linkText} ${linkHoverText}` : surface.copyButton.look;
   const { copy, reset, status } = useCopyFeedback();
-  // Inside `NoTooltips` the clipboard write is the button's own write. From a press until `status`
+  // Under SurfaceProvider the clipboard write is the button's own write. Until `status`
   // leaves `idle` the copy is out: the button carries `aria-disabled` (never `disabled`, which
   // would drop the focus to the page's body in a browser) and a press of it does nothing. The
   // press records where the focus is meanwhile: its button, then each element the focus lands on
@@ -76,8 +74,8 @@ export function CopyButton({
   }, [status]);
   useEffect(() => () => trail.current?.stop(), []);
   const name = label ?? (typeof value === "string" ? `Copy ${what} ${value}` : `Copy ${what}`);
-  // Inside `NoTooltips` what the button draws can be a value (an ask card's tmux target), and so
-  // is what a failed copy prints: each breaks anywhere, and a button that draws one narrows to
+  // Under SurfaceProvider the button can draw a value, as can a failed-copy message.
+  // Each breaks anywhere, and a button that draws one narrows to
   // its line rather than keep its width. A button that draws only its icon holds no value and
   // keeps its size (`copyIconBoxClassName`).
   const box =

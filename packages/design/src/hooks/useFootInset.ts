@@ -216,7 +216,7 @@ import { type RefObject, useLayoutEffect } from "react";
  * - Why a spacer rather than each scroller's own padding. The hook marks a scroller whose
  *   clearance is more than 0 (`data-foot-clearance`) and writes its end room, the clearance less
  *   its own bottom padding and never below 0, as `--foot-clearance` on its own inline style, unset
- *   while it holds 0. One rule in `styles.css` draws a spacer that tall after the content of every
+ *   while it holds 0. `css/foot.css` draws a spacer that tall after the content of every
  *   scroller marked `after`, so no scroller's classes need to know the floats, and a new scroller
  *   needs nothing at all. Its padding and the spacer together make the clearance, so its last
  *   content scrolls clear of those floats, and with no float over it its padding is its own. The
@@ -292,7 +292,7 @@ import { type RefObject, useLayoutEffect } from "react";
  *   Each of them measures its element and publishes again, and with no float shown that `publish`
  *   asks for no pass.
  *
- * `--foot-clearance` is registered as not inherited (`styles.css`), so a scroller inside a marked
+ * `--foot-clearance` is registered as not inherited (`css/foot.css`), so a scroller inside a marked
  * one, while it holds no room of its own, reads 0, never the room of the scroller around it. The
  * spacer takes its own scroller's value by `inherit`, which reaches that scroller alone.
  */

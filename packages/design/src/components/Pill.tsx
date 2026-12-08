@@ -7,7 +7,7 @@ import {
 } from "../theme/shell-classes";
 import { type SurfaceLooks, useSurface } from "./surface";
 
-export type PillTone = "label" | "selected-label" | "status";
+export type PillTone = keyof SurfaceLooks["pill"]["tones"];
 
 const pillTones: Record<PillTone, string> = {
   label: `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`,
@@ -28,14 +28,13 @@ export const pillShapeClassName =
  *  surface's colours, in the shape that wraps; without them the pill uses its neutral tones.
  *  `wraps` draws that shape in either set of colours and defaults to true for supplied looks.
  *
- *  The shape that wraps is `pillShapeClassName` for a pill that holds a value which must be read
- *  whole (a label, a claim's holder): it keeps `max-w-full`, wraps and breaks anywhere, and
- *  neither keeps its width nor holds its line. Every pill inside `NoTooltips` (the new issue
- *  page) is drawn so, and so is every claim (`ClaimChip`), whose age moves under its holder where
- *  the two do not fit on one line. On one line it is a pill, its corners the full radius; on more
- *  than one (`wrapped`, `usePillWrapped`) its corners are 8 px (`rounded-lg`), since the full
- *  radius of a box several lines tall draws an oval, which leaves the words of its first and last
- *  lines outside its fill. */
+ *  The `wraps` branch below draws a value that must be read whole (a label or a claim's holder):
+ *  it keeps `max-w-full`, wraps and breaks anywhere, and neither keeps its width nor holds its
+ *  line. `pillShapeClassName` is the non-wrapping shape. Every pill under `SurfaceProvider` uses
+ *  the wrapping branch, as does every claim (`ClaimChip`), whose age moves under its holder
+ *  where the two do not fit on one line. On one line its corners have the full radius.
+ *  On more than one (`wrapped`, `usePillWrapped`), its corners are 8 px (`rounded-lg`):
+ *  the full radius of a multi-line box draws an oval that leaves the end lines outside its fill. */
 export function pillClassName(
   tone: PillTone,
   looks: SurfaceLooks["pill"] | null = null,
@@ -124,8 +123,7 @@ export function StatusPill({ children }: { children: ReactNode }): ReactNode {
   const surface = useSurface();
   return (
     <Pill className="gap-1.5 font-semibold tracking-wide uppercase" tone="status">
-      {/* Inside `NoTooltips` the dot is the page's quiet grey, as neutral there as `main`'s
-          slate is here: it names no state, the word beside it does. */}
+      {/* The surface supplies the dot's neutral colour; the adjacent word names the state. */}
       <span
         aria-hidden="true"
         className={`size-1.5 rounded-full ${surface === null ? statusPillDot : surface.pill.statusDot}`}

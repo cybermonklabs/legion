@@ -219,7 +219,7 @@ export const focusRing = "focus:ring-focus";
  * keyboard focus. */
 export const hasFocusVisibleRing = "has-focus-visible:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
-/** The `cardHoverBorder` accent while the button can be pressed: `not-refused:` (`styles.css`)
+/** The `cardHoverBorder` accent while the button can be pressed: `not-refused:` (`css/variants.css`)
  *  skips a `disabled` button and one held with `aria-disabled` alike, so it pairs with a button
  *  dimmed by `disabled:` classes and with one dimmed by `refused:` classes. */
 export const enabledCardHoverBorder = "not-refused:hover:border-accent-soft";
@@ -576,9 +576,9 @@ export const connectionDotFailed = "bg-dot-danger";
 // ---------------------------------------------------------------------------------------------
 
 export const PRIMARY_BUTTON_DISABLED_BG = THEME_COLORS["line-strong"];
-/** A primary button that cannot be pressed, `disabled` or refused with `aria-disabled` (the
- * `refused:` variant, `styles.css`): slate-700 on slate-300 (slate-300 on slate-700 in dark),
- * 6.97:1 either way, since its label may be the only thing on screen saying why. */
+/** A primary button that cannot be pressed, `disabled` or held with `aria-disabled`.
+ * The `refused:` variant (`css/variants.css`) draws slate-700 on slate-300, reversed in dark:
+ * 6.97:1 either way, since its label may be the only explanation on screen. */
 export const primaryButtonDisabled =
   "refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary";
 /** The whole primary button `components/RefusableButton.tsx` draws: shape, colours, the hover
@@ -601,7 +601,7 @@ registerText(
  *  past that scrolls. Below `xl` where a pointer is coarse, the touch floor's `min-height: 44px`
  *  replaces the box's own `min-h-24` and is one line tall. `field-sizing: content` ignores `rows`,
  *  so an empty box is drawn one line tall, even with a placeholder in WebKit. The two-line
- *  minimum uses `touch-floor` (`styles.css`), so it and the floor switch together at every
+ *  minimum uses `touch-floor` (`css/variants.css`), so it and the app's floor switch together at every
  *  default font size. The minimum is `!important` because the floor is in no cascade layer,
  *  and `1rem + 2px` accounts for `MentionField`'s `py-2` and `border`. With a mouse alone the
  *  box keeps its own `min-h-24`. */

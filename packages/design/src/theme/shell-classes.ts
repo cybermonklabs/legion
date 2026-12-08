@@ -42,13 +42,13 @@ export const statusConnecting = {
  * raw `text-white` literal. */
 export const primaryButtonBg = "bg-primary text-on-accent";
 export const primaryButtonHoverBg = "hover:bg-primary-hover";
-/** The primary hover while the button can be pressed: `not-refused:` (`styles.css`) skips a
- *  `disabled` button and one refused with `aria-disabled` alike. */
+/** The primary hover while the button can be pressed: `not-refused:` (`css/variants.css`)
+ *  skips a `disabled` button and one refused with `aria-disabled` alike. */
 export const primaryButtonEnabledHoverBg = "not-refused:hover:bg-primary-hover";
 export const secondaryButtonText = "text-ink-secondary";
 export const secondaryButtonBorder = "border-line-strong";
 export const secondaryButtonHoverBorder = "not-refused:hover:border-accent";
-/** A secondary button that cannot be pressed, `disabled` or refused (`refused:`, `styles.css`). */
+/** A button that cannot be pressed, `disabled` or refused (`refused:`, `css/variants.css`). */
 export const secondaryButtonDisabledText = "refused:text-ink-disabled";
 /** An input/select/textarea's resting border and background, plus its focus border. Pass
  * `recessed: true` when the control sits inside a `SURFACE` card (its dark background needs to

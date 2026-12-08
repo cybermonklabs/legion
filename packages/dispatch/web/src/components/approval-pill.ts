@@ -46,8 +46,8 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * behind a `title`, so a phone reader still reads all of it; `[overflow-wrap:anywhere]` is what
  * lets a long document name break, and so drops the pill's min-content width to something a
  * narrow row can hold. Both utilities belong to this one string rather than being appended by a
- * host, for the reason `pillShapeClassName` records above: two conflicting Tailwind utilities
- * are settled by the generated CSS's order, not the attribute's.
+ * host, for the reason `@legion/design/components/Pill`'s `pillShapeClassName` records:
+ * two conflicting Tailwind utilities are settled by generated CSS order, not attribute order.
  *
  * `compact` is the new issue page header's: the prototype's `.pill`, 12 px type on an 18 px
  * line inside its rule, and 24 px tall at every width, the height of every other control on

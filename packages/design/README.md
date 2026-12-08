@@ -45,8 +45,14 @@ The other entries:
 | `@legion/design/css/` `variants.css`, `foot.css`, `tokens.css`, `base.css`, `controls.css`, `theme.css` | The shared stylesheet (section "CSS"). |
 | `@legion/design/checks/` `design-app`, `no-raw-colors`, `theme-tokens`, `contrast`, `text-on-background`, `styles-pin`, `one-definition`, `classes-in-build-css`, `font-hash`, `copy-search` | The design checks (section "Checks"). |
 | `@legion/design/checks/` `css-source`, `css-colors`, `raw-color-pattern`, `built-css-tokens`, `strip-comments`, `class-strings`, `stylesheet-sources` | The readers the checks use: CSS blocks and colours, the raw-colour pattern, a build's linked stylesheets and tokens, comments, class strings, and the files an entry stylesheet imports. |
+| `@legion/design/checks/class-branches`, `@legion/design/checks/clone-options` | The shared `inputClasses` branch labels and values, and the jscpd scan settings shared with the clone gate. |
 | `@legion/design/layout/measure`, `@legion/design/layout/check` | The layout instruments: `measureLayout` and `LAYOUT_WIDTHS`, and the pinned faces, `judgeReading` and `measureSettledPage` for Playwright. |
 | `@legion/design/testing/` `act-rule`, `armed-press`, `chips-line`, `control-size`, `deploy-table`, `document-order`, `fake-clock`, `foot-float`, `frames`, `held-count`, `input-method-keys`, `laid-out-rows`, `list-picks`, `readers-place-harness`, `same-elements`, `scroll-box`, `table-shell`, `user` | The act rule of a test preload (`installActRule`, `quietConsoleError`) and the test helpers that the package's tests and an app's tests share. |
+| `@legion/design/testing/theme-colour-readers` | The generic colour-utility, token-declaration and export readers; each suite supplies its own theme, tint and page tables. |
+| `@legion/design/testing/focus-line`, `@legion/design/testing/act-summary` | The armed focus-line fixture and its focus/scroll helpers, and the child-run summary and failed-row readers. |
+
+`checks/class-strings` also exports `variantsOf` and `alphaSlash`, which read variant and alpha separators outside bracketed or parenthesized values.
+The colour readers and text/background check share that grammar.
 
 ## CSS
 
@@ -180,6 +186,7 @@ Dispatch's is `packages/dispatch/web/scripts/design-app.ts`, and the consumer's 
 - `builtDir`: the app's production output, whose `index.html` the built-class and font-hash checks read.
 
 - `functionBranches`: the explicit branches of each class function, each a label and the class string it returns, such as `inputClasses(true)` and `inputClasses(false)`.
+  `checks/class-branches` exports `SHELL_CLASS_FUNCTION_BRANCHES` for the shared `inputClasses` branches.
 
 - `exemptions`: the checks' app-specific scan settings and exceptions.
   `rawColorDirectories` excludes directories from the raw-colour scan.

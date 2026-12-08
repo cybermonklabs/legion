@@ -3,7 +3,7 @@ import { primaryButton } from "../theme/classes";
 import { secondaryButton, secondaryButtonCompact } from "../theme/shell-classes";
 import { useSurface } from "./surface";
 
-/** Each look whole, refused or not: the `refused:` variant (`styles.css`) paints `disabled` and
+/** Each look whole, refused or not: `refused:` (`css/variants.css`) paints `disabled` and
  *  `aria-disabled` alike, so a look states its cannot-press state once. */
 const LOOKS = {
   primary: primaryButton,

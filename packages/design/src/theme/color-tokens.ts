@@ -1,7 +1,7 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
 
 // A script that draws on a canvas, or hands a colour to a library that does, cannot name a
-// Tailwind class or a `var()`: it reads the value of a `styles.css` colour token here. A token's
+// Tailwind class or a `var()`: it reads the value of the app's computed colour token here. A token's
 // dark value takes over from its light one with the colour scheme, so `useColorTokens` reads them
 // again whenever the scheme changes.
 
@@ -17,7 +17,7 @@ function rootStyle(): CSSStyleDeclaration | undefined {
   return getComputedStyle(document.documentElement);
 }
 
-/** The value `styles.css` gives the colour token `name` now, read off the root element; empty
+/** The computed value of colour token `name` now, read off the root element; empty
  *  where there is no document to read it from. */
 export function readColorToken(name: `--color-${string}`): string {
   return rootStyle()?.getPropertyValue(name).trim() ?? "";

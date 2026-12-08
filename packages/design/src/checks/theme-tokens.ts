@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import * as ts from "typescript";
 import { findColors } from "./css-colors";
-import { topLevelBlocks } from "./css-source";
+import { DARK_SCHEME_PRELUDE, topLevelBlocks } from "./css-source";
 import {
   appSourceFiles,
   classModulePaths,
@@ -284,8 +284,6 @@ export function createTokenCheck(options: {
 
   const THEME_PRELUDE = /^@theme(?:\s+static)?$/;
 
-  const DARK_SCHEME_PRELUDE = /^@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/;
-
   /** A literal colour of `styles.css` outside a token: the rule that holds it (its selector, and
    *  the at-rules around it), its line, its property and the colour. */
   interface CssHit {
@@ -419,6 +417,7 @@ async function undeclaredRoleFindings(
   // Tailwind classifies overloaded roots such as text-* and border-*; a probe token
   // identifies colour-capable roots without a separate utility-name list.
   const colourRoots = new Map<string, boolean>();
+  const validUtilities = new Map<string, boolean>();
   const classFiles = new Set(classModulePaths(app));
   const findings: Finding[] = [];
   for (const file of files) {
@@ -434,9 +433,13 @@ async function undeclaredRoleFindings(
         seen.add(node.pos);
         for (const token of node.text.split(/\s+/)) {
           const base = token.slice(token.lastIndexOf(":") + 1);
-          const candidates = utilitySystem.parseCandidate(base);
-          if (utilitySystem.candidatesToCss([base])[0] !== null) continue;
-          for (const candidate of candidates) {
+          let valid = validUtilities.get(base);
+          if (valid === undefined) {
+            valid = utilitySystem.candidatesToCss([base])[0] !== null;
+            validUtilities.set(base, valid);
+          }
+          if (valid) continue;
+          for (const candidate of utilitySystem.parseCandidate(base)) {
             if (candidate.kind !== "functional" || candidate.value?.kind !== "named") continue;
             let colour = colourRoots.get(candidate.root);
             if (colour === undefined) {

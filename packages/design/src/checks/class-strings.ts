@@ -43,3 +43,28 @@ export function classStringsOf(
   }
   return found;
 }
+
+/** `token` split into its variants and its utility, at each `:` outside brackets and parentheses. */
+export function variantsOf(token: string): { utility: string; variants: string[] } {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let at = 0; at < token.length; at++) {
+    const char = token[at];
+    if (char === "[" || char === "(") depth++;
+    else if (char === "]" || char === ")") depth--;
+    else if (char === ":" && depth === 0) {
+      parts.push(token.slice(start, at));
+      start = at + 1;
+    }
+  }
+  return { utility: token.slice(start), variants: parts };
+}
+
+/** The alpha separator after a bracketed or parenthesized value, or -1 for no alpha. */
+export function alphaSlash(value: string): number {
+  const opening = value[0];
+  const close =
+    opening === "[" ? value.lastIndexOf("]") : opening === "(" ? value.lastIndexOf(")") : -1;
+  return value.indexOf("/", close + 1);
+}

@@ -428,7 +428,7 @@ export const pageComposer = {
   targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
 } as const;
 /** Send as the composer draws it (`#csend`): the ink, the waiting colour's text shade while it
- *  sends an answer, and the hairline grey while it refuses (`RefusableButton`'s `page-send`). */
+ *  sends an answer, and hairline grey while `RefusableButton` refuses a press. */
 const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;

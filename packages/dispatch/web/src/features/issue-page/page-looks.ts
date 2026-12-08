@@ -15,7 +15,6 @@ import {
   pagePaperBg,
   pageRowAct,
   pageRowHoverBg,
-  pageSend,
   pageStatusDoneText,
 } from "../../theme/classes";
 import {
@@ -29,11 +28,10 @@ import {
 /** Each look of `RefusableButton` inside `NoTooltips`, in the new issue page's colours, on the
  *  same shape as its own looks: the primary is filled with the page's ink, and refused is the
  *  page's own refused send, muted words on the hairline grey; each secondary is the page's header
- *  control, its rule and muted words on the paper, with quiet words while refused. The issue
- *  page's own send is drawn in its colours already, so it reads the same inside it. The decision
- *  card's own buttons draw these looks too (`DecisionCard.tsx`'s `TONES`). */
+ *  control, its rule and muted words on the paper, with quiet words while refused. The decision
+ *  card's own buttons draw these looks too (`DecisionCard.tsx`'s `TONES`).
+ *  MentionComposer supplies the page's send look directly through `pageSend`. */
 export const PAGE_LOOKS = {
-  "page-send": pageSend,
   primary: `rounded-lg px-3 py-2 text-sm font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   secondary: `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
   "secondary-compact": `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,

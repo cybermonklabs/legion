@@ -153,8 +153,8 @@ const COLOUR_PROPERTY =
   /^-?(?:text-shadow|text|bg|border(?:-[xytrblse])?|outline|ring(?:-offset)?|inset-ring|shadow|inset-shadow|drop-shadow|fill|stroke|decoration|divide|placeholder|caret|accent|from|via|to)-(.+)$/;
 const SHADE = new RegExp(`^(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}$`);
 
-/** Whether `name` is a token of the dashboard's palette (a `THEME_COLORS` role or a
- *  `THEME_TINTS` tint). */
+/** Whether `name` is a dashboard token: a shared `THEME_COLORS` role, a Dispatch
+ *  `FEATURE_COLORS` role, or a shared `THEME_TINTS` tint. */
 export function isDashboardColour(name: string): boolean {
   return (
     Object.hasOwn(THEME_COLORS, name) ||
@@ -171,7 +171,7 @@ export function isDashboardColour(name: string): boolean {
  * by what follows its property, an opacity (`/40`) dropped: a shade of a palette family
  * (`sky-700`), one of the keyword colours `white`, `black` and `transparent`, an arbitrary colour
  * (`[#fff]`, `[rgb(…)]`, `[color:…]`, `[var(--color-…)]`), a token of the dashboard's palette by
- * its own name (a `THEME_COLORS` role such as `ink-muted`, `surface` or `danger`, or a
+ * its own name (a shared `THEME_COLORS` role, a Dispatch `FEATURE_COLORS` role, or a
  * `THEME_TINTS` tint such as `details-scrim`), which `PAGE_COLORS` never holds, so the issue page
  * drawing one fails, or a token of the page's palette by its own name (`page-ink`, `icon-rail`),
  * which `PAGE_COLORS` must then hold, so a misspelt page token is a colour and fails. Anything

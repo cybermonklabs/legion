@@ -1,13 +1,10 @@
-/* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
-   `min-h-11` and `md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md` (Tailwind's own
-   `md:` query), and below `xl` (1280 px at a 16 px default font), where a pointer of the device
-   is coarse, the 44 px floor above, in the floor's own query, which is in no cascade layer and
-   so replaces the box's own layered rem height at every default font size, rather than adding a
-   minimum beside it. An ask header's
-   first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this
-   height and centres its words on it, so the kind, who asked, the time and the label share one
-   baseline beside the box whatever its height. A change to the box's classes or to the floor
-   changes this with them. */
+/* The height of the copy control's box (`src/components/copy-button-classes.ts`'s
+   `copyBoxClassName`, `min-h-11` and `md:min-h-8`): 2.75rem, 2rem from `md`, and 44px below
+   `xl` when any pointer is coarse. That last query matches the app's touch floor, whose
+   unlayered rule replaces the box's layered rem height. Dispatch's ask header
+   (`packages/dispatch/web/src/features/ask-body/AskHeader.tsx`) centres each part of its first
+   line on this height, keeping one baseline beside the box. A change to the box's classes or
+   the app's floor changes this with them. */
 :root {
   --copy-box: 2.75rem;
 }

@@ -115,8 +115,22 @@ export function moduleGraph(built: string, independent: boolean): void {
   );
 }
 
+function moduleGraphs(): void {
+  moduleGraph(join(dispatch, "web/dist"), false);
+  moduleGraph(designApp.builtDir, true);
+}
+
 function dependencyClosure(): void {
   const resolvedFiles = new Set<string>();
+  const options: ts.CompilerOptions = {
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    module: ts.ModuleKind.ESNext,
+    jsx: ts.JsxEmit.ReactJSX,
+  };
+  const canonicalName = ts.sys.useCaseSensitiveFileNames
+    ? (name: string) => name
+    : (name: string) => name.toLowerCase();
+  const resolutionCache = ts.createModuleResolutionCache(checkout, canonicalName, options);
   for (const project of [join(consumer, "../tsconfig.json"), join(consumer, "tsconfig.json")]) {
     const listing = command(["bunx", "tsc", "--listFilesOnly", "-p", project]);
     for (const file of listing.split(/\r?\n/).filter((line) => isAbsolute(line))) {
@@ -138,12 +152,9 @@ function dependencyClosure(): void {
         const target = ts.resolveModuleName(
           entry.fileName,
           file,
-          {
-            moduleResolution: ts.ModuleResolutionKind.Bundler,
-            module: ts.ModuleKind.ESNext,
-            jsx: ts.JsxEmit.ReactJSX,
-          },
-          ts.sys
+          options,
+          ts.sys,
+          resolutionCache
         ).resolvedModule;
         if (target === undefined) continue; // tsc owns unresolved type/builtin diagnostics.
         const physical = realpathSync(target.resolvedFileName);
@@ -436,18 +447,17 @@ async function propagation(file: string, stable = false) {
   }
 }
 
-async function step(name: string, action: () => unknown | Promise<unknown>) {
-  await action();
-  console.log(`PASS step ${name}`);
-}
 async function run(withFaults: boolean) {
+  const completed: string[] = [];
+  const step = async (name: string, action: () => unknown | Promise<unknown>) => {
+    await action();
+    completed.push(name);
+    console.log(`PASS step ${name}`);
+  };
   await step("frozen-install", () => command(["bun", "install", "--frozen-lockfile"]));
   await step("build-dispatch", () => command(["bun", "run", "build:web"], dispatch));
   await step("build-consumer", () => command(["bun", "run", "build"], consumer));
-  await step("module-graphs", () => {
-    moduleGraph(join(dispatch, "web/dist"), false);
-    moduleGraph(designApp.builtDir, true);
-  });
+  await step("module-graphs", moduleGraphs);
   await step("dependency-closure", dependencyClosure);
   for (const [name, check] of Object.entries(portable))
     await step(name, () => findings(name, check));
@@ -463,7 +473,7 @@ async function run(withFaults: boolean) {
     faults = consumerFaults.length;
   }
   console.log(
-    `PASS consumer driver: frozen-install, build-dispatch, build-consumer, module-graphs, dependency-closure, ${Object.keys(portable).join(", ")}, font-hash, copy-search-dispatch, copy-search-consumer, static-server-and-browser; ${faults} planted faults refused: ${withFaults ? consumerFaults.map((fault) => fault.name).join(", ") : "none"}; no skipped steps`
+    `PASS consumer driver: ${completed.join(", ")}; ${faults} planted faults refused: ${withFaults ? consumerFaults.map((fault) => fault.name).join(", ") : "none"}; no skipped steps`
   );
 }
 
@@ -472,10 +482,8 @@ if (import.meta.main) {
     const [mode, argument] = process.argv.slice(2);
     if (mode === "--check") {
       if (argument === "dependencies") dependencyClosure();
-      else if (argument === "module-graphs") {
-        moduleGraph(join(dispatch, "web/dist"), false);
-        moduleGraph(designApp.builtDir, true);
-      } else if (argument === "copy-search") await copySearch(designApp);
+      else if (argument === "module-graphs") moduleGraphs();
+      else if (argument === "copy-search") await copySearch(designApp);
       else if (argument === "font-hash")
         console.log(JSON.stringify(checkFontHash({ built: designApp.builtDir })));
       else if (["browser", "layout", "font-load"].includes(argument)) await browserCheck(argument);

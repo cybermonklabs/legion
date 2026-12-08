@@ -37,7 +37,7 @@ export interface BarLook {
 export type BarTone = "filled" | "quiet" | "tint";
 
 /** What every button the bar draws shares: one line of words at the bar's type, the ring the
- *  keyboard's focus draws, and the cursor of a press refused (`refused:`, `styles.css`). */
+ *  keyboard's focus draws, and the cursor of a press refused (`refused:`, `css/variants.css`). */
 const BUTTON = `inline-flex shrink-0 items-center justify-center gap-1.5 text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing} refused:cursor-not-allowed`;
 
 /** Each tone. The quiet one is Primer's ActionBar's and Apple's toolbars' button, with no border
@@ -50,7 +50,7 @@ const TONES: Record<BarTone, string> = {
 };
 
 /** A button that shows its glyph alone: square outside the line (such as in phone Options).
- * In the line, styles.css sets the drawn height and target independently of the page's size. */
+ * In the line, `css/controls.css` sets the drawn height and target independently of the page's size. */
 const ICON_ONLY: Record<ControlSize, string> = {
   comfortable: "min-h-11 min-w-11 p-2",
   compact: "min-h-11 min-w-11 p-1 md:min-h-8 md:min-w-8",

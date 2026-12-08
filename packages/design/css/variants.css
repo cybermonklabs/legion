@@ -16,9 +16,9 @@
 }
 
 /* A control that cannot be pressed: `disabled`, or refused with `aria-disabled` so it stays in the
-   tab order and its reason reaches a keyboard (`components/RefusableButton.tsx`). The button
-   composites in `@legion/design/theme/classes` paint both through this one state, so a hover written
-   `not-refused:hover:` never lights a refused button, and no look has to be stated twice. */
+   tab order and its reason reaches a keyboard (`src/components/RefusableButton.tsx`). The
+   button composites in `@legion/design/theme/classes` paint both through this one state, so a
+   hover written `not-refused:hover:` never lights a refused button; no look is stated twice. */
 @custom-variant refused (&:is(:disabled, [aria-disabled="true"]));
 
 /* The touch floor's own condition, for utilities that must switch with it. */

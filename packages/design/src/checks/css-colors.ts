@@ -6,7 +6,7 @@ import {
 } from "./css-source";
 
 /**
- * Finds the colours a stylesheet writes by hand, for `styles-css-pin.test.ts`.
+ * Finds the colours a stylesheet writes by hand, for `checks/styles-pin.ts` and its consumers.
  *
  * Uses the shared declaration scanner and checks colour properties, custom properties and
  * paints in SVG data URIs. It checks six-digit hex and `rgb()` in other declarations too.

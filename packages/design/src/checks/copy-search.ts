@@ -7,6 +7,7 @@ import * as ts from "typescript";
 import { subsetScriptValue } from "../fonts/subset-script";
 import { oklchToSrgb8 } from "../theme/contrast";
 import * as palette from "../theme/palette";
+import { JSCPD_OPTIONS } from "./clone-options";
 import { findColors } from "./css-colors";
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 import {
@@ -119,23 +120,43 @@ function rgbOf(literal: string): string | undefined {
   return channels.slice(0, 3).join(",");
 }
 
+interface LocalExemptions {
+  readonly symbols: Set<string>;
+  readonly selectors: Set<string>;
+}
+
+function localExemptions(app: DesignApp): ReadonlyMap<string, LocalExemptions> {
+  const files = new Map<string, LocalExemptions>();
+  for (const local of app.local) {
+    if (local.reason.trim() === "") continue;
+    const file = resolve(local.file);
+    let exemptions = files.get(file);
+    if (exemptions === undefined) {
+      exemptions = { symbols: new Set(), selectors: new Set() };
+      files.set(file, exemptions);
+    }
+    if (local.symbol !== undefined) exemptions.symbols.add(local.symbol);
+    if (local.selector !== undefined) exemptions.selectors.add(local.selector);
+  }
+  return files;
+}
+
 function allowed(
-  app: DesignApp,
+  local: ReadonlyMap<string, LocalExemptions>,
   file: string,
   symbol: string | undefined,
   selector?: string
 ): boolean {
-  return app.local.some(
-    (local) =>
-      resolve(local.file) === file &&
-      local.reason.trim() !== "" &&
-      (("symbol" in local && symbol !== undefined && local.symbol === symbol) ||
-        ("selector" in local && selector !== undefined && local.selector === selector))
+  const exemptions = local.get(file);
+  return (
+    exemptions !== undefined &&
+    ((symbol !== undefined && exemptions.symbols.has(symbol)) ||
+      (selector !== undefined && exemptions.selectors.has(selector)))
   );
 }
 
 function sourceCopies(
-  app: DesignApp,
+  local: ReadonlyMap<string, LocalExemptions>,
   file: string,
   text: string,
   index: SharedIndex,
@@ -199,7 +220,7 @@ function sourceCopies(
     if (exported(statement))
       for (const name of declarationNames(statement))
         if (index.exports.has(name)) {
-          if (allowed(app, file, name))
+          if (allowed(local, file, name))
             console.log(`Local definition exemption: ${file}: ${name}: 1 match.`);
           else
             add(
@@ -216,7 +237,7 @@ function sourceCopies(
         node.name !== undefined
       )
         symbol = node.name.getText(tree);
-      if (allowed(app, file, symbol)) return;
+      if (allowed(local, file, symbol)) return;
       if (scanSwatches && ts.isStringLiteralLike(node)) {
         const value = rgbOf(node.text);
         if (value !== undefined && index.swatches.has(value))
@@ -256,7 +277,12 @@ function sourceCopies(
   return found;
 }
 
-function cssCopies(app: DesignApp, file: string, text: string, index: SharedIndex): CopyFinding[] {
+function cssCopies(
+  local: ReadonlyMap<string, LocalExemptions>,
+  file: string,
+  text: string,
+  index: SharedIndex
+): CopyFinding[] {
   const found: CopyFinding[] = [];
   const walk = (css: string, around: readonly string[]): void => {
     for (const { prelude, body } of topLevelBlocks(withoutComments(css))) {
@@ -274,7 +300,7 @@ function cssCopies(app: DesignApp, file: string, text: string, index: SharedInde
             symbol: property,
             message: `${file}: ${property}: overrides a shared token in ${selector}`,
           });
-        if (allowed(app, file, undefined, selector)) continue;
+        if (allowed(local, file, undefined, selector)) continue;
         for (const { literal } of findColors(`a { ${property}: ${value}; }`)) {
           const rgb = rgbOf(literal);
           if (rgb !== undefined && index.swatches.has(rgb))
@@ -314,19 +340,7 @@ async function structuralCopies(app: DesignApp, files: readonly string[]): Promi
         bin,
         ...appFiles,
         ...shared,
-        "--min-tokens",
-        "50",
-        "--min-lines",
-        "5",
-        "--format",
-        "typescript,tsx",
-        "--cross-formats",
-        "typescript,tsx",
-        "--no-colors",
-        "--max-size",
-        String(4 * 1024 * 1024),
-        "--absolute",
-        "--fail-on-empty",
+        ...JSCPD_OPTIONS,
         "--config",
         config,
         "--reporters",
@@ -444,6 +458,7 @@ export async function findCopies(
   if (files.size === 0) throw new Error("Unknown copy scan: no file was read");
   files.add(resolve(app.stylesheet));
   const index = sharedIndex();
+  const local = localExemptions(app);
   const copies: CopyFinding[] = [];
   for (const file of files) {
     let bytes: Buffer;
@@ -459,9 +474,9 @@ export async function findCopies(
     const testCode =
       /\.test\./.test(file) || (app.testRoots ?? []).some((root) => file.startsWith(`${root}/`));
     if (/\.[cm]?[jt]sx?$/.test(file))
-      copies.push(...sourceCopies(app, file, bytes.toString("utf8"), index, !testCode));
+      copies.push(...sourceCopies(local, file, bytes.toString("utf8"), index, !testCode));
     else if (file.endsWith(".css"))
-      copies.push(...cssCopies(app, file, bytes.toString("utf8"), index));
+      copies.push(...cssCopies(local, file, bytes.toString("utf8"), index));
   }
   copies.push(...(await structuralCopies(app, [...files])));
   return { scannedFiles: files.size, copies };

@@ -19,7 +19,6 @@ import { SegmentedControl } from "@legion/design/components/SegmentedControl";
 import { SelectionBar } from "@legion/design/components/SelectionBar";
 import { Tabs } from "@legion/design/components/Tabs";
 import { useTableLayout } from "@legion/design/components/table-layout";
-import { configureDesign } from "@legion/design/config";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import type {
   ColumnDef,
@@ -30,8 +29,6 @@ import type {
 } from "@tanstack/react-table";
 import { type ComponentType, type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-configureDesign({ actionBounds: { sendMs: 30_000, requestMs: 30_000 }, searchMaxLength: 1000 });
 
 type Sample = { id: string; name: string; category: string };
 const samples: Sample[] = [

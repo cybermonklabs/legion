@@ -1,6 +1,6 @@
 import { join } from "node:path";
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "@legion/design/checks/class-branches";
 import type { DesignApp } from "@legion/design/checks/design-app";
-import { inputClasses } from "@legion/design/theme/shell-classes";
 
 export const designApp: DesignApp = {
   sourceRoots: [join(import.meta.dir, "src")],
@@ -8,14 +8,7 @@ export const designApp: DesignApp = {
   assetRoots: [],
   classModules: [],
   builtDir: join(import.meta.dir, "dist"),
-  functionBranches: [
-    {
-      inputClasses: [
-        ["true", inputClasses(true)],
-        ["false", inputClasses(false)],
-      ],
-    },
-  ],
+  functionBranches: [SHELL_CLASS_FUNCTION_BRANCHES],
   exemptions: {},
   // Two consumer TSX files must be read; registry/class floors cover the shared recipes,
   // not Dispatch's much larger source tree. The consumer declares no local colour recipes.

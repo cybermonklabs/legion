@@ -24,7 +24,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
     (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes, check:asset-sizes and check:clones in packages/dispatch"),
-    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')}, {at('dispatch-ui', 'Check proof editor copies')} and test; build:web bundles the sources `packages/proof-editor/package.json#exports` names; {at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')} scans its src for copies of code"),
+    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')}, {at('dispatch-ui', 'Check proof editor copies')} and test; build:web bundles the sources `packages/proof-editor/package.json#exports` names; {at('dispatch-ui', 'Check the dashboard, proof editor and design package for new copies of code')} scans its src for copies of code"),
     # packages/design/src is no read of this gate's either: which of its modules this job compiles
     # is what its programs list - the dashboard's four, the design package's own and its
     # consumer's - so the changes job lists them into the filter's listed block beside contracts'
@@ -44,12 +44,12 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                                      f"programs and builds, and {TEST_DESIGN} runs its `test` script"),
     ("packages/design/bunfig.toml", f"{TEST_DESIGN}: bun test reads the package's `[test]` settings from it"),
     ("packages/design/tsconfig.json", f"{TYPECHECK_DESIGN} and {DISPATCH_UI_PROGRAMS} read the package's program from it"),
-    (EDITED_MIGRATIONS_BASE, f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
+    (EDITED_MIGRATIONS_BASE, f"{at('dispatch-ui', 'Check the dashboard, proof editor and design package for new copies of code')}: "
                              "on a merge group the clone gate runs it for the base its ratchet reads; "
                              "packages/dispatch/web/src/__tests__/clone-gate.test.ts copies it into its merge-group row, "
                              f"and {at('dispatch-ui', 'Test dispatch dashboard')} runs that test"),
     (".github/scripts/fetch-depth-if-shallow.sh",
-     f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
+     f"{at('dispatch-ui', 'Check the dashboard, proof editor and design package for new copies of code')}: "
      "edited-migrations-base.sh fetches the base through it, and the clone gate's test copies it beside that script"),
     (".github/scripts/ci_ts_programs.py", "`packages/dispatch/scripts/check-programs.ts#ciTable` reads its dispatch_ui entries of PROGRAMS with python3, "
                                           f"and {DISPATCH_UI_PROGRAMS} runs that census, which fails unless they are exactly the programs whose files it holds"),

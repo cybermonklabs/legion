@@ -2,9 +2,8 @@ import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import * as ts from "typescript";
 import * as classes from "../theme/classes";
-import type * as P from "../theme/palette";
 import { themeTokenDeclarations } from "./built-css-tokens";
-import { classStringsOf } from "./class-strings";
+import { alphaSlash, classStringsOf, variantsOf } from "./class-strings";
 import {
   appSourceFiles,
   branchesOf,
@@ -41,12 +40,11 @@ export async function createTextCheck(app: DesignApp) {
     readonly dark: string;
   }
 
-  // A class token's colour: what this step reads each composite's resting roles by, and what Step 4
-  // holds to one for each property.
+  // The token colours used to classify resting composites and reject competing colours
+  // on the same property.
 
-  /** The colour names of the tokens Tailwind builds utilities for here: each `--color-*` token a
-   *  top-level `@theme` or `@theme static` block of `styles.css` declares (the issue page's, and
-   *  the theme's). */
+  /** Each colour token declared in a top-level `@theme` or `@theme static` block of the
+   *  app's flattened stylesheet, including the shared theme and the app's own roles. */
   const THEME_COLOUR_NAMES: ReadonlySet<string> = new Set(
     themeTokenDeclarations(
       stylesheetSources(app.stylesheet)
@@ -103,29 +101,9 @@ export async function createTextCheck(app: DesignApp) {
     ["text", "color"],
   ];
 
-  /** `token` split at each `:` outside brackets and parentheses into its variants and utility. */
-  function splitVariants(token: string): { utility: string; variants: string[] } {
-    const variants: string[] = [];
-    let depth = 0;
-    let start = 0;
-    for (let at = 0; at < token.length; at++) {
-      const char = token[at];
-      if (char === "[" || char === "(") depth++;
-      else if (char === "]" || char === ")") depth--;
-      else if (char === ":" && depth === 0) {
-        variants.push(token.slice(start, at));
-        start = at + 1;
-      }
-    }
-    return { utility: token.slice(start), variants };
-  }
-
   /** Whether `value`, after the colour prefix `prefix` and less its alpha, names a colour. */
   function namesColour(prefix: string, value: string): boolean {
-    const opening = value[0];
-    const close =
-      opening === "[" ? value.lastIndexOf("]") : opening === "(" ? value.lastIndexOf(")") : -1;
-    const slash = value.indexOf("/", close + 1);
+    const slash = alphaSlash(value);
     const bare = slash === -1 ? value : value.slice(0, slash);
     if (THEME_COLOUR_NAMES.has(bare) || PALETTE_COLOUR.test(bare)) return true;
     if (ARBITRARY_COLOUR_VALUE.test(bare) || bare.startsWith("(color:")) return true;
@@ -140,7 +118,7 @@ export async function createTextCheck(app: DesignApp) {
   function colourUtility(
     token: string
   ): { chain: string; property: string; utility: string } | undefined {
-    const { utility, variants } = splitVariants(token);
+    const { utility, variants } = variantsOf(token);
     const bare = utility.replace(/^!|!$/g, "").replace(/^-/, "");
     for (const [prefix, property] of COLOUR_PROPERTIES) {
       if (bare.startsWith(`${prefix}-`) && namesColour(prefix, bare.slice(prefix.length + 1))) {
@@ -255,25 +233,19 @@ export async function createTextCheck(app: DesignApp) {
   }
 
   // ------------------------------------------------------------------------------------------
-  // Step 2: the set of (foreground, background) swatch-name pairs `classes.ts` has actually
-  // registered, read live from `CONTRAST_CHECKS` — not hand-copied.
+  // The foreground/background swatch-name pairs actually registered in CONTRAST_CHECKS.
   // ------------------------------------------------------------------------------------------
-
-  function swatchName(swatch: P.Swatch): string {
-    return swatch.name;
-  }
 
   const registeredPairs = new Set(
     classes.CONTRAST_CHECKS.map(
       (check) =>
-        `${swatchName(check.foreground.light)}|${swatchName(check.foreground.dark)}|${swatchName(check.background.light)}|${swatchName(check.background.dark)}`
+        `${check.foreground.light.name}|${check.foreground.dark.name}|${check.background.light.name}|${check.background.dark.name}`
     )
   );
 
   // ------------------------------------------------------------------------------------------
-  // Step 3: walk every component's JSX, tracking the nearest enclosing element (in the same
-  // file) that sets a background composite, and record every text composite's effective
-  // background(s).
+  // Walk each component's JSX, tracking its nearest same-file background composite and
+  // each text composite's effective backgrounds.
   // ------------------------------------------------------------------------------------------
 
   interface Finding {
@@ -422,7 +394,7 @@ export async function createTextCheck(app: DesignApp) {
   }
 
   // ------------------------------------------------------------------------------------------
-  // Step 4: one colour for each property. An element whose classes hold two different colour
+  // One colour per property. An element whose classes hold two different colour
   // utilities of one property under one variant chain (`card`'s border beside `borderStrong`'s)
   // draws whichever Tailwind's sheet happens to order last, which the source does not say. Each
   // `className` of each component is read as the set of class strings it can hold at once: theme

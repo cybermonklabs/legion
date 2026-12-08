@@ -1,20 +1,13 @@
 import { join } from "node:path";
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "../../src/checks/class-branches";
 import { DESIGN_ROOT, DESIGN_SOURCE, type DesignApp } from "../../src/checks/design-app";
-import { inputClasses } from "../../src/theme/shell-classes";
 export const packageApp: DesignApp = {
   sourceRoots: [DESIGN_SOURCE],
   stylesheet: join(DESIGN_ROOT, "css/theme.css"),
   assetRoots: [],
   classModules: [],
   builtDir: join(DESIGN_ROOT, "dist"),
-  functionBranches: [
-    {
-      inputClasses: [
-        ["true", inputClasses(true)],
-        ["false", inputClasses(false)],
-      ],
-    },
-  ],
+  functionBranches: [SHELL_CLASS_FUNCTION_BRANCHES],
   exemptions: {
     controlRoots: [],
     textIdentifiers: ["checkboxAccent", "disclosureButtonText"],

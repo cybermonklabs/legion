@@ -8,6 +8,7 @@ import {
   type DesignApp,
   designAppFromArgs,
   type Finding,
+  minimumFinding,
 } from "./design-app";
 import { stylesheetSources } from "./stylesheet-sources";
 
@@ -27,12 +28,12 @@ export async function checkClassesInBuildCss(app: DesignApp): Promise<Finding[]>
   const css = sheets.map(({ text }) => text).join("\n");
   const emitted = classSelectorNames(css);
   const tokens = await collectClassTokens(app);
-  const findings: Finding[] = [];
-  if (app.minimums.classes !== undefined && tokens.size <= app.minimums.classes)
-    findings.push({
-      file: index,
-      message: `Expected more than ${app.minimums.classes} class tokens; read ${tokens.size}.`,
-    });
+  const findings: Finding[] = minimumFinding(
+    index,
+    tokens.size,
+    app.minimums.classes,
+    "class tokens"
+  );
   for (const token of [...tokens].sort())
     if (!emitted.has(token))
       findings.push({ file: index, message: `"${token}" has no rule in the built stylesheet.` });

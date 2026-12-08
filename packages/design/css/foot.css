@@ -1,4 +1,4 @@
-/* The end room of a scroller under the foot's floats (`hooks/useFootInset.ts` says what that is
+/* The end room of a scroller under the foot's floats (`src/hooks/useFootInset.ts` says what that is
    and how a scroller takes it). Not inherited: a scroller holding no room of its own reads 0,
    never the room of a scroller around it. */
 @property --foot-clearance {

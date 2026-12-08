@@ -5,18 +5,12 @@ import {
   DESIGN_SOURCE,
   type DesignApp,
   type Finding,
+  type MarkException,
   minimumFinding,
   sourceFiles,
 } from "./design-app";
 import { stripComments } from "./strip-comments";
 export function createDefinitionCheck(app: DesignApp) {
-  /** One element a mark leaves alone: its file, the exact text that singles it out, and why. */
-  interface MarkException {
-    readonly file: string;
-    readonly text: string;
-    readonly reason: string;
-  }
-
   /** One mark: what it matches, and what the failure says. */
   interface Mark {
     /** What was found, and what to draw instead. */
@@ -285,8 +279,17 @@ export function createDefinitionCheck(app: DesignApp) {
     return rest.slice(braced(rest, 0).length).trim() === "";
   }
 
+  /** Each file's text with its comments stripped, by its path: read from disk and stripped once
+   *  for this check, for every scan that reads it. */
+  const stripped = new Map<string, string>();
+
   function codeOf(relativePath: string, file: string): string {
-    return stripComments(readFileSync(file, "utf8"), relativePath);
+    let code = stripped.get(file);
+    if (code === undefined) {
+      code = stripComments(readFileSync(file, "utf8"), relativePath);
+      stripped.set(file, code);
+    }
+    return code;
   }
 
   /** Every refusal one file earns, each naming the file, the line and what was found there.
@@ -347,10 +350,10 @@ export function checkOneDefinition(app: DesignApp): Finding[] {
       "feature files"
     ),
   ];
-  const names = Object.keys(CONTROL).map((key) => ({
-    key,
-    name: key[0].toUpperCase() + key.slice(1),
-  }));
+  const names = Object.keys(CONTROL).map((key) => {
+    const name = key[0].toUpperCase() + key.slice(1);
+    return { key, name, defines: new RegExp(`\\b(?:function|const|let|class)\\s+${name}\\b`) };
+  });
   console.log(
     `one definition: read ${files.length} app source files; checking ${names.length} shared controls`
   );
@@ -368,15 +371,14 @@ export function checkOneDefinition(app: DesignApp): Finding[] {
       });
   }
   for (const [name, file] of files) {
-    const code = stripComments(readFileSync(file, "utf8"), name);
+    const code = checker.codeOf(name, file);
     findings.push(
       ...[...checker.codeRefusals(name, code), ...checker.handJoinedQueryRefusals(name, code)].map(
         (message) => ({ file, message })
       )
     );
-    for (const { name: symbol } of names)
-      if (new RegExp(`\\b(?:function|const|let|class)\\s+${symbol}\\b`).test(code))
-        findings.push({ file, message: `defines shared control ${symbol}` });
+    for (const { name: symbol, defines } of names)
+      if (defines.test(code)) findings.push({ file, message: `defines shared control ${symbol}` });
     if (file !== owner && /\bdeclare\s+module\s+["'`]@tanstack\//.test(code))
       findings.push({ file, message: `The one ColumnMeta augmentation belongs to ${owner}` });
   }

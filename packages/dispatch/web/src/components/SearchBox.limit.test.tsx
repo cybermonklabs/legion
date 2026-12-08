@@ -3,28 +3,15 @@ import { expect, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { SearchBox } from "@legion/design/components/SearchBox";
 import { render, screen } from "@testing-library/react";
-import { type KeyboardEvent, type Ref, useState } from "react";
+import { useState } from "react";
 
-function Host({
-  changes,
-  onKeyDown,
-  ref,
-}: {
-  changes?: string[];
-  onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
-  ref?: Ref<HTMLInputElement>;
-}) {
+function Host() {
   const [value, setValue] = useState("");
   return (
     <SearchBox
       label="Search issues"
-      onChange={(next) => {
-        changes?.push(next);
-        setValue(next);
-      }}
-      onKeyDown={onKeyDown}
+      onChange={setValue}
       placeholder="Key, title or label"
-      ref={ref}
       value={value}
     />
   );

@@ -156,7 +156,7 @@ interface SharedProps {
   /** Visible hint when the search label does not describe the format of a typed value. */
   readonly searchPlaceholder?: string;
   /** How much room the trigger takes (`controlPadding`): the page's size, which the page passes.
-   *  The default trigger outside `NoTooltips` takes the comfortable size where none is passed. A
+   *  The default trigger without `SurfaceProvider` takes the comfortable size. A
    *  `triggerClassName` draws a host's own look, and the size passed with it is added to it, so a
    *  host's trigger is sized as the page's other controls are; one passed without a size keeps
    *  the room it writes itself. */
@@ -629,7 +629,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // and the focus reaching a row, as a screen reader's cursor puts it there, which the panel
   // scrolls into the box's view (`AnchoredPanel`). Heard on the list's box in the capture phase,
   // before anything inside it can stop them, and passively, so no scroll waits on them.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `showOption` reads refs and the list's own id alone, so the open's copy shows the option as any later render's would; with it the effect would watch and listen anew at every render.
+  // showOption reads only refs and the list's id, so the open's copy stays valid across renders.
+  // Depending on it would make the effect watch and listen anew at every render.
   useEffect(() => {
     const head = headRef.current;
     const box = head?.parentElement ?? null;
@@ -727,8 +728,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           {words}
         </TruncatedText>
       ) : (
-        // Inside `NoTooltips` (the new issue page) no `title` can give back what an ellipsis
-        // cut, so the words wrap instead and are read whole.
+        // With useTooltips() off, no title can restore clipped text, so the words wrap.
         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{words}</span>
       )}
     </>
@@ -787,15 +787,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         type="button"
       >
         {chevron ? (
-          // The text and the chevron in a flex box of their own, whatever display the trigger
-          // gets: a block from its host's classes, or an inline-flex box from `styles.css` below
-          // 1280 px where a pointer of the device is coarse. A flex box's own text ends in no
-          // ellipsis (`TruncatedText`). The text takes the room the chevron leaves and ends in
-          // an ellipsis where that is too little (a single pick's whole value is its `title`,
-          // unless its host passes its own). The chevron stays whole at the trigger's end,
-          // at the right edge of a trigger as wide as its box. Inside `NoTooltips` (the new
-          // issue page) no `title` can give back what an
-          // ellipsis cut, so the text wraps there instead and is read whole.
+          // Keep the text and chevron in their own flex box regardless of the trigger's display,
+          // including an app's touch-floor override. The text takes the room the chevron leaves
+          // and truncates where useTooltips() allows a title to show the whole value.
+          // Otherwise it wraps. The chevron stays whole at the trigger's right edge.
           <span className="flex min-w-0 grow items-center gap-1" id={single ? shownId : undefined}>
             {tooltips ? (
               <TruncatedText

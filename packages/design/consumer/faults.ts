@@ -72,15 +72,36 @@ function prepareTokens(root: string, run: Run) {
     join(root, consumerPath)
   );
 }
-function copyControl(root: string, renamed: boolean) {
+function copyControl(root: string, target: string, renamed = false) {
   const original = readFileSync(
     join(root, "packages/design/src/components/StepButton.tsx"),
     "utf8"
   );
+  put(root, target, renamed ? original.replaceAll("StepButton", "DifferentButton") : original);
+}
+
+function copySwatch(root: string, target: string) {
+  const palette = readFileSync(join(root, "packages/design/src/theme/palette.ts"), "utf8");
+  const swatch = palette.match(/export const WHITE\s*=\s*([^;]+);/);
+  if (!swatch) throw new Error("The shared WHITE swatch is absent");
   put(
     root,
-    source(renamed ? "renamed-step.tsx" : "copied-step.tsx"),
-    renamed ? original.replaceAll("StepButton", "DifferentButton") : original
+    target,
+    `const swatch = (...values: number[]) => values; export const consumerWhite = ${swatch[1]};`
+  );
+}
+
+function copyFont(root: string, target: string) {
+  cpSync(join(root, "packages/design/fonts/inter/InterVariable-subset.woff2"), join(root, target));
+}
+
+function reExport(root: string, target: string) {
+  put(root, target, 'export { StepButton } from "@legion/design/components/StepButton";');
+}
+
+function rawSharedColour(root: string) {
+  amend(root, "packages/design/src/components/StepButton.tsx", (text) =>
+    text.replace("className={", 'className={"bg-white " + ')
   );
 }
 
@@ -134,9 +155,7 @@ export const consumerFaults: readonly Fault[] = [
     check: "raw-colours",
     diagnostic: /raw-colours:.*StepButton.tsx:.*bg-white/s,
     plant(root) {
-      amend(root, "packages/design/src/components/StepButton.tsx", (text) =>
-        text.replace("className={", 'className={"bg-white " + ')
-      );
+      rawSharedColour(root);
     },
   },
   {
@@ -292,14 +311,7 @@ export const consumerFaults: readonly Fault[] = [
     check: "copy-search",
     diagnostic: /copy-search:.*copied-swatch.ts.*swatch/s,
     plant(root) {
-      const palette = readFileSync(join(root, "packages/design/src/theme/palette.ts"), "utf8");
-      const swatch = palette.match(/export const WHITE\s*=\s*([^;]+);/);
-      if (!swatch) throw new Error("The shared WHITE swatch is absent");
-      put(
-        root,
-        source("copied-swatch.ts"),
-        `const swatch = (...values: number[]) => values; export const consumerWhite = ${swatch[1]};`
-      );
+      copySwatch(root, source("copied-swatch.ts"));
     },
   },
   {
@@ -307,10 +319,7 @@ export const consumerFaults: readonly Fault[] = [
     check: "copy-search",
     diagnostic: /copy-search:.*copied-font.woff2.*font/s,
     plant(root) {
-      cpSync(
-        join(root, "packages/design/fonts/inter/InterVariable-subset.woff2"),
-        join(root, source("copied-font.woff2"))
-      );
+      copyFont(root, source("copied-font.woff2"));
     },
   },
   {
@@ -318,7 +327,7 @@ export const consumerFaults: readonly Fault[] = [
     check: "copy-search",
     diagnostic: /copy-search:.*copied-step.tsx.*StepButton/s,
     plant(root) {
-      copyControl(root, false);
+      copyControl(root, source("copied-step.tsx"));
     },
   },
   {
@@ -326,11 +335,7 @@ export const consumerFaults: readonly Fault[] = [
     check: "copy-search",
     diagnostic: /copy-search:.*re-export-fault.ts.*re-export/s,
     plant(root) {
-      put(
-        root,
-        source("re-export-fault.ts"),
-        'export { StepButton } from "@legion/design/components/StepButton";'
-      );
+      reExport(root, source("re-export-fault.ts"));
     },
   },
   {
@@ -338,14 +343,14 @@ export const consumerFaults: readonly Fault[] = [
     check: "copy-search",
     diagnostic: /copy-search:.*renamed-step.tsx.*(?:structural|StepButton.tsx)/s,
     plant(root) {
-      copyControl(root, true);
+      copyControl(root, source("renamed-step.tsx"), true);
     },
   },
 ];
 
 export async function runFaults() {
+  if (!process.env.TMPDIR) throw new Error("TMPDIR is required for isolated consumer faults");
   for (const fault of consumerFaults) {
-    if (!process.env.TMPDIR) throw new Error("TMPDIR is required for isolated consumer faults");
     const temporary = mkdtempSync(join(process.env.TMPDIR, "consumer-fault-"));
     const root = join(temporary, "checkout");
     const run: Run = (args, cwd = root) => {
@@ -426,17 +431,9 @@ function plantDispatch(name: string) {
       put(checkout, "baseline-fault-path.txt", relative(checkout, baseline));
       return;
     }
-    case "copied-swatch": {
-      const palette = readFileSync(join(checkout, "packages/design/src/theme/palette.ts"), "utf8");
-      const swatch = palette.match(/export const WHITE\s*=\s*([^;]+);/);
-      if (!swatch) throw new Error("The shared WHITE swatch is absent");
-      put(
-        checkout,
-        path,
-        `const swatch = (...values: number[]) => values; export const consumerWhite = ${swatch[1]};`
-      );
+    case "copied-swatch":
+      copySwatch(checkout, path);
       break;
-    }
     case "copied-token-table":
       put(
         checkout,
@@ -445,21 +442,16 @@ function plantDispatch(name: string) {
       );
       break;
     case "copied-font":
-      cpSync(
-        join(checkout, "packages/design/fonts/inter/InterVariable-subset.woff2"),
-        join(checkout, path)
-      );
+      copyFont(checkout, path);
       break;
     case "copied-control":
-      cpSync(join(checkout, "packages/design/src/components/StepButton.tsx"), join(checkout, path));
+      copyControl(checkout, path);
       break;
     case "re-export":
-      put(checkout, path, 'export { StepButton } from "@legion/design/components/StepButton";');
+      reExport(checkout, path);
       break;
     case "raw-colour":
-      amend(checkout, "packages/design/src/components/StepButton.tsx", (text) =>
-        text.replace("className={", 'className={"bg-white " + ')
-      );
+      rawSharedColour(checkout);
       return;
     case "event-import":
       put(

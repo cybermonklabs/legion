@@ -379,8 +379,8 @@ export interface ControlRowProps<TData = unknown> {
  * toolbars draw theirs (`BarLook`) - but the chosen part of the switch, which has a filled
  * surface and a heavier label, and the main action, the one filled button, last, as Apple puts a
  * toolbar's one primary action on its trailing side. Each control writes its name into
- * `data-control`. `styles.css` draws the bar's controls at 28 px with a fine pointer or 36 px
- * with a coarse pointer, with a 44 px touch target that takes no extra height in the line.
+ * `data-control`. `css/controls.css` draws the bar's controls at 28 px with a fine pointer or
+ * 36 px with a coarse pointer, with a 44 px touch target that takes no extra height in the line.
  *
  * **Filter** reads **Filter · N** while N narrowings differ from the page's own, on a tint, with
  * **Clear filters**, a × button, beside it in the same tinted group: two buttons, not one inside
@@ -740,9 +740,8 @@ export function ControlRow<TData = unknown>({
     search === undefined ? null : <SearchBox {...search} className="w-full" inBar size={size} />;
 
   // The box's own placeholder, drawn with no height and seen by nobody, is what keeps the slot
-  // from narrowing past it: its width in the box's font - `text-sm`, and the 16 px `styles.css`
-  // gives every field below 1280 px - with the box's own side padding and border, and the room a
-  // hint takes at the box's end.
+  // from narrowing past it: its width in the box's font (`text-sm`, or the app's field font
+  // floor), with the box's own side padding and border, and the room a hint takes at its end.
   const searchSlot =
     inPhone || search === undefined ? null : (
       <div className="flex flex-1 basis-64 flex-col" data-row-slot="">

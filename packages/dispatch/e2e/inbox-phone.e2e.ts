@@ -79,8 +79,8 @@ async function bodyTop(card: Locator): Promise<number> {
  *   `scroller` the page itself scrolls, and only fixed and sticky elements hold still.
  *
  * Neither counts what a reader cannot see: a transparent or hidden element, or a box Tailwind's
- * `sr-only` cuts to nothing with `clip` or `clip-path` (as `layout-measure.ts` reads it), such as
- * the shell's Skip to content, a 44 px touch target until it is focused.
+ * `sr-only` cuts to nothing with `clip` or `clip-path` (`@legion/design/layout/measure`), such
+ * as the shell's Skip to content, a 44 px touch target until it is focused.
  */
 function screenNumbers(
   locator: Locator,

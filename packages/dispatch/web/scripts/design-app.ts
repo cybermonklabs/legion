@@ -1,6 +1,6 @@
 import { join } from "node:path";
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "@legion/design/checks/class-branches";
 import type { DesignApp } from "@legion/design/checks/design-app";
-import { inputClasses } from "@legion/design/theme/shell-classes";
 
 const source = join(import.meta.dir, "../src");
 const CHIP_EXCEPTIONS = [
@@ -37,6 +37,11 @@ const ADDRESS_FEATURES = [
   "project",
   "search",
 ];
+const localSwatch = (symbol: string) => ({
+  file: join(source, "theme/palette.ts"),
+  symbol,
+  reason: "The issue page owns this swatch in both schemes.",
+});
 export const designApp: DesignApp = {
   sourceRoots: [source, join(import.meta.dir, "../../e2e")],
   testRoots: [join(import.meta.dir, "../../e2e")],
@@ -48,14 +53,7 @@ export const designApp: DesignApp = {
     join(source, "features/issue-page/page-looks.ts"),
   ],
   builtDir: join(import.meta.dir, "../dist"),
-  functionBranches: [
-    {
-      inputClasses: [
-        ["true", inputClasses(true)],
-        ["false", inputClasses(false)],
-      ],
-    },
-  ],
+  functionBranches: [SHELL_CLASS_FUNCTION_BRANCHES],
   exemptions: {
     rawColorDirectories: [join(source, "theme")],
     literalFiles: [join(source, "theme/palette.ts")],
@@ -94,11 +92,7 @@ export const designApp: DesignApp = {
     classes: 50,
   },
   local: [
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_PAPER",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
+    localSwatch("PAGE_PAPER"),
     {
       file: join(source, "features/inbox/inbox-row.ts"),
       symbol: "ROW_SELECTOR",
@@ -109,191 +103,45 @@ export const designApp: DesignApp = {
       symbol: "colourOf",
       reason: "classifies utility names in a test fixture; draws no colour",
     },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_INK",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_WORDS",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_MUTED",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_QUIET",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_LINE",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_HAIR",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_PANE",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_MARK",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_GUIDE",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_BULLET",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_QUESTION",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_QUESTION_TINT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_PERSON_TINT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_DECISION",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_DECISION_TINT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_STATEMENT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_STATEMENT_TINT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_CHECK",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_CHECK_TINT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_STEP",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_STEP_TINT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_CHILD",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_CHILD_TINT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_LENS",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_LENS_TINT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_AGENT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_ISSUE",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_WAITING",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_WAITING_TINT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_WAITING_TEXT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_PASSED",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_FAILED",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_NOT_RUN",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "PAGE_IN_PROGRESS",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "ICON_RAIL_TEXT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "ICON_RAIL_ACCENT",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
-    {
-      file: join(source, "theme/palette.ts"),
-      symbol: "ICON_RAIL_ACTIVE",
-      reason: "The issue page owns this swatch in both schemes.",
-    },
+    ...[
+      "PAGE_INK",
+      "PAGE_WORDS",
+      "PAGE_MUTED",
+      "PAGE_QUIET",
+      "PAGE_LINE",
+      "PAGE_HAIR",
+      "PAGE_PANE",
+      "PAGE_MARK",
+      "PAGE_GUIDE",
+      "PAGE_BULLET",
+      "PAGE_QUESTION",
+      "PAGE_QUESTION_TINT",
+      "PAGE_PERSON_TINT",
+      "PAGE_DECISION",
+      "PAGE_DECISION_TINT",
+      "PAGE_STATEMENT",
+      "PAGE_STATEMENT_TINT",
+      "PAGE_CHECK",
+      "PAGE_CHECK_TINT",
+      "PAGE_STEP",
+      "PAGE_STEP_TINT",
+      "PAGE_CHILD",
+      "PAGE_CHILD_TINT",
+      "PAGE_LENS",
+      "PAGE_LENS_TINT",
+      "PAGE_AGENT",
+      "PAGE_ISSUE",
+      "PAGE_WAITING",
+      "PAGE_WAITING_TINT",
+      "PAGE_WAITING_TEXT",
+      "PAGE_PASSED",
+      "PAGE_FAILED",
+      "PAGE_NOT_RUN",
+      "PAGE_IN_PROGRESS",
+      "ICON_RAIL_TEXT",
+      "ICON_RAIL_ACCENT",
+      "ICON_RAIL_ACTIVE",
+    ].map(localSwatch),
     {
       file: join(source, "styles.css"),
       selector: "@theme",

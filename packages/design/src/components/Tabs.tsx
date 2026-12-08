@@ -23,6 +23,7 @@ export function tabButtonId(idPrefix: string, id: string): string {
  * tab is in view at every width; `trailing` moves to the next line whole when it does not fit
  * beside the tabs. The tabs take the keyboard as one roving stop: the arrow keys, Home and End
  * select and focus a tab.
+ * The groups follow `packages/design/AGENTS.md`, "Layout".
  */
 export function Tabs<Id extends string>({
   activeTab,

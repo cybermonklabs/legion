@@ -59,9 +59,9 @@ export const SEARCH_HINT_ROOM = "pr-8";
  * reader meets on the Inbox is the field they meet on a project (`MultiSelect`'s own option
  * search is the one other `type="search"`, and it belongs to that panel). It carries the focus
  * ring as well as the border, because a page whose shortcut lands the reader here must show
- * them where they are. Outside `NoTooltips`, the title shows the whole query if present and
- * the limit if capped, on separate lines when both are present. Inside `NoTooltips`, the box
- * uses the issue page's field colours and sets no title.
+ * them where they are. While `useTooltips()` permits it, the title shows the whole query and
+ * the cap, on separate lines when both are present. Under `SurfaceProvider`, the box uses
+ * the supplied field colours and sets no title.
  */
 export function SearchBox({
   className,
@@ -104,7 +104,7 @@ export function SearchBox({
     : wrapped
       ? `${own} w-full${hintRoom}`
       : `${own}${className === undefined ? "" : ` ${className}`}`;
-  // The title is built only where it is drawn: inside `NoTooltips` no control sets one.
+  // Build the title only when useTooltips() permits it.
   const cap = !tooltips || maxLength === null ? undefined : `At most ${maxLength} characters`;
   const title = !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
   const box = (

@@ -60,6 +60,16 @@
       "bun": "./src/checks/class-strings.ts",
       "default": "./src/checks/class-strings.ts"
     },
+    "./checks/class-branches": {
+      "types": "./src/checks/class-branches.ts",
+      "bun": "./src/checks/class-branches.ts",
+      "default": "./src/checks/class-branches.ts"
+    },
+    "./checks/clone-options": {
+      "types": "./src/checks/clone-options.ts",
+      "bun": "./src/checks/clone-options.ts",
+      "default": "./src/checks/clone-options.ts"
+    },
     "./checks/stylesheet-sources": {
       "types": "./src/checks/stylesheet-sources.ts",
       "bun": "./src/checks/stylesheet-sources.ts",
@@ -430,6 +440,21 @@
       "types": "./src/testing/act-rule.ts",
       "bun": "./src/testing/act-rule.ts",
       "default": "./src/testing/act-rule.ts"
+    },
+    "./testing/act-summary": {
+      "types": "./src/testing/act-summary.ts",
+      "bun": "./src/testing/act-summary.ts",
+      "default": "./src/testing/act-summary.ts"
+    },
+    "./testing/focus-line": {
+      "types": "./src/testing/focus-line.ts",
+      "bun": "./src/testing/focus-line.ts",
+      "default": "./src/testing/focus-line.ts"
+    },
+    "./testing/theme-colour-readers": {
+      "types": "./src/testing/theme-colour-readers.ts",
+      "bun": "./src/testing/theme-colour-readers.ts",
+      "default": "./src/testing/theme-colour-readers.ts"
     },
     "./testing/held-count": {
       "types": "./src/testing/held-count.ts",

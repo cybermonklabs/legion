@@ -23,7 +23,9 @@ refused() {
   printf 'PASS fault %s: exit=%s; named %s; diagnostic=%s\n' "$name" "$status" "$symbol" "$diagnostic"
 }
 
-for fault in changed-baseline copied-swatch copied-token-table copied-font copied-control re-export raw-colour event-import removed-export incompatible-prop; do
+faults=(changed-baseline copied-swatch copied-token-table copied-font copied-control re-export raw-colour event-import removed-export incompatible-prop)
+
+for fault in "${faults[@]}"; do
   copy="$scratch/$fault"
   printf 'COMMAND: git clone --depth 1 file://%s %s\n' "$root" "$copy"
   git clone --depth 1 "file://$root" "$copy"
@@ -70,4 +72,5 @@ for fault in changed-baseline copied-swatch copied-token-table copied-font copie
   cd "$root"
   rm -rf -- "$copy"
 done
-printf 'PASS Dispatch faults: changed-baseline, copied-swatch, copied-token-table, copied-font, copied-control, re-export, raw-colour, event-import, removed-export, incompatible-prop; 10 planted faults refused; no skipped faults\n'
+printf -v fault_names '%s, ' "${faults[@]}"
+printf 'PASS Dispatch faults: %s; %s planted faults refused; no skipped faults\n' "${fault_names%, }" "${#faults[@]}"

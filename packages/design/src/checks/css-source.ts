@@ -9,6 +9,9 @@
  * next `*\/` goes; a pattern that counts braces stops at the `}` of a string.
  */
 
+/** A dark-scheme media prelude after whitespace is collapsed to single spaces and trimmed. */
+export const DARK_SCHEME_PRELUDE = /^@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/;
+
 type Language = "css" | "ts";
 
 /** What `scan` reports. A comment is `start` to `end`; a template expression is its `${` to just

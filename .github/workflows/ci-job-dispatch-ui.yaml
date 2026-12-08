@@ -153,7 +153,7 @@ jobs:
       # 4 minutes are a scan of seconds plus, on a merge group, the 3 minutes the fetch of
       # edited-migrations-base.sh is allowed, as ci.yaml's base step's is: the gate's ratchet runs
       # that script there.
-      - name: Check the dashboard and the proof editor for new copies of code
+      - name: Check the dashboard, proof editor and design package for new copies of code
         if: ${{ !cancelled() }}
         timeout-minutes: 4
         run: bun run check:clones
