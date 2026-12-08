@@ -22,32 +22,35 @@ import (
 // policy read again (policytest.JudgeTags).
 func tagJudge(t *testing.T, d *api.Deps, name string, seconds int, guidance string) {
 	t.Helper()
+	policytest.JudgeTags(t, storeOf(t, d), d.Policy, name, seconds, guidance)
+}
+
+// storeOf is the memory store the server d builds serves its secrets from.
+func storeOf(t *testing.T, d *api.Deps) *memory.Store {
+	t.Helper()
 	local, isMemory := d.Machine.Secrets.(*memory.Store)
 	if !isMemory {
 		t.Fatalf("the test server's store is %T, not the memory store its fixture holds", d.Machine.Secrets)
 	}
-	policytest.JudgeTags(t, local, d.Policy, name, seconds, guidance)
+	return local
 }
 
 // judgeTags tags DEEL_API_KEY, testApprover's own human-tier secret, with a judge of 900 seconds
-// and guidance, and SHARED_KEY, which nobody owns, with a judge of 300.
-func judgeTags(t *testing.T, d *api.Deps) {
+// and guidance, and SHARED_KEY, which nobody owns, with a judge of 300, in local, a test server's
+// store, and has cur, its policy, read them again (policytest.JudgeTags): on a server being built
+// (withJudge), or on one already serving, as its owner's retag writes them there.
+func judgeTags(t *testing.T, local *memory.Store, cur *policy.Current) {
 	t.Helper()
-	tagJudge(t, d, "DEEL_API_KEY", 900, "grant for the payroll export job")
-	tagJudge(t, d, "SHARED_KEY", 300, "")
+	policytest.JudgeTags(t, local, cur, "DEEL_API_KEY", 900, "grant for the payroll export job")
+	policytest.JudgeTags(t, local, cur, "SHARED_KEY", 300, "")
 }
 
 // withJudge wires a judge to the server's machine, with the tags judgeTags writes.
 func withJudge(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
-		judgeTags(t, d)
+		judgeTags(t, storeOf(t, d), d.Policy)
 		d.Machine.Judge = func(requests.PendingRequest) {}
 	}
-}
-
-// withTagsAndNoJudge is withJudge's tags on a broker that runs no judge.
-func withTagsAndNoJudge(t *testing.T) func(*api.Deps) {
-	return func(d *api.Deps) { judgeTags(t, d) }
 }
 
 // createFor signs and sends one request for names from the session, answering its status code and
@@ -63,6 +66,11 @@ func (ts *testServer) createFor(t *testing.T, sessionKey *ecdsa.PrivateKey, enro
 // key the judge decides say the judge is deciding it and carry no approval page — there is nothing
 // for a person to approve — and the person's pending list does not show it. No reason cites
 // anything. The same request on a broker that runs no judge is an ordinary card, with its page.
+//
+// One broker answers both. Once the held request has been read, the test takes the judge off the
+// broker's machine (requests.Machine.Judge, which Create reads at each request) and keeps its tags.
+// A second session then asks, on an enrollment of its own: Create joins a request only to a
+// pending one of the same enrollment, so the card is written afresh and owes nothing to the first.
 func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withJudge(t))
@@ -81,9 +89,9 @@ func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
 		t.Fatalf("GET /v1/pending = %s; want the held request on nobody's list", body)
 	}
 
-	plain := newTestServerWith(t, withTagsAndNoJudge(t))
-	enrollmentID, sessionKey = plain.newSessionEnrollment(t, "session-"+t.Name()+"-plain", testApprover)
-	status, card, body := plain.createFor(t, sessionKey, enrollmentID, "export the payroll", 600, "DEEL_API_KEY")
+	ts.machine.Judge = nil
+	enrollmentID, sessionKey = ts.newSessionEnrollment(t, "session-"+t.Name()+"-plain", testApprover)
+	status, card, body := ts.createFor(t, sessionKey, enrollmentID, "export the payroll", 600, "DEEL_API_KEY")
 	if status != http.StatusOK || card.State != "pending" || card.ApproveURL == nil || card.JudgeDeciding != nil {
 		t.Fatalf("the create answer on a broker with no judge = %d %s; want an ordinary card with its approve_url", status, body)
 	}
@@ -179,6 +187,11 @@ func TestTheDecisionRoutesRefuseARecordOfAnotherAudienceAsBefore(t *testing.T) {
 // it asks who decides a request for it and what the judge will want. It is the policy's answer: a
 // broker with the same tags and no judge names the same keys, and one whose keys carry no judge
 // tag names none.
+//
+// One broker answers in three configurations, each adding to the one before it between reads: no
+// key carrying a judge tag; then judgeTags' tags, written on the serving broker as its owner's
+// retag writes them; then a judge wired to its machine as well (requests.Machine.Judge). The
+// settings read the live policy at each request, so each read answers its own configuration.
 func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 	t.Parallel()
 	type judgeKey struct {
@@ -188,20 +201,24 @@ func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 	type settings struct {
 		JudgeKeys map[string]judgeKey `json:"judge_keys"`
 	}
-	for name, adjust := range map[string]func(*api.Deps){
-		"a broker with a judge":                    withJudge(t),
-		"a broker with the same tags and no judge": withTagsAndNoJudge(t),
+	ts := newTestServer(t)
+	if _, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil); strings.Contains(string(body), "judge_keys") {
+		t.Errorf("GET /v1/settings with no key carrying a judge tag = %s; want no judge_keys", body)
+	}
+	judgeTags(t, ts.Secrets, ts.machine.Policy)
+	for _, c := range []struct {
+		name  string
+		judge func(requests.PendingRequest)
+	}{
+		{"a broker with the same tags and no judge", nil},
+		{"a broker with a judge", func(requests.PendingRequest) {}},
 	} {
-		ts := newTestServerWith(t, adjust)
+		ts.machine.Judge = c.judge
 		code, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
 		got := decode[settings](t, body).JudgeKeys
 		if code != http.StatusOK || len(got) != 2 || got["DEEL_API_KEY"] != (judgeKey{900, "grant for the payroll export job"}) || got["SHARED_KEY"] != (judgeKey{Seconds: 300}) {
-			t.Errorf("GET /v1/settings on %s = %d %s; want judge_keys DEEL_API_KEY at 900 with its guidance and SHARED_KEY at 300", name, code, body)
+			t.Errorf("GET /v1/settings on %s = %d %s; want judge_keys DEEL_API_KEY at 900 with its guidance and SHARED_KEY at 300", c.name, code, body)
 		}
-	}
-	unjudged := newTestServer(t)
-	if _, body := unjudged.req(t, http.MethodGet, "/v1/settings", nil, nil); strings.Contains(string(body), "judge_keys") {
-		t.Fatalf("GET /v1/settings with no key carrying a judge tag = %s; want no judge_keys", body)
 	}
 }
 

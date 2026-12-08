@@ -287,9 +287,9 @@ type bodyTokenRow struct {
 	// set that token's check must read cannot be read.
 	unreadable func(t *testing.T) answered
 	// refused sends it with the body's token signed by a key the issuer never published, the set
-	// readable, on ts, the one server the refused rows share; the actor row's runs on a Google rig
-	// of its own.
-	refused func(t *testing.T, ts *testServer) answered
+	// readable, on ts, the one server the refused rows share, whose token exchange also takes a
+	// Google issuer, for the actor row's.
+	refused func(t *testing.T, ts *googleRig) answered
 	// oauthRoute is the token endpoint, which answers in OAuth's error object.
 	oauthRoute bool
 	// status and code are the route's refusal of today for refused's token.
@@ -310,14 +310,16 @@ type bodyTokenRow struct {
 // while the set fails: the cached set answers every other token of the request, and the body's
 // is the one whose check must read the set and cannot (oidc.Keys.Key). With the set failing
 // alone, the registration's bearer would fail first, and the row would prove only the service
-// class. The token exchange's actor row runs on a provider with a Google issuer
+// class. The token exchange's actor row's unreadable call runs on a provider with a Google issuer
 // (ciphertest.WithGoogleIssuer) whose set fails from the start: the library checks the actor
-// token before the subject, so the actor's check is the one that answers. Every other refused row
-// runs on one server, as TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503's refused
-// rows do: each sets up what it sends itself, and the set stays readable.
+// token before the subject, so the actor's check is the one that answers. Every refused row runs
+// on one server, as TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503's refused rows do:
+// each sets up what it sends itself, and the sets stay readable. That server is a Google rig
+// (newGoogleRig), so the actor row's refusal is checked against the Google issuer's set there; no
+// other row's token is checked against that set.
 func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 	t.Parallel()
-	shared := newTestServer(t)
+	shared := newGoogleRig(t)
 	for _, row := range []bodyTokenRow{
 		{
 			name: "service token login",
@@ -326,7 +328,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				ts.podIssuer.FailKeys(http.StatusServiceUnavailable)
 				return ts.tokenLoginCall(t, ts.accountToken(t, daemonAccount, uuid.NewString(), time.Hour))
 			},
-			refused: func(t *testing.T, ts *testServer) answered {
+			refused: func(t *testing.T, ts *googleRig) answered {
 				return ts.tokenLoginCall(t, ts.tokenSignedBy(t, neverPublished(), daemonAccount, uuid.NewString(), podAudience))
 			},
 			status: http.StatusUnauthorized, code: "TOKEN_INVALID",
@@ -338,7 +340,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
 				return ts.enrolPodCall(t, launcherKey, credentialID, ts.rotatedWhileUnreadable(t))
 			},
-			refused: func(t *testing.T, ts *testServer) answered {
+			refused: func(t *testing.T, ts *googleRig) answered {
 				credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
 				return ts.enrolPodCall(t, launcherKey, credentialID, neverPublished())
 			},
@@ -351,7 +353,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				podUID, pod := ts.enrolDaemonPod(t)
 				return ts.renewCall(t, pod, podUID, ts.rotatedWhileUnreadable(t))
 			},
-			refused: func(t *testing.T, ts *testServer) answered {
+			refused: func(t *testing.T, ts *googleRig) answered {
 				podUID, pod := ts.enrolDaemonPod(t)
 				return ts.renewCall(t, pod, podUID, neverPublished())
 			},
@@ -364,7 +366,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				registrar := ts.cachedRegistrar(t)
 				return ts.registrationCall(t, registrar, ts.tokenSignedBy(t, ts.rotatedWhileUnreadable(t), ciphertest.ExchangeRolesAccount, "pod-uid-rotated", podAudience))
 			},
-			refused: func(t *testing.T, ts *testServer) answered {
+			refused: func(t *testing.T, ts *googleRig) answered {
 				registrar := ts.cachedRegistrar(t)
 				return ts.registrationCall(t, registrar, ts.tokenSignedBy(t, neverPublished(), ciphertest.ExchangeRolesAccount, "pod-uid-forged", podAudience))
 			},
@@ -377,7 +379,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				ts.podIssuer.FailKeys(http.StatusServiceUnavailable)
 				return ts.exchangeCall(t, ts.audienceToken(t, ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience, time.Hour))
 			},
-			refused: func(t *testing.T, ts *testServer) answered {
+			refused: func(t *testing.T, ts *googleRig) answered {
 				return ts.exchangeCall(t, ts.tokenSignedBy(t, neverPublished(), ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience))
 			},
 			oauthRoute: true, status: http.StatusBadRequest, code: "invalid_request",
@@ -389,9 +391,8 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				google.issuer.FailKeys(http.StatusServiceUnavailable)
 				return google.signInCall(t, google.key)
 			},
-			refused: func(t *testing.T, _ *testServer) answered {
-				google := newGoogleRig(t)
-				return google.signInCall(t, neverPublished())
+			refused: func(t *testing.T, ts *googleRig) answered {
+				return ts.signInCall(t, neverPublished())
 			},
 			oauthRoute: true, status: http.StatusBadRequest, code: "invalid_request",
 		},

@@ -637,12 +637,27 @@ func (s *gitHubAppFieldServer) requestTargeted(t *testing.T, c caller, name stri
 // TestATargetRequestIsTheSameWithTheFieldOnAndOff: a pod's request of GITHUB_READ --target
 // acme/widgets is granted, and its release holds the name behind the airlock with the target it
 // signed, minted as the profile's bare token of acme's widgets, with the answer on and off.
+//
+// One broker answers both settings in turn: BROKER_GITHUB_APP_FIELD is
+// requests.Machine.GitHubAppFieldOff, which each request reads, and the test sets it between the
+// two. Each setting asks through a pod of its own, under a claim of its own, so its request takes
+// no grant the other setting's pod was given, which the test checks.
 func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 	t.Parallel()
+	s := newGitHubAppFieldServer(t, false)
+	earlier := ""
 	for _, off := range []bool{false, true} {
-		s := newGitHubAppFieldServer(t, off)
-		pod := s.legionPod(t, "claim-target", "")
+		s.machine.GitHubAppFieldOff = off
+		claim := "claim-target"
+		if off {
+			claim = "claim-target-off"
+		}
+		pod := s.legionPod(t, claim, "")
 		created := s.requestTargeted(t, pod, "GITHUB_READ", "https://github.com/acme/widgets")
+		if created.Coalesced || *created.GrantID == earlier {
+			t.Fatalf("off=%v: the request took the grant %s of the other setting's pod, want a grant of its own", off, earlier)
+		}
+		earlier = *created.GrantID
 		s.take()
 		status, raw := s.session(t, pod.key, pod.id, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
 		answer := decode[struct {
