@@ -797,13 +797,14 @@ export function createLegionDaemonClient(
     method: "GET" | "POST",
     path: string,
     body?: object,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    query = ""
   ): Promise<{
     readonly status: number;
     readonly text: string;
     readonly daemonContract: number | undefined;
   }> => {
-    const response = await fetchFn(`${endpoint}${path}`, {
+    const response = await fetchFn(`${endpoint}${path}${query}`, {
       method,
       headers: {
         [PLUGIN_CONTRACT_HEADER]: String(pluginContract),
@@ -846,9 +847,10 @@ export function createLegionDaemonClient(
     path: string,
     schema: z.ZodType<T>,
     body?: object,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    query = ""
   ): Promise<T> => {
-    const { status, text, daemonContract } = await call(method, path, body, signal);
+    const { status, text, daemonContract } = await call(method, path, body, signal, query);
     const parsed = parseBody(schema, text);
     if ("problem" in parsed) {
       throw new LegionDaemonContractError(
@@ -896,10 +898,11 @@ export function createLegionDaemonClient(
       try {
         return await read(
           "GET",
-          `/legion/v1/issues/${encodeURIComponent(issue)}/record${claim}`,
+          `/legion/v1/issues/${encodeURIComponent(issue)}/record`,
           LegionIssueRecordResponse,
           undefined,
-          reading?.signal
+          reading?.signal,
+          claim
         );
       } catch (error) {
         // The one refusal that is an answer: the daemon records nothing for this issue. Every
