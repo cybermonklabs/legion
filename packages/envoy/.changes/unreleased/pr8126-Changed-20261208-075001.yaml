@@ -11,8 +11,10 @@ body: |-
   Pending-request checks exclude recent use, and the idle test keeps its real-clock bound.
   Key-set reads honor the API and exchange clocks and any earlier parent deadline.
   Their tests advance fake clocks while keeping the route bound armed. Request reserve
-  and grant-expiry tests retain their checks with shorter fixtures, and unknown-key
-  controls share one unpublished signing key without changing its ID or algorithm.
+  tests retain their checks with shorter fixtures. The grant-expiry test retains its
+  checks and sets the expiry only after the release waits behind the held grant row.
+  It commits that expiry after the database clock passes it. Unknown-key controls
+  share one unpublished signing key without changing its ID or algorithm.
   Helper version checks share their stamped binary. Provider and store boundary checks
   read default-build imports without loading dependencies and retain their import
   restrictions. Proxy log waits wake after captured records are published; key-cache
