@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -331,21 +332,24 @@ func TestTheSettingsCopyRunsItsRoleBeforeTestingReadsHelp(t *testing.T) {
 	}
 }
 
-// The parent reads every server and database setting before the child's first harness statement
-// and after its exit. The child builds a fresh server template with the real migrations, clones
-// it, makes Empty and a filled template and clone, then drops every database it made.
+// The parent starts a private server, then reads every server and database setting before the
+// child's first harness statement and after its exit. The child builds a fresh server template
+// with the real migrations, clones it, makes Empty and a filled template and clone, then drops
+// every database it made.
 func TestTheHarnessChangesNoSettingOfTheServer(t *testing.T) {
 	// Not parallel: compares settings of the whole server across a child's complete lifecycle.
 	if err := settingsCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
-	raw, set, err := serverFromEnv()
+	_, set, err := serverFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !set {
 		t.Skip(DatabaseURLEnv + " is unset")
 	}
+	t.Setenv(DatabaseURLEnv, "")
+	raw := testpg.URL(t)
 	server, err := url.Parse(raw)
 	if err != nil {
 		t.Fatal("the server URL does not parse")
@@ -358,7 +362,7 @@ func TestTheHarnessChangesNoSettingOfTheServer(t *testing.T) {
 	defer reader.Close(ctx)
 	before := readServerSettings(t, reader)
 	stdout, stderr, childErr := testwait.RunChild(t, os.Args[0], storeRunsChildTimeout,
-		"^TestTheHarnessChangesNoSettingOfTheServerChild$", settingsChildEnv+"="+randomHex(t, 8))
+		"^TestTheHarnessChangesNoSettingOfTheServerChild$", settingsChildEnv+"="+randomHex(t, 8), DatabaseURLEnv+"="+raw)
 	after := readServerSettings(t, reader)
 	for _, part := range []struct {
 		what          string

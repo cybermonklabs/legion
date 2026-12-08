@@ -417,5 +417,8 @@ The package's own tests run the checkout's listener (`testbuild.EnvoyBinary(t, "
 
 A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on `packages/envoy/scripts/dev-postgres.sh`'s container.
 `storetest`'s `TestTheHarnessChangesNoSettingOfTheServer` holds the harness to that from its first statement.
-It starts a copy of its own test binary under the rule of [a Go test that starts a copy of its own test binary](a-go-test-that-starts-a-copy-of-its-own-test-binary.md), and reads every server and database setting before the copy starts and after it has exited.
+The serial parent clears `DISPATCH_TEST_DATABASE_URL` before calling `internal/testpg.URL`, so the helper starts a private server with CI's Postgres image and registers its cleanup.
+Both snapshots use that server after its startup and preload setup, and only the marked copy receives its URL, through `testwait.RunChild`'s environment argument.
+Other test binaries keep their configured server URLs, not this private server's.
+The parent starts a copy of its own test binary under the rule of [a Go test that starts a copy of its own test binary](a-go-test-that-starts-a-copy-of-its-own-test-binary.md), and reads every server and database setting before the copy starts and after it has exited.
 The copy builds a server template under a fresh scheme with the real migrations, clones it, makes `Empty`, a filled template and its clone, and drops every database it made.
