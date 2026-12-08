@@ -283,13 +283,23 @@ func TestBuildAcross(t *testing.T) {
 	data := buildTestLoaded(b1, a2)
 	data.ranked[a1.Issue] = Ranked{a1, b1}
 	data.ranked[c1.Issue] = Ranked{c1, d1}
-	got := BuildAcross([]string{"A-2", "C-1", "A-1", "B-1"}, data)
-	want := Across{Order: []OrderEntry{
-		{Issue: "B-1"},
-		{Issue: "A-1", Inherits: true, RankSource: "B-1"},
-		{Issue: "C-1", Inherits: true, RankSource: "D-1"},
-		{Issue: "A-2"},
+	bInput, dInput := &rankInput{base: b1}, &rankInput{base: d1}
+	aInput := &rankInput{base: a1, lenders: []*rankInput{bInput}}
+	cInput := &rankInput{base: c1, lenders: []*rankInput{dInput}}
+	aInput.resolve()
+	cInput.resolve()
+	data.explanation = &rankExplanation{inputs: map[string]*rankInput{
+		"B-1": bInput, "A-1": aInput, "C-1": cInput, "D-1": dInput, "A-2": {base: a2},
 	}}
+	got := BuildAcross([]string{"A-2", "C-1", "A-1", "B-1"}, data)
+	want := wantAcross(
+		OrderEntry{Issue: "B-1"},
+		OrderEntry{Issue: "A-1", Inherits: true, RankSource: "B-1",
+			RankChain: []RankLink{{"B-1", "A-1"}}, RankInputs: []string{"B-1"}},
+		OrderEntry{Issue: "C-1", Inherits: true, RankSource: "D-1",
+			RankChain: []RankLink{{"D-1", "C-1"}}, RankInputs: []string{"D-1"}},
+		OrderEntry{Issue: "A-2"},
+	)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("BuildAcross = %+v, want %+v", got, want)
 	}
@@ -303,4 +313,20 @@ func TestBuildAcross(t *testing.T) {
 	if empty := BuildAcross(nil, newLoaded()); empty.Order == nil || len(empty.Order) != 0 || empty.Unread != nil {
 		t.Fatalf("BuildAcross of no keys = %+v, want an empty order", empty)
 	}
+}
+
+// wantAcross spells empty explanation arrays once for expected answers.
+func wantAcross(entries ...OrderEntry) Across {
+	for i := range entries {
+		if entries[i].RankChain == nil {
+			entries[i].RankChain = []RankLink{}
+		}
+		if entries[i].RankInputs == nil {
+			entries[i].RankInputs = []string{}
+		}
+		if entries[i].DoneBoundary == nil {
+			entries[i].DoneBoundary = []string{}
+		}
+	}
+	return Across{Order: entries}
 }

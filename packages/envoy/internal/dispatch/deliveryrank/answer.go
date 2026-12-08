@@ -93,6 +93,12 @@ func (data Loaded) inRankOrder(keys []string) []string {
 	return ordered
 }
 
+// RankLink is one stored blocked_by link, from dependent to prerequisite.
+type RankLink struct {
+	Issue     string `json:"issue"`
+	BlockedBy string `json:"blocked_by"`
+}
+
 // OrderEntry is one issue of an order across projects.
 type OrderEntry struct {
 	Issue string `json:"issue"`
@@ -102,6 +108,15 @@ type OrderEntry struct {
 	// it; it is left out otherwise. LoadAcross reads no issue the caller cannot read, so the
 	// caller can read it.
 	RankSource string `json:"rank_source,omitempty"`
+	// RankChain is a deterministic path of blocked_by links from RankSource to Issue.
+	// An issue that keeps its own rank has an empty chain.
+	RankChain []RankLink `json:"rank_chain" nullable:"false"`
+	// RankInputs names every distinct readable unfinished dependent, including those that
+	// do not supply the winning rank, in key byte order. It excludes Issue itself.
+	RankInputs []string `json:"rank_inputs" nullable:"false"`
+	// DoneBoundary names the distinct readable done issues blocked_by Issue or a RankInput,
+	// in key byte order. The dependency walk stops at them until they reopen.
+	DoneBoundary []string `json:"done_boundary" nullable:"false"`
 }
 
 // Across holds the order of exact keys of any projects or an unread result, never both.
@@ -110,8 +125,8 @@ type Across struct {
 	Unread *Unread
 }
 
-// BuildAcross orders the exact keys of a LoadAcross by CompareRanked, highest first, and names the
-// source of each rank an issue inherits.
+// BuildAcross orders the exact keys of a LoadAcross by CompareRanked, highest first, and explains
+// each rank using its source path, all unfinished inputs and the nearest done boundary.
 func BuildAcross(keys []string, loaded Loaded) Across {
 	if loaded.Unread != nil {
 		return Across{Unread: loaded.Unread}
@@ -119,9 +134,15 @@ func BuildAcross(keys []string, loaded Loaded) Across {
 	order := make([]OrderEntry, 0, len(keys))
 	for _, key := range loaded.inRankOrder(keys) {
 		ranked := loaded.ranked[key]
-		entry := OrderEntry{Issue: key, Inherits: ranked.Inherits()}
+		entry := OrderEntry{
+			Issue: key, Inherits: ranked.Inherits(),
+			RankChain: []RankLink{}, RankInputs: []string{}, DoneBoundary: []string{},
+		}
 		if entry.Inherits {
 			entry.RankSource = ranked.Effective.Issue
+		}
+		if loaded.explanation != nil {
+			loaded.explanation.describe(&entry)
 		}
 		order = append(order, entry)
 	}

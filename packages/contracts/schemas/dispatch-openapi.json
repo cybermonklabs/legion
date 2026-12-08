@@ -5078,7 +5078,7 @@
     },
     "/api/v1/delivery-rank": {
       "post": {
-        "description": "Read the delivery rank of up to 2000 issues of any projects from one snapshot. issues is required: each a valid issue key, once. order lists them highest first: by rank, then by own rank. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. inherits says whether an issue's rank is another issue's own rank, and rank_source names that issue. A credential that names one project reads each public project and each private project it names, and the read takes no input of any other project, as if its issues did not exist: such an issue lends no rank, and a key of it is answered unread RANK_INPUT_MISSING, as an issue that does not exist is, with words that name neither. If a bound stops the read, answer unread instead of a partial order. Writes no row and appends no event.",
+        "description": "Read the delivery rank of up to 2000 issues of any projects from one snapshot. issues is required: each a valid issue key, once. order lists them highest first: by rank, then by own rank. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. inherits says whether an issue's rank is another issue's own rank, and rank_source names that ultimate source. rank_chain lists a deterministic path of blocked_by links from that source to the requested issue, or an empty array for an own rank. rank_inputs lists all distinct readable unfinished dependents that can affect each key's rank, excluding the key itself, not only the winning source or path. done_boundary lists the distinct readable done issues blocked_by that key or one of its rank_inputs through a stored link; the walk stops at those issues until they reopen. rank_inputs and done_boundary are in key byte order, and all three arrays are present and non-null. Stack lending does not affect this order. A credential that names one project reads each public project and each private project it names, and the read takes no input of any other project, as if its issues did not exist: such an issue lends no rank and appears in no explanation or count, and a key of it is answered unread RANK_INPUT_MISSING, as an issue that does not exist is, with words that name neither. If a bound stops the read, answer unread instead of a partial order. Writes no row and appends no event.",
         "operationId": "postApiV1DeliveryRank",
         "parameters": [
           {
@@ -32407,11 +32407,29 @@
       },
       "OrderEntry": {
         "properties": {
+          "done_boundary": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "inherits": {
             "type": "boolean"
           },
           "issue": {
             "type": "string"
+          },
+          "rank_chain": {
+            "items": {
+              "$ref": "#/components/schemas/RankLink"
+            },
+            "type": "array"
+          },
+          "rank_inputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "rank_source": {
             "type": "string"
@@ -32419,7 +32437,10 @@
         },
         "required": [
           "issue",
-          "inherits"
+          "inherits",
+          "rank_chain",
+          "rank_inputs",
+          "done_boundary"
         ],
         "type": "object"
       },
@@ -34203,6 +34224,21 @@
         },
         "required": [
           "queued"
+        ],
+        "type": "object"
+      },
+      "RankLink": {
+        "properties": {
+          "blocked_by": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue",
+          "blocked_by"
         ],
         "type": "object"
       },

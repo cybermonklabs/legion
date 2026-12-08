@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,11 +39,12 @@ func TestDeliveryRankOrderRanksIssuesOfAnyProjects(t *testing.T) {
 	x2 := rig.issue(t, b, "Two links down", map[string]any{"blocked_by": []string{x3}})
 	x1 := rig.issue(t, a, "One link down", map[string]any{"blocked_by": []string{x2}})
 	top := rig.issue(t, b, "Top of the board", map[string]any{"blocked_by": []string{x1}})
+	nonWinning := rig.issue(t, a, "Non-winning dependent", map[string]any{"blocked_by": []string{x2}})
 	foot := rig.issue(t, b, "Beyond the done link end", nil)
 	mid := rig.issue(t, a, "Done link end", map[string]any{"blocked_by": []string{foot}})
 	broken := rig.issue(t, b, "Top of a broken chain", map[string]any{"blocked_by": []string{mid}})
 	for issue, rank := range map[string]string{
-		top: "a", broken: "b", b1: "f", a1: "m", a2: "q", b3: "q", b2: "t", foot: "w", x1: "x", x2: "y", x3: "z",
+		top: "a", broken: "b", b1: "f", a1: "m", a2: "q", b3: "q", b2: "t", foot: "w", x1: "x", x2: "y", x3: "z", nonWinning: "zz",
 	} {
 		setBoardRank(t, rig.database, issue, rank)
 	}
@@ -62,11 +64,16 @@ func TestDeliveryRankOrderRanksIssuesOfAnyProjects(t *testing.T) {
 			{"one order across projects", []string{b2, a1, b1}, []deliveryrank.OrderEntry{{Issue: b1}, {Issue: a1}, {Issue: b2}}},
 			{"one board rank string, earlier creation first", []string{a2, b3}, []deliveryrank.OrderEntry{{Issue: b3}, {Issue: a2}}},
 			{"three links down inherits the top's rank", []string{b1, x3, x2}, []deliveryrank.OrderEntry{
-				{Issue: x2, Inherits: true, RankSource: top}, {Issue: x3, Inherits: true, RankSource: top}, {Issue: b1},
+				{Issue: x2, Inherits: true, RankSource: top,
+					RankChain: []deliveryrank.RankLink{{Issue: top, BlockedBy: x1}, {Issue: x1, BlockedBy: x2}}, RankInputs: []string{top, x1, nonWinning}},
+				{Issue: x3, Inherits: true, RankSource: top,
+					RankChain: []deliveryrank.RankLink{{Issue: top, BlockedBy: x1}, {Issue: x1, BlockedBy: x2}, {Issue: x2, BlockedBy: x3}}, RankInputs: []string{top, x1, x2, nonWinning}},
+				{Issue: b1},
 			}},
-			{"a done link end breaks inheritance", []string{foot, a1}, []deliveryrank.OrderEntry{{Issue: a1}, {Issue: foot}}},
+			{"a done link end breaks inheritance", []string{foot, a1}, []deliveryrank.OrderEntry{{Issue: a1}, {Issue: foot, DoneBoundary: []string{mid}}}},
 		} {
 			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				tc.want = wantRankOrder(tc.want...)
 				call := rig.caller.presenting(t, http.MethodPost, "/api/"+version+"/delivery-rank", scopedToken, deliveryRankOrderRequest{Issues: tc.issues})
 				call.Header.Set("Idempotency-Key", "order-"+version+"-"+tc.name)
 				answer := requireDeliveryRankOrder(t, rig.serve(call))
@@ -122,7 +129,7 @@ func TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne(t *testing.T) {
 				t.Fatalf("%s: a refusal names %s: %s / %s", version, named, private.Body.String(), missing.Body.String())
 			}
 		}
-		want := []deliveryrank.OrderEntry{{Issue: hidden}, {Issue: visible}}
+		want := wantRankOrder(deliveryrank.OrderEntry{Issue: hidden}, deliveryrank.OrderEntry{Issue: visible})
 		for name, response := range map[string]*httptest.ResponseRecorder{
 			"the token that names the private project": rig.send(t, namingToken, http.MethodPost, path, deliveryRankOrderRequest{Issues: []string{visible, hidden}}),
 			"the person": rig.asPerson(t, http.MethodPost, path, deliveryRankOrderRequest{Issues: []string{visible, hidden}}),
@@ -161,7 +168,7 @@ func TestDeliveryRankOrderReadsNoIssueTheCallerCannotRead(t *testing.T) {
 		path := "/api/" + version + "/delivery-rank"
 		response := rig.send(t, scopedToken, http.MethodPost, path, request)
 		answer := requireDeliveryRankOrder(t, response)
-		if want := []deliveryrank.OrderEntry{{Issue: b1}, {Issue: a1}, {Issue: b2}, {Issue: foot}}; !reflect.DeepEqual(answer.Order, want) {
+		if want := wantRankOrder(deliveryrank.OrderEntry{Issue: b1}, deliveryrank.OrderEntry{Issue: a1}, deliveryrank.OrderEntry{Issue: b2}, deliveryrank.OrderEntry{Issue: foot}); !reflect.DeepEqual(answer.Order, want) {
 			t.Fatalf("%s: order %+v, want %+v, as if no private issue existed", version, answer.Order, want)
 		}
 		var members map[string]json.RawMessage
@@ -176,9 +183,13 @@ func TestDeliveryRankOrderReadsNoIssueTheCallerCannotRead(t *testing.T) {
 				t.Errorf("%s: the order exposes %q: %s", version, secret, response.Body.String())
 			}
 		}
-		want := []deliveryrank.OrderEntry{
-			{Issue: b2, Inherits: true, RankSource: hidden}, {Issue: foot, Inherits: true, RankSource: top}, {Issue: b1}, {Issue: a1},
-		}
+		want := wantRankOrder(
+			deliveryrank.OrderEntry{Issue: b2, Inherits: true, RankSource: hidden,
+				RankChain: []deliveryrank.RankLink{{Issue: hidden, BlockedBy: b2}}, RankInputs: []string{hidden}},
+			deliveryrank.OrderEntry{Issue: foot, Inherits: true, RankSource: top,
+				RankChain: []deliveryrank.RankLink{{Issue: top, BlockedBy: mid}, {Issue: mid, BlockedBy: foot}}, RankInputs: []string{top, mid}},
+			deliveryrank.OrderEntry{Issue: b1}, deliveryrank.OrderEntry{Issue: a1},
+		)
 		for name, response := range map[string]*httptest.ResponseRecorder{
 			"the token that names the private project": rig.send(t, namingToken, http.MethodPost, path, request),
 			"the person": rig.asPerson(t, http.MethodPost, path, request),
@@ -240,5 +251,28 @@ func requireDeliveryRankOrder(t *testing.T, response *httptest.ResponseRecorder)
 	if answer.Order == nil || answer.ReadAt.IsZero() {
 		t.Fatalf("rank order %s, want an order and a snapshot time", response.Body.String())
 	}
+	for _, entry := range answer.Order {
+		if entry.RankChain == nil || entry.RankInputs == nil || entry.DoneBoundary == nil {
+			t.Fatalf("rank order %s has a null or omitted explanation array for %s", response.Body.String(), entry.Issue)
+		}
+	}
 	return answer
+}
+
+// wantRankOrder fills empty arrays and sorts the expected key sets, never the path or order.
+func wantRankOrder(entries ...deliveryrank.OrderEntry) []deliveryrank.OrderEntry {
+	for i := range entries {
+		if entries[i].RankChain == nil {
+			entries[i].RankChain = []deliveryrank.RankLink{}
+		}
+		if entries[i].RankInputs == nil {
+			entries[i].RankInputs = []string{}
+		}
+		if entries[i].DoneBoundary == nil {
+			entries[i].DoneBoundary = []string{}
+		}
+		slices.Sort(entries[i].RankInputs)
+		slices.Sort(entries[i].DoneBoundary)
+	}
+	return entries
 }

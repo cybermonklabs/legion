@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -167,25 +168,33 @@ func TestLoadAcross(t *testing.T) {
 		want     Across
 	}{
 		{"one order across projects", []string{"AA-1", "BB-2", "BB-1"}, Readable{},
-			Across{Order: []OrderEntry{{Issue: "BB-1"}, {Issue: "AA-1"}, {Issue: "BB-2"}}}},
+			wantAcross(OrderEntry{Issue: "BB-1"}, OrderEntry{Issue: "AA-1"}, OrderEntry{Issue: "BB-2"})},
 		{"one board rank string, earlier creation first whatever the keys", []string{"AA-2", "BB-3"}, Readable{},
-			Across{Order: []OrderEntry{{Issue: "BB-3"}, {Issue: "AA-2"}}}},
+			wantAcross(OrderEntry{Issue: "BB-3"}, OrderEntry{Issue: "AA-2"})},
 		{"three links down inherits the top's rank across projects", []string{"BB-1", "AA-4", "CC-1"}, Readable{},
-			Across{Order: []OrderEntry{{Issue: "CC-1", Inherits: true, RankSource: "BB-4"}, {Issue: "AA-4", Inherits: true, RankSource: "BB-4"}, {Issue: "BB-1"}}}},
+			wantAcross(
+				OrderEntry{Issue: "CC-1", Inherits: true, RankSource: "BB-4",
+					RankChain: []RankLink{{"BB-4", "AA-3"}, {"AA-3", "CC-1"}}, RankInputs: []string{"AA-3", "BB-4"}},
+				OrderEntry{Issue: "AA-4", Inherits: true, RankSource: "BB-4",
+					RankChain: []RankLink{{"BB-4", "AA-3"}, {"AA-3", "CC-1"}, {"CC-1", "AA-4"}}, RankInputs: []string{"AA-3", "BB-4", "CC-1"}},
+				OrderEntry{Issue: "BB-1"})},
 		{"a done link end breaks inheritance", []string{"CC-2", "AA-1"}, Readable{},
-			Across{Order: []OrderEntry{{Issue: "AA-1"}, {Issue: "CC-2"}}}},
+			wantAcross(OrderEntry{Issue: "AA-1"}, OrderEntry{Issue: "CC-2", DoneBoundary: []string{"AA-5"}})},
 		{"a dependent the caller cannot read lends no rank", []string{"AA-1", "BB-7", "BB-1"}, Readable{},
-			Across{Order: []OrderEntry{{Issue: "BB-1"}, {Issue: "AA-1"}, {Issue: "BB-7"}}}},
+			wantAcross(OrderEntry{Issue: "BB-1"}, OrderEntry{Issue: "AA-1"}, OrderEntry{Issue: "BB-7"})},
 		{"a dependent the caller reads lends its rank and its name", []string{"AA-1", "BB-7", "BB-1"}, readsHH,
-			Across{Order: []OrderEntry{{Issue: "BB-7", Inherits: true, RankSource: "HH-1"}, {Issue: "BB-1"}, {Issue: "AA-1"}}}},
+			wantAcross(OrderEntry{Issue: "BB-7", Inherits: true, RankSource: "HH-1",
+				RankChain: []RankLink{{"HH-1", "BB-7"}}, RankInputs: []string{"HH-1"}}, OrderEntry{Issue: "BB-1"}, OrderEntry{Issue: "AA-1"})},
 		{"a reader of every project reads the private dependent", []string{"AA-1", "BB-7", "BB-1"}, Readable{Every: true},
-			Across{Order: []OrderEntry{{Issue: "BB-7", Inherits: true, RankSource: "HH-1"}, {Issue: "BB-1"}, {Issue: "AA-1"}}}},
+			wantAcross(OrderEntry{Issue: "BB-7", Inherits: true, RankSource: "HH-1",
+				RankChain: []RankLink{{"HH-1", "BB-7"}}, RankInputs: []string{"HH-1"}}, OrderEntry{Issue: "BB-1"}, OrderEntry{Issue: "AA-1"})},
 		{"a chain through an issue the caller cannot read lends nothing past it", []string{"AA-6", "AA-1"}, Readable{},
-			Across{Order: []OrderEntry{{Issue: "AA-1"}, {Issue: "AA-6"}}}},
+			wantAcross(OrderEntry{Issue: "AA-1"}, OrderEntry{Issue: "AA-6"})},
 		{"a chain through an issue the caller reads lends the top's rank", []string{"AA-6", "AA-1"}, readsHH,
-			Across{Order: []OrderEntry{{Issue: "AA-6", Inherits: true, RankSource: "BB-8"}, {Issue: "AA-1"}}}},
+			wantAcross(OrderEntry{Issue: "AA-6", Inherits: true, RankSource: "BB-8",
+				RankChain: []RankLink{{"BB-8", "HH-2"}, {"HH-2", "AA-6"}}, RankInputs: []string{"BB-8", "HH-2"}}, OrderEntry{Issue: "AA-1"})},
 		{"a private issue the caller reads is read", []string{"HH-1", "BB-1"}, readsHH,
-			Across{Order: []OrderEntry{{Issue: "HH-1"}, {Issue: "BB-1"}}}},
+			wantAcross(OrderEntry{Issue: "HH-1"}, OrderEntry{Issue: "BB-1"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loaded, err := LoadAcross(t.Context(), snapshot(t, db), tc.keys, tc.readable)
@@ -356,6 +365,20 @@ func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 		t.Fatalf("unread = %+v, issue count = %d, rank %+v; want a decision with %d issues and the rank of CORE-41",
 			answer.Unread, len(answer.ReadSet.Issues), loaded.ranked["CORE-1"], links+1)
 	}
+	across, err := LoadAcross(t.Context(), snapshot(t, db), starting, Readable{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := OrderEntry{Issue: "CORE-1", Inherits: true, RankSource: "CORE-41"}
+	for n := links + 1; n > 1; n-- {
+		key := fmt.Sprintf("CORE-%d", n)
+		want.RankChain = append(want.RankChain, RankLink{Issue: key, BlockedBy: fmt.Sprintf("CORE-%d", n-1)})
+		want.RankInputs = append(want.RankInputs, key)
+	}
+	slices.Sort(want.RankInputs)
+	if got, expected := BuildAcross(starting, across), wantAcross(want); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("long-chain answer = %+v, want %+v", got, expected)
+	}
 
 	seed(t, db, `insert into issue_links (issue_key, kind, target_key) values ('CORE-1', 'blocked_by', 'CORE-41')`)
 	loaded, err = Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, nil)
@@ -366,6 +389,13 @@ func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 	assertUnread(t, answer, RankBound)
 	if strings.Contains(answer.Unread.Reason, "CORE-") {
 		t.Fatalf("the cycle refusal names an input: %q", answer.Unread.Reason)
+	}
+	across, err = LoadAcross(t.Context(), snapshot(t, db), starting, Readable{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := BuildAcross(starting, across); got.Unread == nil || got.Unread.Code != RankBound || got.Order != nil {
+		t.Fatalf("cycle answer = %+v, want only unread %s", got, RankBound)
 	}
 }
 

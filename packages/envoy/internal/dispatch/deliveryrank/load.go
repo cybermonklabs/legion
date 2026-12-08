@@ -44,6 +44,7 @@ type Loaded struct {
 	ranked       map[string]Ranked
 	readSet      ReadSet
 	hiddenInputs bool
+	explanation  *rankExplanation // Only LoadAcross retains its graph for the answer.
 }
 
 // Load reads the ranking inputs for the exact returned, starting and holding keys of one
@@ -94,10 +95,11 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 }
 
 // LoadAcross reads the ranking inputs for exact keys of any projects, with the bounds and the
-// snapshot rules of Load, from the issues of the projects readable covers alone. An issue of any
-// other project is no input, as if it did not exist: a key of it answers exactly as a key no issue
-// holds, so the answer tells neither apart, and it lends no rank, to no issue it is blocked by and
-// through no link of a chain. The caller validates the key syntax, uniqueness and MaxCandidates.
+// snapshot rules of Load, from the issues of the projects readable covers alone. It also retains
+// the dependency graph and reads its nearest readable done dependents for rank explanations.
+// An issue of any other project is no input, as if it did not exist: a key of it answers exactly
+// as a key no issue holds, and it lends no rank through any link of a chain. The caller validates
+// the key syntax, uniqueness and MaxCandidates.
 func LoadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (Loaded, error) {
 	return loadAcross(ctx, tx, keys, readable, MaxClosure)
 }
@@ -117,7 +119,16 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 	if found != len(keys) {
 		return unread(RankInputMissing, "one or more requested issues were not found"), nil
 	}
-	return newLoaded().rank(ctx, tx, keys, readable, readable.Covers, closureLimit)
+	data := newLoaded()
+	data.explanation = &rankExplanation{}
+	data, err := data.rank(ctx, tx, keys, readable, readable.Covers, closureLimit)
+	if err != nil || data.Unread != nil || len(keys) == 0 {
+		return data, err
+	}
+	if err := data.explanation.readDone(ctx, tx, readable); err != nil {
+		return Loaded{}, err
+	}
+	return data, nil
 }
 
 // Each holds the rank of each key of a LoadEach: Ranked holds each key whose rank was read, and
@@ -262,6 +273,9 @@ func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, 
 		if input := inputs[key]; input.resolve() {
 			ranked[key] = Ranked{Own: input.base, Effective: input.effective}
 		}
+	}
+	if data.explanation != nil {
+		data.explanation.inputs = inputs
 	}
 	return ranked, nil, nil
 }
