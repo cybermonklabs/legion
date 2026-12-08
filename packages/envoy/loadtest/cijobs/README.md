@@ -301,9 +301,13 @@ Requests are not deduplicated by GUID across sweeps.
 
 For sweeps with summaries, the observed request range is `redelivered + request_refused` through that sum plus `rate_limited + expired`.
 Failed sweeps have no summary counts.
-Each adds a MODEL contribution equal to the largest summary upper bound in the window.
-The model records that bound and the number of failed sweeps, including an explicit zero basis where every summary upper bound was zero.
-Without any summary, the request axis remains unknown.
+Each adds a MODEL contribution equal to the sweep's own request cap, `SweepRequestCap`, which is 300.
+In `packages/envoy/internal/dispatch/redeliver/sweep.go`, `defaultRequests` is 300, and `Sweeper.MaxRequests` "caps redelivery requests per sweep; zero is 300".
+Only `sweep_test.go` sets `MaxRequests` in this repository, so Dispatch runs with the 300 default.
+So failed sweeps × 300 is an upper end that the code proves, even where the busiest summary sweep sent fewer requests.
+The reading keeps the measured summary range, the busiest summary sweep's upper end as an observation, the cap, and the model part's share of the axis in percent.
+A window with failed sweeps and no summary sweep still gets this model.
+Only a window with no sweep line at all leaves the request axis unknown.
 The profile basis is the summary upper end plus this failed-sweep model.
 
 Managed Prometheus reads `max by (pod)` of the stream's last sequence at both endpoints.
@@ -322,7 +326,7 @@ It uses 100 attempts per page and one first page per observed sweep.
 The delivery-dependent part is the relay delivery count times the mean listing horizon divided by the mean sweep gap and by 100.
 The steady horizon is 66 minutes, the first sweep uses 72 hours, and a gap can widen it.
 The summary timestamp minus its `since` is a conservative horizon proxy because it includes the sweep's duration.
-Failed sweeps use the largest observed summary horizon.
+Failed sweeps use the largest observed summary horizon, so a window without a summary sweep leaves the list requests unknown.
 
 `sweep-readings.json` records the window, completeness causes, summary and failed counts, observations, replica sequences and every value's measured/model label, source, command and basis.
 Unknown numeric values are JSON `null`, not zero.
@@ -399,6 +403,7 @@ Stored sizes add the subject and a `Nats-Msg-Id` header block, as a model of INF
 Sizes and the 72-hour retained population use `NearestRank` and state their basis.
 
 The sweep's values are copied from `sweep-readings.json` of the same window with their sources, commands and marks.
+A reading whose failed sweeps' requests are not failed sweeps × 300, or that names another cap, is a cause.
 Project and service values in a command are replaced by placeholders.
 `-sweep-hour` adds a reading of the combined busiest hour.
 
@@ -422,6 +427,7 @@ ci-jobs verify -inventory "$out/ci-inventory.json" \
 It checks the population against its own source lines and every installation's repository-list answers.
 It replays each state's uploaded parts and compares the saved cursor with the replay.
 It names a COMPLETE mark beside any cause the evidence holds, a cause the document omits, and a count, mark, source, refusal, waiting entry, size or sweep value that differs.
+It also holds the document's own sweep values to the rule: the cap is 300, the failed sweeps' requests are failed sweeps × 300, and the redelivery-request axis is the summary upper end plus that model.
 Each `-reread` result must agree within 5%.
 It prints one `FAIL <code>: <detail>` line for each failed condition and exits 1, or prints `PASS` and exits 0.
 A local pass does not replace the live reads of the external producer proof.

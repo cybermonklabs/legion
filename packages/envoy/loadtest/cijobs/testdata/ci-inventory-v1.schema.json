@@ -401,7 +401,7 @@
     "sweep": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["readings_sha256", "complete", "summary_sweeps", "failed_sweeps", "summary_request_lower", "summary_request_upper", "summary_range", "failed_requests", "redelivery_requests", "profile_redelivery_basis", "failure_share", "relay_deliveries", "writes", "list_requests", "mean_gap_seconds", "mean_per_second", "busiest_hour", "one_times_basis"],
+      "required": ["readings_sha256", "complete", "summary_sweeps", "failed_sweeps", "summary_request_lower", "summary_request_upper", "summary_range", "busiest_summary_request_upper", "sweep_request_cap", "failed_requests", "failed_model_share_percent", "redelivery_requests", "profile_redelivery_basis", "failure_share", "relay_deliveries", "writes", "list_requests", "mean_gap_seconds", "mean_per_second", "busiest_hour", "one_times_basis"],
       "properties": {
         "readings_sha256": {"$ref": "#/$defs/sha256"},
         "complete": {"type": "boolean"},
@@ -410,7 +410,10 @@
         "summary_request_lower": {"$ref": "#/$defs/count"},
         "summary_request_upper": {"$ref": "#/$defs/count"},
         "summary_range": {"$ref": "#/$defs/reading"},
+        "busiest_summary_request_upper": {"anyOf": [{"$ref": "#/$defs/count"}, {"type": "null"}]},
+        "sweep_request_cap": {"type": "integer", "minimum": 0},
         "failed_requests": {"$ref": "#/$defs/reading"},
+        "failed_model_share_percent": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 100}, {"type": "null"}]},
         "redelivery_requests": {"$ref": "#/$defs/reading"},
         "profile_redelivery_basis": {"type": "string", "minLength": 1},
         "failure_share": {"$ref": "#/$defs/reading"},

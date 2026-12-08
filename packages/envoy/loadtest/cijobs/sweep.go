@@ -59,30 +59,35 @@ type SweepEvidence struct {
 	Status  int             `json:"status"`
 }
 type SweepReadings struct {
-	Version                int                `json:"version"`
-	Window                 ReadingWindow      `json:"window"`
-	Complete               bool               `json:"complete"`
-	Causes                 []string           `json:"incompleteness_causes"`
-	SummarySweeps          int                `json:"summary_sweeps"`
-	FailedSweeps           int                `json:"failed_sweeps"`
-	DuplicateLines         int                `json:"duplicate_lines"`
-	IgnoredLines           int                `json:"ignored_lines"`
-	SummaryRequestLower    float64            `json:"summary_request_lower"`
-	SummaryRequestUpper    float64            `json:"summary_request_upper"`
-	SummaryRangeProvenance ReadingValue       `json:"summary_range_provenance"`
-	FailedRequests         ReadingValue       `json:"failed_requests"`
-	RedeliveryRequests     ReadingValue       `json:"redelivery_requests"`
-	ProfileRedeliveryBasis string             `json:"profile_redelivery_basis"`
-	FailureShare           ReadingValue       `json:"failure_share"`
-	RelayDeliveries        ReadingValue       `json:"relay_deliveries"`
-	Writes                 ReadingValue       `json:"writes"`
-	ListRequests           ReadingValue       `json:"list_requests"`
-	MeanGapSeconds         *float64           `json:"mean_gap_seconds"`
-	SteadyLookbackSeconds  int                `json:"steady_lookback_seconds"`
-	FirstLookbackSeconds   int                `json:"first_lookback_seconds"`
-	Observations           []SweepObservation `json:"observations"`
-	Sequences              []SweepSequence    `json:"sequences"`
-	Evidence               []SweepEvidence    `json:"evidence"`
+	Version                int           `json:"version"`
+	Window                 ReadingWindow `json:"window"`
+	Complete               bool          `json:"complete"`
+	Causes                 []string      `json:"incompleteness_causes"`
+	SummarySweeps          int           `json:"summary_sweeps"`
+	FailedSweeps           int           `json:"failed_sweeps"`
+	DuplicateLines         int           `json:"duplicate_lines"`
+	IgnoredLines           int           `json:"ignored_lines"`
+	SummaryRequestLower    float64       `json:"summary_request_lower"`
+	SummaryRequestUpper    float64       `json:"summary_request_upper"`
+	SummaryRangeProvenance ReadingValue  `json:"summary_range_provenance"`
+	// BusiestSummaryRequestUpper is an observation beside the cap, never the failed-sweep basis.
+	BusiestSummaryRequestUpper *float64     `json:"busiest_summary_request_upper"`
+	SweepRequestCap            int          `json:"sweep_request_cap"`
+	FailedRequests             ReadingValue `json:"failed_requests"`
+	// FailedModelSharePercent is the failed-sweep model's part of the redelivery-request axis.
+	FailedModelSharePercent *float64           `json:"failed_model_share_percent"`
+	RedeliveryRequests      ReadingValue       `json:"redelivery_requests"`
+	ProfileRedeliveryBasis  string             `json:"profile_redelivery_basis"`
+	FailureShare            ReadingValue       `json:"failure_share"`
+	RelayDeliveries         ReadingValue       `json:"relay_deliveries"`
+	Writes                  ReadingValue       `json:"writes"`
+	ListRequests            ReadingValue       `json:"list_requests"`
+	MeanGapSeconds          *float64           `json:"mean_gap_seconds"`
+	SteadyLookbackSeconds   int                `json:"steady_lookback_seconds"`
+	FirstLookbackSeconds    int                `json:"first_lookback_seconds"`
+	Observations            []SweepObservation `json:"observations"`
+	Sequences               []SweepSequence    `json:"sequences"`
+	Evidence                []SweepEvidence    `json:"evidence"`
 }
 
 // SweepInputs contains parsed source answers, before any estimate is made.
@@ -96,10 +101,25 @@ type SweepInputs struct {
 	Command                      string
 }
 
+// SweepRequestCap is the production sweep's request cap. In
+// packages/envoy/internal/dispatch/redeliver/sweep.go, defaultRequests is 300 and
+// Sweeper.MaxRequests "caps redelivery requests per sweep; zero is 300". Only sweep_test.go sets
+// MaxRequests in this repository. That package is not imported here.
+const SweepRequestCap = 300
+
+// ProfileRedeliveryBasis names the profile's redelivery-request axis: an upper end.
+const ProfileRedeliveryBasis = "summary upper bound plus each failed sweep at the sweep's request cap (MODEL)"
+
+// failedSweepBasis states why each failed sweep counts the cap: failed lines report no requests,
+// and the sweep stops asking at its cap, so failed sweeps × cap is an upper end the code proves.
+const failedSweepBasis = "Each failed sweep counts the sweep's own request cap, an upper end the code proves; failed lines do not report their requests. " +
+	"packages/envoy/internal/dispatch/redeliver/sweep.go: defaultRequests = 300, and Sweeper.MaxRequests " +
+	`"caps redelivery requests per sweep; zero is 300". A read of this repository finds MaxRequests set only in sweep_test.go, so Dispatch runs with the 300 default.`
+
 // SummarizeSweep follows the production summary outcomes. A GUID can be requested again by
 // a later sweep; only copied log entries are deduplicated, never requests across sweeps.
 func SummarizeSweep(in SweepInputs) (SweepReadings, error) {
-	r := SweepReadings{Version: 1, Window: in.Window, Complete: true, Causes: []string{}, ProfileRedeliveryBasis: "summary upper bound plus failed-sweep MODEL", SteadyLookbackSeconds: 66 * 60, FirstLookbackSeconds: 72 * 3600}
+	r := SweepReadings{Version: 1, Window: in.Window, Complete: true, Causes: []string{}, SweepRequestCap: SweepRequestCap, ProfileRedeliveryBasis: ProfileRedeliveryBasis, SteadyLookbackSeconds: 66 * 60, FirstLookbackSeconds: 72 * 3600}
 	if !in.Window.valid() {
 		return r, errors.New("sweep window must have -from before -to")
 	}
@@ -108,8 +128,8 @@ func SummarizeSweep(in SweepInputs) (SweepReadings, error) {
 	}
 	unknown := func(cause string) { r.Complete = false; r.Causes = append(r.Causes, cause) }
 	r.SummaryRangeProvenance = value("MEASURED", "Cloud Logging textPayload", "Range over sweeps that logged a summary only: lower=redelivered+request_refused; upper=lower+rate_limited+expired. deliveries is not a request count.", nil)
-	r.FailedRequests = value("MODEL", "Cloud Logging textPayload", "For each failed sweep, use the largest summary upper bound in this window; failed lines do not report their requests.", nil)
-	r.RedeliveryRequests = value("MODEL", "Cloud Logging textPayload", "Profile upper end: measured summary upper bound plus the separately labelled failed-sweep MODEL.", nil)
+	r.FailedRequests = value("MODEL", "Cloud Logging textPayload and the production sweep's request cap", failedSweepBasis, nil)
+	r.RedeliveryRequests = value("MODEL", "Cloud Logging textPayload", "Profile upper end: measured summary upper bound plus the separately labelled failed-sweep MODEL at the sweep's request cap.", nil)
 	r.FailureShare = value("MODEL", "Cloud Logging and Cloud Monitoring", "Profile redelivery requests, including the failed-sweep MODEL, divided by relay deliveries in the same window; common share for every event kind because neither source identifies a kind.", nil)
 	r.RelayDeliveries = value("MEASURED", "Cloud Monitoring run.googleapis.com/request_count", "Sum disjoint relay request-count series and their interval values in the window; an empty source is unknown.", nil)
 	r.Writes = value("MEASURED", "Managed Prometheus nats_stream_last_seq", "max by (pod) at both endpoints; keep each pod's end-minus-start and use the maximum replica delta, never a sum or rate() of the series. A sequence delta is writes, not retained messages.", nil)
@@ -173,15 +193,23 @@ func SummarizeSweep(in SweepInputs) (SweepReadings, error) {
 			r.MeanGapSeconds = new(gap)
 		}
 	}
-	if r.SummarySweeps == 0 {
-		unknown("no summary sweep supplies a request range or failed-sweep model basis")
+	if len(r.Observations) == 0 {
+		unknown("no sweep line in the window logs a summary or a failure, so its redelivery requests are unknown")
 	} else {
-		r.FailedRequests.Value = new(float64(r.FailedSweeps) * largestUpper)
-		r.FailedRequests.Basis += fmt.Sprintf(" Failed sweeps=%d; largest summary upper bound=%g requests.", r.FailedSweeps, largestUpper)
-		if largestUpper == 0 {
-			r.FailedRequests.Basis += " The basis summary sweeps recorded zero requests; this is a modelled zero, not missing failed intervals."
+		failed := float64(r.FailedSweeps * SweepRequestCap)
+		axis := r.SummaryRequestUpper + failed
+		share := 0.0
+		if axis > 0 {
+			share = 100 * failed / axis
 		}
-		r.RedeliveryRequests.Value = new(r.SummaryRequestUpper + *r.FailedRequests.Value)
+		r.FailedRequests.Value, r.RedeliveryRequests.Value, r.FailedModelSharePercent = new(failed), new(axis), new(share)
+		r.FailedRequests.Basis += fmt.Sprintf(" Failed sweeps=%d; cap=%d requests each; model=%g requests, %.3g%% of the redelivery-request axis.", r.FailedSweeps, SweepRequestCap, failed, share)
+		if r.SummarySweeps > 0 {
+			r.BusiestSummaryRequestUpper = new(largestUpper)
+			r.FailedRequests.Basis += fmt.Sprintf(" The busiest summary sweep's upper end was %g requests, an observation beside the cap.", largestUpper)
+		} else {
+			r.FailedRequests.Basis += " No sweep logged a summary in this window."
+		}
 		if r.FailedSweeps == 0 {
 			r.RedeliveryRequests.Mark = "MEASURED"
 		}
@@ -211,7 +239,7 @@ func SummarizeSweep(in SweepInputs) (SweepReadings, error) {
 		r.ListRequests.Value = new(float64(len(r.Observations)) + in.RelayDeliveries*meanHorizon / *r.MeanGapSeconds / 100)
 		r.ListRequests.Basis += fmt.Sprintf(" Mean gap=%g seconds; steady sweeps per delivery=%g.", *r.MeanGapSeconds, float64(r.SteadyLookbackSeconds) / *r.MeanGapSeconds)
 	} else {
-		unknown("list-request model has no summary, cadence, or relay delivery reading")
+		unknown("list-request model has no summary sweep listing horizon, cadence, or relay delivery reading")
 	}
 	validSequences := len(in.StartSequences) > 0 && len(in.StartSequences) == len(in.EndSequences)
 	pods := make([]string, 0, len(in.StartSequences))

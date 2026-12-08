@@ -609,7 +609,10 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 		if !readings.Complete {
 			cause(Cause{Code: "sweep", Detail: fmt.Sprintf("the sweep reading is incomplete for %d reasons it lists; a value it could not read is unknown, never 0", len(readings.Causes))})
 		}
-		sweep := &SweepInventory{ReadingsSHA256: sum, Complete: readings.Complete, SummarySweeps: readings.SummarySweeps, FailedSweeps: readings.FailedSweeps, SummaryRequestLower: readings.SummaryRequestLower, SummaryRequestUpper: readings.SummaryRequestUpper, ProfileRedeliveryBasis: readings.ProfileRedeliveryBasis, MeanGapSeconds: readings.MeanGapSeconds}
+		if readings.SweepRequestCap != SweepRequestCap || readings.FailedRequests.Value != nil && *readings.FailedRequests.Value != float64(readings.FailedSweeps*SweepRequestCap) {
+			cause(Cause{Code: "sweep", Detail: fmt.Sprintf("the sweep reading models its failed sweeps as %s requests with cap %d, not %d failed sweeps × the sweep's cap of %d; read the window again", number(readings.FailedRequests.Value), readings.SweepRequestCap, readings.FailedSweeps, SweepRequestCap)})
+		}
+		sweep := &SweepInventory{ReadingsSHA256: sum, Complete: readings.Complete, SummarySweeps: readings.SummarySweeps, FailedSweeps: readings.FailedSweeps, SummaryRequestLower: readings.SummaryRequestLower, SummaryRequestUpper: readings.SummaryRequestUpper, BusiestSummaryRequestUpper: readings.BusiestSummaryRequestUpper, SweepRequestCap: readings.SweepRequestCap, FailedModelSharePercent: readings.FailedModelSharePercent, ProfileRedeliveryBasis: readings.ProfileRedeliveryBasis, MeanGapSeconds: readings.MeanGapSeconds}
 		sweep.SummaryRange, sweep.FailedRequests, sweep.RedeliveryRequests = publicReading(readings.SummaryRangeProvenance), publicReading(readings.FailedRequests), publicReading(readings.RedeliveryRequests)
 		sweep.FailureShare, sweep.RelayDeliveries, sweep.Writes, sweep.ListRequests = publicReading(readings.FailureShare), publicReading(readings.RelayDeliveries), publicReading(readings.Writes), publicReading(readings.ListRequests)
 		sweep.MeanPerSecond = perSecond(readings.Window.To.Sub(readings.Window.From).Seconds(), readings.Writes, readings.ListRequests, readings.RedeliveryRequests)

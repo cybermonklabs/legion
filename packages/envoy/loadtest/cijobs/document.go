@@ -310,7 +310,12 @@ func (s *Summary) Document() string {
 		line("No sweep reading was supplied; its writes and requests are unknown.")
 	} else {
 		line("Read with `%s`.", s.Private.SweepCommand)
-		line("%d sweeps logged a summary and %d failed. The sweeps that logged a summary sent between %.6g and %.6g redelivery requests.", sweep.SummarySweeps, sweep.FailedSweeps, sweep.SummaryRequestLower, sweep.SummaryRequestUpper)
+		line("%d sweeps logged a summary and %d failed. The sweeps that logged a summary sent between %.6g and %.6g redelivery requests; the busiest of them sent at most %s.", sweep.SummarySweeps, sweep.FailedSweeps, sweep.SummaryRequestLower, sweep.SummaryRequestUpper, number(sweep.BusiestSummaryRequestUpper))
+		share := "unknown"
+		if p := sweep.FailedModelSharePercent; p != nil {
+			share = fmt.Sprintf("%.3g%%", *p)
+		}
+		line("Each failed sweep counts the sweep's own cap of %d requests (MODEL): %s requests, %s of the profile's redelivery-request axis.", sweep.SweepRequestCap, number(sweep.FailedRequests.Value), share)
 		line("The profile's redelivery-request axis: %s.", sweep.ProfileRedeliveryBasis)
 		line("")
 		line("| Value | Window total | Mean /s | Mark | Source | Basis |")

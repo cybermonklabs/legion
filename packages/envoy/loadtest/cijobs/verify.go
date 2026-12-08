@@ -98,6 +98,7 @@ func Verify(o VerifyOptions) ([]Finding, error) {
 	v.repositories(built, want, got)
 	v.axes(want, got)
 	v.rest(want, got)
+	v.sweepModel(got)
 	for _, path := range o.Rereads {
 		v.reread(path, got)
 	}
@@ -449,6 +450,29 @@ func (v *verifier) rest(want, got Inventory) {
 	}
 	if want.PercentileRule != got.PercentileRule || want.DeliveryBasis != got.DeliveryBasis || !strings.EqualFold(want.Schema, got.Schema) {
 		v.fail("provenance", "the inventory's percentile rule or delivery basis differs")
+	}
+}
+
+// sweepModel holds the document's own sweep values to P12's rule: each failed sweep counts the
+// production sweep's request cap, and the profile's axis is the summary upper end plus that model.
+func (v *verifier) sweepModel(got Inventory) {
+	s := got.Sweep
+	if s == nil {
+		return
+	}
+	if s.SweepRequestCap != SweepRequestCap {
+		v.fail("sweep-model", "the inventory's sweep cap is %d, not the production sweep's %d", s.SweepRequestCap, SweepRequestCap)
+	}
+	model := float64(s.FailedSweeps * SweepRequestCap)
+	lines := s.SummarySweeps + s.FailedSweeps
+	switch failed := s.FailedRequests.Value; {
+	case failed == nil && lines > 0:
+		v.fail("sweep-model", "the failed sweeps' requests are unknown beside %d sweep lines", lines)
+	case failed != nil && *failed != model:
+		v.fail("sweep-model", "the failed sweeps' requests are %g, not %d failed sweeps × the sweep's cap of %d = %g", *failed, s.FailedSweeps, SweepRequestCap, model)
+	}
+	if axis := s.RedeliveryRequests.Value; axis != nil && *axis != s.SummaryRequestUpper+model {
+		v.fail("sweep-model", "the redelivery-request axis %g is not the summary upper end %g plus the failed-sweep model %g", *axis, s.SummaryRequestUpper, model)
 	}
 }
 

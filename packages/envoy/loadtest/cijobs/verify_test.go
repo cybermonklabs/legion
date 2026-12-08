@@ -306,6 +306,34 @@ func TestTheVerifierFailsEachNegativeControl(t *testing.T) {
 	})
 }
 
+func TestTheVerifierHoldsTheFailedSweepModelToTheSweepsCap(t *testing.T) {
+	t.Parallel()
+	r, _ := summarized(t, synthWorld())
+	for _, row := range []struct {
+		name, text string
+		edit       func(sweep map[string]any)
+	}{
+		{"each failed sweep counted as the busiest summary", "the failed sweeps' requests are 6, not 1 failed sweeps × the sweep's cap of 300", func(s map[string]any) {
+			s["failed_requests"].(map[string]any)["value"], s["redelivery_requests"].(map[string]any)["value"] = 6, 23
+		}},
+		{"another cap", "the inventory's sweep cap is 6, not the production sweep's 300", func(s map[string]any) { s["sweep_request_cap"] = 6 }},
+		{"an axis that is not the summary upper end plus the model", "the redelivery-request axis 400 is not the summary upper end 17 plus the failed-sweep model 300", func(s map[string]any) {
+			s["redelivery_requests"].(map[string]any)["value"] = 400
+		}},
+		{"failed sweeps' requests left unknown", "the failed sweeps' requests are unknown beside 6 sweep lines", func(s map[string]any) {
+			s["failed_requests"].(map[string]any)["value"] = nil
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := copyDir(t, r.dir)
+			editJSON(t, filepath.Join(dir, InventoryFile), func(d map[string]any) { row.edit(d["sweep"].(map[string]any)) })
+			if f := findings(t, verifyOptions(dir)); !named(f, "sweep-model", row.text) {
+				t.Fatalf("no sweep-model finding naming %q in:\n%s", row.text, describeFindings(f))
+			}
+		})
+	}
+}
+
 func describeFindings(f []Finding) string {
 	var b strings.Builder
 	for _, x := range f {

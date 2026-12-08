@@ -300,11 +300,18 @@ func TestTheSummaryTakesTheWindowsSweepReadings(t *testing.T) {
 	t.Parallel()
 	_, s := synthInventory(t)
 	sweep := s.Inventory.Sweep
-	if sweep == nil || sweep.SummarySweeps != 5 || sweep.FailedSweeps != 1 || sweep.SummaryRequestLower != 12 || sweep.SummaryRequestUpper != 17 || *sweep.FailedRequests.Value != 6 || *sweep.RedeliveryRequests.Value != 23 || *sweep.Writes.Value != 60 {
+	// Five summaries (upper ends 1, 2, 3, 5 and 6) and one failed sweep at the 300-request cap.
+	if sweep == nil || sweep.SummarySweeps != 5 || sweep.FailedSweeps != 1 || sweep.SummaryRequestLower != 12 || sweep.SummaryRequestUpper != 17 || sweep.SweepRequestCap != 300 || *sweep.FailedRequests.Value != 300 || *sweep.RedeliveryRequests.Value != 317 || *sweep.BusiestSummaryRequestUpper != 6 || *sweep.FailedModelSharePercent != 100*300.0/317 || *sweep.Writes.Value != 60 {
 		t.Fatalf("sweep %+v", sweep)
 	}
-	if got := *sweep.MeanPerSecond["redelivery_requests"]; got != 23.0/604800 {
+	if got := *sweep.MeanPerSecond["redelivery_requests"]; got != 317.0/604800 {
 		t.Fatalf("redelivery rate %g", got)
+	}
+	doc := s.Document()
+	for _, text := range []string{"the busiest of them sent at most 6", "Each failed sweep counts the sweep's own cap of 300 requests (MODEL): 300 requests, 94.6% of the profile's redelivery-request axis"} {
+		if !strings.Contains(doc, text) {
+			t.Fatalf("the document does not state %q:\n%s", text, doc)
+		}
 	}
 	r := synthCollection(t)
 	writeSynthSweep(t, r.dir, "sweep-hour.json", ReadingWindow{From: time.Date(2026, 12, 7, 21, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 7, 22, 0, 0, 0, time.UTC)})
@@ -324,6 +331,18 @@ func TestTheSummaryTakesTheWindowsSweepReadings(t *testing.T) {
 	busy, err := BuildInventory(o)
 	if err != nil || busy.Inventory.Sweep.BusiestHour == nil || *busy.Inventory.Sweep.BusiestHour.PerSecond["writes"] != 60.0/3600 {
 		t.Fatalf("busiest-hour sweep reading %+v %v", busy.Inventory.Sweep, err)
+	}
+	// A reading that modelled each failed sweep by the busiest summary, as an earlier reader did.
+	o.SweepHour = ""
+	editJSON(t, filepath.Join(r.dir, "sweep-readings.json"), func(d map[string]any) {
+		delete(d, "sweep_request_cap")
+		d["failed_requests"].(map[string]any)["value"], d["redelivery_requests"].(map[string]any)["value"] = 6, 23
+	})
+	foreign, err := BuildInventory(o)
+	if err != nil || foreign.Inventory.Status != StatusIncomplete || !slices.ContainsFunc(foreign.Inventory.Causes, func(c Cause) bool {
+		return c.Code == "sweep" && strings.Contains(c.Detail, "not 1 failed sweeps × the sweep's cap of 300")
+	}) {
+		t.Fatalf("a reading under another failed-sweep model was taken: %+v %v", foreign.Inventory.Causes, err)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,15 +38,17 @@ func sweepTestInputs() SweepInputs {
 func TestTheSweepModelFollowsTheSweepsCode(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name      string
-		failed    int
-		summaries bool
-		want      *float64
+		name             string
+		failed           int
+		summaries        bool
+		want, failedWant *float64
+		busiest, share   *float64
+		complete         bool
 	}{
-		{"summaries alone", 0, true, new(float64(10))},
-		{"failed intervals add largest observed upper", 2, true, new(float64(20))},
-		{"failed without summary has no basis", 2, false, nil},
-		{"empty source is not zero", 0, false, nil},
+		{"summaries alone", 0, true, new(float64(10)), new(float64(0)), new(float64(5)), new(float64(0)), true},
+		{"each failed sweep counts the sweep's cap though the busiest summary sent 5", 2, true, new(float64(610)), new(float64(600)), new(float64(5)), new(100 * 600.0 / 610), true},
+		{"a window of failed sweeps alone is modelled from the cap", 2, false, new(float64(600)), new(float64(600)), nil, new(float64(100)), false},
+		{"empty source is not zero", 0, false, nil, nil, nil, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			in := sweepTestInputs()
@@ -60,30 +63,48 @@ func TestTheSweepModelFollowsTheSweepsCode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r.FailedSweeps != row.failed || !reflect.DeepEqual(r.RedeliveryRequests.Value, row.want) {
+			if r.FailedSweeps != row.failed || r.SweepRequestCap != 300 || !reflect.DeepEqual(r.RedeliveryRequests.Value, row.want) || !reflect.DeepEqual(r.FailedRequests.Value, row.failedWant) {
 				t.Fatalf("sweep counts/model %+v", r)
 			}
+			if !reflect.DeepEqual(r.BusiestSummaryRequestUpper, row.busiest) || !reflect.DeepEqual(r.FailedModelSharePercent, row.share) || r.Complete != row.complete {
+				t.Fatalf("busiest summary %v, model share %v, complete %t: %+v", r.BusiestSummaryRequestUpper, r.FailedModelSharePercent, r.Complete, r.Causes)
+			}
+			if row.want == nil {
+				if r.ListRequests.Value != nil || !slices.ContainsFunc(r.Causes, func(c string) bool { return strings.Contains(c, "no sweep line") }) {
+					t.Fatalf("empty source counted as zero: %+v", r)
+				}
+				return
+			}
+			if slices.ContainsFunc(r.Causes, func(c string) bool { return strings.Contains(c, "redelivery") }) {
+				t.Fatalf("a modelled request axis is still named unknown: %v", r.Causes)
+			}
+			basis := r.FailedRequests.Basis
+			for _, text := range []string{"Sweeper.MaxRequests", "defaultRequests = 300", "packages/envoy/internal/dispatch/redeliver/sweep.go", "only in sweep_test.go", fmt.Sprintf("Failed sweeps=%d", row.failed)} {
+				if r.FailedRequests.Mark != "MODEL" || !strings.Contains(basis, text) {
+					t.Fatalf("failed-sweep basis lacks %q: %s", text, basis)
+				}
+			}
 			if row.summaries {
-				if r.SummarySweeps != 2 || r.SummaryRequestLower != 6 || r.SummaryRequestUpper != 10 || r.FailedRequests.Mark != "MODEL" || *r.FailedRequests.Value != float64(row.failed*5) || !strings.Contains(r.FailedRequests.Basis, "largest") {
-					t.Fatalf("wrong range or failure model %+v", r)
+				if r.SummarySweeps != 2 || r.SummaryRequestLower != 6 || r.SummaryRequestUpper != 10 || !strings.Contains(basis, "busiest summary sweep's upper end was 5 requests") {
+					t.Fatalf("wrong range or busiest-sweep observation %+v", r)
 				}
 				if r.ListRequests.Mark != "MODEL" || r.ListRequests.Value == nil || *r.ListRequests.Value == 0 {
 					t.Fatalf("missing list model %+v", r.ListRequests)
 				}
-			} else if r.Complete || r.ListRequests.Value != nil {
-				t.Fatalf("empty summaries counted as zero: %+v", r)
+			} else if r.SummarySweeps != 0 || r.ListRequests.Value != nil || !slices.ContainsFunc(r.Causes, func(c string) bool { return strings.Contains(c, "listing horizon") }) {
+				t.Fatalf("a list model without an observed summary horizon: %+v", r)
 			}
 		})
 	}
-	t.Run("zero summary basis is a stated model, not an omitted failed interval", func(t *testing.T) {
+	t.Run("a zero summary bound still counts each failed sweep at the cap, never zero by omission", func(t *testing.T) {
 		in := sweepTestInputs()
 		for i := range in.Logs {
 			in.Logs[i] = sweepTestLine(in.Logs[i].Timestamp, "webhook redelivery sweep", 0, 0)
 		}
 		in.Logs = append(in.Logs, sweepTestLine(in.Window.From.Add(2*time.Minute), "webhook redelivery sweep failed", 0, 0))
 		r, err := SummarizeSweep(in)
-		if err != nil || !r.Complete || r.FailedRequests.Value == nil || *r.FailedRequests.Value != 0 || r.FailedRequests.Mark != "MODEL" || !strings.Contains(r.FailedRequests.Basis, "largest summary upper bound=0") || !strings.Contains(r.FailedRequests.Basis, "Failed sweeps=1") {
-			t.Fatalf("zero-basis failure model lost its evidence: %+v %v", r, err)
+		if err != nil || !r.Complete || r.FailedRequests.Value == nil || *r.FailedRequests.Value != 300 || *r.RedeliveryRequests.Value != 300 || r.FailedRequests.Mark != "MODEL" || *r.BusiestSummaryRequestUpper != 0 || *r.FailedModelSharePercent != 100 || !strings.Contains(r.FailedRequests.Basis, "Failed sweeps=1") {
+			t.Fatalf("zero-bound failure model lost its evidence: %+v %v", r, err)
 		}
 	})
 	t.Run("missing source timestamp is refused", func(t *testing.T) {
@@ -137,9 +158,11 @@ func TestTheSweepModelFollowsTheSweepsCode(t *testing.T) {
 func TestTheFailureShareIsTheSweepsRequestsOverTheRelaysDeliveries(t *testing.T) {
 	t.Parallel()
 	in := sweepTestInputs()
+	in.RelayDeliveries = 1000
 	in.Logs = append(in.Logs, sweepTestLine(in.Window.From.Add(2*time.Minute), "webhook redelivery sweep failed", 0, 0))
 	r, e := SummarizeSweep(in)
-	if e != nil || r.FailureShare.Value == nil || *r.FailureShare.Value != 0.15 {
+	// The two summaries' upper ends (10) plus one failed sweep at the 300-request cap, over 1,000 deliveries.
+	if e != nil || r.FailureShare.Value == nil || *r.FailureShare.Value != 0.31 {
 		t.Fatalf("failure share %+v %v", r, e)
 	}
 	for _, points := range []int{0, 1} {
@@ -157,7 +180,7 @@ func TestTheSummaryMarksTheUpperEndOfTheRedeliveryRequestsAsTheProfilesAxis(t *t
 	if e != nil {
 		t.Fatal(e)
 	}
-	if r.ProfileRedeliveryBasis != "summary upper bound plus failed-sweep MODEL" || *r.RedeliveryRequests.Value != r.SummaryRequestUpper {
+	if r.ProfileRedeliveryBasis != ProfileRedeliveryBasis || !strings.Contains(ProfileRedeliveryBasis, "cap") || *r.RedeliveryRequests.Value != r.SummaryRequestUpper {
 		t.Fatalf("wrong profile basis %+v", r)
 	}
 	for _, v := range []ReadingValue{r.RedeliveryRequests, r.ListRequests, r.Writes, r.FailureShare, r.RelayDeliveries, r.FailedRequests} {

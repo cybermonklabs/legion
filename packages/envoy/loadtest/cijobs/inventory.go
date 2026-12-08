@@ -245,24 +245,27 @@ type RetainedKind struct {
 }
 
 type SweepInventory struct {
-	ReadingsSHA256         string              `json:"readings_sha256"`
-	Complete               bool                `json:"complete"`
-	SummarySweeps          int                 `json:"summary_sweeps"`
-	FailedSweeps           int                 `json:"failed_sweeps"`
-	SummaryRequestLower    float64             `json:"summary_request_lower"`
-	SummaryRequestUpper    float64             `json:"summary_request_upper"`
-	SummaryRange           ReadingValue        `json:"summary_range"`
-	FailedRequests         ReadingValue        `json:"failed_requests"`
-	RedeliveryRequests     ReadingValue        `json:"redelivery_requests"`
-	ProfileRedeliveryBasis string              `json:"profile_redelivery_basis"`
-	FailureShare           ReadingValue        `json:"failure_share"`
-	RelayDeliveries        ReadingValue        `json:"relay_deliveries"`
-	Writes                 ReadingValue        `json:"writes"`
-	ListRequests           ReadingValue        `json:"list_requests"`
-	MeanGapSeconds         *float64            `json:"mean_gap_seconds"`
-	MeanPerSecond          map[string]*float64 `json:"mean_per_second"`
-	BusiestHour            *SweepHour          `json:"busiest_hour"`
-	OneTimesBasis          string              `json:"one_times_basis"`
+	ReadingsSHA256             string              `json:"readings_sha256"`
+	Complete                   bool                `json:"complete"`
+	SummarySweeps              int                 `json:"summary_sweeps"`
+	FailedSweeps               int                 `json:"failed_sweeps"`
+	SummaryRequestLower        float64             `json:"summary_request_lower"`
+	SummaryRequestUpper        float64             `json:"summary_request_upper"`
+	SummaryRange               ReadingValue        `json:"summary_range"`
+	BusiestSummaryRequestUpper *float64            `json:"busiest_summary_request_upper"`
+	SweepRequestCap            int                 `json:"sweep_request_cap"`
+	FailedRequests             ReadingValue        `json:"failed_requests"`
+	FailedModelSharePercent    *float64            `json:"failed_model_share_percent"`
+	RedeliveryRequests         ReadingValue        `json:"redelivery_requests"`
+	ProfileRedeliveryBasis     string              `json:"profile_redelivery_basis"`
+	FailureShare               ReadingValue        `json:"failure_share"`
+	RelayDeliveries            ReadingValue        `json:"relay_deliveries"`
+	Writes                     ReadingValue        `json:"writes"`
+	ListRequests               ReadingValue        `json:"list_requests"`
+	MeanGapSeconds             *float64            `json:"mean_gap_seconds"`
+	MeanPerSecond              map[string]*float64 `json:"mean_per_second"`
+	BusiestHour                *SweepHour          `json:"busiest_hour"`
+	OneTimesBasis              string              `json:"one_times_basis"`
 }
 
 // SweepHour is a second sweep reading over the combined busiest hour, where one is supplied.
