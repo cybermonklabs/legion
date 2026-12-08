@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -484,16 +487,20 @@ type decided struct {
 	Versions []version
 	Cut      int
 	Bytes    int64
+	// Entries is the entries of the keyword index the versions write, as keywordEntries and the
+	// primary document versions' stored vectors count them (decider.entries): the count
+	// batchEntries bounds.
+	Entries int64
 }
 
 // decideVersions decides, in the caller's transaction tx, the versions events start under rules:
 // events in ascending id order, as the fill reads the log, of which it decides those that fit in
-// maxBytes. Each event goes through the rule of its type (rules.rules) with the item's latest
-// version, which is the latest of the item decided earlier in the same batch, else the item's
-// latest row in the table (latestVersions), so two events of one item in one batch each see the
-// other's change: an issue's title and its primary document version are carried forward from row
-// to row, and an edit is compared with the text before it. An event of a type no rule reads
-// starts no version.
+// maxBytes and maxEntries. Each event goes through the rule of its type (rules.rules) with the
+// item's latest version, which is the latest of the item decided earlier in the same batch, else
+// the item's latest row in the table (latestVersions), so two events of one item in one batch
+// each see the other's change: an issue's title and its primary document version are carried
+// forward from row to row, and an edit is compared with the text before it. An event of a type
+// no rule reads starts no version.
 //
 // What an event does not hold is read from the item's rows, in the same transaction:
 //
@@ -519,17 +526,19 @@ type decided struct {
 //     latest version names no primary document is held to artifacts.is_primary the same way.
 //
 // Each event counts against maxBytes, in order, what decider.size gives it, the count batchBytes
-// states. The first event after the first whose count would take the total past maxBytes ends the
+// states, and against maxEntries what decider.entries gives it, the count batchEntries states.
+// The first event after the first whose count would take either total past its bound ends the
 // events decided, and the next batch starts at it. Only an event decided is warned of, so the
 // batch that writes an event warns of it once, and Cut counts the versions decided alone.
 //
 // logger takes the warnings. The first event whose payload a rule cannot read
 // (errUnreadablePayload) ends the events decided too, where the bound has not ended them before
-// it. It answers the versions decided with their bytes (decided.Bytes), how many events, from
-// the first, it decided, and the error naming an unreadable payload where one ended them; with
-// every event decided, that count is len(events). Any other error, a statement that failed,
-// events out of id order or an ask's event read with no body (askVersion), answers no version.
-func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, events []event, maxBytes int64) (decided, int, error) {
+// it. It answers the versions decided with their bytes and their entries (decided.Bytes,
+// decided.Entries), how many events, from the first, it decided, and the error naming an
+// unreadable payload where one ended them; with every event decided, that count is len(events).
+// Any other error, a statement that failed, events out of id order or an ask's event read with no
+// body (askVersion), answers no version.
+func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, events []event, maxBytes, maxEntries int64) (decided, int, error) {
 	// A first pass runs each event through the rule of its type with no latest version
 	// (noLatest), as though the event were its item's first, and names the item of each version
 	// it starts, so the table's latest rows of all of them are read in one statement. That names
@@ -595,7 +604,8 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 	if err != nil {
 		return decided{}, 0, err
 	}
-	d := &decider{tx: tx, logger: logger, rules: rules, stored: stored, batch: map[item]*version{}, specs: texts}
+	d := &decider{tx: tx, logger: logger, rules: rules, stored: stored, batch: map[item]*version{}, specs: texts,
+		tokens: map[uint64]struct{}{}}
 	for index, e := range events {
 		v, starts, err := d.start(ctx, e)
 		if err != nil {
@@ -605,10 +615,12 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 		if err != nil {
 			return decided{}, 0, eventError(e, err)
 		}
-		if index > 0 && d.out.Bytes+size > maxBytes {
+		entries := d.entries(v, starts)
+		if index > 0 && (d.out.Bytes+size > maxBytes || d.out.Entries+entries > maxEntries) {
 			return d.out, index, nil
 		}
 		d.out.Bytes += size
+		d.out.Entries += entries
 		d.flush()
 		if starts {
 			d.keep(v)
@@ -624,8 +636,9 @@ func eventError(e event, err error) error {
 // decider is one batch's decision as decideVersions makes it: the rules it decides under, the
 // latest versions the table held of the batch's items, the latest each item has taken in this
 // batch and the seq of the first, the primary document versions the batch's rows can name,
-// measured, the versions decided so far, and the warnings of the event being decided, which wait
-// until it is known to be in the batch.
+// measured, the versions decided so far, the warnings of the event being decided, which wait
+// until it is known to be in the batch, and the set each version's lexemes are counted in
+// (keywordEntries), kept so the count of each allocates nothing once the set has grown.
 //
 // A re-read batch (decideReread) gives it, in place of the latest versions, the row each event's
 // item held just before the event's own seq (before, by event id), and the event being decided
@@ -642,6 +655,7 @@ type decider struct {
 	specs    map[specVersion]specText
 	out      decided
 	warnings []warning
+	tokens   map[uint64]struct{}
 }
 
 type warning struct {
@@ -746,6 +760,226 @@ func (d *decider) size(e event, v version, starts bool) (int64, error) {
 	return size, nil
 }
 
+// entries is what the version an event starts counts against batchEntries, as batchEntries
+// states. An issue's spec counts from the entries the batch read beside its bytes
+// (readSpecVersions, readIssueRows), since its markdown stays in the database until the insert
+// reads it; a lexeme of the key or the title that the spec holds too counts twice, where the
+// issue's vector holds it once.
+func (d *decider) entries(v version, starts bool) int64 {
+	switch {
+	case !starts:
+		return 0
+	case v.Kind != kindIssue:
+		return keywordEntries(d.tokens, v.Body)
+	}
+	entries := keywordEntries(d.tokens, v.ID, v.Body)
+	if key, ok := v.spec(); ok {
+		entries += d.specs[key].entries
+	}
+	return entries
+}
+
+// keywordEntries counts the entries a row of the keyword table whose vector is made of texts
+// writes into the table's GIN index (search_text_versions_search), one for each distinct lexeme:
+// the count batchEntries bounds, made in Go before the insert, since the work of the insert grows
+// with it and not with the bytes. It counts at least the lexemes Postgres's english parser gives,
+// once each, so a batch it bounds does no more index work than the bound states; a word the
+// english stemmer merges with another only counts more, which closes a batch sooner.
+//
+// It counts each distinct run of letters and digits, lowercased (addRun), each distinct joined
+// run (addJoinedRun), and, in a text that holds a rune above ASCII that is no letter or digit,
+// each run that rune is part of (addSymbolRuns). seen holds the hashes counted: keywordEntries
+// clears it first, so a caller keeps one and the count allocates nothing once the set has grown.
+func keywordEntries(seen map[uint64]struct{}, texts ...string) int64 {
+	clear(seen)
+	for _, text := range texts {
+		symbols := false
+		for i := 0; i < len(text); {
+			if r, size := utf8.DecodeRuneInString(text[i:]); !isWordRune(r) {
+				symbols = symbols || r >= utf8.RuneSelf
+				i += size
+				continue
+			}
+			// A joined run starts at its first word rune and ends after its last, so the
+			// joiners at its two ends, a sentence's full stop among them, are left out.
+			start, end, runs := i, i, 0
+		joined:
+			for i < len(text) {
+				r, size := utf8.DecodeRuneInString(text[i:])
+				switch {
+				case isWordRune(r):
+					run := i
+					for i += size; i < len(text); i += size {
+						if r, size = utf8.DecodeRuneInString(text[i:]); !isWordRune(r) {
+							break
+						}
+					}
+					addRun(seen, text, run, i)
+					end, runs = i, runs+1
+				case isKeywordJoiner(r):
+					i += size
+				default:
+					break joined
+				}
+			}
+			if runs > 1 {
+				addJoinedRun(seen, text[start:end])
+			}
+		}
+		if symbols {
+			addSymbolRuns(seen, text)
+		}
+	}
+	return int64(len(seen))
+}
+
+// addRun adds to seen the run of letters and digits text[start:end], which the parser reads as
+// one word, a number or a part of a hyphenated word, but a stop word (englishStopWords), which it
+// drops. Two shapes of number add more. A run of digits right after a '-' or a '+' adds the
+// number with its sign too, the integer the parser reads there, as of -12 in ACME-12 or in a
+// diff's "@@ -12,7 +12,8 @@", which is a lexeme apart from 12. A run that opens with a number in
+// exponent form followed by a letter (exponentEnd) adds that number and the rest too: the parser
+// reads such a run as those two where it starts a token, as it reads the hex SHA 2e7cbcf4, and
+// whole where it is a later part of a hyphenated word.
+func addRun(seen map[uint64]struct{}, text string, start, end int) {
+	run := text[start:end]
+	if start > 0 && (text[start-1] == '-' || text[start-1] == '+') && digitsEnd(run, 0) == len(run) {
+		seen[foldHash(text[start-1:end])] = struct{}{}
+	}
+	if split := exponentEnd(run); split > 0 {
+		seen[foldHash(run[:split])] = struct{}{}
+		seen[foldHash(run[split:])] = struct{}{}
+	}
+	if hash := foldHash(run); !englishStopWords[hash] {
+		seen[hash] = struct{}{}
+	}
+}
+
+// exponentEnd is where the number a run of letters and digits opens with ends, where that is a
+// number in exponent form, digits, an e and digits, and a letter follows it: the parser reads it
+// as a number of its own (its sfloat), and the rest as another word. It is 0 for any other run.
+func exponentEnd(run string) int {
+	e := digitsEnd(run, 0)
+	if e == 0 || e == len(run) || run[e] != 'e' && run[e] != 'E' {
+		return 0
+	}
+	end := digitsEnd(run, e+1)
+	if end == e+1 || end == len(run) {
+		return 0
+	}
+	return end
+}
+
+// digitsEnd is the end of the ASCII digits of s from byte from on.
+func digitsEnd(s string, from int) int {
+	for from < len(s) && '0' <= s[from] && s[from] <= '9' {
+		from++
+	}
+	return from
+}
+
+// addSymbolRuns adds to seen each run of letters, digits and runes above ASCII that holds a rune
+// above ASCII that is no letter or digit, such as "what…" or "x—y": the word a server whose
+// database's LC_CTYPE is C reads there, which takes every rune above ASCII for a letter
+// (wparser_def.c), as the server of the tests does. A server of another locale reads such a rune
+// as a break, as the runs of letters and digits do.
+func addSymbolRuns(seen map[uint64]struct{}, text string) {
+	for i := 0; i < len(text); {
+		start, symbol := i, false
+		for i < len(text) {
+			r, size := utf8.DecodeRuneInString(text[i:])
+			if r < utf8.RuneSelf && !isWordRune(r) {
+				break
+			}
+			symbol = symbol || !isWordRune(r)
+			i += size
+		}
+		if symbol {
+			seen[foldHash(text[start:i])] = struct{}{}
+		}
+		if i == start {
+			i++
+		}
+	}
+}
+
+// englishStopWords is the hash (foldHash) of each word of englishStopList. The english
+// configuration reads each word of letters, and each letter part of a hyphenated word, through
+// the english_stem dictionary, which drops a word of its stop list before it stems, so no vector
+// holds one and keywordEntries counts none. Counted, they were a fifth of the count of the
+// comments of production's text (INFRA-7443's sample, batchEntries): the bound on entries would
+// have stood that much above the index work it bounds.
+var englishStopWords = func() map[uint64]bool {
+	words := strings.Fields(englishStopList)
+	hashes := make(map[uint64]bool, len(words))
+	for _, word := range words {
+		hashes[foldHash(word)] = true
+	}
+	return hashes
+}()
+
+// englishStopList is the stop list of Postgres's english_stem dictionary, its
+// share/tsearch_data/english.stop, as PostgreSQL 18 ships it (Snowball's English list).
+// TestEveryStopWordTheEntryCountLeavesOutGivesNoLexeme holds each word to the server's english
+// configuration: a word the server indexes would be counted below its lexemes.
+const englishStopList = `i me my myself we our ours ourselves you your yours yourself yourselves he him his himself
+she her hers herself it its itself they them their theirs themselves what which who whom this that
+these those am is are was were be been being have has had having do does did doing a an the and
+but if or because as until while of at by for with about against between into through during
+before after above below to from up down in out on off over under again further then once here
+there when where why how all any both each few more most other some such no nor not only own
+same so than too very s t can will just don should now`
+
+// addJoinedRun adds to seen a joined run, two runs of letters and digits or more joined by
+// keyword joiners (isKeywordJoiner), which the parser reads whole as one lexeme: a hyphenated
+// word, a UUID, a host, an e-mail address, a version, a number with a point, a path or a URL. A
+// URL gives the parser three: the URL after its protocol, which counts in place of the run, and
+// its host and its path, the part before its first '/' and the rest from that '/', which count
+// besides where a protocol came before it or the part before the '/' holds a '.', as a host does.
+func addJoinedRun(seen map[uint64]struct{}, joined string) {
+	protocol := false
+	if at := strings.Index(joined, "://"); at >= 0 {
+		if rest := strings.TrimLeftFunc(joined[at+len("://"):], isKeywordJoiner); rest != "" {
+			joined, protocol = rest, true
+		}
+	}
+	seen[foldHash(joined)] = struct{}{}
+	if slash := strings.IndexByte(joined, '/'); slash > 0 && (protocol || strings.IndexByte(joined[:slash], '.') >= 0) {
+		seen[foldHash(joined[:slash])] = struct{}{}
+		seen[foldHash(joined[slash:])] = struct{}{}
+	}
+}
+
+// isWordRune is whether r is a letter or a digit, of which the parser makes its words.
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// isKeywordJoiner is whether r can join two runs of letters and digits into one lexeme of the
+// parser's: the hyphen of a hyphenated word or a UUID, the points of a host, a version or a
+// number, the '@' of an e-mail address, and the characters of a path or a URL.
+func isKeywordJoiner(r rune) bool {
+	switch r {
+	case '-', '.', '/', '@', '_', ':', '~', '%', '+', '?', '=', '&', '#':
+		return true
+	}
+	return false
+}
+
+// foldHash is the 64-bit FNV-1a hash of the runes of s, each lowercased, as the parser lowercases
+// a lexeme, so two spellings of a word that differ only in case count once.
+func foldHash(s string) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	for _, r := range s {
+		h = (h ^ uint64(unicode.ToLower(r))) * prime64
+	}
+	return h
+}
+
 func (d *decider) keep(v version) {
 	if v.BodyFrom == bodyFromCut {
 		d.out.Cut++
@@ -812,7 +1046,7 @@ func (d *decider) seedIssue(ctx context.Context, e event, v *version) (bool, err
 			v.SpecVersion = rows.specVersion
 			if key, ok := v.spec(); ok {
 				if _, measured := d.specs[key]; !measured {
-					d.specs[key] = specText{bytes: rows.specBytes}
+					d.specs[key] = specText{bytes: rows.specBytes, entries: rows.specEntries}
 				}
 			}
 		}
@@ -827,22 +1061,24 @@ type issueRows struct {
 	primary     *string
 	specVersion *int32
 	specBytes   int64
+	specEntries int64
 }
 
 const issueRowsQuery = `
-	select i.title, a.id::text, s.number, coalesce(s.bytes, 0)
+	select i.title, a.id::text, s.number, coalesce(s.bytes, 0), coalesce(s.entries, 0)
 	  from public.issues i
 	  left join public.artifacts a on a.issue_key = i.key and a.is_primary
 	  left join lateral (
-	        select av.number, octet_length(av.markdown) as bytes from public.artifact_versions av
-	         where av.artifact_id = a.id and av.created_at <= $2
-	         order by av.number desc
+	        select v.number, octet_length(v.markdown) as bytes, ` + specEntriesSQL + ` as entries
+	          from public.artifact_versions v
+	         where v.artifact_id = a.id and v.created_at <= $2
+	         order by v.number desc
 	         limit 1) s on true
 	 where i.key = $1`
 
 func readIssueRows(ctx context.Context, tx pgx.Tx, key string, at time.Time) (issueRows, bool, error) {
 	var rows issueRows
-	err := tx.QueryRow(ctx, issueRowsQuery, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes)
+	err := tx.QueryRow(ctx, issueRowsQuery, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes, &rows.specEntries)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return issueRows{}, false, nil
@@ -868,20 +1104,31 @@ func (v *version) spec() (specVersion, bool) {
 }
 
 // specText is what a batch measures of a version of a primary document (readSpecVersions): the
-// bytes of its markdown, 0 where no such version is or it holds none, and when it was made, nil
-// where no such version is.
+// bytes of its markdown and the lexemes of its vector (specEntriesSQL), 0 where no such version
+// is or it holds none, and when it was made, nil where no such version is.
 type specText struct {
-	bytes int64
-	made  *time.Time
+	bytes, entries int64
+	made           *time.Time
 }
 
 // specVersionsQuery measures each primary document version ($1 its documents' ids and $2 its
 // numbers): the bytes of its markdown, read from the column's own length without reading the
-// markdown, and when it was made. A version that is not there is answered with nulls.
+// markdown, the lexemes of its vector (specEntriesSQL), and when it was made. A version that is
+// not there is answered with 0 bytes, 0 entries and a null time.
 const specVersionsQuery = `
-	select s.artifact_id, s.number, octet_length(v.markdown), v.created_at
+	select s.artifact_id, s.number, coalesce(octet_length(v.markdown), 0), coalesce(` + specEntriesSQL + `, 0), v.created_at
 	  from unnest($1::text[], $2::integer[]) as s (artifact_id, number)
 	  left join public.artifact_versions v on v.artifact_id = s.artifact_id::uuid and v.number = s.number`
+
+// specEntriesSQL is the lexemes of the primary document version v, which the spec's part of an
+// issue's vector holds (issue_search_vector, 20261121060636), the count decider.entries adds for
+// an issue's version: the length of the version's own vector, artifact_versions.search, which
+// its trigger makes of the same text (artifact_versions_search), and which the spec vector pass
+// recomposes an issue version from (20261202072449). length reads the vector whole, a fraction
+// of the markdown the insert reads and parses besides. A version whose markdown has no vector,
+// written past that trigger, counts the vector the trigger would make; one with no markdown,
+// null, which the readers take as none.
+const specEntriesSQL = `coalesce(length(v.search), length(search_vector('', search_document_text(v.markdown))))`
 
 // readSpecVersions measures specs in tx, in one statement (specVersionsQuery): each of them is in
 // the map.
@@ -902,13 +1149,9 @@ func readSpecVersions(ctx context.Context, tx pgx.Tx, specs []specVersion) (map[
 	defer rows.Close()
 	for rows.Next() {
 		var key specVersion
-		var bytes *int64
 		var text specText
-		if err := rows.Scan(&key.artifact, &key.number, &bytes, &text.made); err != nil {
+		if err := rows.Scan(&key.artifact, &key.number, &text.bytes, &text.entries, &text.made); err != nil {
 			return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-		}
-		if bytes != nil {
-			text.bytes = *bytes
 		}
 		texts[key] = text
 	}

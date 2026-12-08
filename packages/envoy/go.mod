@@ -167,13 +167,13 @@ require (
 // The fork of ygo keeps the upstream module path; consume its published tag through a remote
 // versioned replacement. Its releases are cut on cybermonklabs/ygo with knives, as the cuts
 // release/v1.55.1/<date> of the series v1.55.1, each tagged v1.55.1-legion.<n>; none is cut on a
-// personal account. RELEASE_NOTES.md in the tagged fork lists every member with its upstream pull
-// request.
-// v1.55.1-legion.8 is the cut release/v1.55.1/2026-12-02. It holds every member of
-// v1.55.1-legion.7, the cut release/v1.55.1/2026-11-29.2, and two more. Of v1.55.1-legion.7's:
-// v1.55.1-legion.6's, which bring ApplyBudget and ApplyReport.StateBytes, Doc.SetApplyCheck with
-// its ApplyView, Doc.SetParkedOutOfState, Server.OnStateAnswer, Server.AnswerOnceStored,
-// PersistenceAdapterLoadContext and Server.SweepIdleRooms; the member
+// personal account. RELEASE_NOTES.md in the tagged fork says what each release adds.
+// v1.55.1-legion.17 is the cut release/v1.55.1/2026-12-08.5 (commit b8cad49a). It holds every
+// member of v1.55.1-legion.9 and of v1.55.1-legion.16, the two lines that grew from
+// v1.55.1-legion.7, and so every member of v1.55.1-legion.8 and of v1.55.1-legion.14. Of
+// v1.55.1-legion.7's: v1.55.1-legion.6's, which bring ApplyBudget and ApplyReport.StateBytes,
+// Doc.SetApplyCheck with its ApplyView, Doc.SetParkedOutOfState, Server.OnStateAnswer,
+// Server.AnswerOnceStored, PersistenceAdapterLoadContext and Server.SweepIdleRooms; the member
 // fix/persist-observer-never-waits-sami.11, at sjawhar/ygo v1.55.1-sami.14 whole: a commit never
 // waits on the room's persistence worker while that worker runs (a worker that is retiring can
 // hold it, persistStranded), an update it cannot hand over at once queuing for a feeder
@@ -182,17 +182,38 @@ require (
 // requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4, GO-2026-6278's own
 // fix, so this module requires it too; a later gorilla makes ygo's closing handshake end on a
 // reset (the fork's RELEASE_NOTES.md).
-// The two more: rel/v1.55.1-xml-child-markers, with which an XML type's index calls start from
-// its search markers, so pmdoc's Update replaces blocks that stand apart in work in proportion to
-// the blocks, and YXmlFragment.EachChild; and rel/v1.55.1-live-document, on
-// rel/v1.55.1-apply-check, which gives Doc.View (a read under the document's read lock, a Clone
-// and an encoded state taken inside it), WithCommitNote and SetCommitNote (a note of each commit
-// under the write lock, on LoggedUpdate.Note), with which a resident room keys its read entry on
-// its fragment's generation (internal/dispatch/docs/resident_read.go), and Doc.Speculate.
+// From the line of v1.55.1-legion.8 and v1.55.1-legion.9: rel/v1.55.1-xml-child-markers, with
+// which an XML type's index calls start from its search markers, so pmdoc's Update replaces
+// blocks that stand apart in work in proportion to the blocks, and YXmlFragment.EachChild;
+// rel/v1.55.1-live-document, on rel/v1.55.1-apply-check, which gives Doc.View (a read under the
+// document's read lock, a Clone and an encoded state taken inside it), WithCommitNote and
+// SetCommitNote (a note of each commit under the write lock, on LoggedUpdate.Note), with which a
+// resident room keys its read entry on its fragment's generation
+// (internal/dispatch/docs/resident_read.go), and Doc.Speculate; and
+// rel/v1.55.1-transaction-reads, on rel/v1.55.1-live-document, which answers a map's entries, the
+// state vector and the parked delete ranges inside a transaction, without the document's lock
+// (Transaction.MapGet, MapEntries, StateVector and PendingDeleteRanges).
+// From the line of v1.55.1-legion.14 and v1.55.1-legion.16, three changes that are opt-in, none of
+// which this module uses: Server.OnPeerJoin and Server.OnPeerLeave (rel/v1.55.1-peer-hooks, nil by
+// default; a join hook's context ends with its connection), Server.ManualIdleSweep
+// (rel/v1.55.1-idle-sweep-pass, false by default), and YText.EachTextItem with TextItem, a walk of
+// a text's items in document order that takes no lock. And three with no switch:
+// - A write to a peer that fails no longer closes the connection
+//   (rel/v1.55.1-read-after-failed-write). The server stops writing to that peer and goes on
+//   reading and applying what it sent until its close frame, the end of the stream, or 5 s after
+//   the failure (failedWriteReadWait), so an edit a leaving page sent before the room read it is
+//   applied, and a socket that stays connected after a write passes peerWriteTimeout
+//   (internal/dispatch/docs/write_queue.go) leaves its room up to 5 s later.
+// - A text attribute, a map entry of a YText or YXmlText such as one a Yjs peer sets with
+//   setAttribute, is no longer a text position: Len, inserts, deletes, formatting, ApplyDelta,
+//   observer deltas, relative positions, the rollback of a refused update, undo and redo, and the
+//   format cleanup step over it, as Yjs does (countsInLength, nextSequenceItem).
+// - An observer delta's retain ends at an unchanged format marker that closes a change, so the
+//   change keeps its attributes, as in Yjs.
 // A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
 // (stateFrameBytes), which the document sockets' bounds weigh
 // (internal/dispatch/docs/write_queue.go) and the test peer hands on frame by frame (docstest's
 // Peer.Answers, from which AnswerDoc builds the state). A close frame ygo sends for a cancel cause
 // waits out the WebSocket closing handshake, up to 5 s, before the connection closes
 // (closeHandshakeTimeout).
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.8
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17

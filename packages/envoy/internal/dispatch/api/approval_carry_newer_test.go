@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -160,30 +159,21 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	}
 	requireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "approved")
 
-	// The document still owes its settlement. The newer build's resumption arms a settlement owed
-	// for a minute, so the row is aged past that.
-	owed, err := database.Pool.Exec(ctx, `
-		update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
-	`, issue.PrimaryArtifactID)
-	if err != nil || owed.RowsAffected() != 1 {
-		t.Fatalf("age the owed settlement: %v, %d rows; want the document's one", err, owed.RowsAffected())
+	// The document still owes its settlement: this build left the row it marked.
+	if !documentOwesSettlement(t, database, issue.PrimaryArtifactID) {
+		t.Fatal("the document owes no settlement; want the row this build left")
 	}
 	useNewerAskManifest(t)
-	newer, service := newerBuildDocuments(t, database, 20*time.Millisecond)
+	// The newer build's window outlasts the run. Its room arms the owed settlement as it loads
+	// (docs' onLoadDocument), before the browser's edit below lands in that room; a window that
+	// ended before the edit would write the version from a room without the attribute, which
+	// carries the approval for the approver's answer given after it (docs' answerCase), not for
+	// the server-owned attributes this test proves. The test settles it once the room holds the
+	// edit (settledVersion).
+	newer, service := newerBuildDocuments(t, database, pastTheRun)
 	// The newer build's editor keeps the attribute on the live block, as the approved version
 	// shows it.
 	setLiveBlockAttributes(t, service, issue.PrimaryArtifactID, "region", map[string]any{newerAskAttribute: "first"})
-	leases := storetest.Leases(t, database.Pool)
-	resumption, stop := context.WithCancel(ctx)
-	resumed := make(chan struct{})
-	go func() {
-		defer close(resumed)
-		service.RunSettlementResumption(resumption, leases)
-	}()
-	t.Cleanup(func() {
-		stop()
-		testwait.Receive(t, "the settlement resumption's return once stopped", resumed)
-	})
-	waitForArtifactVersion(t, newer, issue.PrimaryArtifactID, approved+1)
+	settledVersion(t, newer, service, issue.PrimaryArtifactID, approved+1)
 	requireReviewCarriedWith(t, newer, issue.PrimaryArtifactID, approved+1, approved, attributeRemovalSentence(approved), nil)
 }

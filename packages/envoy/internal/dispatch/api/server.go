@@ -265,6 +265,14 @@ type Deps struct {
 	// the test judges the deadline from. It is not Clock, so a test whose server's clock stands at
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
+	// SearchFallbackClock is what a meaning search's keyword fallback times on: the hedge's
+	// start after SearchHedgeAfter, its keyword context's deadline and the bound left for that
+	// statement, and the fallback allowance's deadline when no hedge runs. Nil is clock.Real(),
+	// as a deployment leaves it; only a test sets another, so waiting for a held meaning
+	// statement or a slow keyword read never uses up its fallback's allowance on the wall clock.
+	// The statement_timeout that bound sets still runs on the database server's own clock, and it
+	// counts only the time a statement runs there.
+	SearchFallbackClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster

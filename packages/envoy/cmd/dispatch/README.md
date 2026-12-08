@@ -3238,13 +3238,18 @@ A search at a past time reads the table only at a cut the fill has reached ("A s
   An event whose payload the rules cannot read stops the fill at that event.
   The fill then tries the pass again after 1 s, doubling to a minute, and logs the error each time.
 
-- A batch reads at most 500 events and at most 2 MB of the text its vectors are made from.
+- A batch reads at most 500 events, at most 2 MB of the text its vectors are made from, and at most 130,000 entries of the keyword index its rows write.
   Each event of a type the rules read counts its payload, and a post whose event cut its body counts the body its present row holds too: the read of the events bounds those.
   An event that starts a version counts what that version's vector reads besides, measured while the rules decide:
   an issue's row counts the markdown of the primary document version it names (version 1 for `issue.created`, the version it carries forward for `issue.updated` and `issue.closed`, the named version for `artifact.version`), and a post whose event cut its body counts the whole body the rules give it, where that is longer than its row's.
   The rules end the batch before the first event that takes it past 2 MB.
   The title that an `artifact.version`'s row carries forward is not counted, at most 3,000 bytes a row.
   An event that counts more than 2 MB is a batch alone.
+  The entries are the work of the insert, since the GIN index of `search_text_versions` takes each lexeme of each row as the insert writes it (`fastupdate = off`), and the bytes do not bound them: 2 MB of words that do not repeat makes four to five times the entries of 2 MB of production's text (405,000 for a test's random four-letter words, against 85,000 to 99,000).
+  So each version counts its entries while the rules decide, before the insert: a comment's, a message's or an ask's body counts its distinct words, at least as many as the lexemes of Postgres's `english` configuration; an issue's row counts those of its key and its title and the lexemes of the primary document version it names, read from that version's own vector (`artifact_versions.search`) beside its size.
+  The rules end the batch before the first event that takes it past 130,000 entries, and an event that counts more is a batch alone.
+  130,000 is the largest batch of a sample of production's text, 16.2 MB of 300 issues of all 25 projects drawn on 2026-12-07, rounded up (`batchEntries` in `internal/dispatch/textversions/fill.go` gives the measurement), so production's batches stay as the bytes cut them.
+  Each batch's line (`dispatch: the keyword fill wrote a batch`, at DEBUG) and each re-read batch's give `entries` beside `bytes`.
   A batch is one transaction.
   It locks the cursor row, checks that `duty_holds` still names this holder live, writes the rows, moves the cursor, stores the reach, and commits.
   A holder that lost its hold writes nothing.

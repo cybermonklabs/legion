@@ -21,8 +21,10 @@ import (
 // (filler.batch), and in passes, each up to one read of the event log's safe horizon
 // (filler.pass).
 const (
-	// batchEvents and batchBytes bound one batch: at most 500 events, and at most 2 MB of the text
-	// their vectors are made from. This is the one statement of what the bytes count.
+	// batchEvents, batchBytes and batchEntries bound one batch: at most 500 events, at most 2 MB
+	// of the text their vectors are made from, and at most batchEntries entries of the keyword
+	// index those vectors write. This is the one statement of what the bytes and the entries
+	// count.
 	//
 	// The read of the events counts first (readEventsQuery): each event of a type a rule reads
 	// counts the bytes of its payload, and a post whose event cut its body counts that body as
@@ -43,8 +45,39 @@ const (
 	// counts the title an artifact.version's row carries forward, at most contracts.IssueTitleMax
 	// (about 3 KB) a row. The bytes counted bound each statement of the batch (statementTimeout).
 	// A full batch measured 0.6 to 1.3 s.
+	//
+	// The entries are the work of the insert, which a count of bytes does not bound: the table's
+	// GIN index (search_text_versions_search) is built with fastupdate off, so the insert writes
+	// each lexeme of each row into the index itself, and text whose words do not repeat, such as
+	// UUIDs or random words, makes several times the lexemes of prose of the same bytes. The
+	// rules count them as they decide (decideVersions, decider.entries): a post or an ask counts
+	// the distinct lexemes of its body, at least as many as Postgres's english parser gives
+	// (keywordEntries), and an issue those of its key and its title and those of the primary
+	// document version it names, which the rules read beside its bytes from that version's own
+	// vector (specEntriesSQL); an event that starts no version counts none. They end the batch as
+	// the bytes do, at the first event after the first that would take it past batchEntries, so a
+	// version that counts more is a batch alone.
 	batchEvents = 500
 	batchBytes  = 2 << 20
+	// batchEntries is the largest count of a batch of production's text, rounded up to the next
+	// 10,000: no batch of it closes on its entries, and a batch of text whose words do not repeat
+	// counts no more than that. It was measured on 300 issues drawn from all 25 projects on
+	// 2026-12-07 with their comments and asks, 7,640 texts and 16.2 MB, cut in time order into
+	// batches of 2 MB as the fill counts them, each payload with the least overhead of
+	// production's payloads of its type (testdata/payloads): over the 9 full batches the count is
+	// 106,560 at the median and 126,395 at the 90th and the 99th percentile and at the most, and
+	// Postgres's lexemes are 85,462 at the median and 99,329 at the most. The count is 1.28 times
+	// Postgres's over the comments, 1.25 over the asks and 1.05 over the issues, and below it for
+	// none of the texts; over words that do not repeat it is nearly exact, so a batch of them
+	// writes up to 130,000 entries, 1.3 times the lexemes of the largest batch of production's
+	// text. The work is what the bound holds, and it is the same: the random four-letter words of
+	// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent count 5,956 in a
+	// version of 30,000 bytes (Postgres: 5,954), and 21 of them, 125,154 by the count, took about
+	// 0.33 s of index work (the insert less the vectors alone) on an idle server, as the largest
+	// batch of production's text did, and 0.45 to 0.51 s in all, where that batch took 0.63 to
+	// 0.66 s. A batch of 2 MB of them, 68 versions, counts 405,355: its insert took 1.5 to 1.7 s
+	// on an idle server, and ran past its 12 s statement_timeout on a loaded one (INFRA-7443).
+	batchEntries = 130_000
 	// batchStatementBase and batchStatementPerMB bound each statement of a batch: 10 s, and 1 s
 	// more for each MB of text the batch holds.
 	batchStatementBase  = 10 * time.Second
@@ -124,9 +157,11 @@ type filler struct {
 	// with no wait and a test may replace with its own, such as testFiller's, which waits for
 	// nothing, or a fake clock's Sleep.
 	rest func(ctx context.Context, d time.Duration) error
-	// maxEvents and maxBytes are the bounds of one batch (batchEvents, batchBytes).
-	maxEvents int
-	maxBytes  int64
+	// maxEvents, maxBytes and maxEntries are the bounds of one batch (batchEvents, batchBytes,
+	// batchEntries).
+	maxEvents  int
+	maxBytes   int64
+	maxEntries int64
 	// reachMargin is the margin each batch computes the reach with
 	// (store.ComputeTextVersionsReach); zero is the store's 1 s.
 	reachMargin time.Duration
@@ -172,6 +207,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		rest:          c.Sleep,
 		maxEvents:     batchEvents,
 		maxBytes:      batchBytes,
+		maxEntries:    batchEntries,
 		reachMargin:   reachMargin,
 		rules:         &currentRules,
 		maxSweepRows:  sweepRows,
@@ -275,11 +311,13 @@ func (f *filler) batchesTo(ctx context.Context, safe int64) (bool, error) {
 // batchResult is what one batch did.
 type batchResult struct {
 	// events is how many events it wrote the rows of, from first to the cursor it moved to;
-	// bytes the text they count against the batch's bound (batchBytes), rows the rows they
+	// bytes the text they count against the batch's bound (batchBytes), entries the entries of
+	// the keyword index their rows write, which count against batchEntries, rows the rows they
 	// started, cut how many of those hold a body cut short.
 	events      int
 	first       int64
 	bytes       int64
+	entries     int64
 	rows, cut   int
 	cursor      int64
 	reach       *time.Time // the reach the cursor row holds once the batch committed
@@ -441,13 +479,14 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
 // this one (rereadBatch), and nothing above the cursor until the re-read raises it; reads the
 // events above the cursor up to safe within the batch's bounds on what that read counts
 // (readEventsQuery); decides their versions with the rules, which count what the versions read
-// and end the batch where its bytes reach the bound (decideVersions, batchBytes); bounds its
-// statements by the bytes the rules counted (statementTimeout) and writes the versions; moves the
-// cursor to the last event decided; computes the reach (store.ComputeTextVersionsReach) and
-// stores it where it is later than the one stored; and commits, keeping the keys of the issues
-// whose versions it wrote for the pass (keep). A batch that reads no event still stores the
-// reach, so a fill caught up keeps it current. An event whose payload the rules cannot read stops
-// the batch there: the events before it are written and answered, with the error that names it.
+// and the entries of the keyword index they write, and end the batch where either reaches its
+// bound (decideVersions, batchBytes, batchEntries); bounds its statements by the bytes the rules
+// counted (statementTimeout) and writes the versions; moves the cursor to the last event decided;
+// computes the reach (store.ComputeTextVersionsReach) and stores it where it is later than the
+// one stored; and commits, keeping the keys of the issues whose versions it wrote for the pass
+// (keep). A batch that reads no event still stores the reach, so a fill caught up keeps it
+// current. An event whose payload the rules cannot read stops the batch there: the events before
+// it are written and answered, with the error that names it.
 func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	started := f.clock.Now()
 	ctx = store.WithTransactionTracking(ctx)
@@ -489,7 +528,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	if err != nil {
 		return batchResult{}, err
 	}
-	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, read, f.maxBytes)
+	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, read, f.maxBytes, f.maxEntries)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
 		return batchResult{}, fmt.Errorf("keyword fill: %w", err)
 	}
@@ -503,6 +542,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	result := batchResult{
 		events:      len(read),
 		bytes:       got.Bytes,
+		entries:     got.Entries,
 		rows:        len(got.Versions),
 		cut:         got.Cut,
 		cursor:      row.event,
@@ -757,12 +797,12 @@ func (f *filler) record(r batchResult) {
 	if r.reread {
 		f.logger.Info(rereadMessage,
 			"events", r.events, "first_event", r.first, "cursor", r.cursor, "rows", r.rows, "redone", r.redone,
-			"cut_bodies", r.cut, "bytes", r.bytes, "raised", r.raised, "batch_ms", r.took.Milliseconds())
+			"cut_bodies", r.cut, "bytes", r.bytes, "entries", r.entries, "raised", r.raised, "batch_ms", r.took.Milliseconds())
 		return
 	}
 	f.logger.Debug(batchMessage,
 		"events", r.events, "first_event", r.first, "cursor", r.cursor, "rows", r.rows, "cut_bodies", r.cut,
-		"bytes", r.bytes, "reach", r.reach, "batch_ms", r.took.Milliseconds())
+		"bytes", r.bytes, "entries", r.entries, "reach", r.reach, "batch_ms", r.took.Milliseconds())
 	now := time.Now()
 	if f.progress.since.IsZero() {
 		f.progress.since = now

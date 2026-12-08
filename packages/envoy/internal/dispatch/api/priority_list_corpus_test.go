@@ -285,6 +285,9 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the list corpus template: %w", err)
 	}
+	// Autovacuum is turned off before the first write, for the tables the counts read
+	// (holdSpeedCorpusStill), and the clones keep it off, since a clone copies each table's options.
+	holdSpeedCorpusStill(t, database)
 
 	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	corpus := listCorpus{gone: "priority-gone", start: start}

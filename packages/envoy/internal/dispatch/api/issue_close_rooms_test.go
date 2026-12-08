@@ -162,11 +162,24 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	// production's settle delay: the spec's first settlement, which indexes the decision the close
 	// withdraws, runs at once (settleNow), and no settlement of the close's own write runs before
 	// the cleanup's, which the test needs none of. The same clock runs that process's wait for the
-	// other process's answers to a room query (room_query.go), which nothing moves: each query the
-	// close asks of the browser's process is answered, by a room that holds nothing unstored when
-	// it is asked (the flush before the withdrawal takes the document's lock), or once the
-	// keystroke its append was holding has landed after the close's commit.
-	settles := clocktest.New(time.Now())
+	// other process's answers to a room query (room_query.go), which nothing moves, so each flush
+	// the close asks of the browser's process ends only at that process's answer. That process
+	// answers a flush once every update its room held when asked is stored, and waits for that
+	// within a bound on its own clock (roomQueries.query), so it runs on otherClock, a fake that
+	// nothing moves either. On the real clock that bound is roomQueryWait, 500 ms, which the
+	// keystroke's append can outlast on a loaded machine when the close's sweep asks its flush
+	// after the commit (sweepClosedIssueAsks): the room then leaves the flush unanswered, and the
+	// close waits for its answer until the test binary's deadline. Held, each flush is answered,
+	// by a room that holds nothing unstored when it is asked (the flush before the withdrawal takes
+	// the document's lock), or once the keystroke its append was holding has landed after the
+	// close's commit. No timer of the browser's process that the test needs runs on otherClock:
+	// its append's linger and its room's close wait on the real clock (StoreUpdateStored,
+	// closeWhenFree), it asks no room query, which only a write through the API asks and the API
+	// here is the closing process's, and it arms its settlements pastTheRun. What else its clock
+	// times here is a bound a passing run ends before (an answer's or the awareness relay's send, a
+	// cold read's fold, Shutdown's drain) or a compaction check, two minutes after an append, which
+	// the test needs none of.
+	settles, otherClock := clocktest.New(time.Now()), clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Clock: settles})
@@ -182,7 +195,7 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 
 	// The browser's room is on another process, which hears the close from its commit.
 	second := storetest.SecondProcess(t, database)
-	other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: pastTheRun, CloseMargin: margin})
+	other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: pastTheRun, CloseMargin: margin, Clock: otherClock})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	runDocumentRoomSync(t, second, other)
 	peer := connectBrowserPeer(t, other, issue.PrimaryArtifactID)

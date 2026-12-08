@@ -315,6 +315,10 @@ type testServerOptions struct {
 	// long a search of the present lets its meaning statement run before it starts its keyword
 	// statement beside it. Zero is no hedge, the deployment that has not set it.
 	searchHedgeAfter time.Duration
+	// searchFallbackClock is the server's Deps.SearchFallbackClock, which the hedge's start and
+	// the keyword fallback's deadline run on: nil is clock.Real(), and a test that orders the
+	// fallback beside a held meaning statement passes a fake it moves once the statement waits.
+	searchFallbackClock clock.Clock
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
 	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
 	// Only a test sets it.
@@ -627,6 +631,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.SearchFallbackClock = options.searchFallbackClock
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)

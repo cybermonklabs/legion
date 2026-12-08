@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -2277,7 +2278,8 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 // a meaning statement while the caller still waits. It returns the original error
 // if the fallback cannot return a nonempty page. The read has the server's fallback allowance at
 // the present (searchFallbackAllowance) and, at a cut, the keyword share of the bound the meaning
-// statement left it (searchBounds), since the keyword statement at a cut takes seconds. A search
+// statement left it (searchBounds), since the keyword statement at a cut takes seconds. Its context
+// deadline and the bound left for its statement are read from Deps.SearchFallbackClock. A search
 // of the present on a server that sets Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER) runs
 // its keyword read beside the meaning statement instead (runHedgedMeaningSearch); a search at a
 // cut keeps its split whatever that setting is.
@@ -2302,10 +2304,14 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	}
 
 	_, budget := s.searchBounds(ctx)
-	fallbackCtx, cancel := context.WithTimeout(ctx, budget)
+	clk := cmp.Or[clock.Clock](s.deps.SearchFallbackClock, clock.Real())
+	deadline := clk.Now().Add(budget)
+	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
+		deadline = parentDeadline
+	}
+	fallbackCtx, cancel := clk.WithDeadline(ctx, deadline)
 	defer cancel()
-	deadline, _ := fallbackCtx.Deadline()
-	bound := time.Until(deadline)
+	bound := deadline.Sub(clk.Now())
 	shape := logMeaningStatementEnded(ctx, parameters, err)
 	if bound < time.Millisecond {
 		return model.SearchResponse{}, err
@@ -2345,10 +2351,11 @@ func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, 
 // that sets Deps.SearchHedgeAfter. It runs the meaning statement under searchStatementBound, as
 // every search of the present does, and once that statement has run for Deps.SearchHedgeAfter it
 // starts the keyword statement beside it on a second connection of the pool (runKeywordSearch, in
-// a transaction of its own) under what is left of the bound, so the two end within the bound
-// together. A meaning statement that answers before then runs no second statement, and one that
-// Postgres ended before then (an operator's pg_cancel_backend) starts the keyword read at once,
-// under what is left of the bound.
+// a transaction of its own) under what is left of the bound. The hedge's start, the keyword
+// context's deadline and the bound left for its statement run on Deps.SearchFallbackClock, so
+// the two end within the bound together on the wall clock in production. A meaning statement
+// that answers before then runs no second statement, and one that Postgres ended before then
+// (an operator's pg_cancel_backend) starts the keyword read at once, under what is left of the bound.
 //
 // The meaning answer wins whenever it comes: a meaning statement that answers, or that fails
 // otherwise than at its bound, is answered as it came, and the keyword read the hedge started has
@@ -2389,7 +2396,8 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		return model.SearchResponse{}, err
 	}
 	started := time.Now()
-	deadline := started.Add(searchStatementBound)
+	clk := cmp.Or[clock.Clock](s.deps.SearchFallbackClock, clock.Real())
+	deadline := clk.Now().Add(searchStatementBound)
 	read := make(chan hedgedKeywordRead, 1)
 	// cancelKeyword is nil until a keyword read starts, and ends that read's context. It is
 	// written once, under start, and read only after a call of start.Do has returned, which orders
@@ -2398,19 +2406,20 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	var cancelKeyword context.CancelFunc
 	startKeyword := func() {
 		start.Do(func() {
-			bound := time.Until(deadline)
+			bound := deadline.Sub(clk.Now())
 			if bound < time.Millisecond {
 				return
 			}
-			keywordCtx, cancel := context.WithDeadline(keywordRead, deadline)
+			keywordCtx, cancel := clk.WithDeadline(keywordRead, deadline)
 			cancelKeyword = cancel
 			go func() {
 				response, err := s.runKeywordSearch(keywordCtx, parameters, bound)
-				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err)}
+				outcome := searchKeywordFallbackOutcome(ctx, keywordCtx, err)
+				read <- hedgedKeywordRead{response: response, err: err, outcome: outcome}
 			}()
 		})
 	}
-	hedge := time.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)
+	hedge := clk.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)
 	response, err := s.runMeaningSearch(meaningCtx, parameters, vector)
 	hedge.Stop()
 	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) {
