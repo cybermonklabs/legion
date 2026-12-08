@@ -78,13 +78,172 @@ def literal(value):
     return "'" + value.replace("'", "''") + "'"
 
 
-def fixture_sql(args):
+def validated_inventory(path):
+    """Accept only the candidate checkout's complete canonical command output."""
     expected = inventory()
-    actual = read_json(Path(args.inventory))
+    actual = read_json(Path(path))
     if actual != expected:
         raise ValueError("unknown, malformed or stale inventory: regenerate database-rights from this checkout")
-    if Path(args.inventory).read_bytes() != canonical(expected).encode():
+    if Path(path).read_bytes() != canonical(expected).encode():
         raise ValueError("inventory is not canonical cipher-database-rights/1 JSON")
+    return expected
+
+
+def fixed_roles_body(policy):
+    """PL/pgSQL body shared by administrator fixtures under the template lock."""
+    names = ",".join(literal(role["name"]) for role in policy["roles"])
+    return """
+  foreach login_name in array array[%s] loop
+    if not exists(select from pg_catalog.pg_roles where rolname=login_name) then
+      execute format('create role %%I nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls',login_name);
+    end if;
+    if exists(select from pg_catalog.pg_roles where rolname=login_name and (rolcanlogin or rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls))
+      or exists(select from pg_catalog.pg_auth_members m join pg_catalog.pg_roles role on role.oid=m.member where role.rolname=login_name) then
+      raise exception 'unsafe fixed role %%',login_name;
+    end if;
+  end loop;
+""" % names
+
+
+def administrator_grants_sql(policy, migrate_login):
+    """Render policy database/schema rights, not application-object ACLs."""
+    sql = []
+    for authority in ("migration", "serving"):
+        role = policy[authority + "_role"]
+        schema_rights = ", ".join(policy["schema"][authority])
+        database_rights = ", ".join(policy["database"][authority])
+        sql.append(f"""do $fixture_grants$ begin
+  execute format('grant %s on schema %I to %I', {literal(schema_rights)}, {literal(policy["source_schema"])}, {literal(role)});
+  execute format('grant %s on database %I to %I', {literal(database_rights)}, current_database(), {literal(role)});
+end $fixture_grants$;""")
+    # PostgreSQL checks CONNECT before applying the migration startup role.
+    # Its INHERIT FALSE membership cannot supply this policy-defined login right.
+    database_rights = ", ".join(policy["database"]["migration"])
+    sql.append(f"""do $fixture_login$ begin
+  execute format('grant %s on database %I to %I', {literal(database_rights)}, current_database(), {literal(migrate_login)});
+end $fixture_login$;""")
+    return "\n".join(sql)
+
+
+def fresh_fixture_sql(policy, migrate_login, serving_login):
+    """Prepare an empty public schema without applying any application migration.
+
+    The caller holds the postgres template lock and owns COMMIT/ROLLBACK.
+    Passwords are psql variables loaded from its environment, never SQL files.
+    format(%L) quotes each one; psql's \\gexec runs the result in this
+    transaction without printing it under ECHO=none.
+    """
+    migrate, serving = identifier(migrate_login), identifier(serving_login)
+    if migrate_login == serving_login:
+        raise ValueError("migration and serving logins must be distinct")
+    fixed_names = ",".join(literal(role["name"]) for role in policy["roles"])
+    return f"""
+begin;
+set local standard_conforming_strings=on;
+set local search_path=pg_catalog;
+do $fresh_fixture$
+declare schema_oid oid; login_name text; r record;
+begin
+  if current_setting('server_version_num')::integer < 160000 then
+    raise exception 'fixture bootstrap requires PostgreSQL 16 or later';
+  end if;
+  if current_database() in ('postgres','template0','template1')
+    or not exists(select from pg_catalog.pg_database
+      where datname=current_database() and not datistemplate and datallowconn
+        and datdba=(select oid from pg_catalog.pg_roles where rolname=current_user)) then
+    raise exception 'fixture bootstrap requires an administrator-owned non-control database';
+  end if;
+  if current_user in ({fixed_names}) then
+    raise exception 'fixture bootstrap requires a separate administrator';
+  end if;
+  select oid into schema_oid from pg_catalog.pg_namespace
+    where nspname='public' and pg_catalog.pg_get_userbyid(nspowner) in (current_user,'pg_database_owner');
+  if schema_oid is null then
+    raise exception 'fixture bootstrap requires an empty administrator-owned public schema';
+  end if;
+  -- Namespace dependencies cover all schema object classes, not just tables.
+  -- An empty custom schema, extension, event trigger or default ACL also means
+  -- this is not the fresh database contract. Never transfer unknown objects.
+  if exists(select from pg_catalog.pg_depend
+      where refclassid='pg_catalog.pg_namespace'::regclass and refobjid=schema_oid)
+    or exists(select from pg_catalog.pg_namespace
+      where nspname not in ('public','pg_catalog','information_schema','pg_toast')
+        and nspname !~ '^pg_(temp_|toast_temp_)')
+    or exists(select from pg_catalog.pg_extension where extname<>'plpgsql')
+    or exists(select from pg_catalog.pg_default_acl)
+    or exists(select from pg_catalog.pg_event_trigger)
+    or exists(select from pg_catalog.pg_largeobject_metadata)
+    or exists(select from pg_catalog.pg_foreign_server)
+    or exists(select from pg_catalog.pg_foreign_data_wrapper)
+    or exists(select from pg_catalog.pg_publication)
+    or exists(select from pg_catalog.pg_subscription) then
+    raise exception 'fixture bootstrap refuses non-empty or unknown application objects';
+  end if;
+  if exists(select from pg_catalog.pg_parameter_acl p,
+    lateral pg_catalog.aclexplode(p.paracl) a
+    where a.grantee=0 or a.grantee in (
+      select oid from pg_catalog.pg_roles where rolname in ({fixed_names}))) then
+    raise exception 'fixture bootstrap refuses PUBLIC or fixed-role delegated parameter rights';
+  end if;
+  {fixed_roles_body(policy)}
+  -- Only this database's ACL boundary changes. Shared roles are never repaired.
+  execute format('alter schema public owner to %I',current_user);
+  for r in select distinct a.grantee from pg_catalog.pg_namespace n,
+    lateral pg_catalog.aclexplode(coalesce(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
+    where n.oid=schema_oid and a.grantee<>n.nspowner loop
+    execute format('revoke all on schema public from %s cascade',
+      case when r.grantee=0 then 'public' else quote_ident(pg_catalog.pg_get_userbyid(r.grantee)) end);
+  end loop;
+  for r in select distinct a.grantee from pg_catalog.pg_database d,
+    lateral pg_catalog.aclexplode(coalesce(d.datacl,pg_catalog.acldefault('d',d.datdba))) a
+    where d.datname=current_database() and a.grantee<>d.datdba loop
+    execute format('revoke all on database %I from %s cascade',current_database(),
+      case when r.grantee=0 then 'public' else quote_ident(pg_catalog.pg_get_userbyid(r.grantee)) end);
+  end loop;
+end
+$fresh_fixture$;
+select pg_catalog.format('create role %I login noinherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls password %L', {literal(migrate_login)}, :'migration_password') \\gexec
+select pg_catalog.format('create role %I login inherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls password %L', {literal(serving_login)}, :'serving_password') \\gexec
+grant "{policy["migration_role"]}" to {migrate} with inherit false,set true,admin false;
+grant "{policy["serving_role"]}" to {serving} with inherit true,set true,admin false;
+{administrator_grants_sql(policy, migrate_login)}
+select pg_catalog.json_build_object('database',current_database())::text;
+"""
+
+
+def fresh_fixture_cleanup_sql(database, migrate_login, serving_login):
+    """Remove just these LOGINs and their fixture-local bootstrap ACLs.
+
+    DROP ROLE refuses unexpected ownership or dependencies. DROP OWNED would
+    delete objects or revoke shared/other-database grants and is not safe here.
+    """
+    names = ",".join(map(literal, (migrate_login, serving_login)))
+    identifier(migrate_login)
+    identifier(serving_login)
+    return f"""begin;
+set local standard_conforming_strings=on;
+set local search_path=pg_catalog;
+do $fixture_cleanup$
+declare login_name text;
+begin
+  if current_database()<>{literal(database)} then
+    raise exception 'fixture cleanup must run on its original database';
+  end if;
+  foreach login_name in array array[{names}] loop
+    if exists(select from pg_catalog.pg_roles where rolname=login_name) then
+      execute format('revoke all on database %I from %I',current_database(),login_name);
+      execute format('revoke all on schema public from %I',login_name);
+      execute format('drop role %I',login_name);
+    end if;
+  end loop;
+end
+$fixture_cleanup$;
+commit;
+"""
+
+
+def fixture_sql(args):
+    expected = validated_inventory(args.inventory)
     names = [args.old_login, args.migrate_login, args.serving_login]
     if len(set(names)) != 3:
         raise ValueError("the old, migrate and serving logins must be distinct")
@@ -119,15 +278,7 @@ begin
     end if;
     if login_name=current_user then raise exception 'fixture administrator must be separate from application logins'; end if;
   end loop;
-  foreach login_name in array array['cipher_migrate','cipher_serving'] loop
-    if not exists(select from pg_catalog.pg_roles where rolname=login_name) then
-      execute format('create role %%I nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls',login_name);
-    end if;
-    if exists(select from pg_catalog.pg_roles where rolname=login_name and (rolcanlogin or rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls))
-      or exists(select from pg_catalog.pg_auth_members m join pg_catalog.pg_roles role on role.oid=m.member where role.rolname=login_name) then
-      raise exception 'unsafe fixed role %%',login_name;
-    end if;
-  end loop;
+__CIPHER_FIXED_ROLES__
   -- Strip every inherited, SET ROLE and ADMIN OPTION route before mapping the
   -- three logins. The fixed role itself is never made a member of another role.
   for r in select parent.rolname parent,member.rolname member,grantor.rolname grantor from pg_catalog.pg_auth_members m
@@ -142,6 +293,7 @@ begin
   execute format('alter schema public owner to %%I',current_user);
 end
 $fixture$;""" % (",".join(map(literal, names)), ",".join(map(literal, names))))
+    sql[-1] = sql[-1].replace("__CIPHER_FIXED_ROLES__", fixed_roles_body(expected))
     for name in names:
         sql.append(f"alter role {identifier(name)} nosuperuser nocreatedb nocreaterole noreplication nobypassrls inherit;")
         sql.append(f"alter role {identifier(name)} reset all;")
@@ -177,19 +329,10 @@ begin
     where acl.grantee in (select oid from pg_catalog.pg_roles where rolname=any(array[%s,'cipher_migrate','cipher_serving'])) loop
     execute format('revoke all on parameter %%I from %%I cascade',r.parname,pg_catalog.pg_get_userbyid(r.grantee));
   end loop;
-  execute format('grant connect on database %%I to cipher_migrate,cipher_serving',current_database());
 end
 $fixture_boundary$;
-grant usage,create on schema public to cipher_migrate;
-grant usage on schema public to cipher_serving;
 """ % ",".join(map(literal,names)))
-    # CONNECT is checked as the authenticated LOGIN before startup role selection.
-    # The NOINHERIT migration mapping cannot supply it. Use the policy's existing
-    # migration database rights for this login binding, not another grant list.
-    database_rights = ", ".join(expected["database"]["migration"])
-    sql.append(f"""do $fixture_login$ begin
-  execute format('grant %s on database %I to %I', {literal(database_rights)}, current_database(), {literal(args.migrate_login)});
-end $fixture_login$;""")
+    sql.append(administrator_grants_sql(expected, args.migrate_login))
     # Ownership transfer names only application roots from the inventory. Index
     # and row/array ownership follows its parent in PostgreSQL; unknown objects
     # are rejected by the shared complete census before the transaction commits.
