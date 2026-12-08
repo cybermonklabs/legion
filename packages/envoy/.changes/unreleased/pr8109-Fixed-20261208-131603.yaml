@@ -7,4 +7,4 @@ body: |-
   keep their existing registry options.
 time: 2026-12-08T13:16:03Z
 custom:
-    Issue: session-tests-zero-ttl
+    Issue: pr8109
