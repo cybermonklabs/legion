@@ -255,8 +255,8 @@ func (w crossBuildWrite) send() <-chan httpAnswer {
 	return answered
 }
 
-// heartbeatStopBound is how long watchHeartbeat's stop waits for its read in flight to return.
-const heartbeatStopBound = 60 * time.Second
+// answerBound is how long watchHeartbeat's stop waits for its read in flight to return.
+const answerBound = 60 * time.Second
 
 // awaitAnswer waits for the answer on answered and fails the test naming the write that never
 // answered. The failure ends the test, so its deferred rollbacks let go of what the test holds.
@@ -620,7 +620,7 @@ func (w heartbeatWatch) gaps() []time.Duration {
 
 // watchHeartbeat reads the server_processes row of instance every 100 ms until the stop it returns
 // is called, which answers what it saw, or the test ends. The stop fails the test when the watch's
-// read in flight has not returned within heartbeatStopBound.
+// read in flight has not returned within answerBound.
 func watchHeartbeat(t *testing.T, database *store.Store, instance string) (stop func() heartbeatWatch) {
 	done := make(chan struct{})
 	seen := make(chan heartbeatWatch, 1)
@@ -659,8 +659,8 @@ func watchHeartbeat(t *testing.T, database *store.Store, instance string) (stop 
 		select {
 		case watch := <-seen:
 			return watch
-		case <-time.After(heartbeatStopBound):
-			t.Fatalf("the watch of server process %s's heartbeat had not stopped %s after it was told to", instance, heartbeatStopBound)
+		case <-time.After(answerBound):
+			t.Fatalf("the watch of server process %s's heartbeat had not stopped %s after it was told to", instance, answerBound)
 			return heartbeatWatch{}
 		}
 	}
