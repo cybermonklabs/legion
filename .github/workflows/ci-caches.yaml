@@ -1,36 +1,24 @@
 name: CI caches
 
-# why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
-# why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
-
-# A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
-# `only: bazel`, the Bazel caches and the Bazel input fills alone. No `paths:`. A push counts as
-# `all`: the Bazel jobs run on either choice, and every other job on `all` alone.
-# why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
+# Scratch-only manual native profiling; never merge this workflow revision to main.
+# Ordinary fills and deletes below are deliberately unreachable, including on manual dispatch.
+# why: .github/ci-notes/ci-caches.md#scratch-native-shellcheck-profile
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       only:
         description: >-
-          all runs every job. bazel runs the Bazel fills alone: bazel-units, bazel-repository (the
-          repository and repository contents caches), go-modules (the Go module cache), bun-cache
-          (Bun's install cache), and bazel-superseded and input-fills-superseded, as the fill of a
-          branch before a measured run of ci.yaml there asks: that run must restore the go-*
-          entries from main, as a merge group does, so the fill saves none of them on the branch.
+          bazel runs only the isolated manual ShellCheck diagnostic. all runs nothing.
         type: choice
         options: [all, bazel]
         default: all
 
-# One running fill per ref and `only` value, never cut short: a cancelled run saves nothing.
-# why: .github/ci-notes/ci-caches.md#one-fill-at-a-time-per-ref-and-no-cancellation
+# A unique diagnostic group cannot queue or cancel an ordinary cache fill.
 concurrency:
-  group: ci-caches-${{ github.ref }}-${{ inputs.only || 'all' }}
+  group: shell-profile-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
   cancel-in-progress: false
 
-# Read-only, but for the three *-superseded jobs, which take `actions: write` to delete entries.
-# why: .github/ci-notes/ci-caches.md#why-the-superseded-jobs-alone-may-delete-entries
+# No job in this scratch workflow may acquire write permissions.
 permissions:
   contents: read
 
@@ -47,7 +35,7 @@ jobs:
   # restores name go-notices on every run, and into another job in place of a go-modules entry.
   # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
   notices:
-    if: (inputs.only || 'all') == 'all'
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -135,7 +123,7 @@ jobs:
   # go-envoy: the listener and natsd, one leg per runner its readers use.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
-    if: (inputs.only || 'all') == 'all'
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -201,7 +189,7 @@ jobs:
   # every build that writes what it restores.
   # why: .github/ci-notes/ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own
   envoy-test:
-    if: (inputs.only || 'all') == 'all'
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -301,7 +289,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
     needs: [notices, envoy, envoy-test]
-    if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -317,7 +305,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
-      actions: write
+      contents: read
     steps:
       # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
       # public, so the checkout needs no scope beyond the one the deletes need.
@@ -344,6 +332,7 @@ jobs:
   # make.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-units:
+    if: ${{ false }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
@@ -363,6 +352,7 @@ jobs:
   # what this fill used and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
+    if: ${{ false }}
     needs: bazel-units
     strategy:
       fail-fast: false
@@ -416,13 +406,13 @@ jobs:
   # (cache-superseded.sh).
   bazel-superseded:
     needs: [bazel-units, bazel-repository]
-    if: ${{ !cancelled() && needs.bazel-units.result == 'success' }}
+    if: ${{ false }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
-      actions: write
+      contents: read
     steps:
       # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
       # public, so the checkout needs no scope beyond the one the deletes need.
@@ -447,6 +437,7 @@ jobs:
   # holds and saved under the lookup's key.
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   go-modules:
+    if: ${{ false }}
     runs-on: ubuntu-24.04-arm
     # Not measured: a cold fill downloads each module once and builds gcp_test's four tools.
     timeout-minutes: 30
@@ -518,6 +509,7 @@ jobs:
   # packages), filled from nothing on a key no entry holds and saved under the lookup's key.
   # why: .github/ci-notes/ci-caches.md#the-bun-install-cache
   bun-cache:
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -583,7 +575,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   input-fills-superseded:
     needs: [go-modules, bun-cache]
-    if: ${{ !cancelled() }}
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -596,7 +588,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
-      actions: write
+      contents: read
     steps:
       # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
       # public, so the checkout needs no scope beyond the one the deletes need.
@@ -614,3 +606,98 @@ jobs:
           KEEP: ${{ needs[matrix.job].outputs[matrix.key] }}
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh hash "$FAMILY"
+
+  # why: .github/ci-notes/ci-caches.md#scratch-native-shellcheck-profile
+  shell-profile:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.only == 'bazel' &&
+      startsWith(github.ref, 'refs/heads/scratch/shell-profile-7803-') &&
+      github.ref_name != github.event.repository.default_branch && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    # Observation only: two complete populations may exceed the unchanged 300s target bound.
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    env:
+      GOMAXPROCS: '1'
+      GOMEMLIMIT: 512MiB
+      GOFLAGS: -p=1
+      PROFILE_BASE: 0fadddb2a317f8e2ad510994843fdb56caea107d
+    steps:
+      - name: Create private runtime and evidence directories
+        run: |
+          umask 077
+          profile_root="$RUNNER_TEMP/shell-profile"
+          runtime="$RUNNER_TEMP/shell-profile-runtime"
+          mkdir -p "$profile_root" "$runtime"
+          printf 'PROFILE_ROOT=%s\nTMPDIR=%s\nGOCACHE=%s/gocache\nGOMODCACHE=%s/gomodcache\n' \
+            "$profile_root" "$runtime" "$runtime" "$runtime" >> "$GITHUB_ENV"
+          date -u +%FT%T.%NZ > "$profile_root/job-first-step.txt"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Build recorder and verify the pinned native executable
+        id: prepare
+        run: |
+          set -euo pipefail
+          begin=$(date +%s%N)
+          trap 'status=$?; printf "{\"start_unix_ns\":%s,\"end_unix_ns\":%s,\"exit\":%s}\n" "$begin" "$(date +%s%N)" "$status" > "$PROFILE_ROOT/preparation.json"' EXIT
+          go build -buildvcs=false -o "$TMPDIR/shell-profile" ./tools/bazelci/cmd/shell-profile
+          "$TMPDIR/shell-profile" install --out "$TMPDIR/native" 2>&1 | tee "$PROFILE_ROOT/native-install.log"
+          cp "$TMPDIR/native/native.json" "$PROFILE_ROOT/native.json"
+
+      - name: Observe the complete unmodified population with the genuine checker trigger
+        id: full
+        run: |
+          "$TMPDIR/shell-profile" run --base "$PROFILE_BASE" --native "$TMPDIR/native" --out "$PROFILE_ROOT/full" --case full
+
+      - name: Observe a planted error through the same full-trigger checker and tracked population
+        id: planted
+        if: ${{ always() && steps.prepare.outcome == 'success' }}
+        run: |
+          status=0
+          "$TMPDIR/shell-profile" run --base "$PROFILE_BASE" --native "$TMPDIR/native" --out "$PROFILE_ROOT/planted" --case planted || status=$?
+          printf '%s\n' "$status" > "$PROFILE_ROOT/planted-command-exit.txt"
+          # Keep the checker's real nonzero result; this step asserts only the negative control.
+          test "$status" -ne 0
+          test "$status" -ne 124
+          test "$status" -ne 125
+          jq -e '.complete and .planted_error_observed' "$PROFILE_ROOT/planted/summary.json"
+          jq -e '.exit != 0' "$PROFILE_ROOT/planted/checker.end.json"
+
+      - name: Reconcile durable rows even after failure
+        if: ${{ always() && steps.prepare.outcome == 'success' }}
+        run: |
+          status=0
+          for case in full planted; do
+            "$TMPDIR/shell-profile" summarize --out "$PROFILE_ROOT/$case" || status=1
+          done
+          date -u +%FT%T.%NZ > "$PROFILE_ROOT/pre-upload.txt"
+          exit "$status"
+
+      - name: Validate and relay the diagnostic upload path list
+        id: identity-out
+        if: always()
+        env:
+          UPLOADS: |
+            profile ${{ runner.temp }}/shell-profile
+        run: .github/scripts/identity-out.sh
+
+      - name: Keep only diagnostic records, never runtime or caches
+        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shell-profile-${{ runner.arch }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.identity-out.outputs.profile }}
+          if-no-files-found: error
+          retention-days: 3

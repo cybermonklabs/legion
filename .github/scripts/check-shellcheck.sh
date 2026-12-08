@@ -25,6 +25,7 @@
 #
 # Usage: .github/scripts/check-shellcheck.sh <base commit>
 # ShellCheck is the one first on PATH (the target holds the pinned one, bazel/tools/defs.bzl).
+# The scratch native profiler observes this queue without changing its selection or limits.
 set -euo pipefail
 
 base=${1:?usage: check-shellcheck.sh <base commit>}

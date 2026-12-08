@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "shell-profile_lib",
+    srcs = [
+        "main_linux.go",
+        "process_linux.go",
+        "profile_linux.go",
+        "report_linux.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/shell-profile",
+    visibility = ["//visibility:private"],
+    deps = select({
+        "@rules_go//go/platform:android": [
+            "//tools/bazelci/pins",
+            "@com_github_spf13_cobra//:cobra",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//tools/bazelci/pins",
+            "@com_github_spf13_cobra//:cobra",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_binary(
+    name = "shell-profile",
+    embed = [":shell-profile_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "shell-profile_test",
+    srcs = [
+        "profile_linux_test.go",
+        "report_linux_test.go",
+    ],
+    embed = [":shell-profile_lib"],
+)

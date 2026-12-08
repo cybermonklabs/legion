@@ -599,3 +599,106 @@ Who can raise the limit, and what it costs:
 
 - Each repository gets 10 GB of cache storage with its plan, and GitHub bills the storage past 10 GB at 0.07 USD per GB-month, metered on each hour's peak, whenever the limit is above 10 GB.
   So the 50 GB limit costs at most 2.80 USD a month.
+
+## Scratch native ShellCheck profile
+
+This manual diagnostic records native ShellCheck behavior; it is not a production timeout fix or a passing timing claim.
+The immutable source baseline is `0fadddb2a317f8e2ad510994843fdb56caea107d`.
+Do not merge its manual workflow revision to main.
+
+### Manual route and genuine selection
+
+The already registered ci-caches.yaml workflow keeps its existing input, `only`, and accepts this diagnostic only with `bazel` on a branch whose name starts with `scratch/shell-profile-7803-`.
+The default choice, `all`, runs nothing.
+It has no push, schedule or reusable-workflow event.
+The job also rejects main and the repository's default branch.
+The Go command separately requires the manual scratch CI environment.
+The ten ordinary fill/delete jobs all have the deliberate constant-false condition, and all explicit permission blocks are contents-read only.
+Their unreachable definitions remain so the repository's cache-pair and citation checks can read the existing graph.
+The diagnostic calls none of them or their composite actions.
+It acquires no role, secret, id-token or cache payload prefix and restores, saves and deletes no cache.
+Checkout does not persist credentials, and setup-go has its token empty and caching off.
+
+The scratch revision must be committed before dispatch so HEAD differs from the baseline.
+The sole checker source edit is a comment; its ordinary full-trigger branch sees that file change.
+The recorder refuses a dirty tracked checkout or a baseline-to-HEAD diff that does not include the actual checker.
+It saves the real git diff, immutable base/head, checker digest and exact source inputs.
+There is no special all-files switch.
+The checker still receives only its normal base argument, chooses its own scope and executes its own queue.
+The frozen population is Git's tracked quality-class=shell census, with a NUL-delimited list and each path's SHA-256 and size.
+Reconciliation requires exactly one completed native call per frozen path.
+This census records coverage; it never feeds an alternative execution selector.
+The underlying trace records the real full-trigger branch, split, nproc and memory-derived jobs value.
+
+The install command fetches this architecture's ShellCheck archive from the actual ci-tools.yaml row, verifies its SHA-256, extracts the native binary and verifies its version.
+It retains the row, URL, archive digest, binary digest and complete version output.
+The runner verifies the archive and executable again against the checked-out pin.
+No Docker process runs.
+An executable symlink named shellcheck temporarily places the Go recorder before the verified native binary on PATH.
+Each call keeps the original argv, stdout, stderr and exit status.
+The checker retains its native version, `--norc --severity=error --format=gcc --`, one process per file, serial files of at least 409600 bytes, 4 GiB per small-file slot and nproc cap.
+No production target, timeout or memory protection changes.
+
+### Rows, usage, concurrency and phases
+
+Each call writes an independent atomic start JSON before launch and an end JSON after wait in rows/.
+The row holds argv, path where applicable, child PID, Unix-nanosecond start/end, monotonic elapsed nanoseconds, user/system CPU nanoseconds, Linux child peak RSS in KiB, exit status, signal and raw exec.Start/Wait error text, including ordinary nonzero exits.
+An end row's omitted zero CPU field means wait reported zero at its accounting resolution; a start alone has no measured usage.
+The version call is retained but excluded from the population.
+Separate checker start/end rows bracket only the actual checker command, not tool installation, manifest preparation, reconciliation, upload-path validation or upload.
+Its status remains in the raw row even when recording fails.
+Raw checker stdout and timestamped bash trace/stderr remain separate files.
+
+summary.json lists every effective input and its calls, and marks missing, censored, duplicate and invalid records.
+Missing or censored input has no invented elapsed time or RSS.
+Completed intervals use half-open boundaries; an end exactly at another start does not overlap.
+The summary derives observed peak overlap, small/large overlap and the union of completed busy intervals from timestamps, not configured slots.
+It also retains large/small phase envelopes, complete-call CPU totals and the largest individual child peak RSS.
+Those peaks are not summed or presented as concurrent RSS.
+Completed-only overlap is incomplete when calls are censored; it is not a claim that the configured cap was achieved.
+Launch/wait brackets include wrapper and recording overhead and bound, rather than exactly locate, native process lifetimes.
+Wall-clock jumps can affect overlap; monotonic elapsed time is retained independently.
+The diagnostic adds an executable wrapper, JSON writes, bash tracing and one memory sample per second.
+Its overhead is not subtracted or assumed negligible.
+
+The runner retains lscpu, nproc, uname, proc CPU and memory information and cgroup memory limits/peak where available.
+memory-samples.jsonl records timestamps, host meminfo and cgroup current/peak bytes every second during checker observation.
+Unavailable cgroup files are explicitly recorded, never zero.
+These samples include other runner/cgroup work and may miss short peaks; cgroup peak can include setup before observation.
+Child wait RSS remains the per-file measurement.
+The trace plus the checker and per-file brackets expose selection/setup, the serial large-file phase, the small-file queue and completion.
+The preparation phase has its own start/end/status JSON.
+GitHub's step metadata supplies checkout, SDK setup, reconciliation, upload-path validation and upload duration separately; the first-step and pre-upload timestamps are additional boundaries, not a substitute for those metadata.
+Retain that real job metadata with the artifact.
+
+At 300 seconds the diagnostic records that the production bound has passed and continues observing.
+Its separate 20-minute observation ceiling per population sends TERM, then KILL to the entire process group after five seconds and retains missing/censored rows.
+A censored observation exits 124 even when reconciliation reports incomplete coverage; the actual checker exit remains in checker.end.json and the incomplete summary is retained.
+The job's 50-minute ceiling leaves preparation and artifact time outside those two observations.
+These ceilings do not change the production target's 300-second bound.
+An over-300-second complete observation remains an over-bound result.
+
+The second population is a separate negative control.
+It appends the existing error fixture after the tracked checker's unconditional exit, without changing its running queue.
+It preserves the original manifest, records an exact planted patch and effective hashes/sizes, and runs the same genuine full-trigger checker over the same tracked paths.
+The control requires complete coverage, a native exit of 1 on that path, its SC1087 gcc diagnostic and a nonzero checker exit.
+The workflow asserts that expected failure while retaining both original command statuses.
+It restores the input on ordinary return; cancellation discards the ephemeral runner checkout.
+The planted observation is never compared as an unmodified-population performance result.
+
+### Artifact boundary and remaining real-runner proof
+
+One exact upload root holds only diagnostic evidence: job/preparation boundaries, native pin/install evidence, and separate full/ and planted/ records.
+Each population contains manifest.json, population.nul, effective-files.json, trigger.txt, source.patch, source input copies, runner facts, rows/, checker output and phase rows, observation.json, memory samples and summary.json.
+The planted population also contains planted.patch; an over-bound run adds production-bound-exceeded.json.
+The shell child receives an explicit credential-free environment with a private HOME and TMPDIR.
+The executable, native archive and Go caches stay in a distinct private runtime root, never under the upload root.
+The identity-out step is immediately before the only upload.
+It validates the UPLOADS syntax, rejects globs and exclusions, and supplies that exact path list as the upload's path.
+This diagnostic holds no identity values, so the helper relays the paths without reading file contents.
+Its success is neither a content scan nor proof that files exist.
+The upload requires that helper's success, uses if-no-files-found: error for existence checking and retains records for three days.
+No broad runner-temp, home, environment dump, Git metadata, runtime binary or cache directory is uploaded.
+Choose an optimization only after a real-runner observation establishes complete coverage, pin/CPU/memory evidence, observed overlap, phases, statuses and the planted failure.
+After a cause-level fix, the production proof still requires the complete uncached job on the optimized source, a genuine full trigger, the unchanged 300-second bound and the corresponding planted-error proof.
+No timing or attribution is claimed before those runs exist.
