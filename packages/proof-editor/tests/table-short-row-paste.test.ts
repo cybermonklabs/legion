@@ -5,12 +5,8 @@
  * (`src/table-editing.ts`).
  *
  * A priority's description editor loads its text with `setMarkdown`, which keeps a short row as
- * written, and the editor repairs the table only at the reader's first edit of it. Until then
- * prosemirror-tables' `TableMap` holds each missing slot as `0`, the offset of the table's first
- * row, and its `insertCells` read that `0` as a cell: a paste whose rectangle spans a row missing
- * two cells threw `RangeError: Index 2 out of range`. The repository's patch of prosemirror-tables
- * has `insertCells` repair the table first, in the paste's own transaction
- * (`patches/prosemirror-tables@1.8.5.patch` at the root, docs/upstream.md).
+ * written, and the editor repairs the table only at the reader's first edit of it, so the paste
+ * meets the table unrepaired.
  *
  * Each paste row runs the real editor stack twice over the same document, loaded by `setMarkdown`:
  * once holding the table unrepaired, and once after an edit of the table has made the editor

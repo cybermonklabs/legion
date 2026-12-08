@@ -1,14 +1,7 @@
 /**
  * One Undo of a word typed inside a block puts the caret where the typing started, with shared
- * Undo as with local Undo, and with the authored tracker on as with it off.
- *
- * The authored tracker marks each keystroke's text in a transaction it appends to the keystroke's
- * own. y-prosemirror's undo plugin saved on a shared step the caret from before the batch's last
- * transaction, that appended one, which already holds the keystroke, and read it against the Yjs
- * document from before the batch, which does not: one Undo left the caret one character after
- * the place where the typing started. The repository's patch of y-prosemirror has an appended
- * transaction keep the caret its root saved, as prosemirror-history keeps the root's selection
- * (`patches/y-prosemirror@1.3.7.patch` at the root, docs/upstream.md).
+ * Undo as with local Undo, and with the authored tracker on as with it off. The authored tracker
+ * marks each keystroke in a transaction of its own appended to the keystroke's.
  */
 
 import { expect, test } from "bun:test";
