@@ -33,7 +33,7 @@ Read it when you make a merge of the base for a trigger of `skill://legion-pr-st
    Compare the resolution with git's own merge of the two parents (`git merge-tree`).
    Each line that your resolution drops or restores is on purpose.
 6. **Post a comment, then push the checked merge.** The comment names the conflict's files, the two reads or the check, and the base's SHA.
-7. **Record the results at the new head yourself,** under section 5 of `skill://legion-pr-state`.
+7. **Record the results at the new head yourself,** following `skill://legion-pr-state/references/check-results.md`.
    Record each run of step 5 at the merge commit it checked.
    Run only affected checks that step 5 did not run.
    Record unaffected qualifying passes as carries, with the earlier head, impact reason and exact original `negative_control`.

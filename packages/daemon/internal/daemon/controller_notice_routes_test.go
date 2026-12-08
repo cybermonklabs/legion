@@ -1,8 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/daemon-notice/* the published controller notice goldens (testgolden.CheckText, paths from daemonNoticeFixture)
-//ci:reads packages/contracts/fixtures/daemon-api/controller-notice.json the published controller notice read-back answer
-
 import (
 	"bytes"
 	"context"

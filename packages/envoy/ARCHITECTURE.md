@@ -83,8 +83,8 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `infra/` is the Go module `github.com/sjawhar/envoy/infra`: the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register, `routes` records a clustered hub's pods and checks its routes over its route authorization's rollout).
 
-- The module is outside the root `go.work`: its own `go.work` binds it and this module.
-  It stays out of the root `go.work`, because there it would move the versions the Legion daemon builds with to whatever Pulumi needs.
+- The root `go.work` binds this module with `packages/daemon`, `packages/envoy` and `tools`.
+  Go and Bazel resolve one version of each dependency across those four modules; there is no nested workspace.
 
 - It imports packages of this module, `internal/bus` and `internal/contracts` among them, but builds apart from it.
 

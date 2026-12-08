@@ -1,7 +1,5 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/github-envelopes/workflow-run-completed.json watchedRunEnvelope reads Envoy's own completed run and changes the fields each delivery names
-
 import (
 	"context"
 	"encoding/base64"

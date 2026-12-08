@@ -17,7 +17,7 @@
 //     addressing, under the daemon's line that says the file applies except for the task, the
 //     handoff and the `legion` operations; under `mode: replace` in place of Legion's role text but
 //     its Working with Legion section; under `mode: overlay` as with no front matter; and nowhere
-//     under the legacy catalog or where the copy holds no file for the role.
+//     where the copy holds no file for the role.
 //   - the layer of Legion's own guidance: launched on Legion's own role files, each role's
 //     repository-specific author-verification commands, CI-lane policy and architecture-record
 //     rule stand in the request's repository-file part and nowhere in Legion's role text.
@@ -32,8 +32,6 @@
 // precedence line (roleProfilePrecedence), so a daemon that reads, places or words any of them
 // otherwise fails the read rather than agreeing with itself.
 package daemon
-
-//ci:reads .legion/roles/*.md checkLegionRoleFiles reads each of Legion's own role files
 
 import (
 	"bytes"

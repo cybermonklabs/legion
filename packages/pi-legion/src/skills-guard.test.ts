@@ -17,9 +17,8 @@ import {
 // The rules (`@legion/pi-shared/test/skills-guard`) over the skills this package stages into
 // dist/skills: the partition scripts/pi-plugin-prepack.sh gives @sjawhar/pi-legion, staged here as
 // its prepack stages it. Everything a Legion agent reads that can link into a skill is a linking
-// root: the staged skills themselves and the daemon's prompts (its rebuilt role prompts in roles/,
-// and its legacy catalog in legacy/, with the overlays in legacy/go/). A `skill://` link resolves
-// by name through Oh My Pi's discovery, so it is held to the repository's skills/, where both
+// root: the staged skills themselves and the daemon's rebuilt role prompts in roles/.
+// A `skill://` link resolves by name through Oh My Pi's discovery, so it is held to the repository's skills/, where both
 // plugins' skills live: `skill://using-dispatch` from this partition is valid because the Envoy
 // plugin, installed beside this one, ships it.
 const repoSkillsRoot = path.join(REPO_ROOT, "skills");

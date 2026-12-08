@@ -4,8 +4,12 @@ name: CI job proof-sdk-offline
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # What the job proves: no install of this repository fetches the proof editor's upstream sources
 # over the network. packages/proof-editor/package.json installs proof-sdk-upstream from the
@@ -17,10 +21,9 @@ name: CI job proof-sdk-offline
 # skill packages in a separate cache seed, then run the whole workspace install twice. The proof
 # SDK is cold on the first install. A single refusal fails the job.
 # The fault proxy checks the connection, not the dependency's spelling. The check is
-# permanent because a reintroduced remote dependency necessarily moves bun.lock, which the
-# proof_sdk_offline filter selects on, and the install then asks the proxy for one of those
-# hosts: the refusal count goes above zero and the verdict step fails, printing every refused
-# line.
+# permanent because a reintroduced remote dependency necessarily moves bun.lock, which this
+# job's Bazel target depends on, and the install then asks the proxy for one of those hosts:
+# the refusal count goes above zero and the verdict step fails, printing every refused line.
 #
 # github.com itself is not faulted. A package installer can fetch a prebuilt binary there
 # without fetching the proof SDK. The verdict prints the other hosts that the installs reach.
@@ -48,6 +51,13 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       FAULT_HOSTS: api.github.com,codeload.github.com,objects.githubusercontent.com
+      # The job's work is its steps, and its one unit's target is the step files' own, which holds
+      # the install's inputs (//:bun_install_inputs, which the two installs below read) beside the
+      # proxy and the actions, so a change to bun.lock, a manifest or the proof editor's tarball
+      # reaches it and ci.yaml's first job starts this job. No step runs that target: it checks
+      # only that the step files parse, which the steps prove by running.
+      BAZEL_UNIT: proof-sdk-offline/proof-sdk-offline
+      BAZEL_TARGETS: //.github/ci/jobs:proof-sdk-offline_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
