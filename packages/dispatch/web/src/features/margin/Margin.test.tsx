@@ -2801,7 +2801,9 @@ test("a held compose whose threads come in after the reader acted elsewhere open
       expect(screen.getByLabelText("Margin review items")).not.toHaveAttribute("aria-busy")
     );
     await act(nextFrame);
-    expect(reader, "the held compose's arrival took the reader's focus").toHaveFocus();
+    expect(document.activeElement, "the held compose's arrival took the reader's focus").toBe(
+      reader
+    );
     const sheet = screen.getByTestId("margin-sheet");
     const composer = within(sheet).getByRole("form", { name: "Comment composer" });
     expect({

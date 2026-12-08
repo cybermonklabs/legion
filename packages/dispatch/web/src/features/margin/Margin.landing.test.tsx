@@ -4,13 +4,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the reader's wheel and the margin's own scroll events, which user-event has no form for
 import { act, fireEvent, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
 
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
-import type { Ask, Comment } from "../../api/types";
+import type { Artifact, Ask, Comment } from "../../api/types";
 import { useDrawerPage } from "../issue-page/drawer-page";
 import {
   type MarginDrawer,
@@ -18,6 +18,7 @@ import {
   type MarginFill,
   MarginSlotProvider,
   useFillMarginSlot,
+  useMarginDrawer,
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -25,7 +26,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { Margin } from "./Margin";
-import { MarginProvider } from "./margin-context";
+import { MarginProvider, useMargin } from "./margin-context";
 import {
   anchoredAsk,
   CommentLink,
@@ -39,6 +40,7 @@ import {
   SameCommentLink,
   SelectedItemLabel,
   specArtifact,
+  stubDocumentBridge,
   stubViewport,
 } from "./margin-fixture";
 import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
@@ -108,6 +110,15 @@ function stubRects(cardTop: () => number): () => void {
  *  Element, which owns the method, for the reason `stubRects` gives. */
 function stubScrollTo() {
   return spyOn(Element.prototype, "scrollTo").mockImplementation(() => {});
+}
+
+/** Stubs `scrollTo` as `stubScrollTo` does, and keeps each element it was called on. */
+function recordScrolls(): { readonly restore: () => void; readonly scrolled: Element[] } {
+  const scrolled: Element[] = [];
+  const spy = spyOn(Element.prototype, "scrollTo").mockImplementation(function (this: Element) {
+    scrolled.push(this);
+  });
+  return { restore: () => spy.mockRestore(), scrolled };
 }
 
 function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
@@ -359,12 +370,26 @@ test("a link to a card beside its document opens Details on it, and a link to a 
   }
 });
 
+/** The reader's own control that opens Details, as the new page's Details control does. */
+function OpenDetails(): ReactNode {
+  const drawer = useMarginDrawer();
+  return (
+    <button onClick={() => drawer?.setOpen(true, "reader")} type="button">
+      Open Details
+    </button>
+  );
+}
+
 // Holds each address's comments until after the optional reader act, then reads the resulting
-// disclosure and focus; see the module doc of `components/focus-place.ts`.
+// disclosure and focus; see the module doc of `components/focus-place.ts`. The card's hold moves
+// no focus, so the reader's act elsewhere leaves it running: Details the reader opens holds the
+// card in view. Their Close of the phone's review panel is a press in the margin, which ends the
+// hold there as every press of theirs in it does (`useCardHold`).
 for (const site of ["Details", "phone review sheet"] as const) {
   for (const acted of [false, true]) {
     test(`a late card ${acted ? "after the reader's first act leaves" : "before any reader act opens"} ${site}${acted ? " closed and preserves the focus" : ""}`, async () => {
       const phone = site === "phone review sheet";
+      const panel = phone ? "the phone's review sheet" : "Details";
       const user = userEvent.setup();
       const artifact = { ...specArtifact, issue_key: null, primary: false };
       const item = phone ? { ...comment, issue_key: null } : comment;
@@ -378,7 +403,7 @@ for (const site of ["Details", "phone review sheet"] as const) {
       client.setQueryData(["artifact-ref", `${artifact.project}/${artifact.slug}`], artifact);
       client.setQueryData(["artifact", artifact.id, "asks"], []);
       const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
-      const scrollTo = stubScrollTo();
+      const scrolls = recordScrolls();
       const restoreRects = stubRects(() => 900);
       const path = phone
         ? `/projects/${artifact.project}/documents/${artifact.slug}?comment=${item.id}`
@@ -386,6 +411,7 @@ for (const site of ["Details", "phone review sheet"] as const) {
       const content = (
         <>
           <button type="button">Outside the margin</button>
+          {phone ? null : <OpenDetails />}
           <SelectedItemLabel />
           <Margin />
         </>
@@ -411,34 +437,255 @@ for (const site of ["Details", "phone review sheet"] as const) {
           await user.click(outside);
           expect(document.activeElement).toBe(outside);
         }
-        scrollTo.mockClear();
+        scrolls.scrolled.length = 0;
         await act(async () => read.resolve([item]));
         await screen.findByTestId(`margin-comment-${item.id}`);
         await waitFor(() =>
           expect(screen.getByLabelText("Selected margin item").textContent).toBe(item.id)
         );
         await marginSettled();
-        if (phone) {
-          expect(sheet).toHaveAttribute("data-expanded", acted ? "false" : "true");
-        } else {
-          expect(screen.getByTestId("desktop-margin-shell").hasAttribute("hidden")).toBe(acted);
-        }
         if (acted) {
           expect(document.activeElement, "the late card took the reader's focus").toBe(outside);
-          expect(scrollTo, "the late card scrolled the margin").not.toHaveBeenCalled();
+        }
+        const opened = phone
+          ? sheet.getAttribute("data-expanded") === "true"
+          : !screen.getByTestId("desktop-margin-shell").hasAttribute("hidden");
+        expect(
+          opened,
+          acted
+            ? `the late card opened ${panel} after the reader's first act`
+            : `the card's landing left ${panel} closed`
+        ).toBe(!acted);
+        if (acted && phone) {
+          expect(scrolls.scrolled.length, "the margin scrolled after the reader's Close").toBe(0);
+        } else if (acted) {
+          scrolls.scrolled.length = 0;
+          await user.click(screen.getByRole("button", { name: "Open Details" }));
+          await marginSettled();
+          expect(
+            scrolls.scrolled.includes(screen.getByTestId("margin-sheet")),
+            "the card's hold ended at the reader's first act"
+          ).toBe(true);
         }
       } finally {
         read.resolve([item]);
         view.unmount();
         restoreRects();
         restoreViewport();
-        scrollTo.mockRestore();
+        scrolls.restore();
         listComments.mockRestore();
         listArtifactComments.mockRestore();
       }
     });
   }
 }
+
+/** The comment the address names, resolved: the margin folds it away with the resolved threads
+ *  until something shows them. */
+const resolvedComment: Comment = {
+  ...comment,
+  resolved: true,
+  resolved_at: "2026-09-10T00:00:00Z",
+  resolved_by: { id: "alice", kind: "user" },
+};
+
+/** The comment the address names, whose mark is gone: the margin brings the block its words stood
+ *  in into the document's view in place of the mark (`marginItemBlockId`). */
+const orphanedComment: Comment = {
+  ...comment,
+  anchor:
+    comment.anchor === null ? null : { ...comment.anchor, block_id: "block-1", orphaned: true },
+};
+
+/** The open spec's editor as the rows below read it: registered with the margin, it keeps each
+ *  mark and block the margin asks it to bring into view (`asked`), and reports its layout when the
+ *  row calls `report`, as the editor does once it has drawn. */
+function RecordingDocument({
+  asked,
+  report,
+}: {
+  asked: string[];
+  report: { current: (() => void) | undefined };
+}): null {
+  const { registerDocument, setBlockPlacements, setMarkPlacements } = useMargin();
+  useEffect(() => {
+    registerDocument(
+      stubDocumentBridge(specArtifact.id, {
+        focusBlock: (blockId) => {
+          asked.push(`block ${blockId}`);
+        },
+        focusMark: (markId) => {
+          asked.push(`mark ${markId}`);
+        },
+      })
+    );
+    report.current = () => {
+      setMarkPlacements(new Map([["m-1", { pos: 1, top: 900 }]]));
+      setBlockPlacements(new Map([["block-1", { pos: 1, top: 900 }]]));
+    };
+    return () => registerDocument(undefined);
+  }, [asked, registerDocument, report, setBlockPlacements, setMarkPlacements]);
+  return null;
+}
+
+const lateLandings = [
+  {
+    linked: comment,
+    site: "column",
+    title:
+      "a late card after the reader's first act is still held in the column's view, and its quote in the document's",
+  },
+  {
+    linked: orphanedComment,
+    site: "column",
+    title:
+      "a late orphaned card after the reader's first act still brings its block into the document's view",
+  },
+  {
+    linked: resolvedComment,
+    site: "column",
+    title: "a late resolved card after the reader's first act is still shown and held in view",
+  },
+  {
+    linked: comment,
+    site: "phone",
+    title: "a late card after the reader's first act is held in the review panel the reader opens",
+  },
+] as const;
+
+// The address's scroll of its card into the margin's view (`useCardHold`), and of its quote, or
+// of the block a quote whose mark is gone stood in, into the document's (`focusMark`,
+// `focusBlock`), moves no focus, so the reader's first act ends none of them: each still lands for
+// a card whose comments come in after that act, and on a phone the reader's own opening of the
+// review panel holds the card. What the act ends is what of the landing would take the focus,
+// here the thread's expansion, whose reply takes it; see the module doc of
+// `components/focus-place.ts`.
+for (const { linked, site, title } of lateLandings) {
+  test(title, async () => {
+    const phone = site === "phone";
+    const user = userEvent.setup();
+    const read = Promise.withResolvers<Comment[]>();
+    const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
+    // The spec's margin reads the issue's decisions once its document reports, and this issue has
+    // none.
+    const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
+      decisions: [],
+      document: null,
+      entries: [],
+      open_questions: [],
+    });
+    const client = landingClient([]);
+    client.removeQueries({ queryKey: ["comments", issue.key] });
+    const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
+    const scrolls = recordScrolls();
+    const restoreRects = stubRects(() => 900);
+    const asked: string[] = [];
+    const report: { current: (() => void) | undefined } = { current: undefined };
+    const path = `${buildIssuePath({ key: issue.key, kind: "spec" })}?comment=${linked.id}`;
+    const view = render(
+      <MemoryRouter initialEntries={[path]}>
+        <QueryClientProvider client={client}>
+          <MarginProvider>
+            <button type="button">Outside the margin</button>
+            <RecordingDocument asked={asked} report={report} />
+            <SelectedItemLabel />
+            <Margin />
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() => expect(listComments).toHaveBeenCalled());
+      const outside = screen.getByRole("button", { name: "Outside the margin" });
+      await user.click(outside);
+      expect(document.activeElement).toBe(outside);
+      scrolls.scrolled.length = 0;
+      await act(async () => read.resolve([linked]));
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected margin item").textContent).toBe(linked.id)
+      );
+      await marginSettled();
+      expect(document.activeElement, "the late card took the reader's focus").toBe(outside);
+      const card = screen.queryByTestId(`margin-comment-${linked.id}`);
+      expect(card !== null, "the late card was left folded away").toBe(true);
+      expect(card?.getAttribute("aria-expanded"), "the late card expanded its thread").toBe(
+        "false"
+      );
+      await act(async () => report.current?.());
+      await marginSettled();
+      const target = linked === orphanedComment ? "block" : "mark";
+      expect(
+        asked.includes(target === "block" ? "block block-1" : "mark m-1"),
+        `the late card left its ${target} out of the document's view`
+      ).toBe(true);
+      if (phone) {
+        await user.click(screen.getByRole("button", { name: /^Open review panel/ }));
+        await marginSettled();
+      }
+      expect(
+        scrolls.scrolled.includes(screen.getByTestId("margin-sheet")),
+        "the card's hold ended at the reader's first act"
+      ).toBe(true);
+    } finally {
+      read.resolve([linked]);
+      view.unmount();
+      restoreRects();
+      restoreViewport();
+      scrolls.restore();
+      listComments.mockRestore();
+      getIssueDecisions.mockRestore();
+    }
+  });
+}
+
+// A project document's address opens the phone's review panel once the margin knows the
+// document, whose read can answer late, and that panel is a dialog that takes the focus: a read
+// that answers after the reader's first act opens nothing (`useMarginSheet`'s `documentItemId`).
+test("a project document read that answers after the reader's first act leaves the phone's review panel closed", async () => {
+  const user = userEvent.setup();
+  const artifact = { ...specArtifact, issue_key: null, primary: false };
+  const documentRead = Promise.withResolvers<Artifact>();
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockImplementation(
+    () => documentRead.promise
+  );
+  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const client = landingClient([]);
+  client.setQueryData(["artifact", artifact.id, "asks"], []);
+  const restoreViewport = stubViewport(PHONE_WIDTH);
+  const path = `/projects/${artifact.project}/documents/${artifact.slug}?comment=${comment.id}`;
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <button type="button">Outside the margin</button>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(getProjectArtifact).toHaveBeenCalled());
+    const sheet = screen.getByTestId("margin-sheet");
+    expect(sheet.getAttribute("data-expanded")).toBe("false");
+    const outside = screen.getByRole("button", { name: "Outside the margin" });
+    await user.click(outside);
+    expect(document.activeElement).toBe(outside);
+    await act(async () => documentRead.resolve(artifact));
+    await waitFor(() => expect(listArtifactComments).toHaveBeenCalled());
+    await marginSettled();
+    expect(document.activeElement, "the late document read took the reader's focus").toBe(outside);
+    expect(
+      sheet.getAttribute("data-expanded"),
+      "the late document read opened the phone's review panel"
+    ).toBe("false");
+  } finally {
+    documentRead.resolve(artifact);
+    view.unmount();
+    restoreViewport();
+    getProjectArtifact.mockRestore();
+    listArtifactComments.mockRestore();
+  }
+});
 
 // R14: on a phone Details is a sheet over the whole page, so a link followed inside
 // it closes the sheet. The page draws its panels into the drawer through a portal, outside the

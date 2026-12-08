@@ -351,20 +351,27 @@ export function useMarginSheet(
   // Distinguishes a card the reader picked from this navigation's address mark; see the module
   // doc of `components/focus-place.ts`.
   const pickedRoute = useRef<string | undefined>(undefined);
+  // Selects `id` and shows its card: a resolved thread's among the resolved threads, which the
+  // margin otherwise folds away. Returns the item's thread, where it is one.
+  const showMarginItem = useCallback(
+    (id: string) => {
+      selectItem(id);
+      const thread = threadsByKey.get(id);
+      if (thread?.resolved === true) setShowResolved(true);
+      return thread;
+    },
+    [selectItem, threadsByKey]
+  );
   // `openPhoneThread`: a mark click or card tap opens the thread in the phone's dialog; a
   // route-driven selection (a comment or ask deep link) only highlights the card — on a phone
   // the link's destination is the Conversation turn, which a modal dialog would cover.
   const selectMarginItem = useCallback(
     (id: string, openPhoneThread = true) => {
       if (openPhoneThread) pickedRoute.current = routeItemKey;
-      selectItem(id);
-      const thread = threadsByKey.get(id);
+      const thread = showMarginItem(id);
       if (thread === undefined) {
         setExpandedThreadKey(undefined);
         return;
-      }
-      if (thread.resolved) {
-        setShowResolved(true);
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
         // A phone thread lives in the Thread dialog, never expanded inline (`onToggleThread`
@@ -381,7 +388,7 @@ export function useMarginSheet(
       }
       setExpandedThreadKey(thread.key);
     },
-    [owner, ownerId, routeItemKey, selectItem, threadsByKey]
+    [owner, ownerId, routeItemKey, showMarginItem]
   );
   const onToggleThread = useCallback(
     (key: string) => {
@@ -504,9 +511,10 @@ export function useMarginSheet(
     if (pendingCompose === undefined && kept !== undefined && store.get(sendKey) === undefined) {
       store.setAside(keptKey, sendKey);
     }
-    // This relies on the margin's address watch (`addressActs`) ending at the reader's first act
-    // after they followed or loaded the address, as the landing's own focus move does; a watch
-    // narrowed to that focus move and to reopening a panel the reader closed keeps it.
+    // The margin's address watch (`addressActs`) ends at the reader's first act since they
+    // followed or loaded the address. The compose's reveal and the held thread's opening each
+    // take the focus, so each answers the arrival only while that watch is live, as the
+    // address's own landing does.
     const answersArrival = addressActs.current?.signal.aborted !== true;
     if (answersArrival && (store.get(sendKey) !== undefined || pendingCompose !== undefined)) {
       revealCompose(visibleArtifactId);
@@ -557,8 +565,11 @@ export function useMarginSheet(
       turnedAway: false,
     };
   }, [documentCompose, heldRequest, owner, turnedAway]);
-  // Opens the document address's compact sheet through the margin's address watch; see the
-  // module doc of `components/focus-place.ts`.
+  // A project-document item link has nowhere else to land, so the compact sheet opens on it.
+  // An issue's comment or ask deep link lands on its Conversation turn; the margin selects the
+  // card without covering that turn with the sheet. The open sheet is a dialog that takes the
+  // focus, so it opens only while the address's watch is live (`addressActs`); see the module
+  // doc of `components/focus-place.ts`.
   const documentItemId = documentRoute?.item?.id;
   useEffect(() => {
     if (documentItemId !== undefined && addressActs.current?.signal.aborted !== true) {
@@ -621,17 +632,12 @@ export function useMarginSheet(
       selectedBlockFocus.current = undefined;
       return;
     }
-    if (
-      (selectedItemId === routeItemId &&
-        pickedRoute.current !== routeItemKey &&
-        addressActs.current?.signal.aborted === true) ||
-      selectedBlockFocus.current === blockId
-    ) {
+    if (selectedBlockFocus.current === blockId) {
       return;
     }
     selectedBlockFocus.current = blockId;
     focusBlock(blockId);
-  }, [addressActs, focusBlock, marginItems, routeItemId, routeItemKey, selectedItemId]);
+  }, [focusBlock, marginItems, selectedItemId]);
   const onSelectCard = useCallback(
     (id: string) => {
       selectMarginItem(id);
@@ -645,8 +651,13 @@ export function useMarginSheet(
   );
   const focus = focusedItemFor(marginItems, focusRequest);
 
-  // Applies the address's card once it is read, and brings its mark into view through the
-  // address watch; see the module doc of `components/focus-place.ts`.
+  // A document item URL is often the first page the reader loads. Its thread arrives after the
+  // route effect's first pass, so apply that selection once the margin has the item, and bring
+  // the quote the link names into the document's viewport the way a fragment link would - on a
+  // phone, where the margin is a sheet over the document, and on a desktop, where the quote can
+  // be thousands of pixels below the fold. Once, per link: the URL keeps naming its item for as
+  // long as the reader stays on the page, and re-applying it would take the selection back off
+  // whatever card they went on to click.
   const appliedRouteItem = useRef<string | undefined>(undefined);
   const focusedRouteMark = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -659,13 +670,18 @@ export function useMarginSheet(
     if (item === undefined) {
       return;
     }
-    // Marks a late card without expanding it once the address watch has ended; see the module
-    // doc of `components/focus-place.ts`.
+    // The selection is applied once per link; the quote is still brought into view the first
+    // time the open document can be asked, which is often a later pass than this one.
+    // An item that is a node of the new page's outline is marked and no more
+    // (`routeItemBesideDocument`). A card that comes in after the reader's first act since the
+    // address (`addressActs`) is selected and shown, and its quote brought into view, but its
+    // thread stays shut and a phone's review panel closed, since either would take the focus;
+    // the module doc of `components/focus-place.ts` states the rule.
     if (appliedRouteItem.current !== routeItemKey) {
       appliedRouteItem.current = routeItemKey;
-      if (routeItemBesideDocument && addressActs.current?.signal.aborted !== true) {
-        selectMarginItem(routeItemId, false);
-      } else selectItem(routeItemId);
+      if (!routeItemBesideDocument) selectItem(routeItemId);
+      else if (addressActs.current?.signal.aborted === true) showMarginItem(routeItemId);
+      else selectMarginItem(routeItemId, false);
     }
     const markId = marginItemMarkId(item);
     // Only once the open document has reported that mark. `focusMark` is a one-shot scroll into
@@ -674,7 +690,6 @@ export function useMarginSheet(
     // sees the quote. A published placement is the document saying the span is rendered.
     if (
       !routeItemBesideDocument ||
-      addressActs.current?.signal.aborted === true ||
       markId === undefined ||
       !markPlacements.has(markId) ||
       focusedRouteMark.current === `${routeItemKey}:${markId}` ||
@@ -694,6 +709,7 @@ export function useMarginSheet(
     routeItemKey,
     selectItem,
     selectMarginItem,
+    showMarginItem,
   ]);
   // Reports the address's card to Details once the margin holds it; see the module doc of
   // `components/focus-place.ts`.
@@ -705,7 +721,6 @@ export function useMarginSheet(
       : undefined;
 
   useMarginListeners({
-    addressActs,
     composer: shownComposer,
     focus,
     margin: marginRef,
@@ -717,7 +732,7 @@ export function useMarginSheet(
     placementsPublished,
     routeItemBesideDocument,
     routeItemId,
-    routeItemKey: landedCard,
+    routeItemKey,
     setHoveredItemId,
     setTab,
     // Below `xl` the margin's scrollport is laid out only while the compact sheet is expanded;

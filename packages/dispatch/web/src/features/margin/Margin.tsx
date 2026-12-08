@@ -84,8 +84,16 @@ export function Margin({
     if (shownCompose !== undefined && drawer !== undefined && !drawer.open)
       drawer.setOpen(true, shownCompose.source === "reader" ? "reader" : "automatic");
   }, [drawer, onCollapsedChange, railShown, shownCompose]);
-  // Opens Details for a picked card or an address's first card while its watch is live; see the
-  // module doc of `components/focus-place.ts`.
+  // In the drawer, a card the reader picks - a mark they pressed in a document, a link that names
+  // a thread - is drawn in the margin, so a closed drawer opens for it as it does for a compose:
+  // the card is what the reader asked to see. So is the card an address lands on beside its
+  // document (`?mark=`, or an item at a pinned version), on the load that follows the link as on
+  // a move: the drawer opens once per navigation, the first time the margin holds that card, and
+  // a reader who closes it keeps it closed (`MarginDrawer.closedByReader`). Opening Details puts
+  // the focus on its Close, so that card opens it only while the address's watch is live
+  // (`addressActs`); see the module doc of `components/focus-place.ts`. An address that names a
+  // node of the issue's outline marks that item and is no pick: it lands on the node, and Details
+  // stays as it was (R20). Every other page has no drawer, and nothing here runs there.
   const pickedCard = model.selection.selectedItemId;
   const routeMarked = model.selection.routeMarkedItemId;
   const handledCard = useRef(pickedCard);
