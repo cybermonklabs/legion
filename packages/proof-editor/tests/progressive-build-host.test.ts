@@ -1456,13 +1456,6 @@ function thePagesCaret(view: EditorView): number {
   return view.posAtDOM(page.focusNode, page.focusOffset);
 }
 
-/** The editor of a focus row: built over `update` (`startTheHeldBuild`) after the reader clicked
- *  into its first block, `CLICKED_AT` characters in (`theReaderClicksIn`), and left by the reader
- *  since, so that the editable has no focus and the editor's caret is where they clicked.
- *  `beforeTheClick` runs with the view before that click. Answers the editor's handle and view,
- *  and the first block's text on the page. A throw before it answers lets the build's hold go and
- *  destroys the editor the build ended in before the throw goes on. Where the build fails with
- *  another error, or the destroy throws, both go on in an `AggregateError` caused by the first. */
 async function anEditorTheReaderLeft(
   window: HappyWindow,
   update: Uint8Array,
@@ -1504,11 +1497,7 @@ async function anEditorTheReaderLeft(
 
 // `src/caret-on-focus.ts` says why it has ProseMirror read the page in a microtask after the
 // editable takes the focus. These rows hold back the browser's reports and run ProseMirror's
-// focus timer on a held clock. A click's caret put in before the focus stays through that timer,
-// and the first row fails without the module. `view.focus()` keeps the selection it writes.
-// Keyboard focus without a recent pointer act, which finds the caret at the document's start,
-// keeps the editor's caret. A throw of another plugin's `createSelectionBetween` in the read is
-// warned of, and the editor's caret stays.
+// focus timer on a held clock.
 describe("a focus of the built editor over a caret the browser has not reported", () => {
   test("keeps the caret a click put in as the editable took the focus, through ProseMirror's focus timer", async () => {
     const update = await theDocumentAsAnUpdate();

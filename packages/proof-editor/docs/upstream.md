@@ -81,6 +81,5 @@ The timer then writes the caret a click put on the page, not the editor's older 
 The read waits for that microtask so that `EditorView.focus()` first writes the selection its caller asked for.
 It reads only where `canReadTheCaret` and `pageSelectionProseMirrorWouldTake` from `src/progressive-build.ts` allow it.
 So for keyboard focus without a recent pointer act, ProseMirror still writes the editor's selection over a caret at the document's start.
-Where another plugin's `createSelectionBetween` throws, the module warns and reads nothing.
 `tests/progressive-build-host.test.ts`'s `a focus of the built editor over a caret the browser has not reported` holds these cases, and its click row fails without the module.
 In a browser, `packages/dispatch/e2e/markdown-table-width.e2e.ts`'s `a document table edits the clicked cells and saves their words` types into each cell right after its click.
