@@ -137,7 +137,10 @@ func lookup(environ []string, name string) (string, bool) {
 
 // routesHeader opens the routes the engine writes.
 const routesHeader = "# The Legion daemon's answer engine writes this file from answers.routes_file before every\n" +
-	"# answer; a change made here is lost.\n"
+	"# answer; a change made here is lost.\n" +
+	"# Requests declare only current tools, not historical declarations restored from the session.\n" +
+	"# Thinking-binding controls are unchanged; changed declarations can invalidate earlier signed\n" +
+	"# thinking or lose declaration-prefix cache reuse.\n"
 
 // routes are the model routes an answer's Oh My Pi reads (its agent directory's models.yml): the
 // providers of answers.routes_file that answers.providers names, and no other, each as that file
@@ -150,8 +153,9 @@ const routesHeader = "# The Legion daemon's answer engine writes this file from 
 // request carries the limit. So does each model of the provider that answers.prices prices (a key's
 // provider is the name before the first "/" and its model the rest, as config's readAnswerPrices
 // reads it) and that the provider neither lists nor overrides, through an override of its own
-// (modelOverrides, made where the route holds no map of them) that holds the bound alone: where Oh
-// My Pi serves such a model, as one of its built-in models, a route of baseUrl, apiKey and api
+// (modelOverrides, made where the route holds no map of them) that holds the bound and the tool
+// declaration policy below: where Oh My Pi serves such a model, as one of its built-in models,
+// a route of baseUrl, apiKey and api
 // alone serves it at the provider's endpoint and key but at Oh My Pi's own output limit, which the
 // override replaces with the bound, so a session on it passes run.checkModel's output limit check
 // rather than ending NoProvider with no model call; an override for a model Oh My Pi does not serve
@@ -159,6 +163,14 @@ const routesHeader = "# The Legion daemon's answer engine writes this file from 
 // (yaml.Marshal), so one routes file and one answers block give the same bytes whatever order
 // answers.prices is read in (writeAgentFile). A provider answers.providers names that the file
 // does not, or that names no key, is refused.
+//
+// Every provider, listed model and model override sets compat.supportsMidConversationToolChanges
+// false, preserving the other compatibility fields: Anthropic requests declare only current tools,
+// not inactive schemas restored from the session's declaration history. The provider default covers
+// otherwise-unlisted built-ins, including an unpriced fallback whose request can precede the
+// engine's refusal; the model values override any explicit true. Thinking-binding controls stay
+// unchanged. Changed declarations can invalidate earlier signed thinking or lose declaration-prefix
+// cache reuse. Non-object compatibility values stay unchanged for Oh My Pi to interpret.
 func (e *Engine) routes() ([]byte, error) {
 	raw, err := os.ReadFile(e.answers.RoutesFile)
 	if err != nil {
@@ -184,6 +196,7 @@ func (e *Engine) routes() ([]byte, error) {
 		route["baseUrl"] = endpoint.BaseURL
 		route["apiKey"] = command
 		rekey(route["headers"], original, command)
+		currentToolDeclarations(route)
 		listed := map[string]bool{}
 		for _, model := range listOf(route["models"]) {
 			e.bound(model, original, command)
@@ -261,8 +274,8 @@ func (e *Engine) keyCommand(credential config.AnswerCredential) (string, error) 
 	return "!cd -- " + shellprefix.Literal(e.keyDir) + " || exit 1; " + command, nil
 }
 
-// bound sets model's output limit to the output_tokens bound and hands its key headers the
-// provider's key command (routes).
+// bound sets model's output limit to the output_tokens bound, hands its key headers the
+// provider's key command and applies the current-tool declaration policy (routes).
 func (e *Engine) bound(model any, original, command string) {
 	fields, ok := model.(map[string]any)
 	if !ok {
@@ -271,6 +284,20 @@ func (e *Engine) bound(model any, original, command string) {
 	fields["maxTokens"] = e.answers.Bounds.OutputTokens
 	delete(fields, "omitMaxOutputTokens")
 	rekey(fields["headers"], original, command)
+	currentToolDeclarations(fields)
+}
+
+// currentToolDeclarations changes only the declaration policy. It leaves non-object compat values
+// unchanged rather than silently replacing them with an object.
+func currentToolDeclarations(fields map[string]any) {
+	compat, present := fields["compat"]
+	if !present {
+		compat = map[string]any{}
+		fields["compat"] = compat
+	}
+	if values, ok := compat.(map[string]any); ok {
+		values["supportsMidConversationToolChanges"] = false
+	}
 }
 
 // rekey hands command to each header of headers whose value is original, the routes file's own
@@ -358,6 +385,10 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 //     no request chains they leave retry.modelFallback at Oh My Pi's default (true). With no
 //     applicable chain, a call the provider refuses ends the answer (ProviderError).
 //
+// Every string the request supplies, a role's key or value (an array's items and an object's keys
+// and values among them) and a chain's key or selectors, is a double-quoted scalar (quoted), so Oh
+// My Pi reads each one back unchanged, its line breaks, tabs and edge spaces included.
+//
 // Oh My Pi merges its layers in order, the global layer, a project's, then the overlay, each over
 // the one below it key by key, a record's keys such as retry.fallbackChains' and modelRoles' too,
 // and takes a list whole (#deepMerge in config/settings.ts at the pin). Each merged record puts the
@@ -379,7 +410,7 @@ func settings(prices map[string]config.AnswerPrice, chains FallbackChains) ([]by
 	ordered := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, 2*(len(chains.entries)+1))}
 	for _, role := range chains.roles {
 		if role.role != "judge" {
-			roles.Content = append(roles.Content, str(role.role), role.value)
+			roles.Content = append(roles.Content, quoted(role.role), role.value)
 		}
 	}
 	for _, entry := range chains.entries {
@@ -388,9 +419,9 @@ func settings(prices map[string]config.AnswerPrice, chains FallbackChains) ([]by
 		}
 		selectors := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: make([]*yaml.Node, 0, len(entry.selectors))}
 		for _, selector := range entry.selectors {
-			selectors.Content = append(selectors.Content, str(selector))
+			selectors.Content = append(selectors.Content, quoted(selector))
 		}
-		ordered.Content = append(ordered.Content, str(entry.key), selectors)
+		ordered.Content = append(ordered.Content, quoted(entry.key), selectors)
 		document.Retry.ModelFallback = true
 	}
 	roles.Content = append(roles.Content, str("judge"), str(strings.Join(judgeModels(prices), ", ")))

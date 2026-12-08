@@ -35,14 +35,15 @@ const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
 // (startRoleForward).
 const roleForwardTimeout = 2 * time.Second
 
-// roleForwardBound is the wait a kept lane's forward gives the stream's acknowledgement
-// (bus.Client.StartRequestStoredTo, through listenerDeliveryHandlerConfig's forwardRole), and a
+// roleForwardBound is the wait a kept lane's forward gives the stream's acknowledgement, and a
 // role lane's unless a test build set laneForwardTimeoutBuild (listenerLaneForwardTimeout):
 // roleForwardTimeout, or storeRequestWait in a test build that set storeRequestWaitBuild
 // (storeRequestWaitOr), the wait that build gives each answer of the server, so a listener process
-// a row starts does not end a forward the row needs answered at 2 s of a loaded machine. The
-// publish route's forward waits the client's request wait instead (forwardWindow), which a test's
-// own client sets too.
+// a row starts does not end a forward the row needs answered at 2 s of a loaded machine. The kept
+// lane's forward goes through listenerDeliveryHandlerConfig's forwardRole (startRoleForward),
+// which makes it with bus.Client.StartRequestStoredWithin under a context of this bound on the
+// clock startRoleForward was built on (clock.Real in production). The publish route's forward
+// waits the client's request wait instead (forwardWindow), which a test's own client sets too.
 func roleForwardBound() time.Duration {
 	return storeRequestWaitOr(roleForwardTimeout)
 }
@@ -253,23 +254,28 @@ type listenerDeliveryHandlerConfig struct {
 	// takeover passes make, the agent delivery's session read (deliverySessionReadTimeout), the
 	// one attempt (wakeReportAttemptBound) of the agent delivery's wake report (storeAgentWake,
 	// reportNoRecordWake) and of the sweep's repeated role wake report (publishSweptRoleWake,
-	// raiseKeptRoleWake), the pauses a kept-lane handover waits between its walks
-	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow), the pause before a publish is made again
-	// under a message id the stream refused as still in process (inProcessPause,
-	// publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a handover's copy to the
-	// successor (handOverDirectFrame) and a takeover's copy and withdrawal mark
-	// (keepTakenRoleFrame, withdrawLateForward), the window of a keep and of the session relay's
-	// copy of a frame (roleKeepPublishWindow: keepRoleMessage, relayCopyFrame), and the kept-role
-	// sweep's loop, which reads the time and waits for each pass on it (startKeptRoleSweep,
-	// startSweep). It is nil in main.go
-	// and in every test that does not drive time, and clk reads it as clock.Real then. A test
-	// that asserts one of those bounds or pauses sets a clocktest.Fake here before it wires the
-	// role forwarder (wireRoleForwarder copies the configuration), waits for the deadline armed
-	// on it (clocktest.Fake.AwaitArmedAt) and moves the fake past it, rather than waiting it out
-	// on the machine's clock. Every other bound, pause and loop on this list then waits on that
-	// fake too, and ends only where the test moves it. A copy's age is measured on now, not on
-	// this clock. The one attempt (wakeReportAttempt) of the agent delivery's wake report
-	// (storeAgentWake) runs on it too.
+	// raiseKeptRoleWake), the write window of each takeover and handover record
+	// (takeoverRecordWindow), a pass's read of a known-session record (handoverReadBound,
+	// recordedPrincipal), the window of the relay's copy to the kept lane (roleKeepPublishWindow,
+	// relayCopyFrame) and of each withdrawal mark's publish (roleForwardTimeout,
+	// withdrawLateForward), the kept lane's own windows - a keep's (roleKeepPublishWindow,
+	// keepRoleMessage), a handover's holder resolution (roleKeepHolderWindow) and a whole handover
+	// (roleKeepHandoverWindow), but not a walk's (roleKeepDrainWindow, whose doc says why) - the
+	// pauses a kept-lane handover waits between its walks (roleKeepDrainBackoff,
+	// bus.KeptRoleClaimWindow),
+	// the pause before a publish is made again under a message id the stream refused as still in
+	// process (inProcessPause, publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a
+	// handover's copy to the successor (handOverDirectFrame) and a takeover's copy and withdrawal
+	// mark (keepTakenRoleFrame, withdrawLateForward), and the kept-role sweep's loop, which reads
+	// the time and waits for each pass on it (startKeptRoleSweep, startSweep). It is nil in main.go,
+	// and clk reads it as clock.Real then. A test that asserts one of those bounds or pauses sets a
+	// clocktest.Fake here before it wires the role forwarder (wireRoleForwarder copies the
+	// configuration), waits for the deadline armed on it (clocktest.Fake.AwaitArmedAt) and moves
+	// the fake past it, rather than waiting it out on the machine's clock; every other bound, pause
+	// and loop on this list then waits on that fake too, and ends only where the test moves it. A
+	// test that only must not be ended by a bound its machine outlasted sets a clock whose bounds
+	// nothing moves and whose pauses run on the machine's clock (heldBounds, in the role takeover
+	// and role claim tests). A copy's age is measured on now, not on this clock.
 	clock clock.Clock
 	// keptScanMax is how many copies one walk of a role's kept lane reads (walkKeptRole), one
 	// takeover pass reads from the previous holder's agent subject (runTakeoverPass), and the
@@ -285,8 +291,7 @@ type listenerDeliveryHandlerConfig struct {
 }
 
 // clk is the clock cfg's own bounds and pauses are measured on: the one a test set, and
-// clock.Real for a configuration built without one, which main.go's and every test's that does
-// not drive time is.
+// clock.Real for a configuration built without one, which main.go's is.
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
 	if cfg.clock == nil {
 		return clock.Real()

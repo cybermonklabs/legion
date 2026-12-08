@@ -237,3 +237,179 @@ func TestAnswerRefusesASecondAnswerOnTheSameSession(t *testing.T) {
 		t.Fatalf("%d processes resume the session after both answers", n)
 	}
 }
+
+// TestAnswerRouteVariantsDeclareOnlyCurrentTools covers explicit model compatibility taking
+// precedence over provider defaults and the generated override of a priced, unlisted built-in.
+// The unrelated requiresToolResultId setting must still change the actual tool-result payload.
+func TestAnswerRouteVariantsDeclareOnlyCurrentTools(t *testing.T) {
+	for _, tc := range []struct {
+		name, modelOverride, providerResultID string
+	}{
+		{name: "explicit model override", providerResultID: "false", modelOverride: "    modelOverrides:\n      claude-sonnet-5-5:\n        compat:\n          supportsMidConversationToolChanges: true\n          requiresToolResultId: true\n"},
+		{name: "priced unlisted built-in", providerResultID: "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, anthropicMessages, withRoutes(func(api apiCase, baseURL string) string {
+				return builtInRoutes(api, baseURL) +
+					"    compat:\n      supportsMidConversationToolChanges: true\n      requiresToolResultId: " + tc.providerResultID + "\n      supportsThinkingBindingControls: false\n" +
+					tc.modelOverride
+			}))
+			for _, search := range []WebSearch{fakeSearch{}, nil} {
+				before := len(r.stand.requests())
+				r.stand.then(step{body: anthropicMessages.calls(standInUsage, ghView)}, step{body: anthropicMessages.calls(standInUsage, firstReply)})
+				req := r.request()
+				req.Question.ID = "q-with-search"
+				req.Dispatch, req.WebSearch = fakeDispatch{}, search
+				want := []string{"dispatch", "gh", "reply", "web_search"}
+				if search == nil {
+					req.Question.ID = "q-without-search"
+					want = []string{"dispatch", "gh", "reply"}
+				}
+				if reply := r.answer(req); reply.Fault != "" || reply.Kind != Answered {
+					t.Fatalf("reply = %+v", reply)
+				}
+				requests := r.stand.requests()[before:]
+				if len(requests) != 2 {
+					t.Fatalf("the stand-in got %d requests; want the gh call and the reply", len(requests))
+				}
+				for i, request := range requests {
+					if got := toolNames(t, request.body); !slices.Equal(got, want) {
+						t.Errorf("request %d offers %v; want %v", i+1, got, want)
+					}
+				}
+				var request struct {
+					Messages []struct {
+						Content []struct {
+							Type      string `json:"type"`
+							ID        string `json:"id"`
+							ToolUseID string `json:"tool_use_id"`
+						} `json:"content"`
+					} `json:"messages"`
+				}
+				if err := json.Unmarshal(requests[1].body, &request); err != nil {
+					t.Fatal(err)
+				}
+				results := 0
+				for _, message := range request.Messages {
+					for _, block := range message.Content {
+						if block.Type == "tool_result" {
+							results++
+							if block.ID == "" || block.ID != block.ToolUseID {
+								t.Errorf("requiresToolResultId lost: tool result %+v has no matching id alias", block)
+							}
+						}
+					}
+				}
+				if results == 0 {
+					t.Error("the reply's request contains no tool result")
+				}
+			}
+			r.resume(func(ctx context.Context, client *omprpc.Client) error {
+				response, err := client.Call(ctx, "get_state", nil)
+				if err != nil {
+					return err
+				}
+				var state struct {
+					Model struct {
+						Compat map[string]any `json:"compat"`
+					} `json:"model"`
+				}
+				if err := json.Unmarshal(response.Data, &state); err != nil {
+					return err
+				}
+				if value, ok := state.Model.Compat["supportsThinkingBindingControls"]; !ok || value != false {
+					t.Errorf("the host's resolved thinking-binding setting = %v, present %t; want false", value, ok)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+// TestAnswerRoutesKeepAnUnpricedFallbacksCurrentTools exercises the unlisted, unpriced fallback
+// target directly through the pinned host using the engine's generated routes. No engine abort
+// races these two captured requests. The subsequent real fallback must still end no_price,
+// whether or not its HTTP request beats the abort.
+func TestAnswerRoutesKeepAnUnpricedFallbacksCurrentTools(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, nil), func(r *rig) {
+		writeFile(t, r.answers.RoutesFile, agentRoutes(openaiResponses, r.stand.baseURL())+
+			strings.TrimPrefix(builtInRoutes(anthropicMessages, r.second.baseURL()), "providers:\n"))
+	})
+	for _, search := range []WebSearch{fakeSearch{}, nil} {
+		before := len(r.second.requests())
+		r.second.then(step{body: anthropicMessages.text("The fallback target replied.", standInUsage)})
+		r.resume(func(ctx context.Context, client *omprpc.Client) error {
+			if _, err := client.Call(ctx, "set_model", map[string]string{"provider": anthropicMessages.provider, "modelId": anthropicMessages.model}); err != nil {
+				return err
+			}
+			state, err := client.GetState(ctx)
+			if err != nil {
+				return err
+			}
+			if state.Model == nil || state.Model.MaxTokens == r.answers.Bounds.OutputTokens {
+				t.Fatalf("fallback target model = %+v; want the unpriced built-in without a generated output-bound override", state.Model)
+			}
+			req := r.request()
+			req.Dispatch, req.WebSearch = fakeDispatch{}, search
+			if _, err := client.SetHostTools(ctx, hostTools(req)); err != nil {
+				return err
+			}
+			id, err := client.Prompt(ctx, "Reply without calling a tool.")
+			if err != nil {
+				return err
+			}
+			waitPromptResult(t, ctx, client, id)
+			_, err = client.Call(ctx, "set_model", map[string]string{"provider": openaiResponses.provider, "modelId": openaiResponses.model})
+			return err
+		})
+		requests := r.second.requests()[before:]
+		if len(requests) != 1 {
+			t.Fatalf("the fallback target got %d direct requests; want one", len(requests))
+		}
+		want := []string{"dispatch", "gh", "reply", "web_search"}
+		if search == nil {
+			want = []string{"dispatch", "gh", "reply"}
+		}
+		if got := toolNames(t, requests[0].body); !slices.Equal(got, want) {
+			t.Errorf("the unpriced fallback target offers %v; want %v", got, want)
+		}
+	}
+	r.stand.then(refusal())
+	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	req := r.request()
+	req.FallbackChains = parsedFallbackChains(t, fallbackChain, "{}")
+	reply := r.answer(req)
+	if reply.Fault != NoPrice || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 2 ||
+		!strings.Contains(reply.Detail, "model call 2 on anthropic/claude-sonnet-5-5, which answers.prices does not price") {
+		t.Fatalf("reply = %+v; want no_price on the fallback's second call with nothing to post", reply)
+	}
+}
+
+// TestAnswerLeavesMalformedCompatibilityForTheHostToRefuse gives the host a custom model that
+// cannot be restored if its configuration is invalid. Adapting routes must not repair a null or
+// scalar compat value and thereby admit a model request.
+func TestAnswerLeavesMalformedCompatibilityForTheHostToRefuse(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		add  string
+	}{
+		{name: "provider null", add: "    compat: null\n"},
+		{name: "listed model scalar", add: "        compat: false\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := anthropicMessages
+			api.model = "answer-compat-validation"
+			r := newRig(t, api, withRoutes(func(api apiCase, baseURL string) string {
+				return builtInRoutes(api, baseURL) + "    models:\n      - id: " + api.model + "\n" + tc.add
+			}))
+			before := len(r.stand.requests())
+			reply := r.answer(r.request())
+			if reply.Fault != OmpFailed || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, "SessionModelRestoreError") {
+				t.Errorf("reply = %+v; want the host's session-model restore refusal", reply)
+			}
+			if got := len(r.stand.requests()) - before; got != 0 {
+				t.Errorf("invalid compatibility admitted %d model requests; want none", got)
+			}
+		})
+	}
+}

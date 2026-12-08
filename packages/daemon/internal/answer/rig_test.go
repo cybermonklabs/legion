@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // toolUse is one tool call a stand-in's turn makes: its call id, the tool and its input (JSON).
@@ -693,8 +694,7 @@ func (r *rig) agentSession() (string, string) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := client.Ready(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -761,8 +761,7 @@ func (r *rig) referenceFallback(sessions, overlay, question string) omprpc.Promp
 		t.Fatal(err)
 	}
 	defer client.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := client.Ready(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -832,12 +831,10 @@ func (r *rig) request() Request {
 	}
 }
 
-// answer runs the engine on req within a generous deadline.
+// answer runs the engine on req within the test binary's deadline (testwait.Context).
 func (r *rig) answer(req Request) Reply {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
-	reply, err := r.engine.Answer(ctx, req)
+	reply, err := r.engine.Answer(testwait.Context(r.t), req)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -861,8 +858,7 @@ func (r *rig) resume(read func(ctx context.Context, client *omprpc.Client) error
 		t.Fatal(err)
 	}
 	defer client.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := client.Ready(ctx); err != nil {
 		t.Fatal(err)
 	}

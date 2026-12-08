@@ -28,7 +28,8 @@ const (
 	QuestionAppended QuestionState = "appended"
 	// QuestionPosted is a question whose reply was posted where it was asked.
 	QuestionPosted QuestionState = "posted"
-	// QuestionPassedOn is a question whose reply was posted and which was passed to the controller.
+	// QuestionPassedOn is a question passed to the controller, after its reply was posted, or with
+	// nothing posted where the tool list refused it.
 	QuestionPassedOn QuestionState = "passed_on"
 	// QuestionForwarded is a question handed to the agent that runs its conversation, delivered once
 	// ForwardDelivered.

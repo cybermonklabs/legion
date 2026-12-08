@@ -57,11 +57,11 @@ func (a *Answer) toolPath() string {
 // *leakguard.SetupFailure, a check that could not be made to run, or a *leakguard.NotFound, a
 // repository whose visibility read GitHub answered 404 — refuses the call with the guard's own
 // message, as `legion gh` refuses it: a check that did not run has cleared nothing, and neither
-// has a visibility read GitHub answered 404. check is the check it runs, the one the host's
-// LeakCheck answered for this call, so the guard resolves none of its own. An empty check is
-// refused before the guard runs, with the setup failure naming it: handed none, the guard would
-// resolve one itself (leakguard's Resolve), and the tool runs no check but the one its host
-// answers.
+// has a visibility read GitHub answered 404. check and bytecodeEnv are the check's path and its
+// bytecode pair's environment entry, read together from the host's LeakCheck for this call, so the
+// guard resolves none of its own. An empty check is refused before the guard runs, with the setup
+// failure naming it: handed none, the guard would resolve one itself (leakguard's Resolve), and
+// the tool runs no check but the one its host answers.
 //
 // Under the deployment's manifest digest (Host.LeakCheckManifestSHA256) the guard runs a private
 // copy of the check it held to that digest, and makes it in the answer's own 0700 directory
@@ -97,7 +97,7 @@ func (a *Answer) toolPath() string {
 // visibility read is a child of this guard, run with the real gh and never through the wrapper
 // (Answer.guardEnv), so no call of the model's can be it; and the exact `gh api rate_limit`,
 // which the model can make, is guarded here, since nothing of the tool skips the guard for it.
-func (a *Answer) leakGuard(ctx context.Context, check string, argv []string, target ghroute.Target, configDir string) error {
+func (a *Answer) leakGuard(ctx context.Context, check, bytecodeEnv string, argv []string, target ghroute.Target, configDir string) error {
 	if check == "" {
 		return &leakguard.SetupFailure{
 			What: leakguard.WhatGhCall,
@@ -105,7 +105,7 @@ func (a *Answer) leakGuard(ctx context.Context, check string, argv []string, tar
 			Err:  errors.New("the check's path is empty"),
 		}
 	}
-	_, err := leakguard.New(leakguard.Options{Check: check, Env: a.guardEnv(configDir), PrivateCopyBase: a.copies}).GhCall(ctx, leakguard.GhRequest{
+	_, err := leakguard.New(leakguard.Options{Check: check, Env: a.guardEnv(configDir, bytecodeEnv), PrivateCopyBase: a.copies}).GhCall(ctx, leakguard.GhRequest{
 		Args:  argv,
 		Stdin: nil,
 		Repo:  targetRepo(target),
@@ -129,14 +129,15 @@ func targetRepo(target ghroute.Target) string {
 // configDir: the names of the daemon's own environment (Host.Environ, this process's where the
 // host named none) that guardKeeps keeps, gh's switches (ghSettings), PATH and GH_CONFIG_DIR its
 // own, the deployment's manifest digest as leakguard.CheckerVar where the deployment names a
-// check (Host.LeakCheckManifestSHA256), and the answer's copy of the deployment's private-name
-// rule file as leakguard.RulesFileVar where the deployment names one (Host.PrivateNameRules,
-// Answer.rules). The guard reads its own environment for both names (leakguard's sharedCheck and
-// Guard.rules), so this is the one place it is told them. It holds the check the host answers to
-// the digest: a check of another digest refuses the call with the setup failure naming both
-// digests. Where the deployment names none the name is not set, and the guard runs the check it
-// is handed as it is. It runs the rule file's rules over a write to a public repository, and
-// where the deployment names no rule file it runs none, as a role's guard does.
+// check (Host.LeakCheckManifestSHA256), the bytecode pair this call's LeakChecker.Check answered
+// as the bytecodeEnv environment entry where nonempty, and the answer's copy of the deployment's
+// private-name rule file as leakguard.RulesFileVar where the deployment names one
+// (Host.PrivateNameRules, Answer.rules). The guard reads its own environment for these names
+// (leakguard's sharedCheck and Guard.rules), so this is the one place it is told them. It holds
+// the check the host answers to the digest and pair: another digest or pair refuses the call with
+// the setup failure naming why. Where the deployment names no digest the name is not set, and the
+// guard runs the check it is handed as it is. It runs the rule file's rules over a write to a public
+// repository, and where the deployment names no rule file it runs none, as a role's guard does.
 //
 // The daemon's and not the call's, which is the environment gh itself runs under (Answer.env):
 // that one holds two directories on its PATH, an empty HOME and empty XDG directories, which is
@@ -163,12 +164,12 @@ func targetRepo(target ghroute.Target) string {
 // agent; a GH_PATH of the daemon's would name gh's git credential helper, which is no helper of
 // this answer's bundle; and every other credential or seed of the daemon's would reach a script
 // this repository does not hold, and everything that script starts.
-func (a *Answer) guardEnv(configDir string) []string {
+func (a *Answer) guardEnv(configDir, bytecodeEnv string) []string {
 	base := a.host.Environ
 	if base == nil {
 		base = os.Environ()
 	}
-	env := make([]string, 0, len(base)+len(ghSettings)+4)
+	env := make([]string, 0, len(base)+len(ghSettings)+5)
 	// The last entry of a name is the one exec reads, so the daemon's PATH is the last one seen.
 	path := ""
 	keeps := guardKeeps(base)
@@ -186,6 +187,9 @@ func (a *Answer) guardEnv(configDir string) []string {
 	env = append(env, ghSettings...)
 	if a.host.LeakCheckManifestSHA256 != "" {
 		env = append(env, leakguard.CheckerVar+"="+a.host.LeakCheckManifestSHA256)
+	}
+	if bytecodeEnv != "" {
+		env = append(env, bytecodeEnv)
 	}
 	if a.rules != "" {
 		env = append(env, leakguard.RulesFileVar+"="+a.rules)
@@ -220,10 +224,12 @@ func (a *Answer) guardEnv(configDir string) []string {
 // Everything else stays out, among it: the daemon's own credentials and seeds; PUBLIC_LEAK_CHECK
 // (leakguard.CheckVar), since the guard is handed the check's path (Host.LeakCheck) and resolves
 // none of its own; a leakguard.CheckerVar of the daemon's own environment, since the guard is told
-// the deployment's digest from the host alone (Answer.guardEnv); a leakguard.RulesFileVar of the
-// daemon's own environment, since the guard is told the deployment's rule file from the host
-// alone, the bytes boot read (Host.PrivateNameRules, Answer.guardEnv); GH_TOKEN, GITHUB_TOKEN and
-// GH_PATH (Answer.guardEnv); the trust stores (SSL_CERT_FILE, SSL_CERT_DIR, CURL_CA_BUNDLE), which
+// the deployment's digest from the host alone (Answer.guardEnv); a leakguard.BytecodeCheckerVar
+// of the daemon's own environment, since only this call's check supplies its installed pair; a
+// leakguard.RulesFileVar of the daemon's own environment, since the guard is told the deployment's
+// rule file from the host alone, the bytes boot read (Host.PrivateNameRules, Answer.guardEnv);
+// GH_TOKEN, GITHUB_TOKEN and GH_PATH (Answer.guardEnv); the trust stores
+// (SSL_CERT_FILE, SSL_CERT_DIR, CURL_CA_BUNDLE), which
 // beside a proxy would let that proxy read the App's token (leakguard.TokenChildKeeps), while the
 // call's own gh runs with none (Answer.env), and a deployment whose proxy reads TLS installs its CA
 // in the system's store, which gh reads by default (docs/deployment.md); GH_HOST, which the call's

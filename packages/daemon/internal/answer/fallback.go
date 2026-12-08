@@ -27,7 +27,8 @@ type fallbackChainEntry struct {
 	selectors []string
 }
 
-// modelRoleAssignment is one raw role entry, stored as an ordered YAML value without normalization.
+// modelRoleAssignment is one raw role entry, stored as an ordered YAML value without normalization,
+// each string in it a double-quoted scalar (quoted).
 type modelRoleAssignment struct {
 	role  string
 	value *yaml.Node
@@ -143,8 +144,8 @@ func ParseFallbackChains(chains, modelRoles []byte) (FallbackChains, error) {
 
 // readRoleValue translates one JSON value to YAML without resolving strings or reordering object
 // keys. Reading JSON as YAML instead would change literal Unicode line breaks inside JSON strings.
-// A key given twice inside an object value is refused, as at the top level: YAML holds no mapping
-// with two equal keys, so Oh My Pi could not read the settings.
+// Each string, an object's keys among them, is a double-quoted scalar (quoted).
+// A key given twice inside an object value is refused, as at the top level.
 func readRoleValue(decoder *json.Decoder) (*yaml.Node, error) {
 	token, err := decoder.Token()
 	if err != nil {
@@ -155,7 +156,7 @@ func readRoleValue(decoder *json.Decoder) (*yaml.Node, error) {
 	case nil:
 		node.Tag, node.Value = "!!null", "null"
 	case string:
-		node.Tag, node.Value = "!!str", value
+		node.Tag, node.Value, node.Style = "!!str", value, yaml.DoubleQuotedStyle
 	case bool:
 		node.Tag, node.Value = "!!bool", strconv.FormatBool(value)
 	case json.Number:
@@ -177,7 +178,7 @@ func readRoleValue(decoder *json.Decoder) (*yaml.Node, error) {
 					return nil, fmt.Errorf("duplicate key %q", key)
 				}
 				seen[key] = true
-				node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key})
+				node.Content = append(node.Content, quoted(key))
 			}
 			child, err := readRoleValue(decoder)
 			if err != nil {
@@ -190,4 +191,13 @@ func readRoleValue(decoder *json.Decoder) (*yaml.Node, error) {
 		}
 	}
 	return node, nil
+}
+
+// quoted is a string the request supplies as a YAML double-quoted scalar, in which yaml.v3 escapes
+// every line break (\n, \r, U+0085, U+2028 and U+2029) and every tab. Oh My Pi's YAML reader
+// (Bun.YAML.parse, config/settings.ts at the pin) reads those escapes back exactly. yaml.v3 writes a
+// U+2028 or U+2029 of a plain or single-quoted scalar raw and indents the text after it, and that
+// reader keeps the indentation as part of the string.
+func quoted(value string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Style: yaml.DoubleQuotedStyle, Tag: "!!str", Value: value}
 }

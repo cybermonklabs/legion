@@ -92,11 +92,11 @@ type Recorder interface {
 //
 // The last four are the leak guard's, which every call passes before gh is handed anything
 // (Answer.leakGuard). LeakCheck is the shared public leak check the guard runs, required and
-// asked at each call (LeakChecker), which hands the guard the check's path: a Kubernetes daemon's
-// copy, installed at its pin (LeakCheck, which refuses the call until an install lands), or a
-// tmux daemon's machine check, resolved in Environ at each call (MachineLeakCheck, which refuses
-// the call with the setup failure naming the missing check where the machine carries none). The
-// daemon picks one per runtime.
+// asked at each call (LeakChecker), which hands the guard the check's path and its installed
+// bytecode pair, if any: a Kubernetes daemon's copy, installed at its pin (LeakCheck, which refuses
+// the call until an install lands), or a tmux daemon's machine check, resolved in Environ at each
+// call (MachineLeakCheck, which refuses the call with the setup failure naming the missing check
+// where the machine carries none). The daemon picks one per runtime.
 // LeakCheckManifestSHA256 is the deployment's manifest digest (leakguard.Setting.ManifestSHA256,
 // config's leak_check), which the guard is told as leakguard.CheckerVar (Answer.guardEnv) and
 // holds the check LeakCheck answers to, as a pane's or a pod's guard holds its role's; "" is a
@@ -380,7 +380,7 @@ func Run(ctx context.Context, call Call) Result {
 	if why != "" {
 		return a.refuse(ctx, call, argv, started, why)
 	}
-	check, err := a.host.LeakCheck.Check()
+	check, bytecodeEnv, err := a.host.LeakCheck.Check()
 	if err != nil {
 		return a.guardRefusal(ctx, call, run, started, "", err)
 	}
@@ -398,7 +398,7 @@ func Run(ctx context.Context, call Call) Result {
 	if why := canonicalRefusal(words, target.Command, a.usage); why != "" {
 		return a.refuse(ctx, call, run, started, why)
 	}
-	if err := a.leakGuard(ctx, check, run, target, dir); err != nil {
+	if err := a.leakGuard(ctx, check, bytecodeEnv, run, target, dir); err != nil {
 		return a.guardRefusal(ctx, call, run, started, targetRepo(target), err)
 	}
 	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, owner, started)); err != nil {

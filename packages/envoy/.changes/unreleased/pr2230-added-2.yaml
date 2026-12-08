@@ -10,8 +10,9 @@ body: |-
   attempt's session whatever the delivery mode (the capability check is skipped), the send goes
   to it through the listener, which hands it to the agent's daemon, so the attempt is `sent`,
   and the reply the daemon posts as that session on that attempt is accepted. That send carries
-  no role mark, a role's route included, so it needs no Dispatch identity at the listener; the
-  publish for a role (below) does. A send that checks the attempt's pinned session
+  no role mark, a role's route included; like every send Dispatch makes, it carries the source
+  `dispatch` and is made on Dispatch's own identity at the listener, as the publish for a role
+  (below) is. A send that checks the attempt's pinned session
   again first - a mention's, and a targeted message's after a listener take-over or when a sweep
   resumes it - finds the listener's known-session record of that stopped session and is marked
   with the role.

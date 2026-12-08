@@ -19,8 +19,8 @@ const agentMessageKindVersion = 20261203093000
 const agentMessageKindRelease = "the release that adds the outbox kind agent_message"
 
 // 20261203093000 inserts agent_message into outbox_kinds, so the table admits every kind of the
-// outbox lanes and the close wait but those a later migration inserts (20261204085751's
-// cap_prompt), and the foreign key outbox_kind_fkey holds outbox.kind to it.
+// outbox lanes but those a later migration inserts (20261204085751's cap_prompt), and the foreign
+// key outbox_kind_fkey holds outbox.kind to it.
 // The negative controls are an agent_message row before the migration and a retired kind after it;
 // the foreign key refuses both (SQLSTATE 23503).
 func TestMigrationOutboxKindAgentMessage(t *testing.T) {
@@ -45,9 +45,6 @@ func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	// a migration above this one inserts (20261204085751's cap_prompt) is not in the table yet.
 	lanes := []string{string(record.OutboxKindAgentMessage)}
 	for _, kind := range laneKindsThroughOutboxKinds() {
-		lanes = append(lanes, string(kind))
-	}
-	for _, kind := range verifyingOutboxKinds {
 		lanes = append(lanes, string(kind))
 	}
 	if got, wantLanes := rowsAsText(t, store, `select kind from outbox_kinds order by kind collate "C"`), slices.Compact(slices.Sorted(slices.Values(lanes))); !slices.Equal(got, wantLanes) {

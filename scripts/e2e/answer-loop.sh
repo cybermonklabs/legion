@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The answer loop's live proof (scripts/e2e/README.md, "answer-loop.sh"): the branch's
+# The answer loop's live proof (scripts/e2e/docs/answer-loop.md): the branch's
 # daemon, Envoy listener and Dispatch, run on this host with real Anthropic models and A10's
 # GPT-6.1 Sol, Kimi K3.1 Pro and Gemini 4 Neon legs, under both of a tmux daemon's
 # conversation stores (runtime.tmux.session_store files, then postgres), with stopped agents whose

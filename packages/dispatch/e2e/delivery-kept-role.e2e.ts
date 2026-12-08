@@ -16,13 +16,14 @@ import { asUser } from "./users";
 
 /**
  * A role no live session holds, whose role read says on its 404 that its project's daemon answers
- * (`answering`), has a first holder coming: no session of the role has run yet. A person's message
- * to it is kept for that first holder: Dispatch publishes it on the role's topic through the
- * listener's publish route, naming the comment or message it delivers (`dispatch_post`), and the
- * listener keeps it on the role's kept lane for an hour and wakes the role; Dispatch records the
- * attempt taken. The card says so, and offers no Retry. A publish that names no session is kept
- * only for the post it names, so one naming none is the listener's no-holder 404. A role whose
- * role read does not say so keeps the listener's no-holder failure, and nothing is published.
+ * (`answering`), is published for: Dispatch publishes a person's message to it on the role's topic
+ * through the listener's publish route, naming the comment or message it delivers
+ * (`dispatch_post`). These rows take the listener's `202` kept answer, which this fake listener
+ * gives since it hands no role publish off: the listener keeps the message on the role's kept lane
+ * for an hour and wakes the role, and Dispatch records the attempt taken. The card says so, and
+ * offers no Retry. A publish that names no session is kept only for the post it names, so one
+ * naming none is the listener's no-holder 404. A role whose role read does not say so keeps the
+ * listener's no-holder failure, and nothing is published.
  *
  * The sentence is spelt out here rather than imported from the SPA, so a change to the SPA's
  * wording fails a row here rather than passing with it.
@@ -123,9 +124,9 @@ test("a mention of a role with no entry, of a project that answers, is kept for 
   }
 });
 
-// The other half of the rule: a role whose role read does not say its project answers has no
-// daemon to answer for it and no first holder Dispatch keeps for, so its message keeps the
-// listener's own no-holder answer, with nothing published and nothing sent.
+// The other half of the rule: a role whose role read does not say its project answers is not
+// published for, so its message keeps the listener's own no-holder answer, with nothing published
+// and nothing sent.
 test("a message to a role of a project that does not answer fails with no holder", async ({
   browser,
 }) => {

@@ -265,9 +265,10 @@ describe("the pairs and the comments", () => {
     expect(withQueued.commentCounts.causes.get("not-addressed:claimant+mention")).toBeUndefined();
   });
 
-  // Dispatch keeps a mention of a role that no live session holds for the role's first holder:
-  // its newest attempt is queued and names no session. The listener kept it on the role's kept
-  // lane, so it is no mention stored for a session that was not running.
+  // A mention of a role that no live session holds, which the listener kept for the role's first
+  // holder (its 202 to Dispatch's publish), has a newest attempt that is queued and names no
+  // session. The listener kept it on the role's kept lane, so it is no mention stored for a
+  // session that was not running.
   test("a queued mention of a role whose newest attempt names no session is kept for the role, not stored for a session", () => {
     const kept = judge(queuedRoleMention("", ""));
     const reply = judged(kept, REPLY);
