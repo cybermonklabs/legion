@@ -123,40 +123,28 @@ func TestAHeartbeatDayOfAChunkedKnownSessionRecordWithNoMarkerPassLeavesEveryMar
 // Due markers stay in the bucket until the store's timer clock fires its background marker pass.
 func TestTheKnownSessionStoresMarkerPassRunsOnItsTimerClock(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
-	clock := &knownClock{at: time.Now()}
-	timers := clocktest.New(clock.Now())
-	known := openKnownOn(t, conn, clock.Now, withKnownSessionTimers(timers))
-	for _, label := range []string{"first", "second"} {
-		if err := known.RecordWithin(t.Context(), KnownSession{SessionID: "ses_known_timed", Topics: kvchunktest.Topics(label, 400)}); err != nil {
-			t.Fatalf("record the %s record: %v", label, err)
-		}
-	}
-	row, _ := known.cached("ses_known_timed")
+	rig := newMarkerRig(t)
+	row, _ := rig.known.cached("ses_known_marked")
 	chunks := row.stored().Chunks
 	if chunks == 0 {
 		t.Fatal("the record is not chunked, so its rewrite leaves no chunk markers")
 	}
-	markers := testwait.Until(t, "the watcher to deliver every replaced chunk's marker", func() ([]string, bool) {
-		known.mu.RLock()
-		defer known.mu.RUnlock()
-		markers := known.markers.Due(clock.Now())
-		return markers, len(markers) == chunks
-	})
-	clock.set(clock.Now().Add(kvchunk.MarkerGrace))
-	if subjects := chunkSubjects(t, conn); subjects != 2*chunks {
-		t.Fatalf("before the timer clock moves the bucket holds %d chunk subjects, want %d live chunks and %d due markers", subjects, chunks, chunks)
+	if subjects := chunkSubjects(t, rig.conn); subjects != chunks+rig.before {
+		t.Fatalf("before the timer clock moves the bucket holds %d chunk subjects, want %d live chunks and %d due markers", subjects, chunks, rig.before)
 	}
-	timers.AwaitArmedAt(t, fmt.Sprintf("the background marker tick for the unpurged markers %v", markers), timers.Now().Add(kvchunk.MarkerGrace))
-	timers.Advance(kvchunk.MarkerGrace)
+	rig.known.mu.RLock()
+	markers := rig.known.markers.Due(rig.clock.Now())
+	rig.known.mu.RUnlock()
+	rig.timers.AwaitArmedAt(t, fmt.Sprintf("the background marker tick for the unpurged markers %v", markers), rig.timers.Now().Add(kvchunk.MarkerGrace))
+	rig.timers.Advance(kvchunk.MarkerGrace)
 	testwait.Until(t, "the background marker pass to purge every due marker", func() (string, bool) {
-		subjects := chunkSubjects(t, conn)
-		known.mu.RLock()
-		unpurged := known.markers.Due(clock.Now())
-		known.mu.RUnlock()
+		subjects := chunkSubjects(t, rig.conn)
+		rig.known.mu.RLock()
+		unpurged := rig.known.markers.Due(rig.clock.Now())
+		rig.known.mu.RUnlock()
 		return fmt.Sprintf("%d chunk subjects, unpurged markers %v", subjects, unpurged), subjects == chunks && len(unpurged) == 0
 	})
-	requireKnownTopics(t, "the store after its background marker pass", known, "ses_known_timed", kvchunktest.Topics("second", 400))
+	requireKnownTopics(t, "the store after its background marker pass", rig.known, "ses_known_marked", kvchunktest.Topics("second", 400))
 }
 
 // lockedLog is a log a store writes from its own goroutines while a test reads it.
@@ -178,14 +166,16 @@ func (l *lockedLog) String() string {
 }
 
 // markerRig is a tracing NATS server of a 64 KiB max payload whose one user may publish to
-// everything but deny, the known-session store on it with a clock the test moves, and the session
-// ses_known_marked whose chunked record one rewrite has replaced, so the watcher has delivered the
-// markers of the chunks that rewrite deleted.
+// everything but deny, and the known-session store on it with a record clock the test moves and a
+// fake timer clock held until the test moves it. The session ses_known_marked has one replaced
+// chunk generation whose markers the watcher has delivered and whose grace has passed on the
+// record clock.
 type markerRig struct {
 	srv    *testnats.Server
 	conn   *nats.Conn
 	known  *KnownSessions
 	clock  *knownClock
+	timers *clocktest.Fake
 	logs   *lockedLog
 	before int
 }
@@ -207,9 +197,10 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	}
 	t.Cleanup(conn.Close)
 	clock := &knownClock{at: time.Now()}
+	timers := clocktest.New(clock.Now())
 	logs := &lockedLog{}
 	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(clock.Now),
-		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+		withKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -230,7 +221,7 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	if replaced == 0 {
 		t.Fatal("the first record was stored with no chunk, so its rewrite replaced none")
 	}
-	rig := markerRig{srv: srv, conn: conn, known: known, clock: clock, logs: logs, before: replaced}
+	rig := markerRig{srv: srv, conn: conn, known: known, clock: clock, timers: timers, logs: logs, before: replaced}
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the watcher to deliver the markers of every replaced chunk", func() bool {
 		known.mu.RLock()
 		defer known.mu.RUnlock()

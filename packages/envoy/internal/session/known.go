@@ -1181,8 +1181,7 @@ func (s *KnownSessions) cutoff() int64 {
 // the sweep of the records that aged out, then the collection of the chunks no record names
 // (collectChunks). Every kvchunk.MarkerGrace: the purge of the chunk markers past that grace
 // (purgeChunkMarkers), so the bucket holds a chunk key's marker for at most two of those periods
-// rather than for its 30-day MaxAge. Both tickers run on the store's timer clock, the wall clock
-// unless a test sets a fake (withKnownSessionTimers). Each tick arms its successor once its pass
+// rather than for its 30-day MaxAge. Each tick arms its successor once its pass
 // finishes. Each bucket call waits no longer than the store's stop. A pass that failed is logged,
 // and the next pass tries again.
 func (s *KnownSessions) sweepUntilStopped() {
