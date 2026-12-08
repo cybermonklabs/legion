@@ -169,6 +169,7 @@ func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
 // line is one line of the summary.
 type line struct {
 	text    string
+	row     bool // a row of the tool table
 	finding bool
 	opens   bool
 	closes  bool
@@ -178,8 +179,9 @@ const closeDetails = "</details>"
 
 // Markdown is the summary: what the report read, a row for each tool in the order of
 // census.ToolNames, the changed classes no tool reads, and each tool's new and fixed findings.
-// No line sums two tools. Past limit bytes, it stops at a whole line, closes an open <details>
-// and says how many findings it left out.
+// No line sums two tools. Past limit bytes, it stops at a whole line, closes an open <details>,
+// and after a blank line, so no table or list takes it in, says that it stops there and how many
+// rows of the tool table and findings it left out.
 func Markdown(r Report, limit int) string {
 	return measure(summaryLines(r)).render(limit)
 }
@@ -197,16 +199,19 @@ func Summaries(r Report) (step, check string) {
 }
 
 // measured is the summary's lines with the bytes of the whole text, each line with its newline,
-// and the count of findings among them.
+// and the counts of tool rows and of findings among them.
 type measured struct {
-	lines          []line
-	size, findings int
+	lines                []line
+	size, rows, findings int
 }
 
 func measure(lines []line) measured {
 	m := measured{lines: lines}
 	for _, l := range lines {
 		m.size += len(l.text) + 1
+		if l.row {
+			m.rows++
+		}
 		if l.finding {
 			m.findings++
 		}
@@ -225,16 +230,22 @@ func (m measured) render(limit int) string {
 		}
 		return b.String()
 	}
-	reserve := len(closeDetails) + 2 + len(notice(m.findings)) + 1
-	open, shown := false, 0
+	// The reserve holds the closing </details>, the blank line before the notice, and the notice
+	// at the totals: a smaller count left out has no more digits.
+	reserve := len(closeDetails) + 2 + len(notice(m.rows, m.findings)) + 1
+	open, blank, rows, findings := false, true, 0, 0
 	for _, l := range m.lines {
 		if b.Len()+len(l.text)+1+reserve > limit {
 			break
 		}
 		b.WriteString(l.text)
 		b.WriteByte('\n')
+		blank = l.text == ""
+		if l.row {
+			rows++
+		}
 		if l.finding {
-			shown++
+			findings++
 		}
 		if l.opens {
 			open = true
@@ -244,14 +255,21 @@ func (m measured) render(limit int) string {
 		}
 	}
 	if open {
-		b.WriteString(closeDetails + "\n\n")
+		b.WriteString(closeDetails + "\n")
+		blank = false
 	}
-	b.WriteString(notice(m.findings-shown) + "\n")
+	if !blank {
+		b.WriteByte('\n')
+	}
+	b.WriteString(notice(m.rows-rows, m.findings-findings) + "\n")
 	return b.String()
 }
 
-func notice(n int) string {
-	return fmt.Sprintf("%d more findings are in the artifact quality-report.", n)
+// notice says that the summary stops, and counts the rows of the tool table and the findings it
+// left out, which report.json in the artifact holds; its last line is the count of findings.
+func notice(rows, findings int) string {
+	return fmt.Sprintf("The summary stops here, at its limit: %d more rows of the tool table are in the artifact quality-report.\n"+
+		"%d more findings are in the artifact quality-report.", rows, findings)
 }
 
 func summaryLines(r Report) []line {
@@ -305,7 +323,7 @@ func summaryLines(r Report) []line {
 	add("| Tool | Version | Status | Inputs (base → head) | New | Fixed | Unchanged | Dropped | Time |",
 		"| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
 	for _, row := range rows {
-		add(tableRow(row))
+		out = append(out, line{text: tableRow(row), row: true})
 	}
 	add("")
 	if len(r.Unread) > 0 {

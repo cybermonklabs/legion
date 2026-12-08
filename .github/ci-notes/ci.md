@@ -2889,7 +2889,7 @@ The job summary holds the table and the findings, the artifact `quality-report` 
 report.json for 30 days, and a step posts the check run `quality-report` on the pull request's
 head.
 The report writes summary.md, the job summary, within 1,000,000 bytes, and check-summary.md, which .github/scripts/post-check-run.sh posts whole, within 65,000 bytes: GitHub refuses a check run's summary longer than 65,535 characters.
-Both come from `tools/quality/internal/report/report.go#Summaries`: one past its budget stops at a whole line, closes an open details block and says how many findings it left out, and report.json keeps every finding.
+Both come from `tools/quality/internal/report/report.go#Summaries`: one past its budget stops at a whole line, closes an open details block, and after a blank line, outside the table, says that it stops there and how many rows of the tool table and findings it left out; report.json keeps every row and finding.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
 their own: a job of its own would add one runner allocation and one queue wait to every non-draft
