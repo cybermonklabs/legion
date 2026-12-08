@@ -414,6 +414,7 @@ API_FRONT_PID=""
 # another run) must never drop that other run's database.
 CREATED_DB=false
 cleanup() {
+  trap '' HUP INT TERM PIPE
   # The broker first, then the fronts before its API and its proxy, the issuer whose keys it
   # reads and the stand-in GitHub it mints at.
   local pid
@@ -436,6 +437,8 @@ cleanup() {
   echo "dev-broker: workdir kept at $WORK_DIR (rm -rf it once its helper has stopped)" >&2
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "dev-broker: workdir $WORK_DIR" >&2
 

@@ -390,6 +390,7 @@ BROKER_PIDS=()
 CREATED_DB=false
 
 cleanup() {
+  trap '' HUP INT TERM PIPE
   # This stack's own processes first, the session's renewer before the brokers it renews at,
   # then dev-broker.sh, whose own EXIT trap stops its broker and its issuer and drops its
   # database.
@@ -412,6 +413,8 @@ cleanup() {
   echo "dev-airlock: workdir kept at $WORK_DIR (rm -rf it once nothing reads it)" >&2
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "dev-airlock: workdir $WORK_DIR" >&2
 

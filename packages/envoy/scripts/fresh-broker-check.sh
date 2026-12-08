@@ -633,15 +633,14 @@ stack_dropped() { # <dev-stack work directory>: its two databases, named from it
 dev_stack_trade() { # <stack log>: the exchange pod's token trade, introspected as the caller "dispatch"
 	local log="$1" box="$WORK/trade-box" session
 	session="$(sed -n 's/^EXCHANGE_SESSION="\(.*\)"$/\1/p' "$STACK_SCRIPTS/dev-stack.sh" | head -n1)"
-	mkdir -p "$box/keys" "$box/signins" || return 1
+	mkdir -p "$box/signins" || return 1
 	env -i PATH="$PATH" HOME="$box" AGENT_SECRETS_URL="$(banner_value "$log" AGENT_SECRETS_URL)" \
-		AGENT_SECRETS_KEY_DIR="$box/keys" AGENT_SECRETS_SIGNIN_DIR="$box/signins" AGENT_SECRETS_HELPER_SOCK= \
+		AGENT_SECRETS_KEY_DIR= AGENT_SECRETS_SIGNIN_DIR="$box/signins" AGENT_SECRETS_HELPER_SOCK= \
 		AGENT_SECRETS_MACHINE_IDENTITY=kubernetes AGENT_SECRETS_MACHINE_TOKEN_FILE="$(banner_value "$log" DEV_STACK_EXCHANGE_TOKEN_FILE)" \
 		AGENT_SECRETS_SESSION="$session" AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$(banner_value "$log" AGENT_SECRETS_ACCOUNT_TOKEN_FILE)" \
 		bun "$SOURCE_ROOT/packages/cipher-client/scripts/print-trade.ts" >"$WORK/trade.json" 2>>"$WORK/trade.err" &&
 		jq -e '.active == true' "$WORK/trade.json" >/dev/null
 }
-
 run_callout_check() { # <stack log>: callout-check.sh against the running stack, as its header runs it
 	with_banner "$1" bash "$STACK_SCRIPTS/callout-check.sh" >"$WORK/callout-check.log" 2>&1
 }
