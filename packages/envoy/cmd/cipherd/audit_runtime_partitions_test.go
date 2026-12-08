@@ -118,10 +118,19 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	} else {
 		prime()
 	}
-	var livePID int32
-	if err := db.QueryRow(ctx, `select pid from pg_stat_activity where datname=current_database() and application_name=$1 and lower(query)='commit' and state='idle' limit 1`, "audit-partition-"+caseName).Scan(&livePID); err != nil {
-		t.Fatal("the primed broker request connection was not observable")
+	// pool_max_conns=1 gives the broker one request connection: the one that served the primed
+	// release. The sweeper and the serving clock share it every sweep, so its last statement need
+	// not be that release's COMMIT. The fixture's application_name names it: no exporter runs
+	// without a bucket, so no work connection carries the name yet. Any other count is unknown.
+	named, err := db.Query(ctx, `select pid from pg_stat_activity where datname=current_database() and application_name=$1 and backend_type='client backend'`, "audit-partition-"+caseName)
+	if err != nil {
+		t.Fatal("read the primed broker's connections: ", err)
 	}
+	pids, err := pgx.CollectRows(named, pgx.RowTo[int32])
+	if err != nil || len(pids) != 1 {
+		t.Fatalf("the primed broker request connection was not observable: %d backends carry its application_name, want 1 (read error: %v)", len(pids), err != nil)
+	}
+	livePID := pids[0]
 	beforeFacts := partitionBackfill(t, in, dsn, db)
 	before := auditpartitiontest.Capture(t, ctx, db)
 	var maxAt time.Time
