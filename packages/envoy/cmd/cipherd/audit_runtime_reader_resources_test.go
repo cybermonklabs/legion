@@ -577,6 +577,15 @@ func resourceCompressibleRow(t *testing.T, r *resourceRig, p auditPublished) (au
 	status, why := resourceGate(stored < exportRunRowBytes, "the compressible row is not stored below the run bound, so a run deciding by stored size would not keep it", decoded >= auditCompressibleBytes)
 	return status, why, observed
 }
+
+// installResourceReplayRewrite seeds resources-replay-bytes: it changes one native row's bytes at
+// the same position on every replay, and nothing else. Its target is the first DataRow with data
+// that a replayed per-row-fill FETCH answers. From then on, each DataRow that a replayed
+// per-row-fill FETCH answers with the target's identity and span coordinates (columns 0-8) has the
+// low bit of its last data byte (column 13) flipped, in the same fill's later replays and in later
+// fills' replays alike. It changes every replay, not only the first, because the first replay can
+// be a lookahead or rewind read whose bytes are not the ones the fill writes. A fill's first read of
+// the row is never changed, and no other column is, so the row's continuity metadata stays valid.
 func installResourceReplayRewrite(relay *pgrelay.Relay, changed *resourceSeedRewrite) {
 	// Each portal is tracked alone. A replay is a FETCH after a MOVE back below the highest native
 	// row that same portal already fetched; a new fill's DECLARE resets that record. Only a per-row
@@ -606,14 +615,22 @@ func installResourceReplayRewrite(relay *pgrelay.Relay, changed *resourceSeedRew
 			replay[s.Conn] = false
 			pos[s.Conn] += k
 			seen[s.Conn] = max(seen[s.Conn], pos[s.Conn])
-			if isReplay && !changed.Load() {
+			if isReplay {
 				return pgrelay.Steering{Rewrite: func(k byte, b []byte) (byte, []byte, bool) {
-					if k == 'D' && !changed.Load() {
+					if k == 'D' {
 						cols, err := pgrelay.DataRowColumns(b)
 						if err == nil && len(cols) == 22 && len(cols[13]) > 0 {
-							cols[13][len(cols[13])-1] ^= 1
-							changed.mark(s.Conn, s.Ordinal)
-							return k, pgrelay.EncodeDataRow(cols), false
+							// place is the payload through column 8: the column count, then the
+							// row's identity and span coordinates, each with its length.
+							place := 2
+							for _, col := range cols[:9] {
+								place += 4 + len(col)
+							}
+							if changed.targets(b[:place]) {
+								cols[13][len(cols[13])-1] ^= 1
+								changed.mark(s.Conn, s.Ordinal)
+								return k, pgrelay.EncodeDataRow(cols), false
+							}
 						}
 					}
 					return k, b, false
@@ -624,24 +641,32 @@ func installResourceReplayRewrite(relay *pgrelay.Relay, changed *resourceSeedRew
 	})
 }
 
-// resourceSeedRewrite records the one statement whose native DataRow a seeded relay rewrite
-// actually changed. It keeps the statement's place only, never row bytes.
+// resourceSeedRewrite records where a seeded relay rewrite changed native DataRows: the newest
+// statement whose answer it actually changed and, for the replay rewrite, its target row's identity
+// and span coordinates as the wire holds them. It keeps no row data.
 type resourceSeedRewrite struct {
 	mu            sync.Mutex
+	target        string
 	changed       bool
 	conn, ordinal int
 }
 
+// mark records conn's statement ordinal as the newest one whose answer the rewrite changed.
 func (w *resourceSeedRewrite) mark(conn, ordinal int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.changed, w.conn, w.ordinal = true, conn, ordinal
 }
 
-func (w *resourceSeedRewrite) Load() bool {
+// targets reports whether place, a DataRow's column count and columns 0-8 as the wire holds them,
+// is the target row's, and makes it the target when there is none yet.
+func (w *resourceSeedRewrite) targets(place []byte) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.changed
+	if w.target == "" {
+		w.target = string(place)
+	}
+	return string(place) == w.target
 }
 
 // reached reports whether the changed answer reached the code under test: the broker's connection

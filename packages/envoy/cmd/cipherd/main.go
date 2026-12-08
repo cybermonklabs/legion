@@ -789,7 +789,8 @@ func main() {
 		// service's own verifier of its token, and store only what one of its keys signed.
 		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
 		// The grant-log page bound's refusals and the pages it builds now, on the one registry.
-		GrantLogPages: api.NewGrantLogPageSeries(registry),
+		GrantLogPages:     api.NewGrantLogPageSeries(registry),
+		GrantLogPageBound: cfg.AuditTestGrantLogPageBound,
 	}
 	// A pod whose proxy holds no intermediate it may sign with is not ready: it would fail every
 	// bound host's handshake.
@@ -1187,10 +1188,9 @@ func publicURLPortZero(publicURL string) bool {
 // cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
 var testTimeUnitAllowed = false
 
-// refuseTestTimeUnitInOrdinaryBuild refuses BROKER_TEST_SECOND and
-// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL in every ordinary build, on a development store outside a
-// cluster too, so no deployment and no local stack a person runs takes either of them. main runs it
-// beside refuseAirlockTestSettingsInProduction, before the database opens or a socket binds.
+// refuseTestTimeUnitInOrdinaryBuild refuses the time unit, project-access failure TTL and audit
+// page-bound test inputs in every ordinary build, on a development store outside a cluster too.
+// main runs it beside refuseAirlockTestSettingsInProduction before database access or listening.
 func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	if allowed {
 		return nil
@@ -1200,6 +1200,9 @@ func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	}
 	if cfg.ProjectAccessTestFailureTTL != 0 {
 		return errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and is refused by this build; take it out")
+	}
+	if cfg.AuditTestGrantLogPageBound != 0 {
+		return errors.New("BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND is for tests alone and is refused by this build; take it out")
 	}
 	return nil
 }
@@ -1236,16 +1239,10 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 	}
 }
 
-// refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
-// access's one and the proxy chain's three, unless the store is a development store and so this
-// is a local run, as the port-0 refusal above does and for the same reason: each points the broker
-// at a stand-in, lets it dial an address no production proxy may dial, shortens a grant, time unit
-// or failure cache below what production gives it, moves its clock, or turns off a check the proxy
-// is made of. One reaching a real deployment must fail loudly at boot rather than quietly serve a
-// broker that is not the one the operator configured. The refusal names the variable it found,
-// since an operator reads which of its settings it has to take out. Extracted from main so a test
-// can drive it directly instead of through fatal, which calls os.Exit.
+// refuseAirlockTestSettingsInProduction refuses the broker's local test inputs unless the store
+// is a development store. These inputs select stand-ins, change test clocks or bounds, or remove
+// checks. The refusal names the setting and precedes database access. Tests also call it directly
+// without main's fatal exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1272,6 +1269,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
 		{config.AuditTestGCSURLSetting, cfg.AuditTestGCSURL != ""},
+		{"BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND", cfg.AuditTestGrantLogPageBound != 0},
 	} {
 		if setting.set {
 			return fmt.Errorf("%s is for the broker's local stack alone and is set on a production start (BROKER_SECRETS_STORE=%s is no development store); take it out", setting.name, store.Name())

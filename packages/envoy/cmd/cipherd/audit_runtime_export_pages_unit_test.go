@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -61,82 +62,101 @@ func TestPagesInFlightCountsTheReadsAtOnce(t *testing.T) {
 	}
 }
 
-// Every answered sample of the case must read the bound, at most a second apart, and none ever more.
+// Every answered sample must read this rig's bound, at most a second apart, and none ever more.
 func TestTheGaugeSpanHoldsTheCaseAtTheBound(t *testing.T) {
 	t.Parallel()
-	start := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	end := start.Add(time.Second)
-	var full []gaugeSample
-	for i := range 11 {
-		full = append(full, gaugeSample{Slot: 0, At: start.Add(time.Duration(i) * 100 * time.Millisecond), Value: pageBound, Read: true})
-	}
-	full = append(full, gaugeSample{Slot: 0, At: start.Add(-time.Second), Value: 0, Read: true}, gaugeSample{Slot: 1, At: start.Add(500 * time.Millisecond), Value: pageBound + 1, Read: true})
-	if g := judgeGaugeSpan(full, 0, start, end); g.Samples != 11 || g.Below != 0 || g.Above != 0 || g.Max != pageBound || g.MaxGap > 0.11 {
-		t.Errorf("a case full at the bound = %+v, want 11 samples at the bound and no gap", g)
-	}
-	dip := append(append([]gaugeSample(nil), full...), gaugeSample{Slot: 0, At: start.Add(550 * time.Millisecond), Value: pageBound - 1, Read: true})
-	if g := judgeGaugeSpan(dip, 0, start, end); g.Below != 1 {
-		t.Errorf("a sample below the bound in the case = %+v, want one below", g)
-	}
-	over := append(append([]gaugeSample(nil), full...), gaugeSample{Slot: 0, At: end.Add(time.Second), Value: pageBound + 1, Read: true})
-	if g := judgeGaugeSpan(over, 0, start, end); g.Max != pageBound+1 || g.Above != 0 {
-		t.Errorf("a sample above the bound after the case = %+v, want it in the most ever read and not in the case", g)
-	}
-	sparse := []gaugeSample{{Slot: 0, At: start, Value: pageBound, Read: true}, {Slot: 0, At: end, Value: pageBound, Read: true}, {Slot: 0, At: start.Add(time.Second / 2), Read: false}}
-	if g := judgeGaugeSpan(sparse, 0, start, end.Add(time.Second)); g.MaxGap < 0.99 || g.Unread != 1 {
-		t.Errorf("samples a second apart with one unread scrape = %+v, want a gap of a second and one unread", g)
+	for _, bound := range []int{1, 3} {
+		t.Run(strconv.Itoa(bound), func(t *testing.T) {
+			t.Parallel()
+			value := float64(bound)
+			start := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+			end := start.Add(time.Second)
+			var full []gaugeSample
+			for i := range 11 {
+				full = append(full, gaugeSample{Slot: 0, At: start.Add(time.Duration(i) * 100 * time.Millisecond), Value: value, Read: true})
+			}
+			full = append(full, gaugeSample{Slot: 0, At: start.Add(-time.Second), Value: 0, Read: true}, gaugeSample{Slot: 1, At: start.Add(500 * time.Millisecond), Value: value + 1, Read: true})
+			if g := judgeGaugeSpan(full, 0, bound, start, end); g.Samples != 11 || g.Below != 0 || g.Above != 0 || g.Max != value || g.MaxGap > 0.11 {
+				t.Errorf("a case full at the bound = %+v, want 11 samples at the bound and no gap", g)
+			}
+			dip := append(append([]gaugeSample(nil), full...), gaugeSample{Slot: 0, At: start.Add(550 * time.Millisecond), Value: value - 1, Read: true})
+			if g := judgeGaugeSpan(dip, 0, bound, start, end); g.Below != 1 {
+				t.Errorf("a sample below the bound in the case = %+v, want one below", g)
+			}
+			over := append(append([]gaugeSample(nil), full...), gaugeSample{Slot: 0, At: end.Add(time.Second), Value: value + 1, Read: true})
+			if g := judgeGaugeSpan(over, 0, bound, start, end); g.Max != value+1 || g.Above != 0 {
+				t.Errorf("a sample above the bound after the case = %+v, want it in the most ever read and not in the case", g)
+			}
+			sparse := []gaugeSample{{Slot: 0, At: start, Value: value, Read: true}, {Slot: 0, At: end, Value: value, Read: true}, {Slot: 0, At: start.Add(time.Second / 2), Read: false}}
+			if g := judgeGaugeSpan(sparse, 0, bound, start, end.Add(time.Second)); g.MaxGap < 0.99 || g.Unread != 1 {
+				t.Errorf("samples a second apart with one unread scrape = %+v, want a gap of a second and one unread", g)
+			}
+			other := 4 - bound
+			g := judgeGaugeSpan(full, 0, other, start, end)
+			if g.Below+g.Above != 11 {
+				t.Errorf("samples full at %d were accepted as bound %d: %+v", bound, other, g)
+			}
+		})
 	}
 }
 
-// Readiness needs a scrape sent under the paced load from every broker, not a probe's samples or
-// pre-run scrapes whose answers arrived after run started.
+// Readiness needs a fresh scrape at the concrete rig's bound from every broker.
 func TestThePageLoadWaitsForFreshSamplesFromEveryBroker(t *testing.T) {
 	t.Parallel()
-	probeAt := time.Now().Add(-time.Second)
-	l := &pageLoad{
-		r:     &exportRig{ctx: context.Background()},
-		slots: []int{0, 1},
-		gauge: []gaugeSample{
-			{Slot: 0, Sent: probeAt, At: probeAt, Value: pageBound, Read: true},
-			{Slot: 1, Sent: probeAt, At: probeAt, Value: pageBound, Read: true},
-		},
-	}
-	// No reader tokens: run sets its real readiness boundary without sending pages.
-	l.run(probeAt.Add(-time.Hour), probeAt)
-	t.Cleanup(l.cancel)
-	if l.awaitFull(0) {
-		t.Error("the probe's full samples satisfy paced-load readiness")
-	}
-	start := l.runStarted
-	for _, slot := range l.slots {
-		l.gauge = append(l.gauge, gaugeSample{Slot: slot, Sent: probeAt, At: start.Add(time.Millisecond), Value: pageBound, Read: true})
-	}
-	if l.awaitFull(0) {
-		t.Error("pre-run scrapes answered after run started satisfy readiness")
-	}
-	l.gauge = append(l.gauge, gaugeSample{Slot: 0, Sent: start.Add(time.Millisecond), At: start.Add(2 * time.Millisecond), Value: pageBound, Read: true})
-	if l.awaitFull(0) {
-		t.Error("one broker's fresh full sample and another's stale sample satisfy readiness")
-	}
-	l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(time.Millisecond), At: start.Add(2 * time.Millisecond), Value: pageBound - 1, Read: true})
-	if l.awaitFull(0) {
-		t.Error("a fresh sample below the bound satisfies readiness")
-	}
-	l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(2 * time.Millisecond), At: start.Add(3 * time.Millisecond), Value: pageBound})
-	if l.awaitFull(0) {
-		t.Error("an unread fresh scrape satisfies readiness")
-	}
-	l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(3 * time.Millisecond), At: start.Add(4 * time.Millisecond), Value: pageBound, Read: true})
-	if !l.awaitFull(0) {
-		t.Error("fresh full samples from every broker do not satisfy readiness")
-	}
-	l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(4 * time.Millisecond), At: start.Add(5 * time.Millisecond), Value: pageBound})
-	if l.awaitFull(0) {
-		t.Error("an unread scrape after a fresh full sample leaves readiness satisfied")
-	}
-	l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(5 * time.Millisecond), At: start.Add(6 * time.Millisecond), Value: pageBound, Read: true})
-	if !l.awaitFull(0) {
-		t.Error("a new full sample after an unread scrape does not restore readiness")
+	for _, bound := range []int{1, 3} {
+		t.Run(strconv.Itoa(bound), func(t *testing.T) {
+			t.Parallel()
+			value := float64(bound)
+			probeAt := time.Now().Add(-time.Second)
+			l := &pageLoad{
+				r: &exportRig{ctx: context.Background()}, bound: bound, slots: []int{0, 1},
+				gauge: []gaugeSample{
+					{Slot: 0, Sent: probeAt, At: probeAt, Value: value, Read: true},
+					{Slot: 1, Sent: probeAt, At: probeAt, Value: value, Read: true},
+				},
+			}
+			// No reader tokens: run sets its real readiness boundary without sending pages.
+			l.run(probeAt.Add(-time.Hour), probeAt)
+			t.Cleanup(l.cancel)
+			if l.awaitFull(0) {
+				t.Error("the probe's full samples satisfy paced-load readiness")
+			}
+			start := l.runStarted
+			for _, slot := range l.slots {
+				l.gauge = append(l.gauge, gaugeSample{Slot: slot, Sent: probeAt, At: start.Add(time.Millisecond), Value: value, Read: true})
+			}
+			if l.awaitFull(0) {
+				t.Error("pre-run scrapes answered after run started satisfy readiness")
+			}
+			l.gauge = append(l.gauge, gaugeSample{Slot: 0, Sent: start.Add(time.Millisecond), At: start.Add(2 * time.Millisecond), Value: value, Read: true})
+			if l.awaitFull(0) {
+				t.Error("one broker's fresh full sample and another's stale sample satisfy readiness")
+			}
+			l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(time.Millisecond), At: start.Add(2 * time.Millisecond), Value: value - 1, Read: true})
+			if l.awaitFull(0) {
+				t.Error("a fresh sample below the bound satisfies readiness")
+			}
+			l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(2 * time.Millisecond), At: start.Add(3 * time.Millisecond), Value: value})
+			if l.awaitFull(0) {
+				t.Error("an unread fresh scrape satisfies readiness")
+			}
+			l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(3 * time.Millisecond), At: start.Add(4 * time.Millisecond), Value: value, Read: true})
+			if !l.awaitFull(0) {
+				t.Error("fresh full samples from every broker do not satisfy readiness")
+			}
+			l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(4 * time.Millisecond), At: start.Add(5 * time.Millisecond), Value: value})
+			if l.awaitFull(0) {
+				t.Error("an unread scrape after a fresh full sample leaves readiness satisfied")
+			}
+			l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(5 * time.Millisecond), At: start.Add(6 * time.Millisecond), Value: value, Read: true})
+			if !l.awaitFull(0) {
+				t.Error("a new full sample after an unread scrape does not restore readiness")
+			}
+			l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(6 * time.Millisecond), At: start.Add(7 * time.Millisecond), Value: float64(4 - bound), Read: true})
+			if l.awaitFull(0) {
+				t.Error("a fresh sample at the other rig's bound satisfies readiness")
+			}
+		})
 	}
 }
 
@@ -224,14 +244,14 @@ func TestAPremiseIsJudgedAtTheEndOfEachTransactionThatBeganBeforeItsRead(t *test
 	if len(span) != 2 || span[0].Conn != 1 || span[1].Conn != 2 {
 		t.Fatalf("the span from after to the read = %+v, want the ended transaction and the one begun 16 ms before the read", span)
 	}
-	if premiseSettled(span, read) {
+	if premiseSettled(span, nil, nil, nil, read) {
 		t.Error("a transaction begun 16 ms before the read and not ended is judged before its end")
 	}
-	if !premiseSettled(span, read.Add(10*time.Second)) {
+	if !premiseSettled(span, nil, nil, nil, read.Add(10*time.Second)) {
 		t.Error("a transaction still open more than ten seconds after its BEGIN keeps the judgment waiting")
 	}
 	justBegun.End = read.Add(time.Second)
-	if !premiseSettled([]pgrelay.Transaction{ended, justBegun}, read.Add(time.Second)) {
+	if !premiseSettled([]pgrelay.Transaction{ended, justBegun}, nil, nil, nil, read.Add(time.Second)) {
 		t.Error("transactions that have all ended keep the judgment waiting")
 	}
 }

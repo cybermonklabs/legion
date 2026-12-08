@@ -10,7 +10,8 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/audit-check-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 for name in test_verdict property_status head_property_status aggregate_status declaration_valid control_verdict patch_headers failure_sites \
-	image_revision inventory_unknown inventory_file inventory_entry main_history release_inventory fill_capture_slot capture_exit; do
+	image_revision inventory_unknown inventory_file inventory_entry main_history release_inventory fill_capture_slot capture_exit \
+	binary_matches capacity_required capacity_broker control_capacity_broker; do
 	definition="$(sed -n "/^$name() {/,/^}/p" "$script_dir/audit-check.sh")"
 	[[ -n "$definition" ]] || { printf 'FAIL: missing function %s\n' "$name"; exit 1; }
 	eval "$definition"
@@ -147,6 +148,45 @@ check 'the broker-only argument check, not a later one, refused that build' grep
 check 'a capture that failed writer-compatibility fails the writer scenario' test "$(capture_exit writer 1; echo "status=$?")" = $'FAIL: head writer-compatibility (a real release capture failed it)\nstatus=1'
 check 'a capture that failed leaves backfill UNKNOWN' test "$(capture_exit backfill 1; echo "status=$?")" = 'status=3'
 check 'a capture that did not pass for another reason leaves writer UNKNOWN' test "$(capture_exit writer 3; echo "status=$?")" = 'status=3'
+
+# Variant records must prove the same source/patch before a tagged scenario can select one.
+# Distinct executable fixture files provide hashes for validation. No fixture program runs.
+mkdir -p "$work/variants"
+for variant in head head-capacity mutant mutant-capacity; do
+	printf 'fixture binary: %s\n' "$variant" >"$work/variants/$variant"
+	chmod +x "$work/variants/$variant"
+done
+printf 'fixture patch\n' >"$work/variants/control.patch"
+variant_record() { # <name> <source root> <patch sha or empty> <flags JSON>
+	local hash
+	hash="$(sha256sum "$work/variants/$1")"
+	jq -cn --arg path "$work/variants/$1" --arg sha "${hash%% *}" --arg source "$2" --arg patch "$3" --argjson flags "$4" \
+		'{path:$path,sha256:$sha,source_root:$source,head:"fixture-head",flags:$flags} + (if $patch == "" then {} else {patch_sha256:$patch} end)'
+}
+ordinary_flags='["-p=1","-trimpath"]'
+tagged_flags='["-p=1","-trimpath","-tags","cipher_test_time_unit"]'
+patch_sha="$(sha256sum "$work/variants/control.patch")"; patch_sha="${patch_sha%% *}"
+head_record="$(variant_record head "$work/head-source" "" "$ordinary_flags")"
+head_capacity="$(variant_record head-capacity "$work/head-source" "" "$tagged_flags")"
+mutant_record="$(variant_record mutant "$work/mutant-source" "$patch_sha" "$ordinary_flags")"
+mutant_capacity="$(variant_record mutant-capacity "$work/mutant-source" "$patch_sha" "$tagged_flags")"
+head_manifest="$(jq -cn --argjson broker "$head_record" --argjson capacity "$head_capacity" '{head:"fixture-head",broker:$broker,capacity_broker:$capacity}')"
+variant_control="$(jq -cn --argjson binary "$mutant_record" --argjson capacity "$mutant_capacity" --arg patch "$work/variants/control.patch" \
+	'{kind:"patch",binary:$binary,capacity_binary:$capacity,patch:$patch,must_fail:["replay-reconciles"],must_pass:[]}')"
+check 'a required tagged variant cannot be absent' refused control_capacity_broker "$(jq -c 'del(.capacity_binary)' <<<"$variant_control")" "$head_manifest"
+check 'a clean tagged head cannot stand in for the mutant' refused control_capacity_broker "$(jq -c --argjson head "$head_capacity" '.capacity_binary=$head' <<<"$variant_control")" "$head_manifest"
+for field in head source_root patch_sha256; do
+	changed="$(jq -c --arg field "$field" '.capacity_binary[$field]="different"' <<<"$variant_control")"
+	check "a tagged variant with another $field is refused" refused control_capacity_broker "$changed" "$head_manifest"
+done
+check 'a variant whose recorded flags lack the test tag is refused' refused control_capacity_broker "$(jq -c --argjson flags "$ordinary_flags" '.capacity_binary.flags=$flags' <<<"$variant_control")" "$head_manifest"
+check 'a record whose patch does not match the applied patch is refused' refused control_capacity_broker "$(jq -c '.binary.patch_sha256="other" | .capacity_binary.patch_sha256="other"' <<<"$variant_control")" "$head_manifest"
+printf '# changed bytes\n' >>"$work/variants/mutant-capacity"
+check 'a tagged executable changed after recording is refused' refused control_capacity_broker "$variant_control" "$head_manifest"
+check 'an inapplicable tagged control record is refused' refused control_capacity_broker "$(jq -c '.must_fail=["rss-delta"]' <<<"$variant_control")" "$head_manifest"
+seed_control="$(jq -cn --argjson binary "$head_record" --argjson capacity "$head_capacity" \
+	'{kind:"seed",binary:$binary,capacity_binary:$capacity,must_fail:[],must_pass:["replay-reconciles","seed-fault-observed"]}')"
+check 'a replay seed with no tagged variant is refused' refused control_capacity_broker "$(jq -c 'del(.capacity_binary)' <<<"$seed_control")" "$head_manifest"
 
 # The release inventories run git in repositories of the test's own, from the test's own directory,
 # under a home of the test's and with no git, jj, Legion, GitHub, SSH or session-store variable of

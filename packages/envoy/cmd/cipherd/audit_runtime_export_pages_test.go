@@ -24,14 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// pageBound and pageWait are the broker's grant-log page bound and the wait of a page that finds
-// every place taken (api.GrantLogPageBound, api.GrantLogPageWait), read from the tested source: the
-// harness sizes its page load, its held pages and its judgments from them. A control that admits
-// one page more than the bound changes the admission, never these.
-const (
-	pageBound = api.GrantLogPageBound
-	pageWait  = api.GrantLogPageWait
-)
+// pageWait stays the compiled wait for both ordinary and guarded capacity rigs.
+const pageWait = api.GrantLogPageWait
 
 const (
 	// pageInterval is the gap between two pages one reader account sends one broker: the admitted
@@ -208,38 +202,76 @@ func accountRefill() time.Duration {
 	return time.Duration(api.DefaultAccountLimit.Burst)*api.DefaultAccountLimit.Every + time.Second
 }
 
-// metricSample is the value of metric's one unlabelled sample in text, a metrics port's scrape in
-// the Prometheus text format, and whether text holds it.
-func metricSample(text, metric string) (float64, bool) {
+// sampleValue is the value text of metric's one unlabelled sample in text, a metrics port's scrape
+// in the Prometheus text format, and whether text holds that sample's line.
+func sampleValue(text, metric string) (string, bool) {
 	for line := range strings.Lines(text) {
 		line = strings.TrimSuffix(line, "\n")
 		name, value, ok := strings.Cut(line, " ")
 		if !ok || name != metric {
 			continue
 		}
-		v, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-		return v, err == nil
+		return strings.TrimSpace(value), true
 	}
-	return 0, false
+	return "", false
 }
 
-// readMetric scrapes the metrics port at addr through client and answers metric's unlabelled
-// sample, for a goroutine other than the test's: a failed scrape is false, never a failed t.
-func readMetric(ctx context.Context, client *http.Client, addr, metric string) (float64, bool) {
+// metricSample is the value of metric's one unlabelled sample in text, a metrics port's scrape in
+// the Prometheus text format, and whether text holds it: false for text with no such line and for
+// a line whose value does not parse.
+func metricSample(text, metric string) (float64, bool) {
+	value, ok := sampleValue(text, metric)
+	if !ok {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(value, 64)
+	return v, err == nil
+}
+
+// counterSample is the value of counter metric's one unlabelled sample in text, a metrics port's
+// whole scrape in the Prometheus text format, and whether it was read. Text with no such line
+// reads 0: a counter writes no sample before its first increment (internal/metrics Counter.Add),
+// and newPageLoad's scrape (scrapeMetric) reads an absent line as 0 too. A line whose value does
+// not parse is false.
+func counterSample(text, metric string) (float64, bool) {
+	value, ok := sampleValue(text, metric)
+	if !ok {
+		return 0, true
+	}
+	v, err := strconv.ParseFloat(value, 64)
+	return v, err == nil
+}
+
+// scrapeText scrapes the metrics port at addr through client and answers the scrape's whole body,
+// for a goroutine other than the test's: a failed scrape (an error, or a status other than 200) is
+// false, never a failed t.
+func scrapeText(ctx context.Context, client *http.Client, addr string) (string, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", nil)
 	if err != nil {
-		return 0, false
+		return "", false
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, false
+		return "", false
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	return string(body), true
+}
+
+// readMetric scrapes the metrics port at addr through client and answers metric's unlabelled
+// sample, for a goroutine other than the test's: a failed scrape (scrapeText), a scrape with no
+// such sample and a sample whose value does not parse (metricSample) are each false, never a
+// failed t.
+func readMetric(ctx context.Context, client *http.Client, addr, metric string) (float64, bool) {
+	text, ok := scrapeText(ctx, client, addr)
+	if !ok {
 		return 0, false
 	}
-	return metricSample(string(body), metric)
+	return metricSample(text, metric)
 }
 
 // gaugeSample is one 100-ms scrape of a broker's cipher_grant_log_pages_building: when it was
@@ -260,6 +292,7 @@ type gaugeSample struct {
 // scrapes of its refusal counter is one a reader received.
 type pageLoad struct {
 	r           *exportRig
+	bound       int
 	slots       []int
 	addrs       map[int]string
 	metrics     map[int]string
@@ -283,7 +316,7 @@ type pageLoad struct {
 // newPageLoad scrapes each started broker's refusal counter and starts sampling its building gauge.
 func (r *exportRig) newPageLoad() *pageLoad {
 	r.t.Helper()
-	l := &pageLoad{r: r, addrs: map[int]string{}, metrics: map[int]string{}, tokens: r.readerTokens(), refusedFrom: map[int]float64{}, refusedTo: map[int]float64{}, probeHeld: map[int]int{}}
+	l := &pageLoad{r: r, bound: r.pageBound, addrs: map[int]string{}, metrics: map[int]string{}, tokens: r.readerTokens(), refusedFrom: map[int]float64{}, refusedTo: map[int]float64{}, probeHeld: map[int]int{}}
 	for slot, b := range r.brokers {
 		if b == nil {
 			continue
@@ -332,7 +365,7 @@ func (l *pageLoad) record(a pageAnswer) {
 	l.answers = append(l.answers, a)
 }
 
-// probe sends each broker pageBound+2 pages at once, inside one account's burst of 20, while its
+// probe sends each broker bound+2 pages at once, inside one account's burst of 20, while its
 // relay holds every page read that reaches it at its wire Execute, until each relay holds the
 // bound's and for pageProbeSpan after; then it lets them go and waits for every probe page's
 // answer. A held read keeps its page's place, so the most reads a relay held is how many pages its
@@ -364,7 +397,7 @@ func (l *pageLoad) probe() {
 	q := grantLogPeriod(time.Now().Add(-3*time.Hour), time.Now().Add(-2*time.Hour))
 	var probes sync.WaitGroup
 	for _, slot := range l.slots {
-		for range pageBound + 2 {
+		for range l.bound + 2 {
 			probes.Add(1)
 			go func() {
 				defer probes.Done()
@@ -378,7 +411,7 @@ func (l *pageLoad) probe() {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, slot := range l.slots {
-			if held[slot] < pageBound {
+			if held[slot] < l.bound {
 				return false
 			}
 		}
@@ -451,7 +484,7 @@ func (l *pageLoad) awaitFull(within time.Duration) bool {
 			}
 		}
 		for _, slot := range l.slots {
-			if s, ok := latest[slot]; !ok || !s.Read || s.Value != pageBound {
+			if s, ok := latest[slot]; !ok || !s.Read || s.Value != float64(l.bound) {
 				return false
 			}
 		}
@@ -460,9 +493,12 @@ func (l *pageLoad) awaitFull(within time.Duration) bool {
 }
 
 // stop stops the readers, waits until every page in flight is answered, stops the gauge samples
-// and reads each broker's refusal counter again. A broker that answers no counter now (one that
-// exited under the load) leaves its entry out of refusedTo, so its refusal judgment is UNKNOWN
-// while every other judgment of the case still runs.
+// and scrapes each broker's refusal counter again. A scrape that answers 200 with no refusal
+// counter line reads 0, as newPageLoad's scrape before the load does: a counter writes no sample
+// before its first increment (counterSample). A broker whose scrape fails now (an error, or a
+// status other than 200: one that exited under the load), or whose counter line holds a value
+// that does not parse, leaves its entry out of refusedTo, so its refusal judgment is UNKNOWN while
+// every other judgment of the case still runs.
 func (l *pageLoad) stop() {
 	if l.cancel != nil {
 		l.cancel()
@@ -474,7 +510,11 @@ func (l *pageLoad) stop() {
 	l.gauges.Wait()
 	client := &http.Client{Timeout: 5 * time.Second}
 	for _, slot := range l.slots {
-		if value, read := readMetric(l.r.ctx, client, l.metrics[slot], pagesRefusedSeries); read {
+		text, answered := scrapeText(l.r.ctx, client, l.metrics[slot])
+		if !answered {
+			continue
+		}
+		if value, read := counterSample(text, pagesRefusedSeries); read {
 			l.refusedTo[slot] = value
 		}
 	}
@@ -532,7 +572,7 @@ type gaugeSpan struct {
 	Max     float64      `json:"max_ever"`
 }
 
-func judgeGaugeSpan(samples []gaugeSample, slot int, start, end time.Time) gaugeSpan {
+func judgeGaugeSpan(samples []gaugeSample, slot, bound int, start, end time.Time) gaugeSpan {
 	var g gaugeSpan
 	last := start
 	for _, s := range samples {
@@ -553,12 +593,12 @@ func judgeGaugeSpan(samples []gaugeSample, slot int, start, end time.Time) gauge
 		g.MaxGap = max(g.MaxGap, s.At.Sub(last).Seconds())
 		last = s.At
 		switch {
-		case s.Value < pageBound:
+		case s.Value < float64(bound):
 			g.Below++
 			if len(g.BelowAt) < 10 {
 				g.BelowAt = append(g.BelowAt, [2]float64{s.At.Sub(start).Seconds(), s.Value})
 			}
-		case s.Value > pageBound:
+		case s.Value > float64(bound):
 			g.Above++
 		}
 	}
@@ -684,7 +724,8 @@ func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRe
 	gauge := append([]gaugeSample(nil), l.gauge...)
 	l.mu.Unlock()
 	backends := r.monitor.Samples()
-	fourApplies := pageBound+1 >= store.WorkPoolSize
+	bound := l.bound
+	fourApplies := bound+1 >= store.WorkPoolSize
 	for _, slot := range l.slots {
 		answers := l.answersOf(slot)
 		for _, a := range extra {
@@ -692,10 +733,10 @@ func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRe
 				answers = append(answers, a)
 			}
 		}
-		g := judgeGaugeSpan(gauge, slot, start, end)
+		g := judgeGaugeSpan(gauge, slot, bound, start, end)
 		inFlight := pagesInFlight(r.relays[slot].Statements(), l.Started, l.Stopped)
 		waits := judgePageWaits(answers)
-		four := map[string]any{"applies": fourApplies, "bound": pageBound, "work_pool": store.WorkPoolSize}
+		four := map[string]any{"applies": fourApplies, "bound": bound, "work_pool": store.WorkPoolSize}
 		fourOK := true
 		if fourApplies {
 			fourOK = exportActive(r.relays[slot], backends, start, store.WorkPoolSize)
@@ -704,17 +745,17 @@ func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRe
 			four["why"] = "the bound and the exporter's fill reach fewer than the work pool's four connections, so no sample can show four"
 		}
 		caseName := name + "-broker-" + strconv.Itoa(slot)
-		observed := map[string]any{"broker": slot, "bound": pageBound, "wait_seconds": pageWait.Seconds(), "case_seconds": end.Sub(start).Seconds(), "offered": judgePageOffer(answers, len(l.tokens), start, end), "gauge": g, "relay_most_in_flight": inFlight, "probe_held_at_once": l.probeHeld[slot], "waits": waits, "four_active": four}
+		observed := map[string]any{"broker": slot, "bound": bound, "wait_seconds": pageWait.Seconds(), "case_seconds": end.Sub(start).Seconds(), "offered": judgePageOffer(answers, len(l.tokens), start, end), "gauge": g, "relay_most_in_flight": inFlight, "probe_held_at_once": l.probeHeld[slot], "waits": waits, "four_active": four}
 		const holdsExpected = "100-ms samples show the bound's places full in this broker for the whole case and never more; the relay never carries more page reads at once than the bound; each page past the bound answered 200 or was refused after at least the wait; four work backends active where the bound and the fill reach four"
 		switch {
 		case g.Samples == 0 || g.MaxGap > gaugeGapLimit.Seconds():
 			r.x.unknownWith("page-bound-holds", caseName, holdsExpected, "the building-gauge samples did not cover the case", observed)
-		case l.probeHeld[slot] < pageBound:
+		case l.probeHeld[slot] < bound:
 			r.x.unknownWith("page-bound-holds", caseName, holdsExpected, "the in-flight probe never held the bound's page reads at once", observed)
 		case waits.Refused == 0:
 			r.x.unknownWith("page-bound-holds", caseName, holdsExpected, "no page past the bound was observed", observed)
 		default:
-			ok := g.Below == 0 && g.Above == 0 && g.Max <= pageBound && inFlight <= pageBound && l.probeHeld[slot] <= pageBound && waits.Early == 0 && waits.Other == 0 && fourOK
+			ok := g.Below == 0 && g.Above == 0 && g.Max <= float64(bound) && inFlight <= bound && l.probeHeld[slot] <= bound && waits.Early == 0 && waits.Other == 0 && fourOK
 			r.x.judge("page-bound-holds", caseName, ok, holdsExpected, observed)
 		}
 		ref, known := refs[slot]

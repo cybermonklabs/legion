@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -464,6 +465,13 @@ type Config struct {
 	// stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no development
 	// store, is refused naming it before the database is opened, and so is the verify command.
 	AuditTestGCSURL string
+	// BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND: a test-only grant-log page-build bound from 1
+	// through store.WorkPoolSize-1 (currently 3). Unset or empty, it is 0 and serving keeps the
+	// compiled bound and two-second wait. Nonempty values must be whole numbers in that range.
+	// Read once at start. Only a cipher_test_time_unit build permits it, on a development store
+	// outside Kubernetes. Ordinary builds, nondevelopment stores and a nonempty
+	// KUBERNETES_SERVICE_HOST refuse it before database access. It changes no pool or wait.
+	AuditTestGrantLogPageBound int
 	// BROKER_PROJECT_ACCESS_URL: the base URL of the Dispatch the broker asks whether a project
 	// is private, whether a person may see it, what kind of member a person is, and which Slack
 	// channels a private project's owner named (internal/cipher/projectaccess), and which
@@ -2613,6 +2621,9 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
+	if getenv("BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND") != "" && cfg.kubernetesServiceHost != "" {
+		return Config{}, errors.New("BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
+	}
 	if cfg.HoldRequiresDeadline, err = onOffSetting("BROKER_HOLD_REQUIRES_DEADLINE", getenv("BROKER_HOLD_REQUIRES_DEADLINE")); err != nil {
 		return Config{}, err
 	}
@@ -2782,6 +2793,7 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_AIRLOCK_IDLE_SECONDS", &cfg.AirlockIdleSeconds, 300, 10, 3600},
 		{"BROKER_SIGNIN_SESSION_SECONDS", &sessionSeconds, 86400, 1, 86400},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", &cfg.ResultGrantTestSeconds, 0, 1, 900},
+		{"BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND", &cfg.AuditTestGrantLogPageBound, 0, 1, store.WorkPoolSize - 1},
 		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 10},
 	}
 	for _, i := range ints {

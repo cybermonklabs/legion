@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -142,6 +143,8 @@ type exportRig struct {
 	key           *oidctest.Key
 	files         []string
 	env           []string
+	binary        string
+	pageBound     int
 	relays        [2]*pgrelay.Relay
 	brokers       [2]*exportBroker
 	routePrepared [2]bool
@@ -161,7 +164,7 @@ func newExportRig(t *testing.T, x *exportRun, suppliedDSN string) *exportRig {
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatal("BROKER_TEST_DATABASE_URL is required; runtime proof cannot skip")
 	}
-	r := &exportRig{t: t, x: x, ctx: testwait.Context(t), dsn: suppliedDSN, front: newFront(t), storage: newExportStorage(t), issuer: oidctest.New(t)}
+	r := &exportRig{t: t, x: x, ctx: testwait.Context(t), dsn: suppliedDSN, front: newFront(t), storage: newExportStorage(t), issuer: oidctest.New(t), binary: x.in.broker, pageBound: api.GrantLogPageBound}
 	if r.dsn == "" {
 		r.dsn = storetest.DatabaseURL(t)
 	}
@@ -247,6 +250,11 @@ func (r *exportRig) start(slot int, enabled, contained bool, extra ...string) *e
 		env = append(env, "BROKER_AUDIT_EXPORT_BUCKET=", "BROKER_AUDIT_TEST_GCS_URL=")
 	}
 	env = append(env, extra...)
+	// Only exportNetwork selects this rig's capacity target. The override is explicit and last.
+	if r.binary != r.x.in.broker {
+		env = append(env, capacityPageBoundEnv)
+	}
+	r.x.e.record("", "export-broker-start", auditPass, "concrete rig's binary and effective bound", map[string]any{"slot": slot, "binary_sha256": runtimeBinaryDigest(r.t, r.binary), "bound": r.pageBound, "capacity": r.binary != r.x.in.broker})
 	b := &exportBroker{}
 	r.startedAt[slot] = time.Now()
 	if contained {
@@ -258,10 +266,10 @@ func (r *exportRig) start(slot int, enabled, contained bool, extra ...string) *e
 			}
 			r.routePrepared[slot] = true
 		}
-		b.container = startContainedBroker(r.t, containedOptions{Binary: r.x.in.broker, Env: env, Files: r.files, Name: "export-" + strconv.Itoa(slot)})
+		b.container = startContainedBroker(r.t, containedOptions{Binary: r.binary, Env: env, Files: r.files, Name: "export-" + strconv.Itoa(slot)})
 		b.p = b.container.brokerProcess
 	} else {
-		b.p = startBroker(r.t, brokerOptions{Binary: r.x.in.broker, Env: env})
+		b.p = startBroker(r.t, brokerOptions{Binary: r.binary, Env: env})
 	}
 	r.brokers[slot], r.started[slot] = b, true
 	if slot == 0 {
@@ -471,15 +479,32 @@ func (r *exportRig) readPage(ctx context.Context, slot int, token string, since,
 // then each that began before its read has ended or is past the ten-second premise.
 const premiseSettle = 11 * time.Second
 
-// premiseSettled reports whether, at now, every transaction of txs has ended or is more than ten
-// seconds past its BEGIN: whether a premise judgment of txs judges each at its end or past it.
-func premiseSettled(txs []pgrelay.Transaction, now time.Time) bool {
+// premiseSettled reports whether, at now, every transaction of txs has ended or, its ending
+// ReadyForQuery never seen by the relay, is no longer running under unconfirmedEndRule, as the
+// reader-resources premise judges it at a check while the run goes on. Such a transaction runs
+// until a witness decides its end: a closing statement's CommandComplete COMMIT or ROLLBACK;
+// else, while its relay connection in conns is open, the passing of ten seconds after BEGIN, an
+// overrun; else the first 100-ms probe sent after its BEGIN's reply that found its backend gone
+// or out of a transaction, or, sent more than ten seconds after BEGIN, still in one. Without one
+// it runs until ten seconds after BEGIN have passed and a probe sent after them has answered. It
+// answers whether a premise judgment of txs judges each at its end or past it.
+func premiseSettled(txs []pgrelay.Transaction, conns []pgrelay.Connection, samples []backendSample, probes []backendProbe, now time.Time) bool {
+	closed := premiseCloses(conns)
 	for _, tx := range txs {
-		if tx.End.IsZero() && now.Sub(tx.Begin) <= 10*time.Second {
+		if tx.End.IsZero() && unconfirmedEndRule(tx, closed[tx.Conn], probes, samples, now, false).Rule == "running" {
 			return false
 		}
 	}
 	return true
+}
+
+// premiseCloses is when each connection of conns closed, by its serial (zero while open).
+func premiseCloses(conns []pgrelay.Connection) map[int]time.Time {
+	closed := make(map[int]time.Time, len(conns))
+	for _, c := range conns {
+		closed[c.Serial] = c.Closed
+	}
+	return closed
 }
 
 // premiseSpan is every transaction of txs that began at or after after and before read, but
@@ -498,17 +523,26 @@ func premiseSpan(txs []pgrelay.Transaction, after, read time.Time, held func(pgr
 // transaction that began at or after after and before the call, held leaving out the ones a case
 // holds on purpose, under the one live-client premise (checkSourcePremise). The read time is taken
 // as it is called. Before it judges, it waits, at most premiseSettle, until every transaction of
-// that span on those relays has ended or is more than ten seconds past its BEGIN, and only then
-// stops the 100-ms backend sampler, so a transaction that began just before the read is judged at
-// its end, with backend_xid samples to that end; one still open more than ten seconds after its
-// BEGIN stays a violation. kinds are the source kinds the case must have observed on each such
-// relay: a relay that carried none of one of them fails both properties, its observation
-// incomplete.
+// that span on those relays has ended or is no longer running under unconfirmedEndRule
+// (premiseSettled), and only then stops the 100-ms backend sampler, so a transaction that began
+// just before the read is judged at its end, with backend_xid samples to that end. An end the
+// relay never saw answered by ReadyForQuery is judged only by an observed end witness
+// (unconfirmedEndRule), as the reader-resources premise judges it, in a final check: the closing
+// statement's CommandComplete COMMIT or ROLLBACK, the end at its End; else the connection, while
+// the relay carries it; else the first 100-ms probe sent after the BEGIN's reply that found the
+// backend gone or out of a transaction, the end at or before its Done, or that, sent more than ten
+// seconds after BEGIN, found it still in one. A witnessed end within ten seconds of BEGIN is
+// recorded with its witness; one past them stays a violation; one no witness decided, or whose
+// witness straddles the bound, is an unobserved end, UNKNOWN without a violation. kinds are the
+// source kinds the case must have observed on each such relay: a relay that carried none of one
+// of them fails both properties, its observation incomplete.
 func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrelay.Transaction) bool, kinds ...string) {
 	read := time.Now()
 	auditWait(premiseSettle, func() bool {
+		// Probes before samples: each probe this reads has all its samples in the later read.
+		probes, samples, now := r.monitor.Probes(), r.monitor.Samples(), time.Now()
 		for slot, relay := range r.relays {
-			if r.started[slot] && !premiseSettled(premiseSpan(relay.Transactions(), after, read, held), time.Now()) {
+			if r.started[slot] && !premiseSettled(premiseSpan(relay.Transactions(), after, read, held), relay.Connections(), samples, probes, now) {
 				return false
 			}
 		}
@@ -523,15 +557,40 @@ func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrela
 		r.x.unknown("source-xact-no-xid", name, "the runtime produced no supported backend_xid samples")
 		return
 	}
+	samples, probes, at := r.monitor.Samples(), r.monitor.Probes(), time.Now()
+	const expectedWithin = "every live-client fill, run, discovery and sampler ends within ten seconds"
 	for slot, relay := range r.relays {
 		if !r.started[slot] {
 			continue
 		}
-		checked, violations := checkSourcePremise(premiseSpan(relay.Transactions(), after, read, held), r.monitor.Samples(), nil)
-		duration, xid := premiseRules(violations)
-		observed := map[string]any{"broker": slot, "checked": checked, "violations": violations, "kinds_required": kinds, "read_seconds_after_start": read.Sub(after).Seconds()}
+		span := premiseSpan(relay.Transactions(), after, read, held)
+		checked, violations := checkSourcePremise(span, samples, nil)
+		closed := premiseCloses(relay.Connections())
+		// The last check that can observe these transactions: one still running is unproven.
+		var judged, ended, unobserved []premiseViolation
+		for _, v := range violations {
+			if v.Rule == "open" {
+				v = judgeUnconfirmedEnd(v, span, closed, probes, samples, at, true)
+				switch v.Witness.Rule {
+				case "":
+					ended = append(ended, v)
+					continue
+				case "unobserved":
+					unobserved = append(unobserved, v)
+					continue
+				}
+			}
+			judged = append(judged, v)
+		}
+		duration, xid := premiseRules(judged)
+		observed := map[string]any{"broker": slot, "checked": checked, "violations": judged, "witnessed_ends": ended, "unobserved_ends": unobserved, "kinds_required": kinds, "read_seconds_after_start": read.Sub(after).Seconds()}
 		present := premisePresent(checked, kinds)
-		r.x.judge("source-xact-within-premise", name, present && len(duration) == 0, "every live-client fill, run, discovery and sampler ends within ten seconds", observed)
+		verdict, _ := resourcePremiseVerdicts(len(duration), len(unobserved), len(xid), len(samples), r.monitor.Err())
+		if present && verdict == auditUnknown {
+			r.x.unknownWith("source-xact-within-premise", name, expectedWithin, "the 100-ms backend sampler failed, or no probe showed how a transaction without a confirmed end ended", observed)
+		} else {
+			r.x.judge("source-xact-within-premise", name, present && verdict == auditPass, expectedWithin, observed)
+		}
 		r.x.judge("source-xact-no-xid", name, present && len(xid) == 0, "each source transaction is READ ONLY, has its kind's closed statement list and no backend_xid", observed)
 	}
 }

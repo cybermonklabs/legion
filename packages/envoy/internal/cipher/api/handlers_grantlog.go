@@ -51,9 +51,9 @@ const (
 	// least 1 and at most store.WorkPoolSize-1, which newGrantLogPages holds it to, so pages
 	// always leave the exporter at least one work connection. A page holds its place until its
 	// answer is written, so the bound also bounds the memory of the pages being encoded and
-	// written. They are exported for the audit check's driver, which sizes its page load and its
-	// held pages from them.
-	GrantLogPageBound = 3
+	// written. Bound 1 is the current measurement candidate, not an adopted production value.
+	// The audit driver's separate capacity rigs use the guarded test-only override at 3.
+	GrantLogPageBound = 1
 	GrantLogPageWait  = 2 * time.Second
 )
 

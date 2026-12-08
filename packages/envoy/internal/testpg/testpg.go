@@ -72,8 +72,8 @@ func databaseOn(t testing.TB, raw string) string {
 	return testdb.DatabaseOn(t, server.String(), "", "testpg")
 }
 
-// containerURL is Server's URL for URL's caller, started with command where given, failing t when
-// the container does not start.
+// containerURL is Server's URL for URL's caller, failing t when the container does not start.
+// command, where given, replaces the image's own command, as Server's does.
 func containerURL(t testing.TB, command ...string) string {
 	t.Helper()
 	server, err := Server(t, command...)

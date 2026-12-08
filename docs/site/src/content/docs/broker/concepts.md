@@ -2899,7 +2899,8 @@ committed before the review reads it. Each decision and each grant end is also o
 the broker's log, `broker: grant log`, so a period can be read from the log pipeline without the
 database.
 
-Each broker process builds at most three grant-log pages at a time, so the review's reads always leave the audit exporter a connection of the work pool they share.
+Each broker process currently builds at most one grant-log page at a time, the measurement candidate bound 1, not an adopted production value.
+The allowed maximum remains three, leaving the audit exporter at least one connection of the four-connection work pool they share.
 A page holds its place from before its read until its answer is written.
 A page that finds every place taken waits up to 2 seconds for one, and is then refused `429 RATE_LIMITED` with the same answer and `Retry-After` as a listed caller whose address has spent its request bucket.
 [Operating the broker](/legion/broker/operate/#what-to-run) says what the bound counts and how its values are set.

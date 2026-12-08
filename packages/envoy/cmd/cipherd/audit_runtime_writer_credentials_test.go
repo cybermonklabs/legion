@@ -179,13 +179,16 @@ func (w *writerRun) credentialFlows(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.substitute(signin, "@signin:"+route)
+			sites := []string{"launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite, "request.cancelled", "requests.endPendingRequests via enroll.endEnrollment"}
 			if route == "no-account" {
 				// Arrange the pre-0047 domain state without updating an immutable recorded
 				// account or disabling its trigger. This inserts no audit row.
 				r.sql(`with legacy as (delete from person_signins where id=$1 returning person,thumbprint,machine_account)
 					insert into person_signins(person,thumbprint,machine_account) select person,thumbprint,machine_account from legacy`, signin)
+				// launcher_credential.token_login records the replacement sign-in's new credential.
+				sites = append(sites, "launcher_credential.token_login", writerTokenSite)
 			}
-			r.step("credential-revoke/"+route, "real person-signin/subject revoke or sign-in trade ending a legacy unrecorded account", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite, "request.cancelled", "requests.endPendingRequests via enroll.endEnrollment", "launcher_credential.token_login", writerTokenSite), func() {
+			r.step("credential-revoke/"+route, "real person-signin/subject revoke or sign-in trade ending a legacy unrecorded account", writerSites(sites...), func() {
 				switch route {
 				case "signin":
 					status, _ := r.api(http.MethodPost, "/v1/person-signins/"+signin+"/revoke", map[string]string{"person": ada})

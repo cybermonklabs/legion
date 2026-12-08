@@ -12,6 +12,10 @@ GATE = gate("broker_multiprocess", "broker-multiprocess", runs=[
     script_run(f"{ENVOY}/scripts/audit-check.sh", 'go build -p=1 -trimpath -o "$out/head/agent-secrets" ./cmd/cipher); then return 1; fi',
                f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
                ENVOY, ["./cmd/cipher"], mode="build", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
+    script_run(f"{ENVOY}/scripts/audit-check.sh",
+               'if ! (cd "$module" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -tags cipher_test_time_unit -o "$out/head/broker-capacity" ./cmd/cipherd); then return 1; fi',
+               f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
+               ENVOY, ["./cmd/cipherd"], mode="build", tags="cipher_test_time_unit", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
     script_run(f"{ENVOY}/scripts/audit-check.sh", 'if ! (cd "$module" && go test -p=1 -c -tags multiprocess -o "$driver" ./cmd/cipherd); then return 1; fi',
                f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
                ENVOY, ["./cmd/cipherd"], tags="multiprocess", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
@@ -29,6 +33,10 @@ GATE = gate("broker_multiprocess", "broker-multiprocess", runs=[
                '! (cd "$tree/packages/envoy" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/controls/$label/broker" ./cmd/cipherd) >>"$out/controls/$label/build.log" 2>&1; then',
                f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
                ENVOY, ["./cmd/cipherd"], mode="build", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
+    script_run(f"{ENVOY}/scripts/audit-check.sh",
+               'if ! (cd "$tree/packages/envoy" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -tags cipher_test_time_unit -o "$out/controls/$label/broker-capacity" ./cmd/cipherd) >>"$out/controls/$label/build.log" 2>&1; then',
+               f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
+               ENVOY, ["./cmd/cipherd"], mode="build", tags="cipher_test_time_unit", env={"CGO_ENABLED": "0", "GOWORK": "off"}),
 ], exact=[
     pinned_step("broker-multiprocess", BASELINE_STEP, ".", BASELINE_SCRIPT, []),
     pinned_step("broker-multiprocess", BROKER_MP_STEP, ENVOY, BROKER_MP_SCRIPT, [

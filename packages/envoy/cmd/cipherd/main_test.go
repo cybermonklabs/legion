@@ -110,6 +110,7 @@ func productionEnv(t *testing.T, env []string) []string {
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE="+signInClientSecretFile(t),
 		"BROKER_SIGNIN_DOMAIN="+ciphertest.SignInDomain,
 		"KUBERNETES_SERVICE_HOST=",
+		"BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND=",
 	)
 }
 
@@ -220,12 +221,9 @@ func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
 	}
 }
 
-// airlockTestSettings is the eighteen test-only settings of the broker's local stack: the
-// airlock's eleven, the result grant's one, the time unit's one, project access's one, the proxy
-// chain's three and the audit archive's stand-in, each as a Config the refusal below reads and as
-// the environment a real broker is started with, with what else that environment needs for the
-// setting to load at all (with). One row per setting: the refusal has to name whichever one it
-// found, since an operator reads from it which setting to take out. The judge's skip-checks switch
+// airlockTestSettings lists the test-only settings of the broker's local stack. Each row gives
+// the Config the refusal reads and the real start's environment, including any load dependency.
+// The refusal must name the setting the operator needs to remove. The judge's skip-checks switch
 // is cipher-judge's (judgeconfig, honoured only beside a held answer's test_store), and the broker
 // refuses it outright (TestTheBrokerRefusesAModelSetting).
 func airlockTestSettings() []struct {
@@ -263,13 +261,12 @@ func airlockTestSettings() []struct {
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", func(c *config.Config) { c.ProxyTestRenewalMargin = &margin }, "0s", pool},
 		{"BROKER_AUDIT_TEST_GCS_URL", func(c *config.Config) { c.AuditTestGCSURL = "http://127.0.0.1:18090" }, "http://127.0.0.1:18090",
 			[]string{"BROKER_AUDIT_EXPORT_BUCKET=example-audit-bucket"}},
+		{"BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND", func(c *config.Config) { c.AuditTestGrantLogPageBound = 3 }, "3", nil},
 	}
 }
 
-// TestEachAirlockTestSettingIsRefusedInProduction: every one of the eighteen points the broker at
-// a stand-in, lets it dial what no production proxy may, shortens a grant, time unit or failure
-// cache below what production gives it, or moves its clock, so each on its own refuses a start
-// that is not a local run, naming itself.
+// TestEachAirlockTestSettingIsRefusedInProduction holds each local test setting to its named
+// refusal on a nondevelopment store.
 func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	t.Parallel()
 	for _, setting := range airlockTestSettings() {
@@ -286,9 +283,8 @@ func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	}
 }
 
-// TestEveryAirlockTestSettingIsFineForALocalRun: all eighteen at once, on the development store
-// that makes a start a local run, are accepted - and a production start naming none of them is
-// accepted too, since this refusal must not stand in the way of an ordinary boot.
+// TestEveryAirlockTestSettingIsFineForALocalRun accepts all local test settings on the
+// development store, and accepts a production start that names none.
 func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 	t.Parallel()
 	var cfg config.Config
@@ -296,7 +292,7 @@ func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 		setting.cfg(&cfg)
 	}
 	if err := refuseAirlockTestSettingsInProduction(cfg, localStore); err != nil {
-		t.Fatalf("all eighteen on the memory store: want nil, got %v", err)
+		t.Fatalf("all local test settings on the memory store: want nil, got %v", err)
 	}
 	if err := refuseAirlockTestSettingsInProduction(config.Config{}, productionStore); err != nil {
 		t.Fatalf("a production start naming none of them: want nil, got %v", err)
@@ -321,11 +317,11 @@ func awsSecretsConfig(t *testing.T, prefix string) secretstore.Config {
 	return cfg
 }
 
-// TestMainRefusesAnAirlockTestSettingInProduction drives the REAL compiled binary with each of
-// the eighteen, as the port-0 row above drives it: the helper's rows prove it is correct, and this
-// proves the broker runs it at boot, before it migrates the database or binds a socket. The
-// database it is given is unreachable, so a broker that read these settings later would fail on
-// the host instead of on the setting.
+// TestMainRefusesAnAirlockTestSettingInProduction drives the REAL compiled binary with each
+// airlock test setting, as the port-0 row above drives it: the helper's rows prove it is correct,
+// and this proves the broker runs it at boot, before it migrates the database or binds a socket.
+// The database it is given is unreachable, so a broker that read these settings later would fail
+// on the host instead of on the setting.
 func TestMainRefusesAnAirlockTestSettingInProduction(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -591,8 +587,8 @@ func buildBroker(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3", "GOWORK=off")})
 }
 
-// buildBrokerWithTestTimeUnit builds cmd/cipherd with the cipher_test_time_unit tag so tests that
-// run the broker on BROKER_TEST_SECOND or BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL can use it.
+// buildBrokerWithTestTimeUnit builds cmd/cipherd with the cipher_test_time_unit tag for guarded
+// local test inputs. Audit controls instead take their own tagged binary from the manifest.
 func buildBrokerWithTestTimeUnit(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{

@@ -1,12 +1,13 @@
 kind: Changed
 body: |-
-    Each broker process builds at most three `GET /v1/grant-log` pages at a time, each holding
-    its place from before its read until its answer is written, so pages always leave the audit
-    exporter a work-pool connection. A page that finds every place taken waits up to 2
-    seconds, then is refused `429 RATE_LIMITED` with the same body and `Retry-After` as a listed
-    caller's spent address bucket. A page now gives its work connection back before it projects
-    its rows. `cipher_grant_log_pages_building` and `cipher_grant_log_pages_refused_total` report
-    the bound on the metrics port.
+    Grant-log page builds use candidate bound 1 for measurement, not an adopted production value.
+    The two-second wait and maximum of three stay unchanged. Each `GET /v1/grant-log` page holds
+    its place from before its read until its answer is written, leaving the audit exporter work
+    capacity. A page that finds every place taken waits up to two seconds, then is refused
+    `429 RATE_LIMITED` with the same body and `Retry-After` as a listed caller's spent address
+    bucket. A page gives its work connection back before it projects its rows.
+    `cipher_grant_log_pages_building` and `cipher_grant_log_pages_refused_total` report page builds
+    and refusals on the metrics port.
 time: 2026-12-07T13:49:14Z
 custom:
   Issue: pr7554
