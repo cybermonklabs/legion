@@ -1521,8 +1521,9 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         const field = card.getByRole("textbox", { name: "Edit comment" });
         await field.fill(edited);
         return {
-          // At 390 px the page drew two turns of the one comment after the save (a c-page run's
-          // strict-mode refusal); the edited words drawn in one of them is the saved result.
+          // At 390 px the page can draw two turns of the one comment after the save, so `.first()`
+          // avoids a strict-mode refusal; the edited words drawn in one of them is the saved
+          // result.
           drawn: async () => {
             await expect(field).toHaveCount(0);
             await expect(card.filter({ hasText: `${said} now cites` }).first()).toBeVisible();
@@ -1768,8 +1769,8 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       const documents = `/issues/${target}/artifacts`;
       await loadIssue(page, "today", target, "artifacts");
       await clearMargin(page, phone);
-      // Main's #6908 put New document in the Artifacts tab's control bar, behind its **More**
-      // below 640 px (`filters.ts`'s `barAction`, as `create-document.e2e.ts` presses it).
+      // New document lives in the Artifacts tab's control bar, behind its **More** menu below
+      // 640 px (`filters.ts`'s `barAction`, as `create-document.e2e.ts` presses it).
       await (await barAction(page, "New document")).click();
       const form = page.getByRole("form", { name: "New document" });
       await form.getByRole("textbox", { name: "Title" }).fill(`Awaited save ${tag}`);

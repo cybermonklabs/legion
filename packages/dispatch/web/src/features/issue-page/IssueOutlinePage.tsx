@@ -51,9 +51,8 @@ export function IssueOutlinePage(): ReactNode {
  * then, while no issue is held, the loading line, and only a loaded issue mounts the slots. A
  * background refetch keeps the issue, so the slots stay mounted through it.
  *
- * The words of the failed, missing and loading states are copied from today's `IssueDetail` in
- * `features/issue/IssuePage.tsx`, because R33 of INFRA-1196 changes no file today's page uses
- * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
+ * The words of the failed, missing and loading states mirror today's `IssueDetail` in
+ * `features/issue/IssuePage.tsx`.
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const issue = useIssueRead(route.key);

@@ -254,8 +254,8 @@ const COUNT_STORED_TIMEOUT_MS = 15_000;
 /** Waits until the worker has stored the backlink count of `key`, read through the issue read's
  *  `stored` form, and fails the running row by name at the bound. A page that loads an issue with
  *  a stored count draws that number from its first read and from its subscription's first frame,
- *  so it sends no second read of the issue (spec R6); a freshly seeded issue's first count lands
- *  about a second after the load and brings that read (dispatch://INFRA-6776/comment/969baa4b-6097-49fc-bc41-bee3840c3397). */
+ *  so it sends no second read of the issue; a freshly seeded issue's first count lands about a
+ *  second after the load and brings that read. */
 export async function untilCountStored(key: string): Promise<void> {
   await expect
     .poll(async () => (await getIssueStoredCount(key)).referenced_by_count ?? null, {

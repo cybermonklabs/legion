@@ -219,9 +219,9 @@ export interface BacklinkCountHandlers {
   /** An error frame that ends this subscription: the issue is one the caller may not read, or
    *  Dispatch refuses the view for another reason. Terminal: the page drops the subscription,
    *  unsubscribes it so Dispatch lets go of the slot it holds, never sends it again, and keeps the
-   *  socket and the event feed, whose refresh reads the issue as it did before the view. Not
-   *  called for `INVALID_FRAME`, which a process of an older build answers during a roll: the page
-   *  keeps the subscription for the next socket and sends it again there. */
+   *  socket and the event feed, whose refresh reads the issue. Not called for `INVALID_FRAME`,
+   *  which a process of an older build answers during a roll: the page keeps the subscription for
+   *  the next socket and sends it again there. */
   onRefused(code: string, message: string): void;
 }
 
@@ -575,8 +575,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         // Dispatch starts the view before it checks the caller's right to the issue, so this
         // refusal follows a running subscription that holds a slot of the socket's cap until the
         // page unsubscribes it. The page drops the view and stays on the event feed, which
-        // refreshes the issue as it did before the view, so the socket stays too: a reconnect
-        // would not send the dropped view again.
+        // refreshes the issue, so the socket stays too: a reconnect would not send the dropped
+        // view again.
         remove(sub, true);
         sub.handlers.onRefused(frame.code, frame.message);
         return;

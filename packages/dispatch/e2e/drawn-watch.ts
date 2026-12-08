@@ -7,7 +7,7 @@
  * Node's time to the act's locator expects is not the page's: a Playwright 1.64.1 expect checks
  * its locator once and then again after 0, 20, 50, 100, 100 and 500 ms
  * (`retryWithProgressAndBackoff`), so a result drawn just after a check is seen up to 50 or 100 ms
- * late (dispatch://INFRA-6776).
+ * late.
  *
  * What the watch stamps (`DrawnStamps`):
  *

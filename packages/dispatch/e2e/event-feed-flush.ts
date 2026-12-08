@@ -212,23 +212,21 @@ function flushDrives(
  *  `web/src/api/query-refresh.ts`): a flush within it of a query's last fetch defers that read. */
 const SCHEDULER_INTERVAL_MS = 1_000;
 
-/** The floor of today's request window, in ms after the click (Verification v39, c-page): the
- *  window ends no earlier, whenever v38's end comes. A query the act's first refresh fetched is
- *  fetched again no sooner than `SCHEDULER_INTERVAL_MS` later, on the refresh scheduler's
- *  one-second step: about 1,033 to 1,104 ms after the click on both servers, a few ms either side
- *  of v38's end. The floor lies past that step, so a read the scheduler sends on it is counted in
- *  every run on both servers rather than only in the runs whose flush ended after it
- *  (dispatch://INFRA-6776/comment/cbca8446-8985-4255-af15-9e7222cf657e). */
+/** The floor of today's request window, in ms after the click: the window ends no earlier,
+ *  whenever the flush end comes. A query the act's first refresh fetched is fetched again no
+ *  sooner than `SCHEDULER_INTERVAL_MS` later, on the refresh scheduler's one-second step: about
+ *  1,033 to 1,104 ms after the click on both servers, a few ms either side of the flush end. The
+ *  floor lies past that step, so a read the scheduler sends on it is counted in every run on both
+ *  servers rather than only in the runs whose flush ended after it. */
 const REQUEST_WINDOW_FLOOR_MS = 2_000;
 
-/** How far before the window's end a request starts for the record to name it (`late_requests`,
- *  Verification v39): the run counts it, and a window that ended a little earlier would not. */
+/** How far before the window's end a request starts for the record to name it (`late_requests`):
+ *  the run counts it, and a window that ended a little earlier would not. */
 const LATE_REQUEST_MS = 100;
 
 /** How long `awaitEventFeedFlush` keeps tracing past the window's end (`after_requests`): the
  *  scheduler can step again at about 2,033 to 2,104 ms after the click, so the record names a
- *  request that starts within this of the window's end, which no run counts
- *  (dispatch://INFRA-6776/comment/8721c8fe-9c72-465c-ba14-c134e8de6e7d). */
+ *  request that starts within this of the window's end, which no run counts. */
 const AFTER_WINDOW_TRACE_MS = 150;
 
 /** How long `awaitPreparationQuiet` waits for the page's preparation to fall quiet. */
@@ -246,9 +244,8 @@ export interface PreparationQuiet {
 /**
  * Waits until at least the scheduler's interval has passed since the page's last `/api/` fetch,
  * with none in flight, so that both servers' pages reach the click in the same state of the
- * refresh scheduler: no query the act's flush drives was fetched within a second before it
- * (dispatch://INFRA-6776/comment/77c48a21-9ec7-4258-9b3b-042d0489df65). Never throws: past
- * `timeoutMs` it returns `reached: false` with the gap it measured.
+ * refresh scheduler: no query the act's flush drives was fetched within a second before it. Never
+ * throws: past `timeoutMs` it returns `reached: false` with the gap it measured.
  */
 export async function awaitPreparationQuiet(
   page: Page,

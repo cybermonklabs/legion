@@ -62,8 +62,7 @@ import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
 /** Dashboard, today's first tab, in a chunk of its own that the browser fetches only when the
- *  reader opens the tab (dispatch://INFRA-5702/spec#b-r-today-tab): this is the one import of
- *  today's page that reaches it (R14). */
+ *  reader opens the tab: this is the one import of today's page that reaches it. */
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 
 export function IssuePage(): ReactNode {
@@ -72,8 +71,8 @@ export function IssuePage(): ReactNode {
   if (route === undefined) {
     return <NotFoundPage />;
   }
-  // Today's page draws its not-found page for each address of the new issue page alone, as it
-  // does on main (dispatch://INFRA-5704 R18); `unknownToShell` lists those addresses.
+  // Today's page draws its not-found page for each address of the new issue page alone;
+  // `unknownToShell` lists those addresses.
   if (unknownToShell(pathname)) return <NotFoundPage />;
   // key={route.key}: switching to a different issue remounts IssueDetail
   // fresh (discarding any unsaved local drafts); switching tabs within the
