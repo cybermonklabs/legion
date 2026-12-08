@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -126,8 +127,17 @@ failing_example:
 	github := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	_, pem := githubapptest.Key(t)
 
-	for _, source := range []string{"environment", "envoy.json"} {
+	for _, source := range []string{"environment", "envoy.json", "envoy.json with trailing slash"} {
 		t.Run(source, func(t *testing.T) {
+			canonicalToken := canonicalToken
+			home := envoyJSONHome(t)
+			if source == "envoy.json with trailing slash" {
+				// JSON accepts this canonical URL unchanged; its exact audience must still write.
+				canonicalToken = tokenFor(canonical + "/")
+				path := writeFile(t, filepath.Join(".config", "legion", "envoy.json"),
+					`{"envoy":{"natsUrls":["nats://from-envoy-json:4222"]},"dispatch":{"serverUrl":"https://from-envoy-json.example/"}}`)
+				home = filepath.Dir(filepath.Dir(filepath.Dir(path)))
+			}
 			database := storetest.Open(t)
 			if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`, repository); err != nil {
 				t.Fatalf("seed the project's default repository: %v", err)
@@ -147,11 +157,14 @@ failing_example:
 				if err != nil {
 					t.Fatalf("resolve boot configuration: %v", err)
 				}
-				resolved, err := loadEnvoyConfig(env, config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
+				resolved, err := loadEnvoyConfig(env, config.LoadOptions{CWD: t.TempDir(), HomeDir: home})
 				if err != nil {
 					t.Fatalf("load envoy configuration: %v", err)
 				}
 				serverURL := resolved.Dispatch.ServerURL
+				if err := checkAddresses(boot, serverURL); err != nil {
+					t.Fatalf("validate the configured server addresses: %v", err)
+				}
 				verifier, err := actionsTokenVerifier(boot, serverURL)
 				if err != nil {
 					t.Fatalf("build the production Actions verifier: %v", err)
