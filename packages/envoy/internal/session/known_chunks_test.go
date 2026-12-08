@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -38,17 +39,18 @@ func chunkSubjects(t *testing.T, conn *nats.Conn) int {
 
 // heartbeatDay records a session of the 1.2 MB shape on a server of the default 1 MiB max
 // payload, then rewrites it as a day of heartbeats does: 144 times, each KnownSessionRefreshAge
-// after the last on the store's clock. With purge, the marker pass runs kvchunk.MarkerGrace after
-// each rewrite, once the watcher has delivered the deletes of the chunks it replaced. It reports
-// how many chunks the record is stored in and how many chunk subjects the bucket holds after the
-// day, and requires after each pass that the bucket hold the live chunks alone.
+// after the last on the store's record clock. Its fake timer clock never moves, so no background
+// pass runs, whatever the wall time. With purge, the test runs the marker pass kvchunk.MarkerGrace
+// after each rewrite, once the watcher has delivered the deletes of the chunks it replaced. It
+// reports how many chunks the record is stored in and how many chunk subjects the bucket holds
+// after the day, and requires after each pass that the bucket hold the live chunks alone.
 func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	t.Helper()
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	clock := &knownClock{at: time.Now()}
-	known := openKnownOn(t, conn, clock.Now)
+	known := openKnownOn(t, conn, clock.Now, withKnownSessionTimers(clocktest.New(clock.Now())))
 	topics := []string{"notifications.dispatch.issue.K-0.>"}
 	for i := range 300 {
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
@@ -116,6 +118,45 @@ func TestAHeartbeatDayOfAChunkedKnownSessionRecordWithNoMarkerPassLeavesEveryMar
 	if want := chunks * 145; subjects != want {
 		t.Fatalf("after a heartbeat day with no marker pass the bucket holds %d chunk subjects, want %d: %d live and %d markers", subjects, want, chunks, chunks*144)
 	}
+}
+
+// Due markers stay in the bucket until the store's timer clock fires its background marker pass.
+func TestTheKnownSessionStoresMarkerPassRunsOnItsTimerClock(t *testing.T) {
+	t.Parallel()
+	conn := kvchunktest.SmallPayloadNATS(t)
+	clock := &knownClock{at: time.Now()}
+	timers := clocktest.New(clock.Now())
+	known := openKnownOn(t, conn, clock.Now, withKnownSessionTimers(timers))
+	for _, label := range []string{"first", "second"} {
+		if err := known.RecordWithin(t.Context(), KnownSession{SessionID: "ses_known_timed", Topics: kvchunktest.Topics(label, 400)}); err != nil {
+			t.Fatalf("record the %s record: %v", label, err)
+		}
+	}
+	row, _ := known.cached("ses_known_timed")
+	chunks := row.stored().Chunks
+	if chunks == 0 {
+		t.Fatal("the record is not chunked, so its rewrite leaves no chunk markers")
+	}
+	markers := testwait.Until(t, "the watcher to deliver every replaced chunk's marker", func() ([]string, bool) {
+		known.mu.RLock()
+		defer known.mu.RUnlock()
+		markers := known.markers.Due(clock.Now())
+		return markers, len(markers) == chunks
+	})
+	clock.set(clock.Now().Add(kvchunk.MarkerGrace))
+	if subjects := chunkSubjects(t, conn); subjects != 2*chunks {
+		t.Fatalf("before the timer clock moves the bucket holds %d chunk subjects, want %d live chunks and %d due markers", subjects, chunks, chunks)
+	}
+	timers.AwaitArmedAt(t, fmt.Sprintf("the background marker tick for the unpurged markers %v", markers), timers.Now().Add(kvchunk.MarkerGrace))
+	timers.Advance(kvchunk.MarkerGrace)
+	testwait.Until(t, "the background marker pass to purge every due marker", func() (string, bool) {
+		subjects := chunkSubjects(t, conn)
+		known.mu.RLock()
+		unpurged := known.markers.Due(clock.Now())
+		known.mu.RUnlock()
+		return fmt.Sprintf("%d chunk subjects, unpurged markers %v", subjects, unpurged), subjects == chunks && len(unpurged) == 0
+	})
+	requireKnownTopics(t, "the store after its background marker pass", known, "ses_known_timed", kvchunktest.Topics("second", 400))
 }
 
 // lockedLog is a log a store writes from its own goroutines while a test reads it.
@@ -354,10 +395,12 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 	}
 }
 
-// openKnownOn opens the known-session store on conn with the clock now and waits for its cache.
-func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time) *KnownSessions {
+// openKnownOn opens the known-session store on conn with the clock now and any extra options,
+// and waits for its cache.
+func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(now))
+	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now)}, extra...)
+	known, err := OpenKnownSessions(t.Context(), conn, options...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
