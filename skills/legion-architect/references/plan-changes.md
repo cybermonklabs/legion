@@ -27,7 +27,6 @@ This reference does not repeat them.
 - **`task-stopped`:** Legion stopped the task and holds the issue.
   Either a step failed and no earlier step of the type implementation can take the work back, and the reason names the task and the step: read the failed step's report.
   Or another architect of your tree stopped it with `stop_task`, and the reason names that architect and the notice carries `stoppedBy`: no step failed.
-  Or the deployment no longer defines the role of a step the task had still to run, and the reason reads "step <i> names the role <role>, which the deployment no longer defines": give a later version that changes the task, or the operator defines the role again and a person's todo restarts the task.
   A stop you make yourself sends you no notice: the 200 answer of `stop_task` is the record.
   Then give a later version that changes the task, or end the work: for a child under your own issue, your own status write in Dispatch, by the rules for ending a child in your role prompt; `dispatch ask` on the root for a root.
   When the stopped task is your own issue's, as a child's architect, send the end of that work to the architect above you with `envoy_publish`: the daemon sets back your status write on your own issue.
@@ -46,19 +45,4 @@ This reference does not repeat them.
   Its reason names the version, who gave it, and the plan the first step runs: yours or the default steps.
   To run the earlier plan, `stop_task` the task that runs now, then give the earlier plan again with `register_plan` as your own.
   In the second, the reason names the issue's group, whose issues run the project's default steps.
-  Start nothing for it: that issue takes no plan (*What Legion refuses*, below).
-
-## What Legion refuses
-
-`register_plan` answers `409 PLAN_REFUSED` with `reasons: [{task, reason}]`, a reason for each cause, its `task` empty for a cause of the whole plan.
-Past the first reasons of one kind, it counts the rest of that kind in one more reason, of the whole plan.
-Give each task block an id of lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes: Legion refuses any other id, since Dispatch records no step of such a task.
-Fix each reason and give a new version; the next refusal names what is left.
-A reason that ends `This release of Legion does not carry it out yet.` names a plan a later release takes: write it again within the rules of `skill://legion-architect/references/plan.md`, *The roles and their order*.
-Among them is a role of this deployment of the type implementation at a step after the implementer's.
-A step that names a role neither Legion nor this deployment defines is refused `step <i> of task <id> names the role <role>, which neither the deployment nor the plan defines.`, and no release takes it.
-
-An issue whose experiment's group runs the project's default steps takes no plan: give it none, and it runs the default steps.
-Once the daemon records such an issue, `register_plan` on it answers `409 PLAN_NOT_TAKEN`, which is no fault of the plan.
-The one exception is a version that changes only the text of its running task `default`, which Legion takes as for any issue.
-`read_record` shows such an issue: one of its `assignments` has `plan` `default`.
+  Start nothing for it: that issue takes no plan (`skill://legion-architect/references/plan.md`, "What Legion refuses").

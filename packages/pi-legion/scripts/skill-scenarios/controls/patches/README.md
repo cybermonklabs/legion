@@ -8,56 +8,44 @@ label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
 
 The plan guidance change's whole change of
-`packages/daemon/internal/prompts/go/architect-common.md`: the paragraph that names the read of
-earlier plans (`dispatch plans`) and its blank line, and the owner's paragraph on the choice of an
-agent, which the change wrote in place of the base's. Form D takes it out with `unpatch`, so D's
-tree is the head with that change taken out of `architect-common.md`: the owner's prompt part as it
-was before the change, as `v-guidance-judge` and `v-guidance-walk` say. It names no read of earlier
-plans, and it holds the base's paragraph on the choice of an agent.
+`packages/daemon/internal/prompts/go/architect-common.md`, from the base to the change's head: the
+paragraph that names the read of earlier plans (`dispatch plans`) and its blank line, and the
+owner's paragraph on the choice of an agent, which the change wrote in place of the base's. Form D
+takes it out with `unpatch`, so D's tree is the head with the base's `architect-common.md`: the
+owner's prompt part as it was before the change, as `v-guidance-judge` and `v-guidance-walk` say.
+It names no read of earlier plans, and it holds the base's paragraph on the choice of an agent.
 
-The pull request of branch `legion/INFRA-4115` carries the change. The patch was first made on its
-port onto the integration base:
+The pull request of branch `legion/INFRA-4115` carries the change. The patch and the fixtures
+below record its port onto the integration base:
 
 - The change's head: the merge of approved head `e5f2c713310099832fbf73e2d2c3c138c355491b`
-  with `force-march/int-base` `06e38f48d289f54730819c0196fb348452cb72db`.
+  with `force-march/int-base` `06e38f48d289f54730819c0196fb348452cb72db` (`<head>` below).
   Its resolved `architect-common.md` is blob `e4b46dcc805f302ffa842bad10e2aa20d2f59824`
   and its `plan.md` blob `99757a9cb97969c68da51b7f2af444bffe1f0d0c`.
 - The base: `force-march/int-base` `06e38f48d289f54730819c0196fb348452cb72db`.
   Its `architect-common.md` is blob `b89f9d0bc45f7a96cb93bea89a4c63b5abf221ee`
   and its `plan.md` blob `3db8c93e300d66c2b6de55d6344d8368950104a2`.
-
-#5976 (branch `legion/INFRA-4333`) rewrote the two paragraphs around the change's lines, the one on
-the steps each issue runs and the one on when to give each issue its plan, so the patch's context
-no longer matched. The patch was made again there: the same three added lines and one removed line,
-in the context of #5976's file.
-
-- The head: `architect-common.md` at #5976's merge of `main` `ce5e30e7`,
-  `30c03d9a374443e2ce0a980de636381672b605ee`: blob `486fb5f8b2a6c3112cf9badb283cef39667e1924`,
-  sha256 `63eb0345dd30c5f8b5e4d36baea524e79735b3de6d68c0571aada7bc1a88340e`.
-  `controls/pr-4902-head/architect-common.md` copies it.
-- The base: the head's file with the change's three lines (lines 15 to 17) replaced by the base's
-  paragraph on the choice of an agent, the line the first patch removed: blob
-  `44ed6b59eb78502c462cbdc475fae22a981d80e3`. No commit holds it.
-- The command: in a scratch repository, commit the base file at its path, then the head file, and
-  run from its root:
+- The command, from the root of a checkout that holds both commits:
 
   ```bash
   git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --abbrev=11 \
-    <base commit> <head commit> \
+    06e38f48d289f54730819c0196fb348452cb72db <head> \
     -- packages/daemon/internal/prompts/go/architect-common.md
   ```
 
 - `git apply --numstat` of the patch reads `3 1`, the same as `git diff --numstat` of the two
-  commits, and its one hunk starts at line 12. Its `index` line names the base and head blobs,
-  abbreviated as `44ed6b59eb7` and `486fb5f8b2a`. Git can lengthen these ids if another checkout
-  holds more objects, so that checkout can give other bytes. The sha256 here is that of the
-  committed patch: `70b5841e0241d3eaba7683180ae5076f6805dbad88ae3b5d6be4349442f219d1`.
+  commits. Its `index` line names the base and head blobs, abbreviated as `b89f9d0bc45` and
+  `e4b46dcc805`. Git can lengthen these ids if another checkout holds more objects, so that
+  checkout can give other bytes. The sha256 here is that of the committed patch:
+  `0287ab2ec3739900ec0628a23b984d60e224ea94965840786bfccc3cd480f1fe`.
   Form D's controls and their scored runs use those bytes; refresh them together when the source
   changes, rather than making the patch again for a run.
-- `git apply --cached -R --check` of the patch passes on an index of the head's file, where the
-  reverse leaves the base file byte for byte, and fails on an index of the base file (`patch does
-  not apply`), which holds the base's paragraph already. It fails on `main` `ce5e30e7` too, which
-  lacks #5976's two paragraphs.
+- `git apply --cached -R --check` of the patch passes on an index of the change's head, where the
+  reverse leaves the base's file byte for byte, and fails on an index of the base (`patch does not
+  apply`), which holds the base's file already.
+
+At `main` `ad514705991b18e8d0997ff5c80fca92e62a7c39`, both base files have the same contents.
+The forward merge keeps these patch and fixture files unchanged from the port.
 
 The rig holds D's tree against form A's (`head`, the tree of `controls/owner-walk-head.txt`) of the
 same commit when it builds D's (scored-job.sh builds both and runs `rig.sh unpatch-holds ctl-d head`
@@ -108,26 +96,25 @@ The rig holds the patch against the label's own commit when it builds the contro
 patch's lines alone. A change of either file on `main` after `0fb9ad305da0` stops that tree until
 the patch is made again (`../separate-pod-head/README.md`).
 
-## The two files the manifests change (`controls/pr-4902-head/`)
+## The change's head's two files (`controls/pr-4902-head/`)
 
-`plan.md` is `skills/legion-architect/references/plan.md` at the change's head, byte for byte: blob
-`99757a9cb97969c68da51b7f2af444bffe1f0d0c`, sha256
-`e3c124fa893f5fea2f9af4afeb617145a909f7a5acfb9496b0397a482cf3f9ec`. `architect-common.md` is
-`packages/daemon/internal/prompts/go/architect-common.md` at #5976's merge commit
-`30c03d9a374443e2ce0a980de636381672b605ee`, the head D's patch was last made against, byte for
-byte: blob `486fb5f8b2a6c3112cf9badb283cef39667e1924`, sha256
-`63eb0345dd30c5f8b5e4d36baea524e79735b3de6d68c0571aada7bc1a88340e`. They are the only files the
-three manifests (`owner-walk-head.txt`, `owner-walk-D.txt` and `owner-walk-E.txt`) change, and no
-manifest names a commit (no `file` or `reverse` line), so rig.test.ts's rows of the manifests ("the
-owner-walk manifests apply to the captured guidance files, committed as fixtures", and "D's tree
-differs from form A's tree in the patch's lines alone, using the captured guidance files") build a
-repository of one commit from them and hold each to its blob (`PR_4902_FILES`): the rows read no
-network and no ref that moves. The commands, in a checkout that holds both commits:
+`architect-common.md` and `plan.md` are `packages/daemon/internal/prompts/go/architect-common.md`
+and `skills/legion-architect/references/plan.md` at the change's head, byte for byte: their blobs
+there are `e4b46dcc805f302ffa842bad10e2aa20d2f59824` and `99757a9cb97969c68da51b7f2af444bffe1f0d0c`,
+and their sha256 are `1fb2972732d9fef6c9a89c2867c35d21a9b81b8f91e0562495a1b661e68eff4a` and
+`e3c124fa893f5fea2f9af4afeb617145a909f7a5acfb9496b0397a482cf3f9ec`. They are the only files the
+five manifests (`owner-walk-head.txt`, `owner-walk-D.txt`, `owner-walk-E.txt`, `owner-cases-D.txt`
+and `owner-cases-E.txt`) change, and no manifest names a commit (no `file` or `reverse` line), so
+rig.test.ts's rows of the manifests ("the owner-walk and owner-cases manifests apply to the
+captured guidance files, committed as fixtures", and "D's tree differs from form A's tree in the
+patch's lines alone, using the captured guidance files") build a repository of one commit from
+them and hold each to its blob (`PR_4902_FILES`): the rows read no network and no ref that moves.
+The command, in a checkout that holds the commit:
 
 ```bash
-git show <the change's head>:skills/legion-architect/references/plan.md > <dir>/plan.md
-git show 30c03d9a374443e2ce0a980de636381672b605ee:packages/daemon/internal/prompts/go/architect-common.md \
-  > <dir>/architect-common.md
+git archive --format=tar <head> \
+  packages/daemon/internal/prompts/go/architect-common.md \
+  skills/legion-architect/references/plan.md | tar -x -C <dir>
 ```
 
 ## The drop texts (`controls/drops/`)
@@ -165,8 +152,8 @@ finds five lines, of `architect-common.md` and of three files in
 - `wake-routing-steps.md:7` and `wake-routing.md:22`, which name the fresh agent that runs a role
   after `session-lost` or `session-forgotten`. E keeps them too.
 
-At this checkout's two files, the row "(E) takes out only the owner's sentences on the choice of an agent" of rig.test.ts's "the owner-cases arms (D) and (E) of v-guidance-walk" holds E's two texts, since `owner-cases-E.txt` takes both, and the (D) row holds `owner-walk-E-choice-sentence.txt` too, in D's control with one drop line more.
-A change that deletes one of E's two texts fails the (E) row, as it stops the Job's build of E's tree: `label_tree` refuses a drop it finds other than once.
+`owner-cases-E.txt`, the manifest of the owner-cases arm (E) below, takes E's two texts too.
+A change that deletes one of them stops scored-job.sh's build of `ctl-e` and `rig.sh label-tree`'s build of the arm (E), since `label_tree` refuses a drop it finds other than once.
 
 | Drop text | Its file | What it takes out | Forms that take it | Count at the change's head | Count at the base `06e38f48` |
 | --- | --- | --- | --- | --- | --- |
@@ -187,7 +174,7 @@ what else must change with these lines.
 (H) and (N) take no manifest.
 D also takes `owner-walk-plans-read.txt`, and E takes `owner-walk-E-choice-paragraph.txt` and `owner-walk-E-choice-sentence.txt`, the texts of the tables above: each occurs once at the change's head above, and 0 times at the base `06e38f48`.
 Each text of the table below was read from the two files at that head, where `architect-common.md` is blob `e4b46dcc805f` and `plan.md` is blob `99757a9cb979`, and each line number is the text's line there.
-`controls/pr-4902-head/` copies that `plan.md`, and #5976's `architect-common.md`, where the texts of `architect-common.md` each occur once too: the paragraph E drops at line 17, and the paragraph D drops at line 15 with the blank line above it at line 14.
+Those are the blobs `controls/pr-4902-head/` copies.
 
 | Drop text | Its file | What it takes out | Arms that take it | Count at the change's head | Count at the base `06e38f48` |
 | --- | --- | --- | --- | --- | --- |
@@ -200,7 +187,9 @@ E keeps the bullet's first sentence, "This release gives each role one agent for
 Unlike form E of owner-walk above, E takes the bullet's second line: the bullet stands at the head, and at a label that carries the skills trim (#5564) the drop would occur 0 times, so `label_tree` would build no tree of E there.
 At the head, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|fresh or an earlier|which agent|agent the work needs'` over the two files finds seven lines, `architect-common.md:8` and `:10` and `plan.md:20`, `:41`, `:92`, `:95` and `:96`, and each is in a text that D or E takes out.
 
-rig.test.ts's rows of "the owner-cases arms (D) and (E) of v-guidance-walk" build a repository of one commit from this checkout's two files, so a change of either that breaks a drop fails them.
+No row of rig.test.ts reads this checkout's two files.
+A change of either that breaks a drop makes `rig.sh label-tree` refuse that arm's tree when a run of `v-guidance-walk` builds it, since `label_tree` refuses a drop it finds other than once.
+rig.test.ts's label_tree rows hold the `drop` verb on planted text, among them several drop lines of one file applied in order, and build both arms' manifests on the copies in `controls/pr-4902-head/`; the scored runs of `v-guidance-walk` and `v-guidance-judge` show what each arm's tree tells the owner.
 
 ## Controller step 3 (`controls/controller-p0-base-step3.txt`)
 

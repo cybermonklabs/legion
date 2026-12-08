@@ -1,6 +1,6 @@
 ---
 name: legion-worker
-description: Use when dispatched as a per-process Legion phase worker — planner, implementer, tester, reviewer, merger, or a deployment's role — booted from the daemon's LEGION_* environment.
+description: Use when dispatched as a per-process Legion phase worker — planner, implementer, tester, reviewer, or merger — booted from the daemon's LEGION_* environment.
 ---
 
 # Legion Phase Worker
@@ -9,17 +9,20 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
 ## Every phase
 
-1. Read the issue, then your task, then each earlier phase's handoff (`dispatch handoff-read --issue <issue> --phase <plan|implement|test|review>`), or, for a deployment's role, which writes none, its runs (`dispatch steps --issue <issue>`).
+1. Read the issue, then your task, then each earlier phase's handoff (`dispatch handoff-read --issue <issue> --phase <plan|implement|test|review>`).
    Your architect's decisions for you come in your task and in what its message links: a reply in the plan task's thread, else a comment on the issue.
    Read no list for your work, even one naming you.
    A record beats your memory.
 
 2. Commit only your phase's paths: `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`.
 
-3. Before you write the handoff or report your step, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore every file you copied in that is not your phase's work:
+3. Before you write the handoff, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore every file you copied in that is not your phase's work:
    another role that commits next sets aside whatever the working copy holds.
 
-4. Before you run a check, read `skill://legion-worker/references/results.md`, "Where a check runs".
+4. Every role but the reviewer, which has a clone of its own, writes the one workspace, so a file can change under your check.
+   Run checks from a copy of the head (`git archive`, or a clone under `$TMPDIR`) unless the check needs the workspace itself, and run `git diff --quiet <head> -- <files the check reads>` before you record a result.
+   A script that fails in the workspace is a finding only when it fails again with `sha256sum <script>` unchanged before and after.
+   A run whose output you did not capture can be neither confirmed nor cleared.
 
 5. A codebase-wide rename or deletion leaves historical records (transcripts, test snapshots, changelog entries) unchanged.
 
@@ -49,7 +52,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 - A released pod is not a stop.
   Your session, phase and task are kept, but only what you pushed, or a volume the deployment keeps, is sure to reach the next pod.
 
-- When another role's topic answers 404, read its handoff with `dispatch handoff-read`, or its runs (step 1).
+- When another role's topic answers 404, read its handoff with `dispatch handoff-read`.
 
 ## Commits and pushes
 
@@ -69,7 +72,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 ## Pull request and merge gate
 
 - The implementer opens the pull request with the line `Dispatch: <KEY>` in its body.
-  A later phase that pushes uses that branch, and a later phase that edits a pull request edits that one.
+  Later phases push to that branch and edit that pull request.
 
 - No deferrals.
   A finding that changes behaviour, hides an error, or breaks a gate is fixed in this pull request.
@@ -79,9 +82,11 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 - The merge gate follows the task's `Steps:` line: each named step runs in order, then the merger with the retro beside it (before it, on a run that started before this release).
   The default task has tester evidence, reviewer approval and architect acceptance.
   With no tester step, the implementer's evidence serves;
-  with no reviewer step, no Legion approval is awaited; without `acceptance:owner`, the last step starts both, or holds a parent before both while an issue beneath it is in the workflow and not in `verifying`.
+  with no reviewer step, no Legion approval is awaited; without `acceptance:owner`, the last step starts both.
   Only the merger runs `gh pr merge`; nobody turns auto-merge on.
 
+- End every pull-request comment you post with `<!-- legion: {"session":"<session-id>","phase":"<phase>"} -->`, and no Dispatch comment or message:
+  Dispatch records the session that wrote it.
 
 ## Deployment instructions
 
@@ -94,7 +99,7 @@ and the production check after the merge.
 
 - A repository's guides for each kind of change, its agent files and its review checks, at the first step of every phase: `skill://legion-worker/references/repository-guides.md`.
 
-- The PR body, its `Thermo` line, the simplify pass, a comment's footer: `skill://legion-worker/references/pr-body.md`.
+- The PR body, its `Thermo` line, the simplify pass: `skill://legion-worker/references/pr-body.md`.
 
 - A check's result, the evidence each phase owes, a red or missing CI check, no surface for the changed path: `skill://legion-worker/references/results.md`.
 

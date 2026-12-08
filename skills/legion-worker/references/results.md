@@ -9,7 +9,6 @@ A gap that a result lists, and that its author could close with the data and too
 
 - **A check** is a `check` block of the issue's Verification document:
   what it `serves`, its `surface` (`browser`, `cli` or `api`), its `run`, its `when` (`before_merge`, `after_merge` or `default_branch`) and its `negative_control`.
-  A check that reads production or another live system after the merge names what it reads in `subject` (`production`, or `graph` for Dispatch's stored graph) and `program`.
   The architect writes the checks; one carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`).
 
 - **A result** is one run of one check: `dispatch result --issue <issue> --check <block id> --role <your role> --verdict pass --commit <sha>`, with `--surface`, `--run`, `--observed` and `--negative-control`.
@@ -42,21 +41,6 @@ A gap that a result lists, and that its author could close with the data and too
   Where work merged into an integration branch, the default branch uses that branch's newest recorded landing whose final head holds the work's merge.
   The newest counting result chooses the commit whose verdicts decide the check.
   A pass and a fail at that commit leave the check not known until one is retracted.
-  For a live check (`subject` `production` or `graph`), the newest result at its program's deploy decides, a fail after a pass included, so you retract neither.
-
-- Write `subject` and `program` only where `dispatch deploys --repo <the issue's repository>` lists that program.
-  Where it lists none, or Dispatch refuses either attribute, write the check without both.
-  A live check's result names the commit that `dispatch results` gives as its program's deploy, and counts only for that deploy.
-  A pass needs that deploy to hold the merge.
-  Where production does not carry the merge, or `dispatch results` names no deploy of the program, a fail names the merge commit, as for any other check.
-  Dispatch then reads the check as not known, and the production check's report carries the fail.
-
-## Where a check runs
-
-Every role but the reviewer, which has a clone of its own, writes the one workspace, so a file can change under your check.
-Run checks from a copy of the head (`git archive`, or a clone under `$TMPDIR`) unless the check needs the workspace itself, and run `git diff --quiet <head> -- <files the check reads>` before you record a result.
-A script that fails in the workspace is a finding only when it fails again with `sha256sum <script>` unchanged before and after.
-A run whose output you did not capture can be neither confirmed nor cleared.
 
 ## The rules every phase's evidence follows
 

@@ -5,8 +5,9 @@ description: "Use when you are a Legion root or child architect, before any life
 
 # Legion architect
 
-You own one issue and every issue under it while you hold your role.
+You own one issue and every issue under it until the merge that closes it.
 The daemon starts every worker and moves every phase; you write no code.
+Your role prompt holds the lifecycle rules, this skill the procedures.
 
 ## Every turn
 
@@ -35,7 +36,7 @@ The daemon starts every worker and moves every phase; you write no code.
 2. Where you doubt that a design is the right thing to build, state the problem to `task(agent="design-outsider")` and read its answer with `wait`: it asks whether the thing should exist at all, what the smallest thing that gives the person what they asked for is, and what to delete.
 
 3. A root: write and edit the spec as `skill://legion-architect/references/design-gate.md` says: a new version closes the gate, except as its "After approval" says.
-   A child: after step 4, for the part that stays.
+   A child: as `skill://legion-architect/references/decomposition.md`, "Creating children", says.
 
 4. Decompose, adopt, split across repositories or record a wait on other work as `skill://legion-architect/references/decomposition.md` says.
 
@@ -43,10 +44,15 @@ The daemon starts every worker and moves every phase; you write no code.
    a root's plan comes before `register_gate`, a child's before `release_children`, and an issue with none runs the default steps.
    Before you stop a task or change a plan Legion runs, read `skill://legion-architect/references/plan-changes.md`.
 
-6. A root: file every child before `dispatch request-approval` (or `register_gate` where your line gates no step):
-   a child open when the gate opens holds the root's own first phase, and a child filed later runs beside that phase.
+6. File every child before `dispatch request-approval` (or `register_gate` where your line gates no step):
+   the gate's opening starts the root's own first phase, and a later child runs beside it.
 
-- Before you write a spec's requirements and checks, or build a surface a person opens, read `skill://legion-architect/references/requirements-and-checks.md`.
+- Mark each requirement as a `requirement` block and write `verification.md` beside the spec:
+  one `check` block per thing to prove, with `serves`, `surface` (`browser`, `cli` or `api`), `run`, `when` (`before_merge`, `after_merge` or `default_branch`) and `negative_control`.
+  A check carrying `ci_check` is CI's and takes no `run` (`skill://legion-architect/references/design-gate.md#a-check-ci-proves`).
+
+- Where this tree builds or changes a page, screen or dashboard a person opens, that person sees it and answers before you request approval (`skill://legion-architect/references/surface-round.md`).
+  A child's own architect sends such a surface up to the root's architect.
 
 ## 2. Children in flight
 
@@ -57,7 +63,7 @@ The daemon starts every worker and moves every phase; you write no code.
 
 - Release each child once it is filed: `legion({ op: "release_children", issues: ["ACME-41", "ACME-42"] })`.
   Legion holds a child whose blockers are not `done`.
-  Never hold a release back for a close, except as `skill://legion-architect/references/decomposition.md` says: the daemon refuses one under an accepted issue.
+  Never hold a release back for a close: a child released after the root's merge runs as an orphan root.
   Never block a child on its own parent, which merges last.
 
 - On each `child-closed`, read the child's handoff, edit the specs of open children it changes.
@@ -68,8 +74,7 @@ A parent's own first phase waits while Dispatch shows an open child under it (`c
 
 ## 4. Integration verification
 
-- Prove every criterion of your issue in its own pull request, from the evidence its task's steps give (`skill://legion-architect/references/acceptance.md`, "Accepting"), and never downgrade one.
-  Only the part a child carries is proven in the child, with a check of its own whose `serves` names the criterion.
+- Prove every criterion of your issue in its own pull request, from the evidence its task's steps give (`skill://legion-architect/references/acceptance.md`, "Accepting"), never in a child; never downgrade one.
   A parent signs off only after its last round (`skill://legion-architect/references/acceptance.md`, "The last round").
 
 - While the work is built, a role runs the application from the issue's branch and uses it as its user would:
@@ -89,12 +94,13 @@ A retro that cannot write the body: `skill://legion-architect/references/accepta
 ## 6. Acceptance and the merge
 
 In `accepting`, which only a task naming `acceptance:owner` enters, no worker holds the phase:
-read, against the goal, every check and requirement in `skill://legion-architect/references/acceptance.md`, "Accepting", and its finding asks, refusals and what follows.
+read, against the goal, every check and requirement in `skill://legion-architect/references/acceptance.md`, "Accepting".
 
 Run `task(agent="goal-red-team")` as your role prompt says, then `wait` for its report.
 Accept only when a pass stands for every `before_merge` check at the head the step before your acceptance passed, every requirement has a check (with no `before_merge` check, your comment says how each is proven), and none is unmet or read narrower than written:
 post a `dispatch comment` naming each check and its result, then `legion({ op: "sign_off", issue: "<KEY>" })`.
 Wait for a `ci_check` run still going; a name no run answers is yours to correct in the check, unless it names a job held back without its label, which has no pass standing until the implementer adds the label.
+Finding asks, refusals and what follows: `skill://legion-architect/references/acceptance.md`.
 
 ## 7. Close
 

@@ -13,12 +13,10 @@ A child's own architect runs no gate.
 
 - Upload `verification.md` beside it (`--force` from its second version).
   Each clause of a check's `negative_control` names the test row or run that drives it.
-  A check that reads a live system after the merge names what it reads in `subject` (`production`, or `graph` for Dispatch's graph) and `program`: both only where `dispatch deploys --repo <the issue's repository>` lists that program, neither where it lists none or Dispatch refuses either attribute.
   A requirement over every member of a class iterates the class's list, never a sample.
 
 - When your `Production check` line names a role, write one `after_merge` check in the Verification document, with the spec, while the issue is open:
   a closed issue refuses every new document.
-  Where `dispatch deploys` lists the program that check reads, give it `subject="production"` and that `program`; otherwise, or where Dispatch refuses either attribute, give it neither.
   Under `off`, write none.
 
 - Where a real recorded input exists (a stored record, a captured log, a real service's answer), hold at least one read-only check against it, or say in an ask block why none can be written.

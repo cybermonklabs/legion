@@ -3,7 +3,7 @@
 # with go/architect-common.md, the owner's prompt part, as it was before #4902's plan guidance
 # change (controls/patches/README.md names the base), which names no such read and holds the old
 # paragraph on the choice of an agent. So no text of D, its prompt or its skills, names that read.
-# The patch is #4902's whole change of go/architect-common.md, made again in the context of #5976's
-# file; controls/patches/README.md names its head and its base.
+# The patch is #4902's whole change of go/architect-common.md, from the base to the head;
+# controls/patches/README.md names both commits.
 unpatch controls/patches/owner-walk-D.patch
 drop skills/legion-architect/references/plan.md controls/drops/owner-walk-plans-read.txt

@@ -9,7 +9,7 @@ A release refused with a code in the list below writes nothing: release the rest
 
 - `CHILD_IN_OTHER_TREE`: re-parent it back in Dispatch, or ask that tree's architect by a mention on its issue.
 
-- `ISSUE_NOT_OWNED`: the move is another architect's, so send it to the architect above you.
+- `ISSUE_NOT_OWNED`: the issue is another architect's; send the move to the architect above you.
 
 - `ISSUE_OF_ANOTHER_PROJECT`: the issue is of another Dispatch project, whose status this daemon does not write.
   Release the rest without it.

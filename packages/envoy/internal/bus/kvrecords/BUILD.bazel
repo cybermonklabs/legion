@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kvrecords",
+    srcs = ["kvrecords.go"],
+    importpath = "github.com/sjawhar/envoy/internal/bus/kvrecords",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/clock",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "kvrecords_test",
+    srcs = [
+        "kvrecords_line_test.go",
+        "kvrecords_test.go",
+        "kvrecords_walk_test.go",
+        "rotation_test.go",
+    ],
+    data = [
+        "//packages/envoy:infra/README.md",  # keep
+    ],
+    embed = [":kvrecords"],
+    deps = [
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)
