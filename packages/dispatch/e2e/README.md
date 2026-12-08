@@ -173,11 +173,14 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 menu and Quote reply specs in Chromium and the iPhone project against the real stack.
 `e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
 It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
-On the iPhone project, one more row runs the reading-pane sequence at a 700 px viewport with a 12 px default font.
-That row sizes the ask body to exactly 32rem and asks through a session that acts for alice.
-It checks native touch queries, the 44 px control floors, the long timestamp, and the attribution.
+On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
+Each sizes the ask body to exactly 32rem and asks through a session that acts for alice, with a token of its own.
+Each checks native touch queries, the 44 px control floors, the long timestamp, and the attribution.
 The rewrite badge follows who asked and when, on the timestamp's line, with the same header height and stable card content in every state.
 Below 32rem of ask body, provenance occupies its own second line even without a badge.
+Where the touch floor applies, provenance takes that second line below 512 px of ask body too, since the floor's 44 px boxes do not grow with the font.
+So the 12 px row's 384 px body draws two lines in every state, while the 16 px row's 512 px body and the 20 px row's 640 px body draw the wide layout.
+The timestamp's long and short forms still switch at 32rem.
 At every body width, provenance stays on one line.
 The time and badge do not wrap or shrink.
 The name and a session's attribution truncate when the line has insufficient room.

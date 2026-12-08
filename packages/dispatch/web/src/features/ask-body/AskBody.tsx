@@ -203,11 +203,12 @@ export interface AskBodyProps {
  * An open ask starts with a bullet in the question's colour, as `NodeRow.tsx` draws a question's
  * bullet, beside the body's header (`AskHeader`): the kind's tag, who asked (whose popover holds
  * the session's copy handles and every session the answer reaches, `AskAsker`), time and rewrite
- * badge, then the state label and copy control. Below 32rem of body, provenance takes its own
- * line below the kind/state/copy line in every badge state. The question follows across the
- * row's whole width, then everything else the body draws. A document's ask block already draws
- * the question and kind, so the body draws neither and no bullet; its narrow header puts
- * state/copy above provenance. The answer box always stands in place under the options, in the
+ * badge, then the state label and copy control. Below 32rem of body, and below 512 px of it
+ * where the touch floor applies (`AskHeader`'s `LED`), provenance takes its own line below the
+ * kind/state/copy line in every badge state. The question follows across the row's whole width,
+ * then everything else the body draws. A document's ask block already draws the question and
+ * kind, so the body draws neither and no bullet; its narrow header puts state/copy above
+ * provenance. The answer box always stands in place under the options, in the
  * ask's one answer area (`AskAnswerArea`), with the card's
  * split button under it: Answer, and a menu of the card's other actions - Rewrite, Ask back,
  * Hand this question to…, Decline to answer and Define selected words - which the card's keys
@@ -672,10 +673,10 @@ export function AskBody({
   const rest = (
     <>
       {/* The shared header keeps the kind, provenance and state/copy groups above the question.
-          Below 32rem of body, provenance always takes its own line, with the rewrite badge
-          immediately after the time. The question follows across the row's whole width. In a
-          decision block the original wording replaces the document's text while the reader
-          views it (`data-ask-original`). */}
+          Below 32rem of body, and below 512 px of it under the touch floor, provenance always
+          takes its own line, with the rewrite badge immediately after the time. The question
+          follows across the row's whole width. In a decision block the original wording
+          replaces the document's text while the reader views it (`data-ask-original`). */}
       <AskHeader
         agentNames={agentNames}
         ask={displayedAsk}

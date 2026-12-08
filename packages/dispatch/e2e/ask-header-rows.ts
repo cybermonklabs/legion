@@ -61,12 +61,17 @@ const ASK_BLOCK_LINE = containerWidth("ask-block-line");
  *  (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root). Below this width,
  *  provenance always occupies its own line below kind/state/copy, including before Rewrite;
  *  a decision block's card omits the kind but keeps those two lines. From this width, the wide
- *  layout remains: provenance beside kind and state/copy, wrapping where it does not fit. */
+ *  layout remains: provenance beside kind and state/copy, wrapping where it does not fit. Where
+ *  the touch floor applies, the header is also narrow below 512 px of body (`AskHeader.tsx`'s
+ *  `LED`), a bound in px since the floor's boxes are: that is this width at `DEFAULT_FONT` and
+ *  under 32rem at a larger default font, so from `DEFAULT_FONT` up the bands below hold on both
+ *  sides of the touch floor. */
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
 
 /** Below `ASK_BODY_WIDE`, two fixed-height lines: kind/state/copy, then provenance with its name
  *  clamped to one text line and its badge after the time. From that width, the wide layout may
- *  wrap onto a second line. */
+ *  wrap onto a second line. Under the touch floor the two lines also hold below 512 px of body,
+ *  which is `ASK_BODY_WIDE` at `DEFAULT_FONT`. */
 const CARD_LINES: Lines = [
   [ASK_BODY_WIDE, 1, 2],
   [0, 2, 2],

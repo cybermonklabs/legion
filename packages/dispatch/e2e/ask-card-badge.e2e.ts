@@ -905,3 +905,28 @@ test("on a touch screen with a 12 px default font, at exactly 32rem of reading-p
     await alice.close();
   }
 });
+
+/** The same touch-screen sequence at the browser's own 16 px default font and at a reader's
+ *  20 px one, each through a token of its own. The touch floor's 44 px boxes stay fixed while
+ *  32rem grows with the font: at 16 px the 32rem ask body is the 512 px from which the header
+ *  shares its first line under the touch floor (`AskHeader.tsx`'s `LED`), and at 20 px it is
+ *  wider than that. */
+for (const rootFontPx of [16, 20]) {
+  // SLOW(>=2s): a token, a seed and the full reading-pane sequence with two held rewrites.
+  test(`on a touch screen with a ${rootFontPx} px default font, at exactly 32rem of reading-pane ask body, an attributed session's provenance and the rewrite badge move nothing in any of its states @phone @phone-only`, async ({
+    browser,
+  }, testInfo) => {
+    const alice = await asUser(browser, "alice");
+    try {
+      const token = await mintAgentToken(`ask-card-badge touch boundary ${rootFontPx}px`, "alice");
+      await badgeOn(await alice.newPage(), "reading pane", testInfo, {
+        actingFor: { login: "alice", token },
+        askerTitle: LONG_ASKER_TITLE,
+        bodyWidthRem: 32,
+        touchScreen: { height: 900, rootFontPx, width: 700 },
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+}
