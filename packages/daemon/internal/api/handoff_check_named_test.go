@@ -122,17 +122,19 @@ func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *
 	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 }
 
-// The merger's held-task exception is only for its own merging task, of the issue's current
-// generation and of the entry its row stands on. A merger's held merging task of another entry is
-// refused naming both entries. A task of another generation, a task of another phase, whether an
-// implementer's or a merger's own of another entry, and another role's claim holding the merging
-// task are each refused HANDOFF_NO_RUN with their case's reason. None records a completion or
+// The merger's held-task exception takes only its own unread merging task, of the issue's current
+// generation and of the entry its row stands on, and only while the issue is in verifying. A
+// merger's held merging task of another entry is refused naming both entries. A task of another
+// generation, a task of another phase, another role's claim holding the merging task, and the
+// merger's own merging task while the issue is not in verifying (here in implementing, after a move
+// back) are each refused HANDOFF_NO_RUN with their case's reason. None records a completion or
 // clears what the issue still owes its merger.
-func TestAMergersCompletionInVerifyingFromAHeldTaskOfNoMergeOfThisEntryIsRefused(t *testing.T) {
+func TestAMergersCompletionFromAHeldTaskOtherThanItsUnreadMergeInVerifyingIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		role        claim.Role
 		mergerEntry int64
+		at          phase.Phase // the issue's phase at the completion; zero leaves it in verifying
 		task        supervise.RequestDeliver
 		says        []string
 	}{
@@ -161,6 +163,11 @@ func TestAMergersCompletionInVerifyingFromAHeldTaskOfNoMergeOfThisEntryIsRefused
 			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
 			says: []string{"the task this claim holds (outbox:merge-1) is the merging phase's, and LEGION-208 is in verifying"},
 		},
+		{
+			name: "a merger holding its merge task while the issue is in implementing", role: claim.RoleMerger, mergerEntry: 1, at: phase.Implementing,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is the merging phase's, and LEGION-208 is in implementing"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, handlers, _ := statusHarness(t)
@@ -180,6 +187,9 @@ func TestAMergersCompletionInVerifyingFromAHeldTaskOfNoMergeOfThisEntryIsRefused
 				}); err != nil {
 					t.Fatalf("raise the merger's entry: %v", err)
 				}
+			}
+			if tc.at != "" {
+				acceptPhase(t, h, statusRoot, tc.at)
 			}
 			holdingTask(t, h, worker, tc.task)
 

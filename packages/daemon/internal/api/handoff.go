@@ -659,10 +659,8 @@ func claimServes(c supervise.Claim, issue record.Issue, rowEntry int64) (serving
 // the answer itself (noRunCompletion), so a change to which held task may back a completion cannot
 // leave the 409 describing a rule the route no longer applies.
 //
-// For a merger holding its merging task in verifying, a task of the current generation but of
-// another entry than the merger's row is refused naming both entries, before the phase case:
-// claimServes admits that task's completion only where the entries do not differ. A task of
-// another generation gets the generation's reason, and one of another phase gets the phase's.
+// Its entry case is the refusal that pairs with the entry rule of claimServes's exception for a
+// merger's unread merging task in verifying.
 //
 // Every case after the first reads a task: the first asks supervise.HoldsTask. A claim holds
 // none when it holds nothing and when it holds only the daemon's own delivery of a relaunch's
