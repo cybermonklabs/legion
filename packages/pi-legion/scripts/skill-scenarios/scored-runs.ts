@@ -45,6 +45,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
 import {
+  isShell,
   neverRuns,
   type ShellOperands,
   scanShellOperands,
@@ -64,10 +65,10 @@ import {
 } from "./controller-p0-intake";
 import {
   activeShellExpansions,
-  ansiText,
   type HereInput,
   literalWord,
   plainWord,
+  printedText,
   type ShellCommand,
   type ShellExpansion,
   type ShellScript,
@@ -1307,23 +1308,20 @@ function* shellRuns(
     for (const [index, run] of runs.entries()) {
       const { command, at, text, snippets, output: destination } = run;
       const input =
-        command.stdin ?? (command.targets.some(({ fd }) => fd === 0) ? undefined : piped);
+        command.stdin ??
+        (command.targets.some((target) => target.fd === 0 && redirectedDescriptor(target) !== 0)
+          ? undefined
+          : piped);
       const shellInput = !text && shellReadsStdin(command.words, at);
       const delegatedInput = snippets !== undefined || command.group !== undefined;
       const ignoresInput = /^(?::|true|false|echo|printf)$/.test(
         path.basename(plainWord(command.words[at]) ?? "")
       );
-      if (!text) {
+      if (!text && !isShell(plainWord(command.words[at]))) {
         run.data = command.inputs.filter(
-          (item) => !(item === command.stdin && (shellInput || delegatedInput || ignoresInput))
+          (item) => !(item === command.stdin && (delegatedInput || ignoresInput))
         );
-        if (
-          input !== undefined &&
-          input !== command.stdin &&
-          !shellInput &&
-          !delegatedInput &&
-          !ignoresInput
-        )
+        if (input !== undefined && input !== command.stdin && !delegatedInput && !ignoresInput)
           run.data.push(input);
       }
       yield run;
@@ -1404,13 +1402,8 @@ function emittedInput(
   { command, at }: ShellRun,
   stdin: HereInput | undefined
 ): HereInput | undefined {
-  // A file/socket redirect replaces the pipe. A stdout self-duplication leaves it connected.
-  if (
-    command.targets.some(
-      ({ stdout, descriptor, word }) =>
-        stdout && !(descriptor && /^0*1$/.test(literalWord(word) ?? ""))
-    )
-  )
+  // File/socket redirects replace the pipe; stdout aliases and self-duplications retain it.
+  if (command.targets.some((target) => target.stdout && redirectedDescriptor(target) !== 1))
     return undefined;
   const program = path.basename(plainWord(command.words[at]) ?? "");
   if (program === "cat") return stdin;
@@ -1427,21 +1420,34 @@ function emittedInput(
       }
     }
     text = words.slice(start).join(" ");
-    if (escapes) text = ansiText(text);
+    if (escapes) text = printedText(text, "echo").text;
   } else {
     if (words[0]?.startsWith("-v")) return undefined;
     if (words[0] === "--") start++;
-    const format = ansiText(words[start++] ?? "");
+    // Split conversions before decoding escapes: \045s prints a literal %s.
+    const format = Array.from(
+      (words[start++] ?? "").matchAll(/(%[%sb])|((?:\\[\s\S]|[^%\\]|%(?![%sb]))+|\\$)/g),
+      ([, conversion, literal]) => ({
+        conversion,
+        text: literal === undefined ? "" : printedText(literal, "printf").text,
+      })
+    );
     // printf repeats its format for remaining arguments. %b also decodes its argument's escapes.
+    let stopped = false;
     do {
       const before = start;
-      text += format.replace(/%(%|s|b)/g, (_, conversion) => {
-        if (conversion === "%") return "%";
-        const value = words[start++] ?? "";
-        return conversion === "b" ? ansiText(value) : value;
-      });
+      for (const part of format) {
+        if (part.conversion === "%%") text += "%";
+        else if (part.conversion === "%s") text += words[start++] ?? "";
+        else if (part.conversion === "%b") {
+          const decoded = printedText(words[start++] ?? "", "printf-b");
+          text += decoded.text;
+          stopped = decoded.stopped;
+          if (stopped) break;
+        } else text += part.text;
+      }
       if (start === before) break;
-    } while (start < words.length);
+    } while (!stopped && start < words.length);
   }
   return { text, quoted: true, expand: false };
 }
@@ -1472,6 +1478,19 @@ const GIT_VALUE_OPTIONS: Record<string, true> = {
   "--namespace": true,
 };
 
+/** The existing descriptor a literal redirection reads, excluding descriptor moves. */
+function redirectedDescriptor({
+  descriptor,
+  word,
+}: ShellCommand["targets"][number]): number | undefined {
+  const value = literalWord(word);
+  if (descriptor) return /^\d+$/.test(value ?? "") ? Number(value) : undefined;
+  const alias = /^\/dev\/(?:fd\/(\d+)|std(in|out|err))$/.exec(value ?? "");
+  if (alias === null) return undefined;
+  if (alias[1] !== undefined) return Number(alias[1]);
+  return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
+}
+
 /** Apply redirections to stdout and stderr and report whether every target is plain text.
  * The scanner distinguishes descriptor operands, including moves and dynamic words, from files.
  * Other descriptors, process substitutions, network paths and fd paths can reach a reader.
@@ -1480,32 +1499,34 @@ function plainTargets({ targets }: ShellCommand, output: ShellOutput): boolean {
   const opened = new Map<number, boolean>();
   let stdoutSet = false;
   let stderrSet = false;
-  for (const { word, descriptor, fd, stdout, stderr } of targets) {
+  for (const redirection of targets) {
+    const { word, descriptor, fd, stdout, stderr } = redirection;
+    const inherited = redirectedDescriptor(redirection);
     let target =
       !/^[<>]\(/.test(word.raw) &&
       !/^\/dev\/(?:tcp|udp|fd)\//.test(word.value) &&
       !/^\/proc\/[^/]+\/fd\//.test(word.value);
-    if (word.value === "/dev/stdout") target = output.stdout;
-    if (word.value === "/dev/stderr") target = output.stderr;
+    if (inherited === 1) target = output.stdout;
+    if (inherited === 2) target = output.stderr;
     if (descriptor) {
       const value = literalWord(word);
-      const source = value?.replace(/-$/, "");
+      const source =
+        inherited ?? (/^\d+-$/.test(value ?? "") ? Number(value?.slice(0, -1)) : undefined);
       target =
         value === "-" ||
-        (source !== undefined && /^0*1$/.test(source) && output.stdout) ||
-        (source !== undefined && /^0*2$/.test(source) && output.stderr) ||
-        (source !== undefined && /^\d+$/.test(source) && opened.get(Number(source)) === true);
+        (source === 1 && output.stdout) ||
+        (source === 2 && output.stderr) ||
+        (source !== undefined && opened.get(source) === true);
       if (value?.endsWith("-")) {
-        if (source !== undefined && /^0*1$/.test(source)) {
+        if (source === 1) {
           output.stdout = true;
           stdoutSet = true;
         }
-        if (source !== undefined && /^0*2$/.test(source)) {
+        if (source === 2) {
           output.stderr = true;
           stderrSet = true;
         }
-        if (source !== undefined && /^\d+$/.test(source) && Number(source) > 2)
-          opened.set(Number(source), true);
+        if (source !== undefined && source > 2) opened.set(source, true);
       }
     }
     if (stdout) {
@@ -1547,7 +1568,7 @@ function sentText(source: string): string {
       )
         parts.push(word.value, word.raw);
     });
-    // A shell's code inputs were inspected recursively. Its unused stdin is not a request.
+    // A known shell's code inputs were inspected recursively; its other inputs send no request.
     if (!text) for (const input of run.data) parts.push(input.text);
   }
   return parts.join("\n");

@@ -144,22 +144,60 @@ const ANSI_CHARACTERS: Readonly<Record<string, string>> = {
   v: "\v",
 };
 
-// Bash's ANSI-C escapes, which its printf and `echo -e` also decode.
-export function ansiText(source: string): string {
+// $'...' uses ANSI-C rules, including \cX control letters and up to three octal digits.
+// echo -e and printf %b stop at \c; echo requires \0 before up to three octal digits, while
+// %b also accepts \nnn. printf's format keeps \c literal and takes at most three octal digits.
+// Only ANSI-C strings and printf's format remove the backslash from \', \" and \?.
+function ansiText(source: string): string {
   return source.replace(ANSI_ESCAPE, (match, octal, hex, shortUnicode, unicode, control, char) => {
     if (control !== undefined) return String.fromCharCode(control.toUpperCase().charCodeAt(0) & 31);
-    if (octal !== undefined) return String.fromCharCode(parseInt(octal, 8) & 255);
-    if (hex !== undefined) return String.fromCharCode(parseInt(hex, 16));
-    if (shortUnicode !== undefined || unicode !== undefined) {
-      const code = parseInt(shortUnicode ?? unicode, 16);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : UNKNOWN_WORD;
-    }
+    const codePoint = escapedCodePoint(octal, hex, shortUnicode ?? unicode);
+    if (codePoint !== undefined) return codePoint;
     return Object.hasOwn(ANSI_CHARACTERS, char)
       ? ANSI_CHARACTERS[char]
       : /['"?\\]/.test(char)
         ? char
         : match;
   });
+}
+
+function escapedCodePoint(
+  octal: string | undefined,
+  hex: string | undefined,
+  unicode: string | undefined
+): string | undefined {
+  if (octal !== undefined) return String.fromCharCode(parseInt(octal || "0", 8) & 255);
+  if (hex !== undefined) return String.fromCharCode(parseInt(hex, 16));
+  if (unicode === undefined) return undefined;
+  const code = parseInt(unicode, 16);
+  return code <= 0x10ffff ? String.fromCodePoint(code) : UNKNOWN_WORD;
+}
+
+const PRINTED_ESCAPES = {
+  echo: /\\(?:0([0-7]{0,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
+  printf: /\\(?:([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
+  "printf-b":
+    /\\(?:0?([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
+};
+
+/** Bash's output escapes, separate from the ANSI-C word quoting above. */
+export function printedText(
+  source: string,
+  rule: keyof typeof PRINTED_ESCAPES
+): { text: string; stopped: boolean } {
+  let text = "";
+  let end = 0;
+  for (const match of source.matchAll(PRINTED_ESCAPES[rule])) {
+    const [raw, octal, hex, shortUnicode, unicode, char = ""] = match;
+    text += source.slice(end, match.index);
+    if (char === "c" && rule !== "printf") return { text, stopped: true };
+    text +=
+      escapedCodePoint(octal, hex, shortUnicode ?? unicode) ??
+      ANSI_CHARACTERS[char] ??
+      (char === "\\" || (rule === "printf" && /['"?]/.test(char)) ? char : raw);
+    end = match.index + raw.length;
+  }
+  return { text: text + source.slice(end), stopped: false };
 }
 
 export function quotedText(raw: string): boolean {

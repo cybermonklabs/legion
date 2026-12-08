@@ -756,7 +756,8 @@ function shellOptions(words: readonly ShellWord[], first: number) {
     if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
     readsCommand ||= /^-[a-zA-Z]*c/.test(option);
     readsStdin ||= /^-[a-zA-Z]*s/.test(option);
-    // Bash and dash give each o or O of a short-option cluster the next word: `-euo pipefail`.
+    // Bash gives each o or O in a short-option cluster the next word; dash gives each o
+    // the next word and refuses -O. For example, `-euo pipefail` consumes `pipefail`.
     if (!option.startsWith("--")) start += option.match(/[oO]/g)?.length ?? 0;
   }
   return { start, readsCommand, readsStdin };
