@@ -1,8 +1,10 @@
 # A CI job's result, and its read
 
-These two calls are part of the `dispatch` command, which the package's
-[README](../README.md) ("The `dispatch` command") describes. The jobs of `ci-results.yaml` make
-neither call: each uploads its report, and Dispatch reads the run ("A run Dispatch reads", below).
+These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
+are part of the `dispatch` command, which the package's [README](../README.md)
+("The `dispatch` command") describes. The jobs of `ci-results.yaml` make neither `dispatch
+result --project` nor `dispatch results`: each uploads its report, and Dispatch reads the run
+("A run Dispatch reads", below).
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
@@ -114,6 +116,14 @@ the outcome, with a refusal's code and reason or a recorded read's count of resu
 of the read, or one line that says no read is recorded; with `--json` it prints the `run_reads`
 array as JSON (or a one-line notice when an older Dispatch build answered no `run_reads`, in text
 and with `--json` alike).
+`dispatch results --issue <KEY>` escapes each line it prints (`escapeLineText` in
+`dispatch-commands/check-results.ts`): each character `printable` escapes as `\n`, `\uXXXX` or
+`\u{X…}`, and the `[` of every `##[` as `\x5b`. So a result's reading, a CI run's output among
+them, is one line, its line breaks written as `\n`, and no line of it names a workflow command
+or reads as a line of the command's own, such as another check's head line or an
+`A pass stands:` line. A result whose `not_counted` says why it counts for nothing prints
+`It counts for nothing: <reason>` under its reading. The `--json` forms of `dispatch results`
+print by the rule in JSON's escapes (`printableJson`).
 
 ## A run Dispatch reads
 
@@ -165,6 +175,18 @@ The job needs `id-token: write` and the GitHub runner's `ACTIONS_ID_TOKEN_REQUES
 - `DISPATCH_URL`: the Dispatch HTTPS origin.
 
 A job whose runner writes its signed identity to a file can instead set `AGENT_SECRETS_MACHINE_TOKEN_FILE`. The Go identity source rereads it; no TypeScript metadata client trades this identity. Do not put a bearer, signing key or session login in the command's arguments. A personal `DISPATCH_TOKEN` is not a results credential and cannot replace the placeholder.
+
+The job must be written in the workflow the broker's result entry names, at the repository's default branch. The entry is `<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>` in `BROKER_EXCHANGE_RESULT_WORKFLOWS`, its workflow ref the default branch's, such as `refs/heads/main`, and the broker takes a run only where the job's `job_workflow_ref` is exactly that workflow at that ref and the run's `ref` matches the pattern. The workflow on the pushed branch calls it as a reusable workflow (the called file declares `on: workflow_call`):
+
+```yaml
+jobs:
+  results:
+    permissions:
+      id-token: write
+    uses: <owner>/<name>/.github/workflows/ci-results.yaml@main
+```
+
+A job written in the branch's own copy of that workflow, or in the copy at any other ref, is refused `invalid_request`, since a push to that ref changes it. The caller's `inputs` and `secrets` are the branch's to choose, so the called workflow takes none that decides what it records.
 
 The broker needs its result-workflow entry, the existing airlock proxy and certificate configuration, and a profile in its profiles file (`BROKER_PROFILES_FILE`) whose proxy block binds the actual Dispatch host and allows the results write:
 

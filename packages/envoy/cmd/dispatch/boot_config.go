@@ -65,8 +65,13 @@ type bootConfig struct {
 	MergeGroupCancels []mergecancel.Entry
 	// CancelApp is the merge-group cancel's own App, the DISPATCH_CANCEL_APP_* settings
 	// (cancelApp): set whenever MergeGroupCancels names an entry, and nil where no such setting is.
-	CancelApp      *auth.AppConfig
-	IdentityHeader string
+	CancelApp *auth.AppConfig
+	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
+	// in a repository whose rules require it, as the window's evaluator judges
+	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
+	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	IdentityHeader           string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
