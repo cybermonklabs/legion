@@ -1,0 +1,76 @@
+name: zz independent pr7766 native macOS procedure
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/zz-test-pr7766-macos.yaml
+permissions:
+  contents: read
+env:
+  PROOF_H: 86ed6899f49fc5e96f97871531d505d00615606c
+  MISE_URL_REPLACEMENTS: '{"regex:^https://api\\.github\\.com/": "http://127.0.0.1:9/"}'
+jobs:
+  native-macos-arm64-proof:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PROOF_H }}
+          persist-credentials: false
+      - name: Record the delivery and native platform
+        run: |
+          test "$(git rev-parse HEAD)" = "$PROOF_H"
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          sw_vers
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          /bin/bash --version
+      - name: Install native Bun at the checkout pin
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Install native mise and locked tools
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.12.4
+          sha256: a59205557d94a9d43f334e5a336a69462df0e965ded1ee3bc9330f42fd92d54d
+          install_args: --locked
+          cache: false
+          github_token: ''
+      - name: Run the documented preparation and every check task
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/pr7766-macos"
+          mise --version | tee "$RUNNER_TEMP/pr7766-macos/mise-version.log"
+          mise install --locked 2>&1 | tee "$RUNNER_TEMP/pr7766-macos/install.log"
+          mise exec -- sh -c 'set -e; shellcheck --version; actionlint --version; golangci-lint version; conftest --version' 2>&1 | tee "$RUNNER_TEMP/pr7766-macos/tool-versions.log"
+          bun install --frozen-lockfile 2>&1 | tee "$RUNNER_TEMP/pr7766-macos/bun-install.log"
+          go -C packages/envoy mod download 2>&1 | tee "$RUNNER_TEMP/pr7766-macos/module-download.log"
+          env -u CI -u GITHUB_ACTIONS MISE_TASK_CACHE=off MISE_TASK_RUN_AUTO_INSTALL=false GIT_NO_LAZY_FETCH=1 mise run check:fast 2>&1 | tee "$RUNNER_TEMP/pr7766-macos/check-fast.log"
+      - name: Run both collector harnesses with the ordinary bash
+        run: |
+          set -o pipefail
+          bash .github/scripts/check-shellcheck.test.sh 2>&1 | tee "$RUNNER_TEMP/pr7766-macos/shellcheck-harness.log"
+          bash .github/scripts/census-input.test.sh 2>&1 | tee "$RUNNER_TEMP/pr7766-macos/census-harness.log"
+      - name: Run the harnesses and both tasks with macOS bash 3.2 first on PATH
+        run: |
+          set -o pipefail
+          d=$(mktemp -d "$RUNNER_TEMP/pr7766-bash32.XXXXXX")
+          ln -s /bin/bash "$d/bash"
+          PATH="$d:$PATH" /bin/bash .github/scripts/check-shellcheck.test.sh 2>&1 | tee "$RUNNER_TEMP/pr7766-macos/shellcheck-bash32.log"
+          PATH="$d:$PATH" /bin/bash .github/scripts/census-input.test.sh 2>&1 | tee "$RUNNER_TEMP/pr7766-macos/census-bash32.log"
+          env -u CI -u GITHUB_ACTIONS PATH="$d:$PATH" MISE_TASK_CACHE=off MISE_TASK_RUN_AUTO_INSTALL=false GIT_NO_LAZY_FETCH=1 mise run check:census ::: check:shellcheck 2>&1 | tee "$RUNNER_TEMP/pr7766-macos/tasks-bash32.log"
+      - name: Keep the native procedure output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-native-macos-procedure
+          path: ${{ runner.temp }}/pr7766-macos
+          if-no-files-found: error
