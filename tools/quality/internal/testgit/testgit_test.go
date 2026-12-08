@@ -193,8 +193,13 @@ func TestAFixtureLeavesTheRepositoryItsEnvironmentNamesUntouched(t *testing.T) {
 				}
 				return stdout, true
 			}
-			if got, ok := readFixture("rev-parse", "--absolute-git-dir"); ok && got != gitDir+"\n" {
-				t.Errorf("isolation: fixture Git directory mismatch: got %q, want %q", got, gitDir+"\n")
+			if got, ok := readFixture("rev-parse", "--absolute-git-dir"); ok {
+				resolvedGitDir, err := filepath.EvalSymlinks(gitDir)
+				if err != nil {
+					t.Errorf("isolation: fixture read unavailable: resolve %s: %v", gitDir, err)
+				} else if got != resolvedGitDir+"\n" {
+					t.Errorf("isolation: fixture Git directory mismatch: got %q, want %q", got, resolvedGitDir+"\n")
+				}
 			}
 			if got, ok := readFixture("rev-parse", "HEAD"); ok && got != head+"\n" {
 				t.Errorf("isolation: returned HEAD mismatch: got %q, CommitAt returned %q", got, head)
