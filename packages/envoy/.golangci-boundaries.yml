@@ -1020,8 +1020,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/startup$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/files$
@@ -1042,6 +1040,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-modules$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
@@ -1179,8 +1179,6 @@ linters:
             - github.com/sjawhar/envoy/loadtest/browsertype$
             - github.com/sjawhar/envoy/loadtest/listenerclient$
             - github.com/sjawhar/envoy/internal/dispatch/model$
-            - github.com/sjawhar/envoy/internal/dispatch/accesslog$
-            - github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - github.com/sjawhar/envoy/internal/dispatch/processes$
             - github.com/sjawhar/envoy/internal/dispatch/startup$
             - github.com/sjawhar/envoy/internal/dispatch/files$
@@ -1201,6 +1199,8 @@ linters:
             - github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - github.com/sjawhar/envoy/cmd/dispatch-modules$
             - github.com/sjawhar/envoy/internal/tests3$
+            - github.com/sjawhar/envoy/internal/dispatch/accesslog$
+            - github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - github.com/sjawhar/envoy/internal/dispatch/duty$
             - github.com/sjawhar/envoy/internal/dispatch/events$
             - github.com/sjawhar/envoy/internal/dispatch/envoy$
@@ -1350,8 +1350,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/startup$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/files$
@@ -1372,6 +1370,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-modules$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
@@ -1395,7 +1395,6 @@ linters:
         dispatch-module-order-platform:
           list-mode: lax
           files:
-            - '**/packages/envoy/internal/dispatch/accesslog/**.go'
             - '**/packages/envoy/internal/dispatch/processes/**.go'
             - '**/packages/envoy/internal/dispatch/startup/**.go'
             - '**/packages/envoy/internal/dispatch/files/**.go'
@@ -1414,6 +1413,7 @@ linters:
             - '**/packages/envoy/cmd/dispatch-route-adopt/**.go'
             - '**/packages/envoy/cmd/dispatch-modules/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
+            - '**/packages/envoy/internal/dispatch/accesslog/**.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
@@ -1827,7 +1827,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/text/**.go'
             - '**/packages/envoy/loadtest/**.go'
             - '**/packages/envoy/internal/dispatch/model/**.go'
-            - '**/packages/envoy/internal/dispatch/accesslog/**.go'
             - '**/packages/envoy/internal/dispatch/processes/**.go'
             - '**/packages/envoy/internal/dispatch/startup/**.go'
             - '**/packages/envoy/internal/dispatch/files/**.go'
@@ -1846,6 +1845,7 @@ linters:
             - '**/packages/envoy/cmd/dispatch-route-adopt/**.go'
             - '**/packages/envoy/cmd/dispatch-modules/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
+            - '**/packages/envoy/internal/dispatch/accesslog/**.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
@@ -1962,7 +1962,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/text/**.go'
             - '**/packages/envoy/loadtest/**.go'
             - '**/packages/envoy/internal/dispatch/model/**.go'
-            - '**/packages/envoy/internal/dispatch/accesslog/**.go'
             - '**/packages/envoy/internal/dispatch/processes/**.go'
             - '**/packages/envoy/internal/dispatch/startup/**.go'
             - '**/packages/envoy/internal/dispatch/files/**.go'
@@ -1981,6 +1980,7 @@ linters:
             - '**/packages/envoy/cmd/dispatch-route-adopt/**.go'
             - '**/packages/envoy/cmd/dispatch-modules/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
+            - '**/packages/envoy/internal/dispatch/accesslog/**.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
@@ -2021,13 +2021,13 @@ linters:
             - '!**/packages/envoy/internal/dispatch/legion/legiontest/**.go'
             - '!**/packages/envoy/internal/dispatch/pmdoc/pmdoctest/**.go'
             - '!**/packages/envoy/loadtest/**.go'
-            - '!**/packages/envoy/internal/dispatch/accesslog/accesslogtest/**.go'
             - '!**/packages/envoy/internal/dispatch/files/filestest/**.go'
             - '!**/packages/envoy/internal/dispatch/horizontest/**.go'
             - '!**/packages/envoy/internal/dispatch/testlimits/**.go'
             - '!**/packages/envoy/internal/dispatch/benchtime/**.go'
             - '!**/packages/envoy/internal/dispatch/specgraph/specgraphtest/**.go'
             - '!**/packages/envoy/internal/tests3/**.go'
+            - '!**/packages/envoy/internal/dispatch/accesslog/accesslogtest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/storetest/**.go'
             - '!**/packages/envoy/internal/dispatch/embed/embedtest/**.go'
@@ -2053,13 +2053,13 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/files/filestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/horizontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/testlimits$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/benchtime$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$

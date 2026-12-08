@@ -1,7 +1,7 @@
 ---
 title: Dispatch reference graph
 parent: dispatch-server
-depends_on: [dispatch-lib, dispatch-platform, dispatch-projects]
+depends_on: [dispatch-lib, dispatch-platform, dispatch-projects, dispatch-text]
 paths:
   - packages/envoy/internal/dispatch/graphstore
   - packages/envoy/internal/dispatch/graphcensus
@@ -12,3 +12,5 @@ paths:
   - packages/envoy/dispatchwire/graph
   - packages/envoy/dispatchwire/events/graph.go
 ---
+
+`workflowstore` refuses a fix check that PostgreSQL's text cannot hold (`text.Storable`), which is why it imports `text` (`dispatch-text`).
