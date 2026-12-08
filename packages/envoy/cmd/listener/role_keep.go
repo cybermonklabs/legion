@@ -176,10 +176,12 @@ const roleKeepPublishWindow = 2 * time.Second
 // It is bus.KeptRoleClaimWindow, whose doc says why a walk's life and its claim's hold are one
 // duration and what the window assumes of the two clocks it compares. The window keeps the
 // listener's walk inside a span that the NATS server's clock measures: each walk judges a claim's
-// age against the time the server stored the lane's cursor. That is why it runs on the machine's
-// clock (context.WithTimeout) and not on the listener's clock (listenerDeliveryHandlerConfig.clock):
-// a walk window a test's clock held could outlive its own claim, and one a test's clock moved past
-// a lane-busy pause, which is the same span, would end a walk mid-forward.
+// age against the time the server stored the lane's cursor. That is why a walk and a lane-head read
+// run it on the machine's clock (context.WithTimeout) and not on the listener's clock
+// (listenerDeliveryHandlerConfig.clock): a walk window a test's clock held could outlive its own
+// claim, and one a test's clock moved past a lane-busy pause, which is the same span, would end a
+// walk mid-forward. Lane discovery (keptRoleLanes) is the one use of it on the listener's clock:
+// discovery claims nothing and forwards nothing, so no claim's age rests on its window.
 const roleKeepDrainWindow = bus.KeptRoleClaimWindow
 
 // roleKeepDrainRetryPause is how long a handover waits before its next walk when the one before it
