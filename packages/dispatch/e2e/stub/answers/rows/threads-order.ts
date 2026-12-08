@@ -27,6 +27,7 @@ const SHARED = [
   "threads-order-block-replies",
   "threads-order-block-spec",
   "threads-order-block-spec-blocks",
+  "threads-order-block-spec-text-with-blocks",
   "threads-order-block-spec-text",
   "threads-order-block-issue",
   "threads-order-block-issue-asks",

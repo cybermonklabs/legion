@@ -31,6 +31,7 @@ export const LAYOUT_STRESS_ISSUE_PAGE: readonly string[] = [
   "layout-stress-issue-asks",
   "layout-stress-issue-ask-threads",
   "layout-stress-issue-spec-questions",
+  "layout-stress-issue-spec-text-with-blocks",
   "layout-stress-issue-table-questions",
   "layout-stress-issue-events-after-head",
   "layout-stress-issue-events-head",

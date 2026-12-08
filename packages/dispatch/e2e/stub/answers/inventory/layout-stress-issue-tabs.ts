@@ -299,15 +299,20 @@ function blocksEntry(slug: "spec" | "plan" | "verification", idName: string) {
   });
 }
 
+/** The spec's text at its one version. Its open ask's normalized stored text holds no
+ *  server-owned attribute, so the read with `Dispatch-Asks: 1` and the read with blocks, which
+ *  sends no such header, are served the same text. */
+const specText = (ids: IdMap) => ({
+  ...withAskBlock(textWithTree("markdown", "issue-header-layout-spec-text"), ids),
+  asks: [{ block_id: ids.specCore1Block2 ?? "", state: "open" as const }],
+  token: "sha256:9a314e8d09cb8282e1c172d4b94c6a2915bdcb697cf4c433d4f12cbb3ca341bd",
+  unsettled: false,
+  version: 1,
+});
+
 /** Each document's text as the page reads it (`Dispatch-Asks: 1`), at its latest version. */
 export const textOf = (ids: IdMap) => ({
-  spec: artifactText({
-    ...withAskBlock(textWithTree("markdown", "issue-header-layout-spec-text"), ids),
-    asks: [{ block_id: ids.specCore1Block2 ?? "", state: "open" as const }],
-    token: "sha256:9a314e8d09cb8282e1c172d4b94c6a2915bdcb697cf4c433d4f12cbb3ca341bd",
-    unsettled: false,
-    version: 1,
-  }),
+  spec: artifactText(specText(ids)),
   plan: artifactText({
     ...textWithTree("markdown", "issue-header-layout-plan-text"),
     token: "sha256:b15c73a1bbbdb0026de91bde117cd13137ada0d630a011433797f79f69e38b0f",
@@ -337,6 +342,34 @@ function textEntry(slug: "spec" | "plan" | "verification", idName: string) {
     headers: READS_ASKS,
   });
 }
+
+/** A spec decision's card reads its marked-up question outside the document (`useBlockQuestion`).
+ *  The combined request sends no `Dispatch-Asks` header, and is served the plain read's text with
+ *  the spec's blocks. */
+export const layoutStressIssueSpecTextWithBlocks = defineGetEntry(layoutStressState, {
+  id: "layout-stress-issue-spec-text-with-blocks",
+  answer: (ids) =>
+    artifactText({ ...specText(ids), blocks: artifactBlocks(blocksOf(ids, "spec")).body }),
+  compare: [
+    { kind: "value", pointer: "/markdown" },
+    { kind: "value", pointer: "/markdown_tree" },
+    { kind: "value", pointer: "/asks" },
+    { kind: "value", pointer: "/unsettled" },
+    { kind: "value", pointer: "/version" },
+    { kind: "length", pointer: "/blocks" },
+    ...blocksOf(FIXED, "spec").flatMap((_, at) => [
+      ...["id", "type", "from", "to", "token", "references"].map((field) => ({
+        kind: "value" as const,
+        pointer: `/blocks/${at}/${field}`,
+      })),
+      { kind: "type" as const, pointer: `/blocks/${at}/embedding` },
+    ]),
+    { kind: "value", pointer: "/blocks/2/attributes" },
+  ],
+  minted: ["/token"],
+  path: (ids) => `/api/v1/artifacts/${ids.specCore1}/text`,
+  query: { blocks: "true" },
+});
 
 const issueArtifactsAnswer = (ids: IdMap) => {
   const all = documents(ids);
@@ -1246,6 +1279,7 @@ export const layoutStressIssueTabsInventory: readonly InventoryEntry[] = [
   blocksEntry("spec", "specCore1"),
   blocksEntry("plan", "planCore1"),
   blocksEntry("verification", "verificationCore1"),
+  layoutStressIssueSpecTextWithBlocks,
   textEntry("spec", "specCore1"),
   textEntry("plan", "planCore1"),
   textEntry("verification", "verificationCore1"),

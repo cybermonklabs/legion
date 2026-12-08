@@ -548,6 +548,11 @@
     "reading": "DisplayVersion"
   },
   {
+    "name": "inbox-reading-pane-document-text",
+    "markdown": "# Mirror runbook\n\nThe mirror replays what the ledger wrote while it was away.\n\n:::ask{#mirror-window urgency=\"med\" multiple=\"false\"}\nWhich window does the mirror replay?\n\n- The last hour\n- The last day\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
     "name": "inbox-threads-ledger-question",
     "markdown": "Ledger rollout: ship tonight?",
     "reading": "DisplayLatest"

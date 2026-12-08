@@ -15,6 +15,8 @@ so `bun run typecheck` refuses a field the contract does not hold or a value of 
 An inventory entry (`e2e/stub/answers/inventory/`) names the state its answer needs (`e2e/stub/answers/states/`),
 the request the web client sends for it, the builder's answer and the fields compared with the
 server's.
+A text read with `blocks=true` sends no `Dispatch-Asks` header, so the server answers an answered ask block in its kept form, with its state, its answerer and its time.
+Its entry builds that markdown and its byte ranges from the state's own answer time, and keeps the normalized text's generated tree, since the `DisplayLatest` reading drops those attributes (`packages/envoy/internal/dispatch/pmdoc/display.go`, `displayModeSteps`).
 A state makes its data through the server's API, through the server's test hooks such as the
 fault points of `e2e/stub/answers/faults.ts`, or through the harness's seed helpers for data the API
 refuses.

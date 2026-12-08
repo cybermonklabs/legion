@@ -6,7 +6,8 @@
  *  once the selection has stood still for its settle delay (`PaneDocument.tsx#DOCUMENT_SETTLE_MS`),
  *  reads the decision block's spec and issue for the decision, and the document, its approved and
  *  latest versions for an approval request; the drawer's approval card reads the two versions it
- *  marks. A row that walks the list with the keys may stand on any question that long, so each of
+ *  marks, and its cards of the two decision blocks read each block's document as its text with its
+ *  blocks. A row that walks the list with the keys may stand on any question that long, so each of
  *  these reads has an entry, whichever question the row stops on.
  *
  *  The shell's reads are the smoke family's, which name no id of a state (`rows/inbox-reading-pane.ts`). */
@@ -572,10 +573,17 @@ export const inboxReadingPaneDecisionSpec = defineGetEntry(inboxReadingPaneState
   path: (ids) => `/api/v1/artifacts/${ids.decisionSpecId}`,
 });
 
+/** The attributes the server indexes on each of the state's two decision blocks. */
+const ASK_ATTRIBUTES = [
+  { name: "urgency", value: "med", kind: "enum" as const },
+  { name: "multiple", value: "false", kind: "bool" as const },
+];
+
 /** The spec's blocks as the server read them out of its markdown: its heading, the 36 notes, the
  *  decision block and the block's own question and options. Each id but the block's is the
- *  server's to mint and each embedding its embedder's to settle, so the entry compares how many
- *  there are and the decision block. */
+ *  server's to mint and each embedding its embedder's to settle, so the block read compares how
+ *  many there are and the decision block, and the text read with blocks compares each block's
+ *  span, words and references besides. */
 const DECISION_BLOCKS: readonly (readonly [string, string, number, number, string, string])[] = [
   [
     "009c38cd-bd8e-4960-a8de-2de6d583be7d",
@@ -918,28 +926,25 @@ const DECISION_BLOCKS: readonly (readonly [string, string, number, number, strin
 /** Where the decision block stands in `DECISION_BLOCKS`. */
 const DECISION_BLOCK_AT = DECISION_BLOCKS.findIndex(([id]) => id === DECISION_BLOCK);
 
+/** The spec's blocks as the server answers them, on their own and beside the spec's text. */
+function decisionSpecBlocks() {
+  return artifactBlocks(
+    DECISION_BLOCKS.map(([id, type, from, to, token, embedding]) => ({
+      id,
+      type,
+      from,
+      to,
+      token: `sha256:${token}`,
+      references: { comments: 0, asks: 0 },
+      ...(id === DECISION_BLOCK ? { attributes: ASK_ATTRIBUTES } : {}),
+      embedding,
+    }))
+  );
+}
+
 export const inboxReadingPaneDecisionSpecBlocks = defineGetEntry(inboxReadingPaneState, {
   id: "inbox-reading-pane-decision-spec-blocks",
-  answer: () =>
-    artifactBlocks(
-      DECISION_BLOCKS.map(([id, type, from, to, token, embedding]) => ({
-        id,
-        type,
-        from,
-        to,
-        token: `sha256:${token}`,
-        references: { comments: 0, asks: 0 },
-        ...(id === DECISION_BLOCK
-          ? {
-              attributes: [
-                { name: "urgency", value: "med", kind: "enum" },
-                { name: "multiple", value: "false", kind: "bool" },
-              ],
-            }
-          : {}),
-        embedding,
-      }))
-    ),
+  answer: decisionSpecBlocks,
   compare: [
     { kind: "length", pointer: "" },
     { kind: "value", pointer: `/${DECISION_BLOCK_AT}/id` },
@@ -949,16 +954,20 @@ export const inboxReadingPaneDecisionSpecBlocks = defineGetEntry(inboxReadingPan
   path: (ids) => `/api/v1/artifacts/${ids.decisionSpecId}/blocks`,
 });
 
+/** The spec's text at its first version. The decision block's stored text holds no server-owned
+ *  attribute, so the read with `Dispatch-Asks: 1` and the read with blocks, which sends no such
+ *  header, are served the same text. */
+const DECISION_SPEC_TEXT = {
+  asks: [{ block_id: DECISION_BLOCK, state: "open" as const }],
+  ...textWithTree("markdown", "inbox-reading-pane-decision-spec"),
+  token: "sha256:5f6b1d00bb8870eeb5dbf97cdfa2d6376d938288ab94324fa8e0af343ae4d945",
+  unsettled: false,
+  version: 1,
+};
+
 export const inboxReadingPaneDecisionSpecText = defineGetEntry(inboxReadingPaneState, {
   id: "inbox-reading-pane-decision-spec-text",
-  answer: () =>
-    artifactText({
-      asks: [{ block_id: DECISION_BLOCK, state: "open" }],
-      ...textWithTree("markdown", "inbox-reading-pane-decision-spec"),
-      token: "sha256:5f6b1d00bb8870eeb5dbf97cdfa2d6376d938288ab94324fa8e0af343ae4d945",
-      unsettled: false,
-      version: 1,
-    }),
+  answer: () => artifactText(DECISION_SPEC_TEXT),
   compare: [
     { kind: "value", pointer: "/markdown" },
     { kind: "value", pointer: "/markdown_tree" },
@@ -968,6 +977,145 @@ export const inboxReadingPaneDecisionSpecText = defineGetEntry(inboxReadingPaneS
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.decisionSpecId}/text`,
   headers: READS_ASKS,
+});
+
+/** What a text read with blocks compares of each of `blocks` besides their count: its type, span,
+ *  token and references by value, and its embedding, which its embedder settles, by type. */
+const BLOCKS_COMPARE = (blocks: readonly unknown[]) =>
+  blocks.flatMap((_, at) => [
+    ...["type", "from", "to", "token", "references"].map((field) => ({
+      kind: "value" as const,
+      pointer: `/blocks/${at}/${field}`,
+    })),
+    { kind: "type" as const, pointer: `/blocks/${at}/embedding` },
+  ]);
+
+/** The drawer's card of the decision block reads its question with its writer's marks
+ *  (`useBlockQuestion`). Unlike the plain text read, this request sends `blocks=true` and no
+ *  `Dispatch-Asks` header. */
+export const inboxReadingPaneDecisionSpecTextWithBlocks = defineGetEntry(inboxReadingPaneState, {
+  id: "inbox-reading-pane-decision-spec-text-with-blocks",
+  answer: () => artifactText({ ...DECISION_SPEC_TEXT, blocks: decisionSpecBlocks().body }),
+  compare: [
+    { kind: "value", pointer: "/markdown" },
+    { kind: "value", pointer: "/markdown_tree" },
+    { kind: "value", pointer: "/asks" },
+    { kind: "value", pointer: "/unsettled" },
+    { kind: "value", pointer: "/version" },
+    { kind: "length", pointer: "/blocks" },
+    ...BLOCKS_COMPARE(DECISION_BLOCKS),
+    { kind: "value", pointer: `/blocks/${DECISION_BLOCK_AT}/id` },
+    { kind: "value", pointer: `/blocks/${DECISION_BLOCK_AT}/attributes` },
+  ],
+  minted: [
+    "/token",
+    ...DECISION_BLOCKS.flatMap(([id], at) => (id === DECISION_BLOCK ? [] : [`/blocks/${at}/id`])),
+  ],
+  path: (ids) => `/api/v1/artifacts/${ids.decisionSpecId}/text`,
+  query: { blocks: "true" },
+});
+
+/** The runbook's blocks, indexing its normalized text: the open ask stores no state attribute.
+ *  The ask keeps the `mirror-window` id its source writes, and the other blocks' ids are fixed
+ *  stand-ins for the ids the server mints. Its question and option tokens are the same as the
+ *  replay-window block's in `inventory/threads-order.ts`, since tokens exclude block identity and
+ *  server-owned state. */
+const DOCUMENT_BLOCKS = [
+  [
+    "814e54e7-e5fc-49cb-8f64-addcd7d272de",
+    "heading",
+    0,
+    16,
+    "8e252177cc27cc89b55a240d0e3d171ac1463c86ad1c7c5aeb9bb1cf1ebdfd9b",
+  ],
+  [
+    "6d874ffe-5191-4bb9-a194-0eb5cc1285ec",
+    "paragraph",
+    18,
+    77,
+    "1f8efc0a9c654a3c6be9f9051e217a6249e334125024ee864af082fef087d9d9",
+  ],
+  [
+    DOCUMENT_BLOCK,
+    "ask",
+    79,
+    205,
+    "beb517d980a508e9b30e480859d34fb557b1a417134323ee3e8b3da99ace022a",
+  ],
+  [
+    "24cc380f-9723-4f9f-928d-0692d732f295",
+    "paragraph",
+    133,
+    169,
+    "70528565e0a42591cedb84fd3ecdfc215f18bc5558956a8cbff545d23afc19c1",
+  ],
+  [
+    "97aadd38-22c0-488a-96a9-30bb674ce3d4",
+    "bullet_list",
+    171,
+    201,
+    "0d1b86ac5a0d972926b4341d08bf1864eb7394b004b2b95542d1140c4b909058",
+  ],
+  [
+    "afd085b1-0df8-4d54-9a71-055d37f318cf",
+    "paragraph",
+    173,
+    186,
+    "f73e308f5bbd719df5a7d7959b6bfbe60515de9a7d8a04ca3725fcc721db5b8d",
+  ],
+  [
+    "ee1d2402-6a62-4054-9ef2-5bb3681b2cbc",
+    "paragraph",
+    189,
+    201,
+    "cea8250b5ab685c71016ad1be9180a6af3e6166ee2a79ed77fc6b61892df9fa7",
+  ],
+] as const;
+
+/** Where the runbook's ask block stands in `DOCUMENT_BLOCKS`. */
+const DOCUMENT_BLOCK_AT = DOCUMENT_BLOCKS.findIndex(([id]) => id === DOCUMENT_BLOCK);
+
+/** The drawer's runbook card reads its question with its writer's marks (`useBlockQuestion`).
+ *  Unlike the plain text read, this request sends `blocks=true` and no `Dispatch-Asks` header. */
+export const inboxReadingPaneDocumentTextWithBlocks = defineGetEntry(inboxReadingPaneState, {
+  id: "inbox-reading-pane-document-text-with-blocks",
+  answer: () =>
+    artifactText({
+      ...textWithTree("markdown", "inbox-reading-pane-document-text"),
+      asks: [{ block_id: DOCUMENT_BLOCK, state: "open" }],
+      blocks: artifactBlocks(
+        DOCUMENT_BLOCKS.map(([id, type, from, to, token], at) => ({
+          id,
+          type,
+          from,
+          to,
+          token: `sha256:${token}`,
+          references: { comments: 0, asks: 0 },
+          ...(id === DOCUMENT_BLOCK ? { attributes: ASK_ATTRIBUTES } : {}),
+          embedding: at <= DOCUMENT_BLOCK_AT ? "pending" : "none",
+        }))
+      ).body,
+      token: "sha256:9dcc1a6230938d35e3e842a69cbcdca1158880437095d140c9e24054016e7ed9",
+      unsettled: false,
+      version: 1,
+    }),
+  compare: [
+    { kind: "value", pointer: "/markdown" },
+    { kind: "value", pointer: "/markdown_tree" },
+    { kind: "value", pointer: "/asks" },
+    { kind: "value", pointer: "/unsettled" },
+    { kind: "value", pointer: "/version" },
+    { kind: "length", pointer: "/blocks" },
+    ...BLOCKS_COMPARE(DOCUMENT_BLOCKS),
+    { kind: "value", pointer: `/blocks/${DOCUMENT_BLOCK_AT}/id` },
+    { kind: "value", pointer: `/blocks/${DOCUMENT_BLOCK_AT}/attributes` },
+  ],
+  minted: [
+    "/token",
+    ...DOCUMENT_BLOCKS.flatMap(([id], at) => (id === DOCUMENT_BLOCK ? [] : [`/blocks/${at}/id`])),
+  ],
+  path: (ids) => `/api/v1/artifacts/${ids.documentId}/text`,
+  query: { blocks: "true" },
 });
 
 /** The reader's read of the spec before the page marks it: no version read. */
@@ -1217,6 +1365,8 @@ export const inboxReadingPaneInventory: readonly InventoryEntry[] = [
   inboxReadingPaneDecisionSpec,
   inboxReadingPaneDecisionSpecBlocks,
   inboxReadingPaneDecisionSpecText,
+  inboxReadingPaneDecisionSpecTextWithBlocks,
+  inboxReadingPaneDocumentTextWithBlocks,
   inboxReadingPaneDecisionDocumentRead,
   inboxReadingPaneDecisionAsk,
   inboxReadingPaneApprovalVersion3,

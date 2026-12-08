@@ -4,12 +4,13 @@
  *  question's subscribers. A row that stands on a question with the reading column beside the
  *  list may stand there past the column's settle delay, so each row is served what the column
  *  reads for any question it selects: the decision block's issue, spec, blocks, text and ask, and
- *  each approval request's document and versions. The drawer row also opens the decision block's
- *  issue on its Spec tab, whose reads are its own; that tab sends the spec's read mark, which the
- *  row claims nothing of, so it leaves the mark unanswered, as threads-order leaves its thread's
- *  mark, and no row sends a write the fixture answers. No row reads what the live editor draws,
- *  so none is served a document entry. The shell's reads are the smoke family's, which name no id
- *  of a state. */
+ *  each approval request's document and versions. The drawer row draws every question as a card,
+ *  and the cards of the two decision blocks read each block's document as its text with its blocks
+ *  (`DRAWER_CARD_READS`). The drawer row also opens the decision block's issue on its Spec tab,
+ *  whose reads are its own; that tab sends the spec's read mark, which the row claims nothing of,
+ *  so it leaves the mark unanswered, as threads-order leaves its thread's mark, and no row sends a
+ *  write the fixture answers. No row reads what the live editor draws, so none is served a
+ *  document entry. The shell's reads are the smoke family's, which name no id of a state. */
 import type { RowSpec } from "../types";
 
 const FILE = "inbox-reading-pane.stub.e2e.ts";
@@ -45,7 +46,15 @@ const INBOX = [
   "inbox-reading-pane-lease-version-1",
 ];
 
-/** What the decision block's issue page reads besides what the column does. */
+/** What the drawer's cards of the two decision blocks read: each block's document as its text with
+ *  its blocks (`useBlockQuestion`). The list stands before `INBOX`, since the first entry that fits
+ *  a request answers it and `INBOX`'s plain read of the spec's text names no query. */
+const DRAWER_CARD_READS = [
+  "inbox-reading-pane-decision-spec-text-with-blocks",
+  "inbox-reading-pane-document-text-with-blocks",
+];
+
+/** What the decision block's issue page reads besides the column. */
 const DECISION_ISSUE_PAGE = [
   "smoke-me-state",
   "inbox-reading-pane-architecture-sources",
@@ -73,7 +82,7 @@ export const inboxReadingPaneRows: readonly RowSpec[] = [
     title:
       "below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone @pr",
     state: "inbox-reading-pane",
-    entries: [...INBOX, ...DECISION_ISSUE_PAGE],
+    entries: [...DRAWER_CARD_READS, ...INBOX, ...DECISION_ISSUE_PAGE],
     unanswered: ["PUT /api/v1/me/documents/{id}/read"],
   },
   {

@@ -88,6 +88,7 @@ function threadsOrderState(id: string, readThrough: number) {
       blockIssue: "CORE-3",
       blockSpecId: "2c343125-92b4-40d5-a38e-f7292750ba88",
       blockAskId: "19d4bd10-00cb-485a-8461-19915eeb7925",
+      blockAnsweredAt: "2026-12-04T18:11:32.477144Z",
     },
     scene: (ids): ThreadsOrderScene => ({
       askId: ids.askId,
@@ -143,6 +144,12 @@ function threadsOrderState(id: string, readThrough: number) {
       // The entries answer the spec as its settlement leaves it, at its second version; a read
       // inside the settle delay answers the first, unsettled, so the state waits for the second.
       await settledPast(api, blockIssue.primary_artifact_id, unanswered);
+      // The ask's answer and kept markdown both use Go's UTC RFC 3339 time, with every
+      // fractional digit (asks.AnsweredAtValue); keep the string rather than parsing a Date.
+      const blockAnsweredAt = (await api.getAsk(blockAskId)).ask.answer?.at;
+      if (blockAnsweredAt === undefined) {
+        throw new Error(`the decision block's ask ${blockAskId} holds no answer time`);
+      }
 
       // The ask's own thread read through its `readThrough`th reply (`readAskThrough`): its
       // replies are the only comments on its issue.
@@ -172,6 +179,7 @@ function threadsOrderState(id: string, readThrough: number) {
         blockIssue: blockIssue.key,
         blockSpecId: blockDetail.primary_artifact_id,
         blockAskId,
+        blockAnsweredAt,
       };
     },
   });

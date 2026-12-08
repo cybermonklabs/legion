@@ -49,7 +49,7 @@ const ASK: AskTimes = {
 /** `CORE-3`'s decision block, the block's ask answered by the reader. */
 const BLOCK_ASK: AskTimes = {
   created: "2026-12-04T18:11:32.352146Z",
-  answered: "2026-12-04T18:11:32.477144Z",
+  answered: threadsOrderReadState.fixed.blockAnsweredAt,
   followed: "2026-12-04T18:11:32.485388Z",
   replies: {
     1: ["308d550c-d545-4546-ad46-cf44314b74c4", "2026-12-04T18:11:32.486398Z"],
@@ -363,75 +363,83 @@ export const threadsOrderBlockSpec = defineGetEntry(threadsOrderReadState, {
   path: (ids) => `/api/v1/artifacts/${ids.blockSpecId}`,
 });
 
+/** The kept markdown's block ranges were measured with `BLOCK_ASK.answered`'s six fractional
+ *  digits. UTC timestamps are ASCII, so their length difference is also their byte difference:
+ *  the ask's end and every range after its opener move by that difference. Tokens exclude
+ *  server-owned attributes (`pmdoc/token.go`), so they do not change with the answer time. */
+function blockSpecBlocks(ids: IdMap) {
+  const delta = ids.blockAnsweredAt.length - BLOCK_ASK.answered.length;
+  return artifactBlocks([
+    {
+      id: "594d99f2-0f57-4ac2-82e3-05a097b246bb",
+      type: "heading",
+      from: 0,
+      to: 15,
+      token: "sha256:f18f082b845ec948b63d8325c0f13066318ee4c307bba6f206c7dac472bc18d1",
+      ...BLOCK,
+    },
+    {
+      id: "70230b91-36b3-4959-b1bb-d4236f17ebcf",
+      type: "paragraph",
+      from: 17,
+      to: 63,
+      token: "sha256:fe6c355434b1badb46b63801dc22f1b8436b1dbe785bb170db16a097486592e5",
+      ...BLOCK,
+    },
+    {
+      id: "replay-window",
+      type: "ask",
+      from: 65,
+      to: 270 + delta,
+      token: "sha256:beb517d980a508e9b30e480859d34fb557b1a417134323ee3e8b3da99ace022a",
+      references: { comments: 0, asks: 0 },
+      attributes: [
+        { name: "urgency", value: "med", kind: "enum" },
+        { name: "multiple", value: "false", kind: "bool" },
+        { name: "state", value: "answered", kind: "enum" },
+        { name: "answered_by", value: "alice", kind: "actor" },
+        { name: "answered_at", value: ids.blockAnsweredAt, kind: "timestamp" },
+      ],
+      embedding: "none",
+    },
+    {
+      id: "ef7a402b-c0e5-4aed-909b-f64b4984babf",
+      type: "paragraph",
+      from: 198 + delta,
+      to: 234 + delta,
+      token: "sha256:70528565e0a42591cedb84fd3ecdfc215f18bc5558956a8cbff545d23afc19c1",
+      ...BLOCK,
+    },
+    {
+      id: "1e140c52-786d-4f8a-b674-d5ad4593ee22",
+      type: "bullet_list",
+      from: 236 + delta,
+      to: 266 + delta,
+      token: "sha256:0d1b86ac5a0d972926b4341d08bf1864eb7394b004b2b95542d1140c4b909058",
+      ...BLOCK,
+    },
+    {
+      id: "ccee3dc6-78a9-43b7-993d-c91bf9f2a3e0",
+      type: "paragraph",
+      from: 238 + delta,
+      to: 251 + delta,
+      token: "sha256:f73e308f5bbd719df5a7d7959b6bfbe60515de9a7d8a04ca3725fcc721db5b8d",
+      ...BLOCK,
+    },
+    {
+      id: "557d34f0-a14a-4761-af9a-dffa5c6fb012",
+      type: "paragraph",
+      from: 254 + delta,
+      to: 266 + delta,
+      token: "sha256:cea8250b5ab685c71016ad1be9180a6af3e6166ee2a79ed77fc6b61892df9fa7",
+      ...BLOCK,
+    },
+  ]);
+}
+
 export const threadsOrderBlockSpecBlocks = defineGetEntry(threadsOrderReadState, {
   id: "threads-order-block-spec-blocks",
-  answer: () =>
-    artifactBlocks([
-      {
-        id: "594d99f2-0f57-4ac2-82e3-05a097b246bb",
-        type: "heading",
-        from: 0,
-        to: 15,
-        token: "sha256:f18f082b845ec948b63d8325c0f13066318ee4c307bba6f206c7dac472bc18d1",
-        ...BLOCK,
-      },
-      {
-        id: "70230b91-36b3-4959-b1bb-d4236f17ebcf",
-        type: "paragraph",
-        from: 17,
-        to: 63,
-        token: "sha256:fe6c355434b1badb46b63801dc22f1b8436b1dbe785bb170db16a097486592e5",
-        ...BLOCK,
-      },
-      {
-        id: "replay-window",
-        type: "ask",
-        from: 65,
-        to: 270,
-        token: "sha256:beb517d980a508e9b30e480859d34fb557b1a417134323ee3e8b3da99ace022a",
-        references: { comments: 0, asks: 0 },
-        attributes: [
-          { name: "urgency", value: "med", kind: "enum" },
-          { name: "multiple", value: "false", kind: "bool" },
-          { name: "state", value: "answered", kind: "enum" },
-          { name: "answered_by", value: "alice", kind: "actor" },
-          { name: "answered_at", value: BLOCK_ASK.answered, kind: "timestamp" },
-        ],
-        embedding: "none",
-      },
-      {
-        id: "ef7a402b-c0e5-4aed-909b-f64b4984babf",
-        type: "paragraph",
-        from: 198,
-        to: 234,
-        token: "sha256:70528565e0a42591cedb84fd3ecdfc215f18bc5558956a8cbff545d23afc19c1",
-        ...BLOCK,
-      },
-      {
-        id: "1e140c52-786d-4f8a-b674-d5ad4593ee22",
-        type: "bullet_list",
-        from: 236,
-        to: 266,
-        token: "sha256:0d1b86ac5a0d972926b4341d08bf1864eb7394b004b2b95542d1140c4b909058",
-        ...BLOCK,
-      },
-      {
-        id: "ccee3dc6-78a9-43b7-993d-c91bf9f2a3e0",
-        type: "paragraph",
-        from: 238,
-        to: 251,
-        token: "sha256:f73e308f5bbd719df5a7d7959b6bfbe60515de9a7d8a04ca3725fcc721db5b8d",
-        ...BLOCK,
-      },
-      {
-        id: "557d34f0-a14a-4761-af9a-dffa5c6fb012",
-        type: "paragraph",
-        from: 254,
-        to: 266,
-        token: "sha256:cea8250b5ab685c71016ad1be9180a6af3e6166ee2a79ed77fc6b61892df9fa7",
-        ...BLOCK,
-      },
-    ]),
+  answer: blockSpecBlocks,
   compare: [
     { kind: "length", pointer: "" },
     { kind: "value", pointer: "/2/id" },
@@ -441,24 +449,74 @@ export const threadsOrderBlockSpecBlocks = defineGetEntry(threadsOrderReadState,
   path: (ids) => `/api/v1/artifacts/${ids.blockSpecId}/blocks`,
 });
 
+/** The normalized text and its Go-generated DisplayLatest tree. */
+function blockSpecText(ids: IdMap) {
+  return {
+    asks: [
+      {
+        block_id: "replay-window",
+        state: "answered" as const,
+        answered_by: "alice",
+        answered_at: ids.blockAnsweredAt,
+        selected: ["The last hour"],
+      },
+    ],
+    ...textWithTree("markdown", "threads-order-block-spec"),
+    token: "sha256:0454703ddf84bcf81df4175a5089181cabeba52c47de0a4d4305f6d3f39e760c",
+    unsettled: false,
+    version: 2,
+  };
+}
+
+/** The decision card's combined read sends no Dispatch-Asks header, so its markdown keeps the
+ *  answer's attributes. DisplayLatest strips those valid server-owned attributes
+ *  (`pmdoc/display.go#displayModeSteps`), so the normalized text's generated tree is also this
+ *  kept text's tree; only the markdown and the block ranges need the runtime answer time. */
+export const threadsOrderBlockSpecTextWithBlocks = defineGetEntry(threadsOrderReadState, {
+  id: "threads-order-block-spec-text-with-blocks",
+  answer: (ids) => {
+    const text = blockSpecText(ids);
+    return artifactText({
+      ...text,
+      markdown: text.markdown.replace(
+        'multiple="false"}',
+        `multiple="false" state="answered" answered_by="alice" answered_at="${ids.blockAnsweredAt}"}`
+      ),
+      blocks: blockSpecBlocks(ids).body,
+    });
+  },
+  compare: [
+    { kind: "value", pointer: "/markdown" },
+    { kind: "value", pointer: "/markdown_tree" },
+    { kind: "value", pointer: "/asks" },
+    { kind: "value", pointer: "/token" },
+    { kind: "value", pointer: "/unsettled" },
+    { kind: "value", pointer: "/version" },
+    { kind: "length", pointer: "/blocks" },
+    ...blockSpecBlocks(threadsOrderReadState.fixed).body.flatMap((block, at) => [
+      ...["type", "from", "to", "token", "references"].map((field) => ({
+        kind: "value" as const,
+        pointer: `/blocks/${at}/${field}`,
+      })),
+      ...(block.id === "replay-window"
+        ? [
+            { kind: "value" as const, pointer: `/blocks/${at}/id` },
+            { kind: "value" as const, pointer: `/blocks/${at}/attributes` },
+          ]
+        : []),
+      { kind: "type" as const, pointer: `/blocks/${at}/embedding` },
+    ]),
+  ],
+  minted: blockSpecBlocks(threadsOrderReadState.fixed).body.flatMap((block, at) =>
+    block.id === "replay-window" ? [] : [`/blocks/${at}/id`]
+  ),
+  path: (ids) => `/api/v1/artifacts/${ids.blockSpecId}/text`,
+  query: { blocks: "true" },
+});
+
 export const threadsOrderBlockSpecText = defineGetEntry(threadsOrderReadState, {
   id: "threads-order-block-spec-text",
-  answer: () =>
-    artifactText({
-      asks: [
-        {
-          block_id: "replay-window",
-          state: "answered",
-          answered_by: "alice",
-          answered_at: BLOCK_ASK.answered,
-          selected: ["The last hour"],
-        },
-      ],
-      ...textWithTree("markdown", "threads-order-block-spec"),
-      token: "sha256:0454703ddf84bcf81df4175a5089181cabeba52c47de0a4d4305f6d3f39e760c",
-      unsettled: false,
-      version: 2,
-    }),
+  answer: (ids) => artifactText(blockSpecText(ids)),
   compare: [
     { kind: "value", pointer: "/markdown" },
     { kind: "value", pointer: "/markdown_tree" },
@@ -694,6 +752,7 @@ export const threadsOrderInventory: readonly InventoryEntry[] = [
   threadsOrderAgents,
   threadsOrderBlockSpec,
   threadsOrderBlockSpecBlocks,
+  threadsOrderBlockSpecTextWithBlocks,
   threadsOrderBlockSpecText,
   threadsOrderBlockAsk,
   threadsOrderAsk,
