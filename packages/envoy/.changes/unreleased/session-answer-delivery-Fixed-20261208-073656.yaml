@@ -1,5 +1,5 @@
 kind: Fixed
-body: Session tests wait for late-write answers, connection-loss answers, recovery retries, and delete-marker confirmations until the test deadline. The late-write fixture cannot expire a forbidden replay before it is checked, and connection-loss checks retain their reconnect and operation-completion bounds.
+body: The session registry's late-write and connection-loss tests now wait until the test's deadline for each answer, for each delete made again after the reconnect, and for the read that shows the delete landed. The late-write test's bucket keeps a write that landed over the delete until the test reads it. The connection-loss tests keep their reconnect and completion bounds.
 time: 2026-12-08T07:36:56Z
 custom:
     Issue: session-answer-delivery

@@ -48,8 +48,6 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 	t.Helper()
 	relay.Arm(1)
 	began := time.Now()
-	// The numerical distinction is the subject: an 8 s request bound, a reconnect within
-	// 2 s (a quarter), and operation completion before 4 s (half), not at the request bound.
 	ctx, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
 	defer cancel()
 	type answer struct {
@@ -61,13 +59,11 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 		err := call(ctx)
 		answers <- answer{err: err, at: time.Now()}
 	}()
-	// These 8 s setup guards test whether the subject applies, not an unrelated delivery
-	// deadline. A send this late already violates the <=2 s reconnect premise from began.
+	// The two waits below only observe the send and the reconnect: a run where either comes later
+	// than leaderReadLostBound/4 after began fails at the check after them either way.
 	testwait.WithinPolling(t, leaderReadLostBound, testwait.Poll, "the relay to count a send of "+relay.Subject(), func() bool { return relay.Sent() >= 1 })
 	before := conn.Stats().Reconnects
 	relay.Drop()
-	// A reconnect observed this late likewise violates the <=2 s premise; the check below
-	// rejects it even when this wider observation guard saw the reconnect.
 	testwait.WithinPolling(t, leaderReadLostBound, testwait.Poll, "the connection to reconnect through the relay", func() bool { return conn.Stats().Reconnects > before })
 	reconnected := time.Now()
 	if took := reconnected.Sub(began); took > leaderReadLostBound/4 {
