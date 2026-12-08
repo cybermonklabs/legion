@@ -197,7 +197,7 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 //     holds such an anchor;
 //   - rewrite, of every ask: a Rewrite that runs or failed is read from ask_rewrites, which keeps
 //     each ask's newest run alone, and whether that run still goes on is a read of the present
-//     (reason E). A read at a cut reads no rewrite (queueAskReadDetails, attachAskReadFields).
+//     (reason E). A read at a cut reads no rewrite (queueAskReadDetails, loadAskEditsAndRewrite).
 //
 // It answers the ids of the asks whose anchor's block id it left out: the read of one ask leaves
 // out the place of that ask's block too (getAsk, anchorAtTheCut). A request at no cut leaves out
