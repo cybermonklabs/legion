@@ -167,9 +167,9 @@ put(
   ].join("\n"),
   0o755
 );
-// go build ... -o <path> ...: writes an executable at <path>, under the working directory
-// start_dispatch builds in (packages/envoy), which the run-server.sh stand-in never runs. Any other
-// call fails.
+// go build ... -o <path> ...: writes an executable at <path>, which start_dispatch names under the
+// work directory ($work/dispatch-server/<checkout hash>/dispatchd-test), outside the label's tree,
+// and which the run-server.sh stand-in never runs. Any other call fails.
 put(
   path.join(bin, "go"),
   [
