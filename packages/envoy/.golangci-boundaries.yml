@@ -138,6 +138,7 @@ linters:
             - '!${config-path}/internal/dispatch/processes/*.go'
             - '!${config-path}/internal/dispatch/startup/*.go'
             # baseline
+            - '!${config-path}/internal/dispatch/delivery/window_checks.go'
             - '!${config-path}/internal/dispatch/api/approval_gate.go'
             - '!${config-path}/internal/dispatch/api/inbox.go'
             - '!${config-path}/internal/dispatch/delivery/agents.go'

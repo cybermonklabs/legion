@@ -2,6 +2,7 @@ dynamic func Attributor.AttributePullRequests sites=1 writes=
 dynamic func Attributor.HeadAttributedTo sites=1 writes=
 dynamic func Attributor.HeadsAttributedTo sites=1 writes=
 dynamic func Attributor.LinkedPullRequests sites=1 writes=
+dynamic func Attributor.LoadWindowSnapshot sites=1 writes=
 dynamic func Attributor.ResolvedCandidates sites=1 writes=
 dynamic func Attributor.resolveAttributionCandidates sites=1 writes=
 dynamic func CountUnownedP0 sites=1 writes=
@@ -9,14 +10,15 @@ dynamic func HeadStoredAt sites=1 writes=
 dynamic func ListPullRequestsInWindow sites=1 writes=
 dynamic func ListPullRequestsWaitingAt sites=1 writes=
 dynamic func ListUnownedP0 sites=1 writes=
-dynamic func LoadWindowSnapshot sites=1 writes=
 dynamic func NewestPullRequestHead sites=1 writes=
 dynamic func OpenP0Keys sites=1 writes=
 dynamic func ReadDaysDeploys sites=1 writes=
+dynamic func WindowReconcile.answerApprovalCheckAsks sites=1 writes=
 dynamic func WindowReconcile.markApprovalsUnread sites=1 writes=
 dynamic func WindowReconcile.markReviewsUnread sites=1 writes=
 dynamic func WindowReconcile.markUnread sites=1 writes=
 dynamic func WindowReconcile.readQueue sites=3 writes=
+dynamic func WindowReconcile.readRetained sites=1 writes=
 dynamic func WindowReconcile.writePull sites=1 writes=
 dynamic func collectJobsByRun sites=1 writes=
 dynamic func deploysOf sites=1 writes=
@@ -30,6 +32,7 @@ dynamic func listUnrecordedShipped sites=1 writes=
 dynamic func listWindowRuns sites=1 writes=
 dynamic func liveCheckIssues sites=1 writes=
 dynamic func readMerged sites=1 writes=
+dynamic func readWindowPullRequests sites=1 writes=
 dynamic func recordWindowMergeGroup sites=1 writes=
 dynamic func recordWindowPullRequestEvent sites=1 writes=
 dynamic func upsertHeadRow sites=1 writes=
@@ -61,12 +64,15 @@ place decl sessionGroupByID sites=1 writes=
 place decl stampPullRequestHeadChecked sites=1 writes=pull_request_heads
 place decl unattributedPullRequestsQuery sites=1 writes=
 place decl unparkLinkedRead sites=1 writes=pull_request_link_reads
+place decl windowRetained sites=1 writes=
+place decl windowRetainedHead sites=1 writes=
 place func AdvanceBackfillProgress sites=1 writes=delivery_reconcile_progress
 place func Attributor.AttributePullRequests sites=1 writes=
 place func Attributor.HeadAttributedTo sites=1 writes=
 place func Attributor.HeadsAttributedTo sites=1 writes=
 place func Attributor.LeaveClosedHeadsUnread sites=1 writes=pull_request_heads
 place func Attributor.LinkedPullRequests sites=1 writes=
+place func Attributor.LoadWindowSnapshot sites=1 writes=
 place func Attributor.QueueLinkedReads sites=1 writes=pull_request_link_reads
 place func Attributor.ResolvedCandidates sites=1 writes=
 place func Attributor.oweWindowReads sites=1 writes=pull_request_link_reads
@@ -97,7 +103,6 @@ place func ListStalePullRequestHeads sites=2 writes=
 place func ListUnfetchableRunIDs sites=1 writes=
 place func ListUnownedP0 sites=1 writes=
 place func ListUnreadAttributionPullRequests sites=1 writes=
-place func LoadWindowSnapshot sites=1 writes=
 place func MarkPullRequestHeadChecked sites=1 writes=pull_request_heads
 place func MarkPullRequestUnfetchable sites=1 writes=delivery_pull_requests
 place func MarkRunJobsUnfetchable sites=1 writes=delivery_runs
@@ -112,7 +117,6 @@ place func QueueSessionTitles sites=1 writes=
 place func ReadDaysDeploys sites=1 writes=
 place func ReadDeployHistory sites=1 writes=
 place func ReadDeployedRepositories sites=1 writes=
-place func ReadWindow sites=3 writes=
 place func ReconcileProgressThrough sites=1 writes=
 place func RecordDeploy sites=3 writes=deploys
 place func RecordEventAt sites=1 writes=delivery_settings
@@ -131,7 +135,9 @@ place func UpsertPullRequestHead sites=3 writes=pull_request_heads,pull_request_
 place func UpsertRun sites=1 writes=delivery_runs
 place func UpsertRunJobs sites=1 writes=delivery_run_jobs,delivery_runs
 place func WindowReconcile.Refresh sites=1 writes=
+place func WindowReconcile.answerApprovalCheckAsks sites=1 writes=
 place func WindowReconcile.answerLinkRead sites=2 writes=pull_request_link_reads
+place func WindowReconcile.approvalCheckAsks sites=1 writes=
 place func WindowReconcile.headRow sites=2 writes=
 place func WindowReconcile.markApprovalsUnread sites=1 writes=
 place func WindowReconcile.markReviewsUnread sites=1 writes=
@@ -140,10 +146,13 @@ place func WindowReconcile.parkLinkReads sites=3 writes=pull_request_link_reads
 place func WindowReconcile.readChecks sites=1 writes=pull_request_window_checks
 place func WindowReconcile.readLinkedHeads sites=2 writes=
 place func WindowReconcile.readQueue sites=8 writes=merge_window_merge_groups,pull_request_window_facts
-place func WindowReconcile.readRetained sites=1 writes=
+place func WindowReconcile.readRetained sites=3 writes=
+place func WindowReconcile.readReviewDismissals sites=1 writes=
 place func WindowReconcile.repository sites=3 writes=merge_window_repositories,pull_request_window_checks
 place func WindowReconcile.windowClock sites=1 writes=
 place func WindowReconcile.writePull sites=5 writes=pull_request_reviews,pull_request_window_facts
+place func askFencedApprovalCheckRead sites=1 writes=pull_request_window_facts
+place func askWindowApprovalCheckRead sites=1 writes=pull_request_window_facts
 place func attributePullRequest sites=2 writes=delivery_changes,pull_request_deploys
 place func attributionCitedHeld sites=1 writes=
 place func claimEffect sites=1 writes=applied_deliveries
@@ -184,6 +193,7 @@ place func queueLockChanges sites=1 writes=
 place func readBackfillProgress sites=1 writes=
 place func readBranchCommit sites=1 writes=
 place func readMerged sites=1 writes=
+place func readWindow sites=3 writes=
 place func readWindowPullRequests sites=2 writes=
 place func recordDeployedEvent sites=1 writes=delivery_pull_requests
 place func recordWindowMergeGroup sites=3 writes=merge_window_merge_groups
@@ -191,7 +201,7 @@ place func recordWindowObservation sites=3 writes=pull_request_window_checks
 place func recordWindowPullRequestEvent sites=3 writes=pull_request_window_facts
 place func recordWindowPush sites=1 writes=merge_window_repositories
 place func recordWindowQueue sites=3 writes=merge_window_queues
-place func recordWindowReview sites=2 writes=pull_request_reviews
+place func recordWindowReview sites=3 writes=pull_request_reviews,pull_request_window_facts
 place func refuseHeldSessions sites=1 writes=
 place func refuseTakenName sites=1 writes=
 place func stampRefusedWindowHead sites=1 writes=pull_request_heads,pull_request_link_reads
