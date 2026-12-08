@@ -20,21 +20,23 @@ const descriptionLimit = 4 << 10
 const descriptionCut = "<the reading is cut here, at 4 KiB>"
 
 // Describe is how a give-up prints a wait's last reading: as fmt's %+v prints it at its top level,
-// so a pointer to a struct, an array, a slice or a map prints & and what it points to, a map
-// prints its entries in the order %+v sorts their keys, and a value with a Format, Error or String
-// method prints by it. Below the top, where %+v prints any pointer as its address, a pointer of an
+// so a pointer to a struct, an array, a slice or a map prints & and what it points to, any other
+// pointer its address (<nil> where it is nil), a map prints its entries in the order %+v sorts
+// their keys, and a value with a Format, Error or String method prints by it, a nil pointer's
+// method among them. Below the top, where %+v prints any pointer as its address, a pointer of an
 // exported field prints the basic value it points to (a bool, a number or a string), or prints by
 // a Format, Error or String method, as a *time.Time does, <nil> where it is nil, and its address
 // otherwise; an element of a slice or a map counts as an exported field's unless an unexported
 // field holds that slice or map. Describe reads nothing behind an unexported field: it calls no
 // method of the field's value or of anything in it, and follows no pointer in it, so the field
 // prints as %+v prints it, a pointer as its address (<nil> where it is nil), and a basic value, a
-// struct, a slice or a map the field holds by value as what it holds. No struct, slice or map
-// behind any pointer is read. Since Describe reads what an exported field's pointer points to, a
-// reading that holds such a pointer to a value a goroutine still writes must be a snapshot its
-// caller takes. A slice or map met again inside its own printing prints <cycle>. Describe's text
-// stays as %+v writes it, and stops with descriptionCut where a give-up line would print more than
-// descriptionLimit bytes of it, each newline and carriage return counted as the two of its escape.
+// struct, a slice or a map the field holds by value as what it holds. Below the top, no struct,
+// slice or map behind any pointer is read. Since Describe reads what an exported field's pointer
+// points to, a reading that holds such a pointer to a value a goroutine still writes must be a
+// snapshot its caller takes. A slice or map met again inside its own printing prints <cycle>.
+// Describe's text stays as %+v writes it, and stops with descriptionCut where a give-up line would
+// print more than descriptionLimit bytes of it, each newline and carriage return counted as the
+// two of its escape.
 func Describe(value any) string {
 	if value == nil {
 		return "<nil>"
@@ -107,20 +109,32 @@ func printedSize(text string) int {
 	return len(text) + strings.Count(text, "\n") + strings.Count(text, "\r")
 }
 
-// top prints v, the reading itself, as %+v prints the value it is handed.
+// top prints v, the reading itself, as %+v prints the value it is handed. A pointer prints by its
+// Format, Error or String method where it has one, a nil one too, so fmt calls a method whose
+// receiver may be nil; otherwise it prints <nil> where it is nil, & and what it points to where
+// that is a struct, an array, a slice or a map, and its address where it is anything else.
 func (d *describer) top(v reflect.Value) {
-	if v.Kind() == reflect.Pointer && !v.IsNil() && !printsByMethod(v) {
+	if v.Kind() != reflect.Pointer {
+		d.value(v)
+		return
+	}
+	switch {
+	case printsByMethod(v):
+		d.text(fmt.Sprintf("%+v", v.Interface()))
+	case v.IsNil():
+		d.text("<nil>")
+	default:
 		switch v.Elem().Kind() {
 		case reflect.Struct, reflect.Array, reflect.Slice, reflect.Map:
 			d.text("&")
 			d.value(v.Elem())
-			return
+		default:
+			d.text(fmt.Sprintf("0x%x", v.Pointer()))
 		}
 	}
-	d.value(v)
 }
 
-// value prints v, part of the reading or the reading itself where top leaves it to value. A value
+// value prints v, part of the reading, or the reading itself where it is no pointer (top). A value
 // reached through an unexported field is one reflect lets no caller interface, so it prints by no
 // method (printsByMethod) and, where it is a pointer, as its address.
 func (d *describer) value(v reflect.Value) {

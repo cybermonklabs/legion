@@ -20,12 +20,12 @@
 // below the top it reads a basic value or calls a Format, Error or String method behind a pointer
 // of an exported field, which prints <nil> where it is nil and its address otherwise, and it reads
 // nothing behind an unexported field (no method of its value, no pointer it holds) and no struct,
-// slice or map behind any pointer (describe). A reading that holds such an exported pointer to a
-// value a goroutine still writes must be a snapshot its caller takes, copied under that value's
-// lock. After the failure of any wait here that gives up, Receive's included, the test's output
-// carries the goroutine stacks as the wait gave up, the dump Go's alarm would print had the wait
-// not given up before it: the waiting goroutine's, then those its test started, bounded
-// (shared.Fail). A wait with a failure text of its own that takes its bound from Bounded,
+// slice or map behind any pointer below the top (describe). A reading that holds such an exported
+// pointer to a value a goroutine still writes must be a snapshot its caller takes, copied under
+// that value's lock. After the failure of any wait here that gives up, Receive's included, the
+// test's output carries the goroutine stacks as the wait gave up, the dump Go's alarm would print
+// had the wait not given up before it: the waiting goroutine's, then those its test started,
+// bounded (shared.Fail). A wait with a failure text of its own that takes its bound from Bounded,
 // Remaining or Context gets the same stacks: its test's cleanup prints them, read as the test
 // ended, when the test has failed after that bound ended (shared.Watch). A watcher first made
 // after its test's body ended keeps no span, but still watches deadline bounds.
