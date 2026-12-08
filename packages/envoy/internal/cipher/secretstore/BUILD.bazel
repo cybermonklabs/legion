@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "secretstore",
+    srcs = [
+        "backend.go",
+        "deadline.go",
+        "options.go",
+        "permissions.go",
+        "store.go",
+        "words.go",
+        "writer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/ratelimit",
+    ],
+)
+
+go_test(
+    name = "secretstore_test",
+    srcs = [
+        "deadline_test.go",
+        "options_test.go",
+        "print_test.go",
+        "store_test.go",
+    ],
+    deps = [
+        ":secretstore",
+        "//packages/envoy/cipheraddr",
+    ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/envoy/internal/cipher/secretstore/aws:all_files",
+        "//packages/envoy/internal/cipher/secretstore/aws/awstest:all_files",
+        "//packages/envoy/internal/cipher/secretstore/backends:all_files",
+        "//packages/envoy/internal/cipher/secretstore/gcp:all_files",
+        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:all_files",
+        "//packages/envoy/internal/cipher/secretstore/memory:all_files",
+        "//packages/envoy/internal/cipher/secretstore/secretstoretest:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+go_test(
+    name = "smoke_test",
+    srcs = [
+        "listener_test.go",
+        "rdsbundle_test.go",
+        "subject_not_deployed_test.go",
+    ],
+    data = [
+        ":commands_go_srcs",  # keep
+        "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        # The image the tests run, which ENVOY_SMOKE_IMAGE names and //packages/envoy:smoke_image
+        # builds: holding it here makes a change to an input of the image reach these tests.
+        "//packages/envoy:smoke_image",  # keep
+    ],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//exec",
+        "@com_github_testcontainers_testcontainers_go//network",
+        "@com_github_testcontainers_testcontainers_go//wait",
+        "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
+    ],
+)
+
+# The systemroots probe rdsbundle_test.go builds with the host go (cmdtest.BuildCommand), as its
+# sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of smoke_test compiles
+# nothing of it.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/envoy/internal/smoke/systemroots",
+    ],
+)
