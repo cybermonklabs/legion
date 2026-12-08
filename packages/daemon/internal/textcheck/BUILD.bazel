@@ -100,7 +100,6 @@ go_test(
         "//packages/daemon/internal/daemon:upgrade_architect_entry_way_back_extract.txt",  # keep
         "//packages/daemon/internal/daemon:upgrade_way_back_extract.txt",  # keep
         "//packages/daemon/internal/launcher:testpg_disk_doc_extract.txt",  # keep
-        "//packages/daemon/internal/runtime/sandbox:eviction_doc_extract.txt",  # keep
         "//packages/daemon/internal/runtime/sandbox:reclaim_doc_extract.txt",  # keep
         "//packages/daemon/internal/store:followed_topic_way_back_extract.txt",  # keep
         "//packages/daemon/internal/store:owner_does_a_step_way_back_extract.txt",  # keep
