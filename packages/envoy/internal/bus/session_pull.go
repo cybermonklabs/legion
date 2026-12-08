@@ -63,10 +63,10 @@ const (
 	// v1.55.0), which Detach's flush keeps for a ctx that has no deadline.
 	sessionPullFlushBound = 10 * time.Second
 	// sessionPullDrainPoll is how often Detach reads whether the pull's inbox subscription has
-	// gone invalid, which is nats.go having handed over every message it held unread. It is the
-	// 10 ms the connection's own drain waits at (Client.drainDeliveries): nats.go runs a
-	// subscription's drain on a goroutine that flushes once and then re-checks on a 100 ms sleep,
-	// so a finer poll observes nothing sooner and only takes the subscription's mutex oftener.
+	// gone invalid. On an open connection that means nats.go handed over every message it held
+	// unread. It is the 10 ms the connection's own drain waits at (Client.drainDeliveries):
+	// nats.go runs a subscription's drain on a goroutine that flushes once and then re-checks on
+	// a 100 ms sleep, so a finer poll observes nothing sooner and only takes its mutex oftener.
 	sessionPullDrainPoll = 10 * time.Millisecond
 	// sessionPullDroppedLogEvery is how often a pull writes its line for a message on its inbox
 	// that its consumer did not deliver (SessionPull.receive): the first, then at most one a
@@ -464,6 +464,8 @@ func (p *SessionPull) WaitConnected(ctx context.Context) bool {
 // reports a drain it stopped waiting for, and one the server did not confirm, on a link that
 // stopped answering or across a reconnect: the server may then still deliver into the inbox, and
 // what it delivers there is not returned.
+// It also reports a closed connection: an invalid subscription on that connection does not prove
+// nats.go handed over every message it held unread.
 func (p *SessionPull) Detach(ctx context.Context) error {
 	p.detachOnce.Do(func() { p.detachErr = p.detach(ctx) })
 	return p.detachErr
@@ -520,6 +522,10 @@ func (p *SessionPull) detach(ctx context.Context) error {
 		// nats.go writes no UNSUB while it reconnects, and sends the draining subscription again
 		// once it has, so the server keeps the inbox's interest.
 		return fmt.Errorf("bus: the connection of the pull of consumer %q reconnected while its inbox subscription drained, so the server may still deliver into it what is then not returned", p.name)
+	case p.watch.conn.IsClosed():
+		// A close invalidates the subscription even when nats.go still holds unread messages;
+		// the confirmed UNSUB alone does not prove those reached receive.
+		return fmt.Errorf("bus: the connection of the pull of consumer %q closed before its inbox subscription's drain could be confirmed complete, so messages nats.go held unread may not be returned: %w", p.name, nats.ErrConnectionClosed)
 	}
 	return nil
 }

@@ -6,8 +6,11 @@ body: |-
   next owner only after the consumer's 60 s ack wait. The hand-over now waits for the drain's own
   end, which on a link that answers nothing comes 10 s after the drain began (nats.go's own flush
   timeout, which the hand-over's own flush keeps), and confirms with the server that the drain
-  took: a hand-over the server did not confirm is logged as failed, not whole. A relay restart
-  that drains a pull which ended waits for that drain within the restart's own 5 s call budget.
+  took: a hand-over the server did not confirm is logged as failed, not whole. A connection
+  that closes before the drain completes also reports a failed hand-over, even after the
+  unsubscribe was confirmed: messages still queued in nats.go may not reach the pull.
+  A relay restart that drains a pull which ended waits for that drain within the restart's
+  own 5 s call budget.
   When the listener stops, every relay hand-over still waiting 1 s after the stop began ends then,
   whether the stop began it or another cancellation did, and is logged as failed, so a stop on a
   hub that answers nothing spends no more than that on them.
