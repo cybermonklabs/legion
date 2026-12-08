@@ -183,7 +183,7 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 	c := Cause{Complete: true}
 	for _, member := range members {
 		if member.Truncated {
-			c.Unknown = fmt.Sprintf("the changes of member #%d could not be read at the tested head", member.Number)
+			c.Unknown = fmt.Sprintf("the changes of member #%d are truncated or unavailable at the tested head", member.Number)
 			break
 		}
 	}
