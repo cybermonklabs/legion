@@ -1134,7 +1134,12 @@ the body the same way, and a retry may succeed, since a proxy or a captive porta
 be got past. Before, its text was handed back as the route's answer, and `dispatch open-asks` read a
 portal's page as no asks at all. Such a 2xx reaches that advice only for a read, a `PUT` or a
 `DELETE`: a keyed write's 2xx, a `POST`'s or a `PATCH`'s, is read by its own table
-(`write-outcome.ts`), which says the write may have landed.
+(`write-outcome.ts`), which says the write may have landed. A 2xx such a read gets that carries
+`Content-Disposition: attachment` is a stored file's bytes, as Dispatch serves a file's version and
+each version a document keeps from the file it was before a Markdown upload made it one, whatever
+their type: it is refused with a plain `Error` before its body is read, never parsed and never
+asked again, since a file saved as JSON can spell any answer, a document version holding `""` among
+them. `docRead` of such a version fails so; `fileVersion` reads its bytes.
 `readRoute` and `sendRoute`, which send the route `dispatch api`'s caller wrote, give every 2xx
 but Dispatch's JSON back as the bytes that came, with its Content-Type (`RouteAnswer`): a file
 version's bytes and a document version's Markdown download are such answers, and an answer that
@@ -1985,7 +1990,7 @@ cannot use (above). A usage error
 includes every refusal of the flags or arguments before any request, and a corrupted `state.json`.
 Under Claude Code the whole output stays under 25,000 characters: the result text is cut to fit,
 the full text written to a file the output names, and the picture lines and follow notice kept.
-The one exception is a call whose whole output is one JSON object (`dispatch issues --json`,
+The one exception is a call whose whole output is one JSON object (a call with `--json`,
 `printsJson`): a cut object is no JSON object, so it is printed whole on every host, and the CLI
 prints its own lines on stderr. A `409 PARENT_STATUS_CONFLICT`, whichever command Dispatch refused,
 prints the refusal, then each issue that holds the rule as `KEY [status] title`, then what to do
@@ -2024,8 +2029,11 @@ a signal ended, and 2 when it refuses its own arguments or cannot start.
 A CI job records its result of a check of the spec files with `dispatch result --project`, the
 one call that is no session's, run under `agent-secrets result-grant`, which gives it the airlock's
 placeholder of its run and no Dispatch credential; a session reads those results, and the results
-Dispatch's own read of a CI-results run writes, with `dispatch results --project`:
-[`docs/ci-results.md`](docs/ci-results.md) says how each works.
+Dispatch's own read of a CI-results run writes, with `dispatch results --project`, and an issue's
+checks with `dispatch results --issue`: [`docs/ci-results.md`](docs/ci-results.md) says how each
+works.
+A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
+`dispatch results` prints, which `dispatch result --retract` takes.
 
 `dispatch-session-state.ts` keeps one directory per session under `DISPATCH_STATE_DIR` (default
 `<XDG_STATE_HOME or ~/.local/state>/dispatch/sessions/<id>`): `state.json` carries what a
@@ -2058,12 +2066,13 @@ requests. A block read (`--ref …#b-…`) reads its block from the document, th
 the message at the cut. `search` sends a search at a cut to `GET /api/v1/search/results`, because
 `everyBuildReadsSearch` sends there each member beyond the ones every build reads.
 
-At a cut the first line of the output is always `Left out at <cut>: …`. It names each part that
-the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in words
-(`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each member that
-`asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a test of
-`dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words for no
-member. A member that a newer Dispatch names and this table does not is named by its JSON
+At a cut the first line of the output is always `Left out at <cut>: …`, except with `--json`,
+where the line goes to stderr and stdout is the JSON alone (`withLeftOut`). It names each part
+that the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in
+words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each
+member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
+test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
+for no member. A member that a newer Dispatch names and this table does not is named by its JSON
 Pointer. Every age and window counts from the cut. `answers` lists what people wrote in the 72
 hours before the cut, and says so. `open-asks` counts each age from the cut. `inbox` counts its
 bands and ages from the cut, and leaves out its `Later` band, because no event records a snooze.
