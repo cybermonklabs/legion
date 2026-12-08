@@ -25,9 +25,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -1452,8 +1454,13 @@ func TestTheBrokerFleetUsesOnlyMatchingLoaderValidation(t *testing.T) {
 			oldDescriptor := descriptorFile(t, binary, loaderSettings(t, v.fleet, nil))
 			newValues := loaderSettings(t, v.fleet, env)
 			newDescriptor := descriptorFile(t, binary, newValues)
+			secrets := make([]memory.Secret, len(v.secrets))
+			for i, secret := range v.secrets {
+				secrets[i] = policytest.Secret(secret.name, secret.owner, secret.tier, secret.value)
+				maps.Copy(secrets[i].Tags, secret.tags)
+			}
 			if code, stdout, stderr := runBinary(t, binary, nil, "profiles", "check", file, "--against", v.profiles,
-				"--config", newDescriptor, "--against-config", oldDescriptor); code != 0 || stderr != "" || strings.Contains(stdout, "UNKNOWN") {
+				"--secrets-json", gcloudList(t, secrets), "--config", newDescriptor, "--against-config", oldDescriptor); code != 0 || stderr != "" || strings.Contains(stdout, "UNKNOWN") {
 				t.Fatalf("source-owned profile/config activation comparison = %d %q %q", code, stdout, stderr)
 			}
 			launched := time.Now()
