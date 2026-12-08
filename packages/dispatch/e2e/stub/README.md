@@ -10,7 +10,8 @@ each row's list in `e2e/stub/answers/rows/` names the inventory entries it is se
 Nothing records: no row replays a recording, and no command writes one.
 
 The HTTP fixture uses a native URL prefilter, so unrelated page and asset URLs do not enter Playwright's route handler.
-The handler keeps `isApiRequest` as the exact classifier and calls `route.fallback()` for prefilter false positives.
+The prefilter must accept every canonical browser URL accepted by `isApiRequest` (`e2e/stub/answers/match.ts`).
+The handler uses that function as the exact classifier and calls `route.fallback()` for prefilter false positives.
 Only the exact API paths reach the row matcher and read-back guard.
 
 A builder's return type is the generated contract's type for its route and status
