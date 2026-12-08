@@ -1,11 +1,8 @@
 load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test")
 
-# The shared target-pattern / `bazel query` module and the script beside it: affected.sh asks
-# bazel-diff which test targets a change reaches (no job runs it any more), and bazel_patterns.py
-# is imported by bazel/coverage-list.py and the CI checks.
+# The shared target-pattern / `bazel query` module, imported by coverage-list.py and CI checks.
 exports_files(
     [
-        "affected.sh",
         "bazel_patterns.py",
     ],
     visibility = ["//visibility:public"],
@@ -25,6 +22,7 @@ harness_test(
     data = [
         "bazel_patterns.py",
         "coverage-list.py",
+        "//.github/scripts:ci-bazel-jobs.test.sh",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:test-lib.sh",

@@ -33,8 +33,8 @@
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it reaches no target's key, whatever test
 #                              reads it.
-#   every-test-target-in-a-configuration each test target of the graph is held by a pattern set of
-#                              a configuration, so a job of every full run requests it.
+#   every-test-target-in-a-configuration each test target of the graph is requested for execution
+#                              or compilation; a manual target must be named by its configuration.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, each context_tree aggregate
@@ -97,7 +97,7 @@ from pathlib import Path
 
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import Graph, expression, path_of  # noqa: E402
+from bazel_patterns import Graph, named_labels, path_of  # noqa: E402
 
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
@@ -618,16 +618,26 @@ def pin_inputs():
 
 
 def every_test_target_in_a_configuration():
-    expressions = [f"tests({expression(pattern_set['patterns'])})"
-                   for configuration in configurations() for pattern_set in configuration["pattern_sets"]]
-    if not expressions:
+    if not any(configuration["pattern_sets"] for configuration in configurations()):
         problems.append(f"{CONFIGURATIONS} names no pattern")
         return
-    unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
-    if unheld is None:
-        problems.append(f"the query of the test targets no configuration holds fails: {error}")
+    try:
+        rules = bazel_patterns.query_rules("tests(//...)", ("tags",))
+    except bazel_patterns.QueryFailed as error:
+        problems.append(f"the query of the test targets and their manual tags fails: {error}")
         return
-    for label in sorted(unheld):
+    every_test = Graph(rules)
+    manual = {label for label, rule in rules.items() if "manual" in rule["tags"]}
+    held = set()
+    for configuration in configurations():
+        named = named_labels(configuration)
+        for pattern_set in configuration["pattern_sets"]:
+            try:
+                held |= every_test.tests(pattern_set["patterns"], named, manual)
+            except bazel_patterns.QueryFailed as error:
+                problems.append(f"{configuration['name']} ({pattern_set['from']}): {error}")
+                return
+    for label in sorted(every_test.labels - held):
         problems.append(f"{label}: no pattern of a configuration of {CONFIGURATIONS} holds it, so no job requests it")
 
 

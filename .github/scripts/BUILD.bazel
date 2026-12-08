@@ -1819,6 +1819,7 @@ exports_files(
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-workflow-files.sh",
+        "ci-bazel-jobs.test.sh",
         "ci-fault-proxy.py",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",

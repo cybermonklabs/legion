@@ -1,15 +1,15 @@
 name: Set up Bazel
 description: >-
   Installs bazelisk as `bazel` on PATH, with the Bazel that .bazelversion names already in
-  bazelisk's cache, so bazelisk downloads nothing; and, where a job asks for it, bazel-diff.
-  Each binary is the row of .github/ci-tools.yaml for the runner's machine (`bazelisk`, `bazel`
-  and `bazel-diff`, or their `-aarch64` rows on an arm64 runner), fetched with
+  bazelisk's cache, so bazelisk downloads nothing.
+  Each binary is the row of .github/ci-tools.yaml for the runner's machine (`bazelisk` and
+  `bazel`, or their `-aarch64` rows on an arm64 runner), fetched with
   .github/scripts/ci-tools.sh and held to the row's one digest, from the release asset or, where
   that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
-  It then writes ~/.bazelrc, which every Bazel command of the job reads (bazel-diff's queries
-  among them), with a repository cache at /tmp/legion-bazel/repository-cache and a repository
-  contents cache at /tmp/legion-bazel/repo-contents-cache: one fixed path outside the runner's
+  It then writes ~/.bazelrc, which every Bazel command of the job reads, with a repository cache
+  at /tmp/legion-bazel/repository-cache and a repository contents cache at
+  /tmp/legion-bazel/repo-contents-cache: one fixed path outside the runner's
   work directory, which a job container's steps see as the same string as a bare job's, so a
   container job restores what a fill on a bare runner saved
   (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why); a disk cache at
@@ -68,11 +68,6 @@ inputs:
       identity (shard-x86-64-1). Defaults to the workflow job id.
     required: false
     default: ""
-  bazel-diff:
-    description: >-
-      'true' to install bazel-diff on PATH as well, for bazel/affected.sh.
-    required: false
-    default: "false"
   restore-fills:
     description: >-
       'false' to restore neither the Go module cache nor Bun's install cache, for the
@@ -148,8 +143,6 @@ runs:
   steps:
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
-      env:
-        WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -161,13 +154,11 @@ runs:
           x86_64)
             bazelisk_row=bazelisk
             bazel_row=bazel
-            bazel_diff_row=bazel-diff
             bazel_machine=x86_64
             ;;
           aarch64 | arm64)
             bazelisk_row=bazelisk-aarch64
             bazel_row=bazel-aarch64
-            bazel_diff_row=bazel-diff-aarch64
             bazel_machine=arm64
             ;;
           *)
@@ -229,10 +220,6 @@ runs:
         )
         echo "LEGION_RUNNER_TOOLS=${runner_tools%% *}" >> "$GITHUB_ENV"
         echo "setup-bazel: LEGION_RUNNER_TOOLS=${runner_tools%% *}"
-        if [ "$WITH_BAZEL_DIFF" = true ]; then
-          ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
-          chmod +x "$bin/bazel-diff"
-        fi
         echo "$bin" >> "$GITHUB_PATH"
         # The caches every Bazel command of this job reads: `common` applies an option to each
         # command that takes it (Bazel 8), so a query uses the repository cache and a test the disk

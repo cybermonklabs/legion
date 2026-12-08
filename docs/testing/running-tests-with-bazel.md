@@ -8,7 +8,6 @@ bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the r
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //.github/scripts:check_workflow_files_test             # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
-bazel/affected.sh origin/main HEAD                                 # test targets bazel-diff reaches from base to head (hashes both commits, stores nothing between runs)
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
 
@@ -75,6 +74,10 @@ A file that only another build tag compiles gets a compile-only `go_test_part` t
 Tag it `manual` and name it in a required build configuration, such as `x86-64-build`.
 `-list <file>` writes each Go file, its constraint, configuration name, compiling target and compile context, or `NONE`.
 `-without <target>` omits that target's host-Go entries to expose files that only those entries compile.
+
+The graph proofs in `bazel/coverage-list.py` and `.github/scripts/ci-bazel-jobs.test.sh` use the same configuration-wide manual-label rule.
+The required-target inventory includes explicitly named compile-only targets, but the comparison with previously executed tests credits only configurations whose command is `test`.
+
 A file that only another platform builds gets a cross `go vet` target, as `//packages/envoy:go_vet_windows` is.
 `go run ./tools/bazelci/cmd/bazel-goversions` prints each module that a shipped binary's recipe links at another version than the one Bazel builds and tests with.
 A target that fetches at its own run time (one that runs the host `go`, starts a container image or downloads anything as it runs) is listed in `bazel/fetch/targets.json`, which gives it a marker of `@cache_fetch_drill` through its macro, so the upstream outage drill can force it to run (`bazel/fetch/repositories.bzl`);

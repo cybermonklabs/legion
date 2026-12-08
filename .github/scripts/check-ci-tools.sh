@@ -79,7 +79,7 @@
 #      it; a .bazelversion with no bazel row is that same download, and is refused too, as is a
 #      bazel row with no readable .bazelversion. The `bazel-aarch64` row answers to it through
 #      the -aarch64 clause below.
-#      The crane, changie, elan, pulumi-cli, temurin-jre, bazel-diff, mise, jj, uv, omp
+#      The crane, changie, elan, pulumi-cli, temurin-jre, mise, jj, uv, omp
 #      and bazelisk rows are their own pins. The worker image takes its pins of mise, jj, uv, Oh
 #      My Pi, bazelisk and Bazel from these rows too: its Dockerfile declares them as ARGs with no
 #      default and each build passes the values `bazel-pins build-args` reads here. The browser
