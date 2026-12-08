@@ -274,8 +274,9 @@ export function AgentMessageComposer({
                 queryKey: agentMessagesQuery(agent.session_id).queryKey,
               });
             }
-            // A focus the send itself took off the field goes back to it, and one a live update
-            // left on the document after the reader moved on stays (`refocusComposer`).
+            // Outside an Inbox thread, `refocusComposer` gives the field back a focus its own send
+            // took and leaves one a live update dropped after the reader moved on. An Inbox
+            // thread's send is landed by the Inbox (`own-send-landing.ts`).
             if (inboxThreadSentBy(sendKey) === undefined) refocusComposer();
             onSent?.(answer);
           }}
