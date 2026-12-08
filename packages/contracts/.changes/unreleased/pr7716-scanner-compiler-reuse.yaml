@@ -3,7 +3,7 @@ body: |-
   The TypeScript copy scan of `bun run contracts:check` still builds one type-checker program for
   each file and its import closure. A program now takes the source files that the preceding program
   of the same configuration parsed and bound, and parses only the rest. Each program caches its
-  module resolutions. The scan's results do not change.
+  module resolutions. Compiler reuse does not change the scan's results.
 
   Workspace imports use the most specific matching export pattern: the longest prefix before
   `*`, then the longest key. Exact exports still win; a selected `null` export blocks the import
@@ -15,6 +15,11 @@ body: |-
   to schema-valued writes at nonliteral keys on that same binding. Calls and aliases retain
   that proof. Each unresolved spread needs its own proof; opaque calls, unrelated writes and
   unselected values still leave the declaration unresolved.
+
+  Schema factories selected at run time retain that provenance even when the checker narrows
+  the callable to one known callback. Fixed selections follow only their selected value, and
+  opaque calls gain no builder exemption. Schema-valued callback literals remain structural
+  candidates at their source.
 time: 2026-12-08T12:50:28Z
 custom:
   Issue: pr7716

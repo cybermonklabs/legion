@@ -551,6 +551,96 @@ describe("runtime builders and schema literals", () => {
     ]);
   });
 
+  test("proves runtime-selected generic factories without exempting fixed or opaque callees", () => {
+    const found = scan(
+      {
+        "specs.ts": lines(
+          "interface SchemaNode<E> { optional(): E; nullable(): E; describe(text: string): E }",
+          "interface SchemaApi<E extends SchemaNode<E>> { string(): E; number(): E }",
+          "type Shape<E extends SchemaNode<E>> = Readonly<Record<string, E>>;",
+          "interface ToolSpec { name: string; arguments: <E extends SchemaNode<E>>(schema: SchemaApi<E>) => Shape<E> }",
+          "declare function extra<E extends SchemaNode<E>>(schema: SchemaApi<E>): Shape<E>;",
+          "export const specs = [",
+          ' { name: "first", arguments: (schema) => ({ va: schema.string(), vb: schema.string(), vc: schema.number() }) },',
+          ' { name: "second", arguments: (schema) => ({ wa: schema.string(), wb: schema.number(), wc: schema.string().optional(), ...extra(schema) }) },',
+          "] as const satisfies readonly ToolSpec[];"
+        ),
+        "a.ts":
+          header +
+          lines(
+            'import { specs } from "./specs";',
+            'const selected = specs.find((candidate) => candidate.name === "second")!;',
+            "declare const choose: number;",
+            "export const Found = z.object(selected.arguments(z as never) as unknown as z.ZodRawShape);",
+            "export const Chosen = z.object(specs[choose].arguments(z as never) as unknown as z.ZodRawShape);",
+            "export const Fixed = z.object(specs[1].arguments(z as never) as unknown as z.ZodRawShape);",
+            "export const At = z.object(specs.at(1)!.arguments(z as never) as unknown as z.ZodRawShape);",
+            "const pinned = { factory: specs[1].arguments };",
+            "const [, { arguments: factory }] = specs;",
+            "export const Property = z.object(pinned.factory(z as never) as unknown as z.ZodRawShape);",
+            "export const Destructured = z.object(factory(z as never) as unknown as z.ZodRawShape);",
+            "declare function opaque(): (typeof specs)[number];",
+            "export const Opaque = z.object(opaque().arguments(z as never) as unknown as z.ZodRawShape);",
+            "const registry = { find(predicate: (candidate: (typeof specs)[number]) => boolean) { return opaque(); } };",
+            'const custom = registry.find((candidate) => candidate.name === "second");',
+            "export const Custom = z.object(custom.arguments(z as never) as unknown as z.ZodRawShape);"
+          ),
+      },
+      {
+        requirements: [
+          ["va", "vb", "vc"],
+          ["wa", "wb", "wc"],
+        ],
+      },
+      true
+    );
+    expect(
+      found.declarations
+        .filter((one) => one.path === "a.ts")
+        .map((one) => [
+          one.symbol,
+          {
+            builder: one.builder !== undefined,
+            unresolved: one.unresolved !== undefined,
+            members: one.members,
+          },
+        ])
+    ).toEqual([
+      ["Found", { builder: true, unresolved: false, members: [] }],
+      ["Chosen", { builder: true, unresolved: false, members: [] }],
+      ...["Fixed", "At", "Property", "Destructured", "Opaque", "Custom"].map((symbol) => [
+        symbol,
+        { builder: false, unresolved: true, members: undefined },
+      ]),
+    ]);
+    expect(
+      found.declarations
+        .filter((one) => one.category === "ts-schema-literal")
+        .map((one) => ({
+          path: one.path,
+          members: one.members,
+          optionalMembers: one.optionalMembers,
+          builder: one.builder !== undefined,
+          unresolved: one.unresolved !== undefined,
+        }))
+    ).toEqual([
+      {
+        path: "specs.ts",
+        members: ["va", "vb", "vc"],
+        optionalMembers: [],
+        builder: false,
+        unresolved: false,
+      },
+      {
+        path: "specs.ts",
+        members: ["wa", "wb", "wc"],
+        optionalMembers: ["wc"],
+        builder: true,
+        unresolved: false,
+      },
+    ]);
+  });
+
   test("reads a fixed array position as its element, while a run-time choice is a builder", () => {
     const found = scan(
       {

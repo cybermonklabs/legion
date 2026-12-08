@@ -1912,6 +1912,8 @@ function literalOrigin(
 interface RuntimeInput {
   reason: string;
   parameters: ts.ParameterDeclaration[];
+  /** The value itself was selected at run time, not merely derived from a parameter. */
+  runtimeSelection?: true;
 }
 
 /** The values runtimeInput already read, and each fixed selection it already followed, so a
@@ -1967,7 +1969,11 @@ function runtimeInput(
   }
   const selection = selectionOf(checker, node);
   if (selection === "runtime")
-    return { reason: "shape comes from a run-time selected spec", parameters: [] };
+    return {
+      reason: "shape comes from a run-time selected spec",
+      parameters: [],
+      runtimeSelection: true,
+    };
   if (selection !== undefined)
     return selectedOrigin(checker, selection.from, [selection.step], seen);
   if (ts.isCallExpression(node)) {
@@ -2138,7 +2144,11 @@ function selectedOrigin(
   }
   const selection = selectionOf(checker, node);
   if (selection === "runtime")
-    return { reason: "shape comes from a run-time selected spec", parameters: [] };
+    return {
+      reason: "shape comes from a run-time selected spec",
+      parameters: [],
+      runtimeSelection: true,
+    };
   if (selection !== undefined)
     return selectedOrigin(checker, selection.from, [selection.step, ...path], seen);
   if (ts.isCallExpression(node)) {
@@ -2305,6 +2315,15 @@ function returnedOrigin(
   );
   const [fn] = bodies;
   if (fn === undefined) return undefined;
+  // A narrowed signature can name one body even when the callable came from a run-time
+  // selection. Read that selection before trusting the body. Do not enter the callable's
+  // unbound body, or share visits with the subsequent read that binds its parameters.
+  const callable = runtimeInput(checker, call.expression, {
+    ...seen,
+    nodes: new Set([...seen.nodes, ...bodies]),
+    selections: new Set(seen.selections),
+  });
+  if (callable?.runtimeSelection) return { origin: callable };
   if (
     bodies.length !== 1 ||
     fn.asteriskToken !== undefined ||
