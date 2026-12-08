@@ -2,7 +2,7 @@ import { expect, jest, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import { type ReactNode, useCallback, useState } from "react";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { thePageLeftItThere } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
@@ -529,6 +529,41 @@ test("a reader inside a long pending Send keeps their line when the row above it
     expect(offsetOf(live, "send:k1")).toBe(-50);
   } finally {
     realClock();
+    live.stop();
+  }
+});
+
+test("a reader inside a long pending Send keeps their line when a row above it changes its text", async () => {
+  const live = startHarness([...SIX, "send:k1"]);
+
+  try {
+    // A turn above the reader is still streaming, so its row holds text. The observer answers
+    // the text's arrival before the reader scrolls back.
+    const row = live.viewport().querySelector('[data-message-id="c"]');
+    if (row === null) throw new Error("the harness draws no turn c");
+    const text = document.createTextNode("writing…");
+    row.append(text);
+    await settle();
+    live.layout({ extraHeight: 300 });
+    live.scroll({ scrollTop: 650 });
+    expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
+
+    // The turn streams on in a commit that does not render the hook: no element changes, only
+    // the row's text node. The harness models its 100 px of growth above every turn. The hook
+    // holds the line in the microtask after that change, before any resize reports it, and moves
+    // the box as the page's own move.
+    text.data = "writing… and a paragraph more";
+    live.layout({ aboveHeight: 100 });
+    await settle();
+    expect(live.position()).toBe(750);
+    expect(thePageLeftItThere(live.viewport())).toBe(true);
+    expect(offsetOf(live, "send:k1")).toBe(-50);
+    live.resize();
+
+    expect(live.position()).toBe(750);
+    expect(live.atEnd()).toBe(false);
+    expect(offsetOf(live, "send:k1")).toBe(-50);
+  } finally {
     live.stop();
   }
 });

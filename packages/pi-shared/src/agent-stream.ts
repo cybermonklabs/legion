@@ -103,6 +103,9 @@ export interface AgentStreamEvent {
   readonly content?: unknown;
 }
 
+/** The first journal position allocated by a host's `nextOrder` counter. */
+export const AGENT_STREAM_FIRST_HOST_ORDER = 1;
+
 /** A row's position on a host's journal timeline, separate from its conversation position. */
 export interface AgentStreamPosition {
   readonly sortAt: number;
@@ -192,7 +195,7 @@ export interface AgentStreamPublisherDeps {
   readonly now: () => number;
   /** The host comes from a journal whose physical order can differ from its timestamps. */
   readonly journalOrder?: boolean;
-  /** Allocate an unanchored row's order on the same timeline as explicit journal positions. */
+  /** Allocate successive positions from `AGENT_STREAM_FIRST_HOST_ORDER` on the journal timeline. */
   readonly nextOrder?: () => number;
 }
 
@@ -1462,7 +1465,7 @@ export class AgentStreamPublisher {
     restartAt?: string
   ): Generator<PositionedTranscriptEntry<M>> {
     let journalAt = Number.NEGATIVE_INFINITY;
-    let index = this.#deps.nextOrder === undefined ? 0 : 1;
+    let index = this.#deps.nextOrder === undefined ? 0 : AGENT_STREAM_FIRST_HOST_ORDER;
     for (const raw of messages) {
       const message = readMessage(raw);
       if (message === null || message.timestamp >= priorTo) continue;

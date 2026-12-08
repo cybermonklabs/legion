@@ -13,6 +13,7 @@ import {
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
+  AGENT_STREAM_FIRST_HOST_ORDER,
   type AgentStreamPosition,
   AgentStreamPublisher,
   agentStreamKey,
@@ -217,8 +218,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let stepAnchor: StepAnchor | undefined
   const positions = new Map<string, AgentStreamPosition>()
   const awaitingPosition = new Map<string, (string | StepAnchor)[]>()
-  let order = 0
-  const nextOrder = (): number => ++order
+  let order = AGENT_STREAM_FIRST_HOST_ORDER
+  const nextOrder = (): number => order++
   let connection = options.connection
   let nativeTranscript: ClaudeTranscript | undefined
   let restored = false

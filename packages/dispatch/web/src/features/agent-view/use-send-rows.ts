@@ -1,5 +1,4 @@
 import type { AgentConversationMessage, MessageWithTrees } from "@legion/contracts";
-import { compareAgentStreamHistoryPosition } from "@legion/contracts/agent-stream";
 import { type RefObject, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { CreateAgentMessageInput } from "../../api/types";
@@ -8,6 +7,8 @@ import { type HeldSend, stoppable, useSessionSendLandings } from "../conversatio
 import { agentMessage, isSessionSend } from "../conversation/send-request";
 import { isViewer } from "../refs/actor";
 import {
+  compareStreamIds,
+  compareStreamOrder,
   type DispatchTurn,
   matchTurnBody,
   type StreamMessage,
@@ -354,12 +355,7 @@ const messageTime = (message: TranscriptMessage): number =>
 /** Arrival against a Send: sort time, publisher position, history tie, then the first snapshot's
  * sequence, which a later snapshot of the same turn keeps. */
 function compareStream(left: StreamPosition, right: StreamPosition): number {
-  return (
-    left.at - right.at ||
-    (left.order ?? 0) - (right.order ?? 0) ||
-    compareAgentStreamHistoryPosition(left, right) ||
-    left.sequence - right.sequence
-  );
+  return compareStreamOrder(left, right) || left.sequence - right.sequence;
 }
 
 function anchorOf(message: TranscriptMessage | undefined): TranscriptTail | null {
@@ -507,15 +503,10 @@ export function placeSendRows(
     return drawn.get(key) ?? (key === row.id ? undefined : drawn.get(row.id));
   }
 
-  // Two streamed rows keep the conversation's own order (`applyRenderableFrame`): the sort time,
-  // the publisher's position, then the id, so a replay draws them as the live view did.
+  // Two streamed rows keep the conversation's own order (`compareMessages`): the sort time, the
+  // publisher's position, the history tie, then the id, so a replay draws them as the live view did.
   function streamOrder(left: StreamPosition, right: StreamPosition): number {
-    return (
-      left.at - right.at ||
-      (left.order ?? 0) - (right.order ?? 0) ||
-      compareAgentStreamHistoryPosition(left, right) ||
-      left.id.localeCompare(right.id)
-    );
+    return compareStreamOrder(left, right) || compareStreamIds(left.id, right.id);
   }
 
   const timeline = [...candidates].sort((left, right) => {

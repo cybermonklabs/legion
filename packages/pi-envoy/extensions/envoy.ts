@@ -4265,24 +4265,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return;
       }
       const subject = agentStreamFramesSubject(session);
-      const order = replace ? undefined : runtimeTranscriptOrder(branch, from + 1, settled);
+      const order = runtimeTranscriptOrder(branch, from + 1, settled);
       const end = order?.end ?? branch.length;
       const managed = managedStreamSession(session, () => branch);
       const daemonRpc = managed && context.mode === "rpc";
       let handled: ReadonlySet<string> | undefined;
-      if (replace || from === -1) {
+      if (from === -1) {
         const entries = context.sessionManager.getEntries();
         handled = handledMessages(entries);
         agentStreamUserOrigins.get(stream)?.restore(entries, managed && context.mode === "tui");
       }
       const dispatchIdOf = (message: unknown) => {
-        const live = replace ? undefined : matchStreamTurn(session, message, daemonRpc);
+        const live = matchStreamTurn(session, message, daemonRpc);
         const tag = messageTag(message);
         if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
         handled ??= handledMessages(context.sessionManager.getEntries());
         return recordedDispatchTurn(handled, message);
       };
-      if (replace || from === -1) {
+      if (from === -1) {
         const inspectedBranch = end === branch.length ? branch : branch.slice(0, end);
         const messages = projectStreamBranch(
           stream,
@@ -4292,11 +4292,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           session,
           dispatchIdOf
         );
-        if (replace) stream.replaceConversation(subject, messages, dispatchIdOf);
-        else {
-          for (const message of messages) {
-            stream.record(subject, message, false, dispatchIdOf(message), "journal");
-          }
+        for (const message of messages) {
+          stream.record(subject, message, false, dispatchIdOf(message), "journal");
         }
       } else {
         for (let index = from + 1; index < end; index += 1) {

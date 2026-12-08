@@ -75,26 +75,14 @@ export const EMPTY_CONVERSATION: AgentConversation = {
 };
 
 /** The time used to place a stream message, not necessarily the time drawn on the turn. */
-export function streamSortTime(message: AgentStreamMessage): number {
+export function streamSortTime(message: Pick<AgentStreamMessage, "at" | "sortAt">): number {
   return message.sortAt ?? message.at;
 }
 
 function clearConversation(state: AgentConversation, fence: number): AgentConversation {
   if (fence <= (state.applied.conversation ?? 0)) return state;
-  const { historyMessages: _earlier, ...header } = state;
-  const applied: Record<string, number> = { conversation: fence };
-  for (const [id, seq] of Object.entries(state.applied)) {
-    if (id === "conversation") continue;
-    if ((!id.startsWith("m:") && !id.startsWith("t:")) || seq > fence) applied[id] = seq;
-  }
-  return {
-    ...header,
-    applied,
-    messages: state.messages.filter((message) => Object.hasOwn(applied, `m:${message.id}`)),
-    results: Object.fromEntries(
-      Object.entries(state.results).filter(([id]) => Object.hasOwn(applied, `t:${id}`))
-    ),
-  };
+  const cleared = resetStreamedTurns(state, fence);
+  return { ...cleared, applied: { ...cleared.applied, conversation: fence } };
 }
 
 /** A new chain replaces older turns but keeps frames that arrived after its boundary. */
@@ -115,26 +103,39 @@ export function resetStreamedTurns(state: AgentConversation, boundary: number): 
   };
 }
 
-function readableHistoryTie({ historyTie }: AgentStreamMessage): string | undefined {
+function readableHistoryTie({
+  historyTie,
+}: Pick<AgentStreamMessage, "historyTie">): string | undefined {
   // A publisher can send a tie this build does not understand. It is not part of the turn's
   // identity or a reason to discard the frame.
   return isAgentStreamHistoryTie(historyTie) ? historyTie : undefined;
 }
 
-export function compareMessages(left: AgentStreamMessage, right: AgentStreamMessage): number {
-  const time = streamSortTime(left) - streamSortTime(right);
+type StreamOrderKey = Pick<AgentStreamMessage, "at" | "sortAt" | "historyTie" | "order">;
+
+/** Sort time, publisher position, then readable history tie. Callers add their id or sequence tie. */
+export function compareStreamOrder(left: StreamOrderKey, right: StreamOrderKey): number {
+  const leftAt = streamSortTime(left);
+  const rightAt = streamSortTime(right);
+  const time = leftAt - rightAt;
   if (time !== 0) return time;
   const order = (left.order ?? 0) - (right.order ?? 0);
   if (order !== 0) return order;
-  const position = compareAgentStreamHistoryPosition(
-    { ...left, at: streamSortTime(left) },
-    { ...right, at: streamSortTime(right) },
+  return compareAgentStreamHistoryPosition(
+    { at: leftAt, historyTie: left.historyTie },
+    { at: rightAt, historyTie: right.historyTie },
     readableHistoryTie
   );
-  if (position !== 0) return position;
-  return (
-    left.id.localeCompare(right.id) || (left.id < right.id ? -1 : left.id === right.id ? 0 : 1)
-  );
+}
+
+/** The conversation's last tie between two streamed messages: the ids in locale order, then by
+ *  code unit for two different ids the locale ranks alike. */
+export function compareStreamIds(left: string, right: string): number {
+  return left.localeCompare(right) || (left < right ? -1 : left === right ? 0 : 1);
+}
+
+export function compareMessages(left: AgentStreamMessage, right: AgentStreamMessage): number {
+  return compareStreamOrder(left, right) || compareStreamIds(left.id, right.id);
 }
 
 /** The frame the view applies once its active chain began at `afterSeq`: one that checks out, and
