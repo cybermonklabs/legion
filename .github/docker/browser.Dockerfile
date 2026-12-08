@@ -19,7 +19,7 @@
 # of mcr.microsoft.com/playwright:v1.64.1-noble, row playwright-v1.64.1-noble-2f05f8a7;
 # 990,220,611 bytes compressed in 7 layers for linux/amd64.
 #
-# PostgreSQL 18 carries pgvector and pg_textsearch 1.3.1, and the server's postgresql.conf.sample
+# PostgreSQL 18 carries pgvector and pg_textsearch 1.5.1, and the server's postgresql.conf.sample
 # preloads pg_textsearch, so every cluster the Dispatch browser harness's own initdb makes
 # preloads it (packages/dispatch/e2e/harness-postgres.ts).
 #
@@ -69,10 +69,10 @@ RUN set -eu; \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
-# v1.3.1, packages/daemon/docker/worker.Dockerfile's ARG PG_TEXTSEARCH_COMMIT copied across. Fetch
+# v1.5.1, packages/daemon/docker/worker.Dockerfile's ARG PG_TEXTSEARCH_COMMIT copied across. Fetch
 # the commit, not a movable tag, and skip PGXS's LLVM bitcode.
 RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git 578ff529894992fb9e67cae4c69424e65c84868e \
+    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e \
     && git checkout --detach FETCH_HEAD \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
@@ -80,7 +80,7 @@ RUN git init \
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
-LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with PostgreSQL 18, pgvector and pg_textsearch 1.3.1, weed, jq, python3 with PyYAML, flock, a C/C++ toolchain and a DejaVu core font: the image every CI job that can launch WebKit or Firefox runs in"
+LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with PostgreSQL 18, pgvector and pg_textsearch 1.5.1, weed, jq, python3 with PyYAML, flock, a C/C++ toolchain and a DejaVu core font: the image every CI job that can launch WebKit or Firefox runs in"
 
 # What the base image already carries, read from its own config history and then from the built
 # image rather than guessed: node 26 and npm (NODE_VERSION=26, not 24), yarn, curl, wget, gpg,
@@ -168,18 +168,9 @@ RUN set -eux; \
       # extractZip execs `unzip` on Linux (dist/setup/index.js, extractZipNix). Without it
       # ./.github/actions/setup-bun fails in a container before anything else runs.
       unzip \
-      # A C and C++ toolchain, for the dependency whose prebuilt binary is not there to be
-      # downloaded: `bun install --frozen-lockfile` falls back to building that package from
-      # source with node-gyp, which runs make and a compiler. The bare ubuntu-24.04 runner
-      # these jobs ran on until this image carries build-essential, so that fallback compiled
-      # there and nobody had to think about it. This container had nothing to fall back to:
-      # job 128723749461 died inside `bun install` with
-      # `gyp ERR! stack Error: not found: make` before a browser started, because
-      # better-sqlite3 12.11.1's prebuilt download was answering 5xx through that run. No
-      # green leg's log holds `node-gyp` at all, so the source build is the exception -- which
-      # is what makes it worth carrying here rather than reading again at the next 5xx, since
-      # an image that is occasionally less survivable than the runner it replaces is this
-      # issue's own failure mode in a new coat.
+      # This image keeps a C and C++ toolchain. CI workspace installs now pass
+      # --ignore-scripts, so better-sqlite3's lifecycle script no longer downloads or compiles
+      # its native binding during those installs.
       #
       # build-essential and not a hand-picked `make gcc g++`: gcc pulls libc6-dev and g++
       # pulls libstdc++-13-dev either way, so the trio is 41 new packages and 236 MiB
@@ -266,9 +257,9 @@ RUN set -eux; \
 RUN set -eu; \
     pgbin=/usr/lib/postgresql/18/bin; \
     sharedir=$("$pgbin/pg_config" --sharedir); \
-    grep -Eq "^default_version[[:space:]]*=[[:space:]]*'1[.]3[.]1'[[:space:]]*$" \
+    grep -Eq "^default_version[[:space:]]*=[[:space:]]*'1[.]5[.]1'[[:space:]]*$" \
       "$sharedir/extension/pg_textsearch.control" \
-      || { echo 'pg_textsearch.control: expected default_version 1.3.1' >&2; exit 1; }; \
+      || { echo 'pg_textsearch.control: expected default_version 1.5.1' >&2; exit 1; }; \
     test -f "$("$pgbin/pg_config" --pkglibdir)/pg_textsearch.so"; \
     grep -Fx "shared_preload_libraries = 'pg_textsearch'" "$sharedir/postgresql.conf.sample"; \
     test "$(id -u pwuser)" = "$RUNNER_UID"; \

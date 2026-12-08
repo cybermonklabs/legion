@@ -26,7 +26,7 @@
 #      is still in conflict, since the documents are emitted from its Go and the files that reads.
 #   3. The generated types are rendered again from the documents the tree now holds.
 #   4. Each module leaves the commit (`git rm --cached`, `jj file untrack`) and stays on disk,
-#      ignored: main holds neither in a commit and every `bun install` renders both. A branch that
+#      ignored: main holds neither in a commit, and scripts/gen-api.ts renders both. A branch that
 #      changed one met main's deletion as a conflict, which this resolves.
 #   5. It fails while the commit still holds a module, so a merge that would carry one back stops
 #      here rather than reaching main.
@@ -112,7 +112,7 @@ if [ -n "$held" ]; then
     "before this merge goes further" >&2
   exit 1
 fi
-echo "adopt-api-layout: ${generated[*]} are in no commit (every bun install renders them); the files" \
+echo "adopt-api-layout: ${generated[*]} are in no commit (scripts/gen-api.ts renders them); the files" \
   "stay on disk"
 
 left=$(unmerged)
