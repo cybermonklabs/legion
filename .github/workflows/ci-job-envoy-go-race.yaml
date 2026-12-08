@@ -63,9 +63,9 @@ jobs:
     # runs that package's two forced-order rows: 5 minutes more, as for cmd/listener, so 96. The
     # script's own test compiles two more hooked builds, up to 5 minutes each. One fixture has one
     # test that skips. The other has one passing, one failing and one skipping test. The tests in
-    # each fixture finish at once, so 106. The connections report's own minute makes 107 in all,
-    # under 110. "Test forced-order.sh's refusals" took 6 s at head d3598391 in run 46117989670
-    # (job 140896159680), against 3 s at main c1ab2b6f in run 46117567959.
+    # each fixture finish at once, so 106. The step that reads the service's settings back adds its
+    # 2, so 108, and the connections report's own minute makes 109 in all, under 110. The step that
+    # checks the service's max_connections sets no timeout, so the sum leaves it out.
     timeout-minutes: 110
     services:
       postgres:
@@ -75,7 +75,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"

@@ -1,0 +1,57 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "ci-report_lib",
+    srcs = [
+        "files.go",
+        "main.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/ci-report",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/specgraph",
+        "//packages/envoy/internal/dispatch/specreport",
+        "//packages/envoy/internal/runnerlog",
+    ],
+)
+
+go_binary(
+    name = "ci-report",
+    embed = [":ci-report_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "ci-report_test",
+    srcs = [
+        "action_test.go",
+        "helpers_test.go",
+        "main_test.go",
+        "record_test.go",
+        "stub_test.go",
+        "timeout_words_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//.github/actions/dispatch-results:action.yml",  # keep
+        "//packages/envoy/internal/dispatch/specreport:files_testdata_spec_any",  # keep
+        "//packages/envoy/internal/dispatch/specreport:testdata/cached.jsonl",  # keep
+        "//packages/envoy/internal/dispatch/specreport:testdata/report.jsonl",  # keep
+    ],
+    embed = [":ci-report_lib"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/specgraph",
+        "//packages/envoy/internal/dispatch/specreport",
+        "//packages/envoy/testexec",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
