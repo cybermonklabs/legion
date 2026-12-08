@@ -59,7 +59,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 // budget left them.
 func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
-	const budget = 20
+	budget := MinBudget()
 	want, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
