@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fakegcs",
+    srcs = [
+        "fakegcs.go",
+        "objects.go",
+        "signing.go",
+        "uploads.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/repocache/fakegcs",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "fakegcs_test",
+    srcs = ["fake_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":fakegcs"],
+    # Its tests start NATS containers through the runner's Docker (testnats), and run the host go
+    # with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testwait",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//iterator",
+    ],
+)

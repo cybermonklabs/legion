@@ -133,6 +133,24 @@ const DSNSetting = "DATABASE_URL"
 // database is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and
 // ConnConfig's parse answers too), since Dispatch logs it.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
+	return open(ctx, databaseURL, productionPoolSizes)
+}
+
+// OpenWithin is Open for a test process that may open budget connections to Postgres in all: each
+// pool PoolSizes names is sized to fit it (ScaledPoolSizes), so the Dispatch processes a test suite
+// starts fit a test server too small for production's sizes. cmd/dispatch calls it only under
+// DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET set, which no deployment sets. A budget
+// below MinBudget is refused.
+func OpenWithin(ctx context.Context, databaseURL string, budget int) (*Store, error) {
+	sizes, err := ScaledPoolSizes(budget)
+	if err != nil {
+		return nil, err
+	}
+	return open(ctx, databaseURL, sizes)
+}
+
+// open is Open with each pool PoolSizes names at sizes.
+func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -149,7 +167,7 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sharedPoolSize
+	config.MaxConns = sizes.Shared
 	// kept for one release: older-writer-unmark
 	config.ConnConfig.RuntimeParams[StoreMarkerWriterSetting] = "on"
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
@@ -161,7 +179,7 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: NewPool(pool)}, nil
+	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
