@@ -1,0 +1,13 @@
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# A manual stamped run's status command: see the header of bazel/go/contract-order-status.sh.
+# keep
+exports_files(
+    ["contract-order-status.sh"],
+    visibility = ["//scripts:__pkg__"],
+)
