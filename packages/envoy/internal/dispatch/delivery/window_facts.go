@@ -65,9 +65,8 @@ type PullRequestReview struct {
 // carries it, and holds mergewindow.UnreadReviews while the snapshot ReadWindow read the pull
 // request's reviews in holds an approval no writers-only read has returned (readWindowPullRequests);
 // it is sorted, each name once. Mergeable is GitHub's answer for the current head and base branch.
-// UNKNOWN clears that affirmative answer but retains a known conflict. MergeableBaseSHA records
-// GitHub's baseRefOid at the pull request's last push, not the base branch's current head, and is
-// not a readiness condition: the window's conflict worker checks against the current base.
+// UNKNOWN clears that affirmative answer but retains a known conflict. The window's conflict
+// worker checks against the current base.
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
 // which can also include neutral and skipped runs.
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
@@ -89,7 +88,6 @@ type WindowFacts struct {
 	StackBaseRef          *string
 	Unread                []string
 	Mergeable             string
-	MergeableBaseSHA      string
 	approvalHistory       *windowApprovalHistory // nil until a complete, current historical read
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
@@ -896,7 +894,7 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, pulls, repo str
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
-			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Mergeable, &f.MergeableBaseSHA,
+			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Mergeable,
 			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &history,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered); err != nil {
 			return p, err
@@ -1010,7 +1008,6 @@ func windowPullRequestsQuery(linkedFrom string) string {
 				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
 				else $5::text
 			end,
-			coalesce(f.mergeable_base_sha, ''),
 			c.head_sha, c.settlement, coalesce(c.unread, true),
 			` + linkedFrom + `,
 			case when f.approval_history_at = f.updated_at then f.approval_history end,

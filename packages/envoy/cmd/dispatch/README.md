@@ -990,12 +990,11 @@ If the head write commits first, the pass sees the open or merged head and does 
 A refresh whose attribution a later link change overtook before its write leaves the head row unread again and owes the window one more read (`leaveUnreadIfOvertaken`).
 GraphQL's `stack` field supplies stack membership.
 A refused stack field marks the stack unread.
-GraphQL's `mergeable` and `baseRefOid` fields supply GitHub's mergeable answer and its base commit under the same write fence.
+GraphQL's `mergeable` field supplies GitHub's mergeable answer under the same write fence.
 `CONFLICTING` records the answered head and base branch, and clears the affirmative answer.
-`MERGEABLE` records its head, base branch and base commit, and clears the conflicting pair.
+`MERGEABLE` records its head and base branch, and clears the conflicting pair.
 An `UNKNOWN`, null or absent answer clears the affirmative answer and retains a known conflict.
 Only an answer at the current pull-request head and base branch applies.
-The recorded `baseRefOid` is the base at the pull request's last push, not the live base branch's head, and is diagnostic rather than a readiness condition.
 A push or retarget cannot reuse an answer from a different head/base-branch pair; the window's conflict worker checks against the current base.
 With an approval check configured, the same fields also ask GitHub for the check at the pull request's head (`delivery.windowApprovalCheckSelection`): the head branch's last commit, the check suites there of the configured App, each with its own App and commit, and each suite's latest run of the check's name.
 The suites are filtered by the App alone: GitHub's suite filter by name (`CheckSuiteFilter.checkName`) selects a suite by its own name, not by a run's, and on 2026-12-07 it answered no suite at a head of cybermonklabs/legion where the runs' filter by that name (`CheckRunFilter.checkName`) found three runs.
@@ -5051,15 +5050,6 @@ The `(repo, at)` index serves the shadow report's time-range reads.
 A new table and index: no existing rows are read, locked or rewritten, and older builds neither read nor write them, so both builds can serve together.
 Its census answers `0`.
 An image rollback leaves the table intact.
-
-Migration `20261208015133_pull_request_window_facts_mergeable_base_sha` adds nullable `mergeable_base_sha`, GitHub's `baseRefOid` recorded with an affirmative answer under the same event fence.
-That commit is the base at the pull request's last push, not the live base branch's head, and is diagnostic rather than a readiness condition.
-The affirmative answer applies by head and base branch; the window's conflict worker checks compatibility with the current base.
-A `CONFLICTING`, `UNKNOWN`, null or absent answer clears the recorded commit with the affirmative pair.
-The column has no default or check; the migration adds no backfill and rewrites no rows.
-The runner bounds acquisition of the table lock, which lasts through commit.
-Older builds ignore the column, so both builds can serve together and an image rollback leaves it intact.
-Its census answers `0`.
 
 Migration `20261129203708_pull_request_heads_open_unread` sets `checked_at` to null on every open row of `pull_request_heads`, once.
 From this release the reconcile's head pass reads an open row only while no read has decided it (`delivery.ListStalePullRequestHeads`), where it read every open row again once its read was 4.5 minutes old.

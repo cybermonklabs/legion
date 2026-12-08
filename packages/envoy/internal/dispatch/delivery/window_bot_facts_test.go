@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The merge bot takes a pull request into a group only where strict successes stand at its
-// current head and GitHub answers MERGEABLE for that head and base branch. GitHub's baseRefOid
-// can predate the current base branch: the window's conflict worker checks current-base conflicts.
+// The merge bot takes a pull request into a group only where strict successes stand at its current
+// head and GitHub answers MERGEABLE for that head and base branch. The window's conflict worker
+// checks against the current base.
 func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -56,7 +56,6 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		pass := func(step string, mergeable any) {
 			t.Helper()
 			pull := windowTestPull(7, "main")
-			pull["baseRefOid"] = "base"
 			if mergeable != nil {
 				pull["mergeable"] = mergeable
 			}
@@ -96,44 +95,14 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}
 	})
 
-	t.Run("a MERGEABLE answer does not require a live baseRefOid", func(t *testing.T) {
-		t.Parallel()
-		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-		for _, tc := range []struct {
-			name, answerBase, currentBase, want string
-		}{
-			{"current base", "base", "base", mergewindow.MergeableYes},
-			{"base moved after the answer", "base", "base-next", mergewindow.MergeableYes},
-			{"baseRefOid predates the current base", "base-other", "base", mergewindow.MergeableYes},
-			{"base commit absent", "", "base", mergewindow.MergeableYes},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				pull := windowTestPull(7, "main")
-				pull["mergeable"], pull["baseRefOid"] = "MERGEABLE", tc.answerBase
-				fake.mu.Lock()
-				fake.pulls = []map[string]any{pull}
-				fake.mu.Unlock()
-				if err := r.Pass(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set base_sha = $1 where repo = 'acme/widgets'`, tc.currentBase); err != nil {
-					t.Fatal(err)
-				}
-				if got := windowSnapshotPull(t, t.Context(), r.pool, 7).Mergeable; got != tc.want {
-					t.Fatalf("MERGEABLE at base %q with current base %q = %q, want %q", tc.answerBase, tc.currentBase, got, tc.want)
-				}
-			})
-		}
-	})
-
 	t.Run("a stacked MERGEABLE answer survives a lower layer's push", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "branch-7")
 		lower := windowTestPull(7, "main")
-		lower["mergeable"], lower["baseRefOid"] = "MERGEABLE", "base"
+		lower["mergeable"] = "MERGEABLE"
 		upper := windowTestPull(8, "branch-7")
-		upper["mergeable"], upper["baseRefOid"] = "MERGEABLE", "head-7"
+		upper["mergeable"] = "MERGEABLE"
 		for _, pull := range []map[string]any{lower, upper} {
 			pull["stack"] = map[string]any{"number": 1, "baseRefName": "main"}
 		}

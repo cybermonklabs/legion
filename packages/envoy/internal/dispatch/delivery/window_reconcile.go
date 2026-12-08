@@ -858,8 +858,8 @@ const windowHistoryArgs = `first:20,states:[APPROVED,DISMISSED]`
 const windowHistoryNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt authorCanPushToRepository author{login} commit{oid}}`
 
 // windowPullSelection reads the stack, latest opinions, independent approval history and GitHub's
-// mergeable answer with the base commit it names, in the same response as the head.
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName baseRefOid isCrossRepository isDraft mergeable stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `} reviews(` + windowHistoryArgs + `){` + windowHistoryNodes + `}`
+// mergeable answer in the same response as the head and base branch.
+const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `} reviews(` + windowHistoryArgs + `){` + windowHistoryNodes + `}`
 
 // windowApprovalCheckPage is the most check suites of the App, and the most runs of the check's
 // name in each suite, a read of the approval check takes: an answer with more pages of either is
@@ -1027,7 +1027,6 @@ type windowGitHubPull struct {
 	Head                string                     `json:"headRefOid"`
 	HeadRef             string                     `json:"headRefName"`
 	BaseRef             string                     `json:"baseRefName"`
-	BaseSHA             string                     `json:"baseRefOid"`
 	Cross               *bool                      `json:"isCrossRepository"`
 	Draft               bool                       `json:"isDraft"`
 	Mergeable           string                     `json:"mergeable"`
@@ -1597,10 +1596,9 @@ func (r *WindowReconcile) readReviewDismissals(ctx context.Context, repo windowR
 // a merge.
 //
 // The read's mergeable answer goes in the same fenced write. CONFLICTING records its head and
-// base branch, MERGEABLE clears that conflict and records its head, base branch and base commit.
-// UNKNOWN or no answer clears the affirmative MERGEABLE record, but retains a known conflict
-// while GitHub computes the next answer. The recorded baseRefOid is the base at the pull request's
-// last push, not the live base branch; ReadWindow pairs the answer by head and base branch alone.
+// base branch. MERGEABLE records its own pair and clears that conflict. UNKNOWN or no answer
+// clears the affirmative MERGEABLE pair, but retains a known conflict while GitHub computes the
+// next answer. ReadWindow applies either pair only at the same head and base branch.
 //
 // Where an approval check is configured, the read of it at the head this read answered goes in
 // the same fenced write too: checkRun and checkAnswered are p's answer of it
@@ -1755,7 +1753,6 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			conflicting_base_ref = case $15::text when 'CONFLICTING' then $7 when 'MERGEABLE' then null else conflicting_base_ref end,
 			mergeable_head = case $15::text when 'MERGEABLE' then $3 else null end,
 			mergeable_base_ref = case $15::text when 'MERGEABLE' then $7 else null end,
-			mergeable_base_sha = case $15::text when 'MERGEABLE' then nullif($25::text, '') else null end,
 			approval_check_head = case when $17 then $3 else approval_check_head end,
 			approval_check_name = case when $17 then $18 else approval_check_name end,
 			approval_check_run_id = case when $17 then $19::bigint else approval_check_run_id end,
@@ -1771,7 +1768,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			unread = `+unreadEdit("$11", "$12")+`
 		from stamp where repo = $1 and number = $2`,
 		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, p.Mergeable, history,
-		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, p.BaseSHA); err != nil {
+		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started); err != nil {
 		return false, err
 	}
 	// A refresh may have checked for queue work before it saw the new base.
