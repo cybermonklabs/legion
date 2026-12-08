@@ -7,10 +7,11 @@ description: >-
   model's lean-toolchain file and on the digest of the runner's elan row, which a step before the
   restore reads with `install.sh --row-digest`.
   install.sh writes a marker of the row in the elan home after it installs elan. On a cache hit
-  the marker names the runner's row, so the install prints that row and fetches nothing, and the
-  toolchain is already there. Where the home holds no elan, no marker or the marker of another
-  row, it installs the row's elan over the home and keeps its toolchains, and on a miss `lake`
-  installs the toolchain on its first build. install.sh's header says how the marker decides.
+  the marker names the runner's row and the elan's version is the row's, so the install prints
+  that row and fetches nothing, and the toolchain is already there. Where the home holds no elan,
+  no marker, the marker of another row or an elan of another version, it installs the row's elan
+  over the home and keeps its toolchains, and on a miss `lake` installs the toolchain on its first
+  build. install.sh's header says how the marker decides.
 
   The `elan` row of .github/ci-tools.yaml, or its `elan-aarch64` row on an arm64 runner, names the
   version, the one sha256 of the whole release tarball that both sources are checked against, and

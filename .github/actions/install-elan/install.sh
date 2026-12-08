@@ -15,11 +15,13 @@
 # The marker <elan home>/install-elan-row names the row the home holds, in one line:
 #   <row name> <version> <digest>
 # This script writes it after each install that succeeded, and prints the row.
-# Where <elan home>/bin/elan is executable and the marker is the line of this runner's row, the
-# script prints that row and fetches and installs nothing.
+# Where <elan home>/bin/elan is executable, the marker is the line of this runner's row and the
+# second word of `elan --version` is the row's version, the script prints that row and fetches
+# and installs nothing.
 # Otherwise it says why: the home holds no elan, it holds an elan and no marker (an elan home
-# a person made has none), or its marker names another row, the same version with another digest
-# included. Then it fetches the row's tarball through ci_tools_fetch and runs the row's elan-init
+# a person made has none), its marker names another row, the same version with another digest
+# included, or its elan answers another version or none (after `elan self update`, for one).
+# Then it fetches the row's tarball through ci_tools_fetch and runs the row's elan-init
 # over that home. elan-init installs over an elan home and keeps the toolchains in it, so the
 # script deletes no file of the home but its own marker. It removes the marker just before
 # elan-init runs, and writes it only once elan-init and `elan --version` have succeeded, so an
@@ -100,8 +102,22 @@ elif [[ $held != "$wanted" ]]; then
   printf "install-elan: the marker of %s names '%s' and this runner's row is '%s', so this installs the %s row over it and keeps its toolchains\n" \
     "$elan_home" "$held" "$wanted" "$row"
 else
-  print_row
-  exit 0
+  # The marker names the row elan-init installed; elan's own answer says the binary is still it.
+  found_version=''
+  if found=$("$elan_home/bin/elan" --version); then
+    read -r _ found_version _ <<<"$found"
+  fi
+  if [[ $found_version == "$version" ]]; then
+    print_row
+    exit 0
+  fi
+  if [[ -n $found_version ]]; then
+    printf "install-elan: the marker of %s names this runner's row, but its elan answers version %s and the row's is %s, so this installs the %s row over it and keeps its toolchains\n" \
+      "$elan_home" "$found_version" "$version" "$row"
+  else
+    printf "install-elan: the marker of %s names this runner's row, but its elan answers no version this run can read and the row's is %s, so this installs the %s row over it and keeps its toolchains\n" \
+      "$elan_home" "$version" "$row"
+  fi
 fi
 
 primary=$(ci_tools_field "$row" primary)

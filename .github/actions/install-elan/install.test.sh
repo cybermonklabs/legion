@@ -4,11 +4,13 @@
 # an elan home. A home with no elan gets the row's elan and the marker. A home whose marker names
 # the row is left as it was: nothing is fetched and no elan-init runs. A home whose marker names
 # the row and that holds no executable elan gets the row's elan, on aarch64 from the elan-aarch64
-# row. A home whose marker names the same version with another digest, or another row, and a home
-# with an elan and no marker, as a person's own, get the row's elan-init over them and the marker,
-# and keep every other file they held, a toolchain among them. An install that fails writes no
-# marker, and one whose elan-init fails leaves none. The output of an install that succeeds, and
-# of a home left as it was, names the row, its version and its digest on one line.
+# row. A home whose marker names the same version with another digest, or another row, a home
+# whose marker names the row and whose elan answers another release, as after
+# `elan self update`, and a home with an elan and no marker, as a person's own, get the row's
+# elan-init over them and the marker, and keep every other file they held, a toolchain among
+# them. An install that fails writes no marker, and one whose elan-init fails leaves none. The
+# output of an install that succeeds, and of a home left as it was, names the row, its version
+# and its digest on one line.
 #
 # NO CASE REACHES THE NETWORK. The script runs from a copy of the checkout's layout: install.sh,
 # .github/scripts/ci-tools.sh where the repository keeps it, and a fixture .github/ci-tools.yaml
@@ -252,6 +254,22 @@ check "exits 0" "$(is "$status" 0)"
 check "fetches nothing" "$(is "$(fetched)" "")"
 check "runs no elan-init" "$(is "$(ran_init)" "")"
 check "every file of the home is as it was" "$(is "$(files_of "$home")" "$before")"
+check "the output names the row" "$(names_row "$out" elan 1.2.3 "$X86")"
+
+echo "case: a home whose marker names the row and whose elan is another release gets the row's elan-init over it"
+# person_home's elan answers `elan 0.9.0`, as an elan that updated itself after the install would
+# answer another version than the marker's row.
+home="$work/homes/other-release"
+person_home "$home"
+printf 'elan 1.2.3 %s\n' "$X86" > "$home/install-elan-row"
+before=$(kept "$home")
+run x86_64 "$home"
+check "exits 0" "$(is "$status" 0)"
+check "fetches the elan row's tarball" "$(is "$(fetched)" "$X86_ADDRESS")"
+check "runs its elan-init over the home" "$(is "$(ran_init)" "$(init_over "$home")")"
+check "the marker names the row" "$(is "$(marker_of "$home")" "elan 1.2.3 $X86")"
+check "the home's elan is now the row's release" "$(is "$("$home/bin/elan" --version)" 'elan 1.2.3 (fixture x86_64)')"
+check "every other file of the home is as it was" "$(is "$(kept "$home")" "$before")"
 check "the output names the row" "$(names_row "$out" elan 1.2.3 "$X86")"
 
 echo "case: a marker of the same version with another digest gets the row's elan-init over the home"

@@ -809,8 +809,8 @@ A step before each of the two restores and before the elan job's lookup reads th
 A new row is a new key: the elan job fills that entry once, and each reader then hits it.
 The elan job runs no setup-go and fills no Go family.
 install-elan puts elan under $RUNNER_TEMP/elan with the marker install-elan-row, which names the row it installed, and `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job saves the home after install-elan has written the marker of the row the key names, so a reader that restores that entry finds the marker of its own row, and install-elan prints that row and fetches nothing.
-When install.sh is given a home with no marker or with the marker of another row, such as an elan home a person made, it runs the row's elan-init over the home, which keeps its toolchains, and writes the marker.
+The elan job saves the home after install-elan has written the marker of the row the key names, so a reader that restores that entry finds the marker of its own row, and the elan's version is the row's, so install-elan prints that row and fetches nothing.
+When install.sh is given a home with no marker, with the marker of another row or with an elan of another version, such as an elan home a person made or updated, it runs the row's elan-init over the home, which keeps its toolchains, and writes the marker.
 An entry is never changed once it is saved, and the restores ask for their exact key alone, with no restore-keys.
 So under a key without the digest, an entry saved before the marker existed would hold no marker on every restore, and every run that restored it would run elan-init over it again.
 The digest makes the key one that no such entry was saved under.
