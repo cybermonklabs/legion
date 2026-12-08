@@ -702,6 +702,7 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 		{"copied_from_document", "dispatch://TEST/artifact/other", `copied_from_document="dispatch://TEST/artifact/other"`},
 	} {
 		t.Run(tc.attribute, func(t *testing.T) {
+			t.Parallel()
 			// Settling past the run (pastTheRun), so no settlement timer versions alice's second
 			// answer or writes the row back over the forgery before the named version holds both,
 			// however long a loaded machine takes between the requests; every settlement the test

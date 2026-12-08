@@ -32,9 +32,12 @@ import (
 func TestTheWritersOwnAnswerOrReplyDismissesTheThreadForThem(t *testing.T) {
 	t.Parallel()
 	f := newOwnDismissFixture(t)
-	t.Run("I1: every write into a thread is listed with the route that reaches it, and only a person's own answer or reply dismisses", func(t *testing.T) {
-		rows := ownDismissInventory(f)
+	rows := ownDismissInventory(f)
+	t.Run("the source lists every write into a thread", func(t *testing.T) {
+		t.Parallel()
 		requireEveryWriteIntoAThreadIsListed(t, rows)
+	})
+	t.Run("I1: every write into a thread is listed with the route that reaches it, and only a person's own answer or reply dismisses", func(t *testing.T) {
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {
 				t.Logf("%s via %s (dismisses: %t)", row.site, row.route, row.dismisses)

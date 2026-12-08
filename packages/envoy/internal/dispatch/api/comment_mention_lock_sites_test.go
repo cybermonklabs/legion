@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -76,7 +77,27 @@ func TestTheLockSiteListNamesTheSendersLocks(t *testing.T) {
 		}
 		sources[name] = source
 	}
-	problems := lockSiteProblems(t, sources)
+	positions := token.NewFileSet()
+	parsed := map[string]*ast.File{}
+	for _, file := range parseSources(t, positions, sources) {
+		parsed[positions.Position(file.Pos()).Filename] = file
+	}
+	problemsFor := func(changed map[string][]byte) []string {
+		files := make([]*ast.File, 0, len(changed))
+		for name, source := range changed {
+			file := parsed[name]
+			if file == nil || !bytes.Equal(source, sources[name]) {
+				var err error
+				file, err = parser.ParseFile(positions, name, source, parser.SkipObjectResolution)
+				if err != nil {
+					t.Fatalf("parse %s: %v", name, err)
+				}
+			}
+			files = append(files, file)
+		}
+		return lockSiteProblems(t, positions, files)
+	}
+	problems := problemsFor(sources)
 	t.Logf("the list names %d lock sites; problems: %q", len(mentionSenderLockSites), problems)
 	if len(problems) != 0 {
 		t.Fatalf("the claim model's lock-site list (mentionSenderLockSites) does not match the sender's source:\n%s",
@@ -91,7 +112,7 @@ func TestTheLockSiteListNamesTheSendersLocks(t *testing.T) {
 	renamed := plantedLockSources(t, sources, declared, func(source string) string {
 		return strings.ReplaceAll(source, declared, "func (m *mentionSender) claimKnownRenamed(")
 	})
-	planted := lockSiteProblems(t, renamed)
+	planted := problemsFor(renamed)
 	t.Logf("control, claimKnown renamed: %q", planted)
 	if len(planted) != 2 || !strings.Contains(planted[0], `"claimKnown"`) || !strings.Contains(planted[1], `"claimKnownRenamed"`) {
 		t.Fatalf("control: with claimKnown renamed the guard reports %q, want the listed name gone and the renamed method unlisted", planted)
@@ -140,7 +161,7 @@ func TestTheLockSiteListNamesTheSendersLocks(t *testing.T) {
 				return strings.Replace(source, unpark, unpark+plant.source, 1)
 			})
 		}
-		found := lockSiteProblems(t, faulty)
+		found := problemsFor(faulty)
 		t.Logf("control, %s: %q", plant.name, found)
 		if len(found) != 1 || !strings.Contains(found[0], plant.want) {
 			t.Fatalf("control: with %s the guard reports %q, want one problem saying %q", plant.name, found, plant.want)
@@ -166,8 +187,8 @@ func plantedLockSources(t *testing.T, sources map[string][]byte, anchor string, 
 	return planted
 }
 
-// lockSiteProblems is what is wrong with mentionSenderLockSites against sources, this package's
-// non-test files by name (TestTheLockSiteListNamesTheSendersLocks): each name the list holds that
+// lockSiteProblems is what is wrong with mentionSenderLockSites against the parsed package's
+// non-test files (TestTheLockSiteListNamesTheSendersLocks): each name the list holds that
 // no function taking the sender's lock has, then, sorted, each function taking it that the list
 // does not name, each lock whose frame the model reads under no function's name, and each use of
 // the mutex the guard cannot follow or whose type it cannot read.
@@ -176,10 +197,8 @@ func plantedLockSources(t *testing.T, sources map[string][]byte, anchor string, 
 // types are all it needs, since an expression that selects mu selects a field of a type this
 // package declares, and the sender's mutex is one object, mentionSender's mu field. An expression
 // that selects mu on a value whose type rests on an import is reported, not passed.
-func lockSiteProblems(t *testing.T, sources map[string][]byte) []string {
+func lockSiteProblems(t *testing.T, positions *token.FileSet, files []*ast.File) []string {
 	t.Helper()
-	positions := token.NewFileSet()
-	files := parseSources(t, positions, sources)
 	info := &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
 		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},

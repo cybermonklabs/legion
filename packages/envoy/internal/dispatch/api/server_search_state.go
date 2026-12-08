@@ -102,6 +102,9 @@ type serverSearchState struct {
 	// holds is ended at a bound of its own rather than at production's fifteen seconds, on that
 	// test's server alone and on no server of the tests beside it.
 	searchBound time.Duration
+	// searchKeywordScanOverride replaces the keyword transaction's settings on this server alone.
+	// Nil keeps searchKeywordScan and the unchanged beginSearchScan path. Only tests set it.
+	searchKeywordScanOverride []string
 	// searchCutKeywordBudget overrides the part of the bound a search at a cut keeps for the
 	// keyword statement its meaning timeout falls back to (searchBoundsAtACut); zero, which every
 	// server the deployment builds leaves it, means searchKeywordBudgetAtACut. Only a test sets

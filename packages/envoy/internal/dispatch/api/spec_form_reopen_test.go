@@ -56,6 +56,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 			broken := fault.node != control.node
 			name := path + ", " + fault.name + ", in an edit while the issue is closed"
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: 20 * time.Millisecond})
 				documents := tree.deps.Docs.(*docs.Service)
 				issue := createFormIssue(t, tree.handler, tree.root, name, fault.document(fault.clean))
@@ -112,6 +113,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				name, edit = "a reopen that leaves "+owed+", a broken edit while the issue is closed", fault.broken
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				unsettled := owed == "an edit not yet settled"
 				// Drive settlement explicitly so the timer cannot move the approval
 				// before the test reads the version selected by the reopen.

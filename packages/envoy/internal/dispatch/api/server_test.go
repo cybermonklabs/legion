@@ -837,10 +837,10 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 	return response
 }
 
-// databaseFingerprint hashes every row of every table, so a test can tell a request wrote nothing
-// anywhere: no row inserted, updated or deleted. A test whose earlier requests left writes running
-// waits them out before its first fingerprint (awaitBackgroundWrites): one that commits between two
-// fingerprints reads as the write of the request between them.
+// databaseFingerprint hashes every row of every table in one statement and one snapshot, so a
+// test can tell whether a request inserted, updated or deleted any row. A test whose earlier
+// requests left writes running waits them out before its first fingerprint (awaitBackgroundWrites):
+// a write that commits between two fingerprints looks like a write by the request between them.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -855,16 +855,31 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
-	fingerprint := make(map[string]string, len(tables))
-	for _, table := range tables {
-		var digest string
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
-			pgx.Identifier{table}.Sanitize(),
-		)).Scan(&digest); err != nil {
-			t.Fatalf("fingerprint %s: %v", table, err)
+	var query strings.Builder
+	args := make([]any, len(tables)+1)
+	args[0] = pgx.QueryExecModeExec // Send the statement without a separate prepare round trip.
+	for i, table := range tables {
+		if i > 0 {
+			query.WriteString(" union all ")
 		}
+		fmt.Fprintf(&query,
+			`select $%d::text, count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
+			i+1, pgx.Identifier{table}.Sanitize(),
+		)
+		args[i+1] = table
+	}
+	rows, err = database.Pool.Query(ctx, query.String(), args...)
+	if err != nil {
+		t.Fatalf("query table fingerprints: %v", err)
+	}
+	fingerprint := make(map[string]string, len(tables))
+	var table, digest string
+	_, err = pgx.ForEachRow(rows, []any{&table, &digest}, func() error {
 		fingerprint[table] = digest
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read table fingerprints: %v", err)
 	}
 	return fingerprint
 }

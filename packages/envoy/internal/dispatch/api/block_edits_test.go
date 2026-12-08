@@ -389,12 +389,16 @@ func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 // and a block over an item's text leaves no empty paragraph before its nested list.
 func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 	t.Parallel()
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
+	fixture := func(t *testing.T) (http.Handler, *docs.Service) {
+		t.Helper()
+		var documentService *docs.Service
+		handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+			documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+			t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
+			return documentService
+		})
+		return handler, documentService
+	}
 	const (
 		paragraph  = "Intro.\n\nBody.\n\nAfter.\n"
 		listItem   = "Intro.\n\n- Body.\n- two\n"
@@ -406,14 +410,14 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 		footnote   = "x[^1]\n\n[^1]: Body.\n"
 		code       = "Intro.\n\n```\nBody.\n```\n"
 	)
-	text := func(artifactID string) string {
+	text := func(t *testing.T, documentService *docs.Service, artifactID string) string {
 		markdown, err := documentService.Text(context.Background(), artifactID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return markdown
 	}
-	suggest := func(t *testing.T, key, spec, with string) (issueKey, artifactID string, comment model.Comment) {
+	suggest := func(t *testing.T, handler http.Handler, key, spec, with string) (issueKey, artifactID string, comment model.Comment) {
 		t.Helper()
 		issue := createInteractionIssue(t, handler, key, "accept "+with, spec)
 		created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -479,11 +483,13 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 		{"nothing over a document's only paragraph", "Body.\n", "", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			issueKey, artifactID, comment := suggest(t, "K"+string(rune('A'+index/26))+string(rune('A'+index%26)), test.spec, test.with)
+			t.Parallel()
+			handler, documentService := fixture(t)
+			issueKey, artifactID, comment := suggest(t, handler, "K"+string(rune('A'+index/26))+string(rune('A'+index%26)), test.spec, test.with)
 			if accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
 				t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 			}
-			if after := text(artifactID); after != test.want {
+			if after := text(t, documentService, artifactID); after != test.want {
 				t.Fatalf("after accepting = %q, want %q", after, test.want)
 			}
 			if test.with == "" {
@@ -501,17 +507,21 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 		})
 	}
 	// An unclosed `---` that opens the document is a rule there, as `***` is.
-	opening := map[string]string{}
-	for index, with := range []string{"---", "***"} {
-		_, artifactID, comment := suggest(t, "H"+string(rune('A'+index)), "# Body.\n\nText.\n", with)
-		if accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
-			t.Fatalf("accept %q: status=%d body=%s", with, accepted.Code, accepted.Body.String())
+	t.Run("an unclosed opening fence", func(t *testing.T) {
+		t.Parallel()
+		handler, documentService := fixture(t)
+		opening := map[string]string{}
+		for index, with := range []string{"---", "***"} {
+			_, artifactID, comment := suggest(t, handler, "H"+string(rune('A'+index)), "# Body.\n\nText.\n", with)
+			if accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
+				t.Fatalf("accept %q: status=%d body=%s", with, accepted.Code, accepted.Body.String())
+			}
+			opening[with] = text(t, documentService, artifactID)
 		}
-		opening[with] = text(artifactID)
-	}
-	if opening["---"] != opening["***"] {
-		t.Fatalf("accepting `---` over an opening heading = %q, want what `***` writes, %q", opening["---"], opening["***"])
-	}
+		if opening["---"] != opening["***"] {
+			t.Fatalf("accepting `---` over an opening heading = %q, want what `***` writes, %q", opening["---"], opening["***"])
+		}
+	})
 }
 
 // acceptCase is a suggestion of with over quote in a document seeded with spec, after replacing
@@ -591,12 +601,6 @@ func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Servi
 // beside it in the same block, is stored, and a second task item emptied is still refused.
 func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 	t.Parallel()
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
 	const (
 		callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::"
 		task    = "leaves blocks the document reads back otherwise (a task item reads back as a plain list item); reject the suggestion"
@@ -658,6 +662,13 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 		{name: "text in a paragraph already reading back with a literal backslash", spec: "Body. more\\\nxyz\n\nAfter.\n", quote: "Body.", emptied: "xyz", with: "Changed.", want: "Changed. more\\\n\n\nAfter.\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var documentService *docs.Service
+			handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+				documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+				t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
+				return documentService
+			})
 			checkAccept(t, handler, documentService, "L"+string(rune('A'+index/26))+string(rune('A'+index%26)), test)
 		})
 	}

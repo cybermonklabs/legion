@@ -49,25 +49,26 @@ func heavyWrites() []heavyWrite {
 // here.
 func TestHeavyDocumentWriteVerdicts(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createArtifactIssue(t, handler)
-	write := func(t *testing.T, name, body string, stored bool) {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-			"name": name, "content": body,
-		}, "alice")
-		if stored {
-			if response.Code != http.StatusCreated {
-				t.Fatalf("%s (%d characters): status=%d body=%s, want 201", name, len(body), response.Code, response.Body.String())
-			}
-			return
-		}
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_MARKDOWN"`) {
-			t.Fatalf("%s (%d characters): status=%d body=%s, want 400 INVALID_MARKDOWN", name, len(body), response.Code, response.Body.String())
-		}
-	}
 	for index, heavy := range heavyWrites() {
 		t.Run(heavy.name, func(t *testing.T) {
+			t.Parallel()
+			handler := newTestHandler(t)
+			issue := createArtifactIssue(t, handler)
+			write := func(t *testing.T, name, body string, stored bool) {
+				t.Helper()
+				response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+					"name": name, "content": body,
+				}, "alice")
+				if stored {
+					if response.Code != http.StatusCreated {
+						t.Fatalf("%s (%d characters): status=%d body=%s, want 201", name, len(body), response.Code, response.Body.String())
+					}
+					return
+				}
+				if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_MARKDOWN"`) {
+					t.Fatalf("%s (%d characters): status=%d body=%s, want 400 INVALID_MARKDOWN", name, len(body), response.Code, response.Body.String())
+				}
+			}
 			write(t, fmt.Sprintf("heavy-%d.md", index), heavy.body, heavy.stored)
 		})
 	}

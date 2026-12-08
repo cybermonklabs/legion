@@ -19,11 +19,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -356,30 +359,51 @@ const asOfStatementLength = 600
 // 404 at the cut. And each row must send at least one statement that the store bound under the
 // cut, so that no row passes with nothing to hold.
 //
-// The world, the cut, the fill and what a statement may scan outside the shadows are the
-// parent's. Each row's reads then run as a subtest of its own, named by the row's route, one row
-// after another. A row's subtest sends its reads, waits for their detached work
-// (awaitBackgroundWrites), and holds each statement that the probe recorded from its first read
-// on (relationProbe.take): its reads' own, and any that a read at the cut sent on a context of
-// its own. The parent holds a statement that the probe recorded outside every row's reads.
+// The completed world includes the probe schema. Each row owns its clone, probe, plan cache and
+// counters. Its reads finish their detached work before its probe is consumed. Statements recorded
+// during the parent's construction are held separately, before the row children start.
 func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	createAsOfProbe(t, database)
 	probe := newRelationProbe()
-	rig := newAsOfRigOn(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = probe
-		config.PrepareConn = probe.prepare
-	}))
-	world := seedAsOfWorld(t, rig.handler, rig.database)
-	callers := rig.callers(t)
-	rig.settle(t)
-	cut := rig.cut(t)
-	awaitDatabasePast(t, rig.database, cut.Time())
-	world.writeAfterTheCut(t, rig.handler)
-	rig.settle(t)
-	fillTextVersionsPast(t, rig.database, cut)
-	cutCaller := rig.cutCaller(t, cut)
+	var world *asOfWorld
+	var cut asof.Cut
+	template := storetest.Built{Key: t.Name() + "/" + uuid.NewString(), Build: func(ctx context.Context, databaseURL string) error {
+		started := time.Now()
+		defer func() { t.Logf("relation-probe world build: %s", time.Since(started)) }()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		defer database.Pool.Close()
+		createAsOfProbe(t, database)
+		traced := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.Tracer = probe
+			config.PrepareConn = probe.prepare
+		})
+		defer traced.Pool.Close()
+		traced.TextVersionsReachMargin = asOfReachMargin
+		broker := ciphertokentest.NewStubBroker(t)
+		handler, deps, served, stop := newStoppableRegisteredTestServer(t, testServerOptions{
+			store: traced, envoyURL: newAsOfListener(t), testHooks: true, brokerTokens: stubBrokerTokens(t, broker),
+		})
+		defer stop()
+		rig := &asOfRig{brokerTokenRig: &brokerTokenRig{
+			handler: handler, deps: deps, database: traced, broker: broker, served: served,
+		}, key: newBrokerCaller(t)}
+		world = seedAsOfWorld(t, rig.handler, rig.database)
+		rig.callers(t)
+		rig.settle(t)
+		cut = rig.cut(t)
+		awaitDatabasePast(t, rig.database, cut.Time())
+		world.writeAfterTheCut(t, rig.handler)
+		rig.settle(t)
+		fillTextVersionsPast(t, rig.database, cut)
+		rig.cutCaller(t, cut)
+		return nil
+	}}
+	started := time.Now()
+	database := storetest.OpenBuilt(t, template)
+	t.Logf("relation-probe world preparation and parent clone: %s", time.Since(started))
 
 	shadowed := map[string]bool{}
 	// materialize makes each shadow of a bound statement materialized, and collapse writes each
@@ -421,70 +445,73 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		outside["public."+name] = true
 	}
 
-	// plans is the plan of each statement that the store bound under the cut, by its materialized
-	// SQL and its arguments, kept across the rows. recorded, bound and scannedOutside count the
-	// statements of the whole test, for its log.
-	plans := map[string]map[string]bool{}
-	scannedOutside := map[string]int{}
-	recorded, bound := 0, 0
-	// hold holds statements to the two rules and fails t once for each failure, with each read
-	// whose statement failed so. It answers how many statements of each route the store bound
-	// under the cut.
-	hold := func(t *testing.T, statements []probedStatement) map[string]int {
-		t.Helper()
-		failures := map[string][]string{}
-		fail := func(failure string, read asOfProbeRead) {
-			if reads := failures[failure]; !slices.Contains(reads, read.String()) {
-				failures[failure] = append(reads, read.String())
+	type probeResult struct {
+		recorded, bound, plans int
+		scannedOutside         map[string]int
+	}
+	check := func(t *testing.T, database *store.Store, probe *relationProbe, rig *asOfRig,
+		callers []asOfReader, cutCaller asOfReader, rows []asOfRow) probeResult {
+		// Every call owns its plan cache and statement counts.
+		plans := map[string]map[string]bool{}
+		scannedOutside := map[string]int{}
+		recorded, bound := 0, 0
+		// hold holds statements to the two rules and fails t once for each failure, with each read
+		// whose statement failed so. It answers how many statements of each route the store bound
+		// under the cut.
+		hold := func(t *testing.T, statements []probedStatement) map[string]int {
+			t.Helper()
+			failures := map[string][]string{}
+			fail := func(failure string, read asOfProbeRead) {
+				if reads := failures[failure]; !slices.Contains(reads, read.String()) {
+					failures[failure] = append(reads, read.String())
+				}
 			}
-		}
-		boundByRoute := map[string]int{}
-		recorded += len(statements)
-		for _, statement := range statements {
-			var postgres *pgconn.PgError
-			if errors.As(statement.err, &postgres) && strings.HasPrefix(postgres.Message, asOfProbeRaise) {
-				fail(postgres.Message+": "+describe(statement.sql), statement.read)
-				continue
-			}
-			if !statement.atCut && !probe.shadowsFirst.MatchString(statement.sql) || !planned(statement.sql) {
-				continue
-			}
-			bound++
-			boundByRoute[statement.read.route]++
-			if statement.err != nil {
-				fail(fmt.Sprintf("a statement that the store bound under the cut ended with %v, so the test cannot plan it: %s",
-					statement.err, describe(statement.sql)), statement.read)
-				continue
-			}
-			variant := materialized.Replace(statement.sql)
-			key := variant + "\x00" + fmt.Sprint(statement.args...)
-			scans, done := plans[key]
-			if !done {
-				var err error
-				if scans, err = explainScans(t.Context(), database, variant, statement.args, shadowed); err != nil {
-					fail(fmt.Sprintf("EXPLAIN of a statement that the store bound under the cut fails: %v: %s", err, describe(statement.sql)), statement.read)
+			boundByRoute := map[string]int{}
+			recorded += len(statements)
+			for _, statement := range statements {
+				var postgres *pgconn.PgError
+				if errors.As(statement.err, &postgres) && strings.HasPrefix(postgres.Message, asOfProbeRaise) {
+					fail(postgres.Message+": "+describe(statement.sql), statement.read)
 					continue
 				}
-				plans[key] = scans
-			}
-			for relation := range scans {
-				scannedOutside[relation]++
-				if !outside[relation] {
-					fail(fmt.Sprintf("a statement that the store bound under the cut scans %s outside the shadows, which no shadow reads "+
-						"and neither asof.MachineryTables nor asof.CutReadTables lists: %s", relation, describe(statement.sql)), statement.read)
+				if !statement.atCut && !probe.shadowsFirst.MatchString(statement.sql) || !planned(statement.sql) {
+					continue
+				}
+				bound++
+				boundByRoute[statement.read.route]++
+				if statement.err != nil {
+					fail(fmt.Sprintf("a statement that the store bound under the cut ended with %v, so the test cannot plan it: %s",
+						statement.err, describe(statement.sql)), statement.read)
+					continue
+				}
+				variant := materialized.Replace(statement.sql)
+				key := variant + "\x00" + fmt.Sprint(statement.args...)
+				scans, done := plans[key]
+				if !done {
+					var err error
+					if scans, err = explainScans(t.Context(), database, variant, statement.args, shadowed); err != nil {
+						fail(fmt.Sprintf("EXPLAIN of a statement that the store bound under the cut fails: %v: %s", err, describe(statement.sql)), statement.read)
+						continue
+					}
+					plans[key] = scans
+				}
+				for relation := range scans {
+					scannedOutside[relation]++
+					if !outside[relation] {
+						fail(fmt.Sprintf("a statement that the store bound under the cut scans %s outside the shadows, which no shadow reads "+
+							"and neither asof.MachineryTables nor asof.CutReadTables lists: %s", relation, describe(statement.sql)), statement.read)
+					}
 				}
 			}
+			for _, failure := range slices.Sorted(maps.Keys(failures)) {
+				t.Errorf("%s\n    in: %s", failure, strings.Join(failures[failure], "\n        "))
+			}
+			return boundByRoute
 		}
-		for _, failure := range slices.Sorted(maps.Keys(failures)) {
-			t.Errorf("%s\n    in: %s", failure, strings.Join(failures[failure], "\n        "))
-		}
-		return boundByRoute
-	}
 
-	// A statement that the probe recorded before the first row's reads is held here.
-	hold(t, probe.take())
-	for _, row := range asOfEqualityRows {
-		t.Run(row.route, func(t *testing.T) {
+		// A statement that the probe recorded before the first row's reads is held here.
+		hold(t, probe.take())
+		for _, row := range rows {
 			for _, read := range row.reads(world) {
 				for _, caller := range append(slices.Clone(callers), cutCaller) {
 					target := read.target
@@ -505,15 +532,46 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 			if hold(t, probe.take())[row.route] == 0 {
 				t.Errorf("%s: its reads at the cut sent no statement that the store bound under the cut, so the test holds nothing of it", row.route)
 			}
+		}
+		// So is one that it recorded after the last row's.
+		hold(t, probe.take())
+
+		return probeResult{recorded: recorded, bound: bound, plans: len(plans), scannedOutside: scannedOutside}
+	}
+	results := make([]probeResult, len(asOfEqualityRows)+1)
+	results[0] = check(t, database, probe, nil, nil, asOfReader{}, nil)
+	for index, row := range asOfEqualityRows {
+		t.Run(row.route, func(t *testing.T) {
+			t.Parallel()
+			started := time.Now()
+			database := storetest.OpenBuilt(t, template)
+			probe := newRelationProbe()
+			rig := newAsOfRigOn(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.ConnConfig.Tracer = probe
+				config.PrepareConn = probe.prepare
+			}))
+			t.Logf("relation-probe route clone and server: %s", time.Since(started))
+			callers := rig.callers(t)
+			cutCaller := rig.cutCaller(t, cut)
+			results[index+1] = check(t, database, probe, rig, callers, cutCaller, []asOfRow{row})
 		})
 	}
-	// So is one that it recorded after the last row's.
-	hold(t, probe.take())
-
-	seen := make([]string, 0, len(scannedOutside))
-	for _, relation := range slices.Sorted(maps.Keys(scannedOutside)) {
-		seen = append(seen, fmt.Sprintf("%s (%d)", relation, scannedOutside[relation]))
-	}
-	t.Logf("the cut is %s; %d statements recorded, %d bound under the cut, %d distinct plans; scanned outside the shadows: %s",
-		cut, recorded, bound, len(plans), strings.Join(seen, ", "))
+	t.Cleanup(func() {
+		recorded, bound, plans := 0, 0, 0
+		scannedOutside := map[string]int{}
+		for _, result := range results {
+			recorded += result.recorded
+			bound += result.bound
+			plans += result.plans
+			for relation, count := range result.scannedOutside {
+				scannedOutside[relation] += count
+			}
+		}
+		seen := make([]string, 0, len(scannedOutside))
+		for _, relation := range slices.Sorted(maps.Keys(scannedOutside)) {
+			seen = append(seen, fmt.Sprintf("%s (%d)", relation, scannedOutside[relation]))
+		}
+		t.Logf("the cut is %s; %d statements recorded, %d bound under the cut, %d distinct route-local plans; scanned outside the shadows: %s",
+			cut, recorded, bound, plans, strings.Join(seen, ", "))
+	})
 }

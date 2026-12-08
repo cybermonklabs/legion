@@ -651,11 +651,12 @@ func roundTripOf(t *testing.T, handler http.Handler, kind, text string, newDocum
 // answered "" either way.
 func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createArtifactIssue(t, handler)
-	uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
 	for index, test := range roundTripRefusals(t) {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			handler := newTestHandler(t)
+			issue := createArtifactIssue(t, handler)
+			uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
 			// The rendering main's parse stores for the text, which the round trip without
 			// new_document answers where the row names no other answer (requireReplacementAnswer),
 			// built at most once for both ways the text is sent, and only where it is compared.
@@ -695,6 +696,9 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	// a new document's refusals, and is answered "" with no mark, as the markdown round trip
 	// answered such a body before it made any refusal.
 	t.Run("a body naming no text", func(t *testing.T) {
+		t.Parallel()
+		handler := newTestHandler(t)
+		createArtifactIssue(t, handler)
 		for _, pattern := range []string{markdownRoundTripPattern, fileRoundTripPattern} {
 			for _, body := range []map[string]any{{}, {"new_document": true}} {
 				empty := dispatchRequest(t, handler, http.MethodPost, pattern, body, "alice")
@@ -710,6 +714,9 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	// Text of whitespace alone that the seed takes is answered "", whether the seed stores it empty
 	// or keeps it (markdownRoundTrip).
 	t.Run("text of whitespace alone", func(t *testing.T) {
+		t.Parallel()
+		handler := newTestHandler(t)
+		createArtifactIssue(t, handler)
 		for _, space := range []string{"   \n", "\u00a0\n"} {
 			for _, newDocument := range []bool{false, true} {
 				answered := roundTripOf(t, handler, "inline", space, newDocument)
@@ -724,6 +731,10 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	within := strings.Repeat("* a\n", 9_000)
 	want := strings.Repeat("- a\n", 9_000)
 	t.Run("text within both limits", func(t *testing.T) {
+		t.Parallel()
+		handler := newTestHandler(t)
+		issue := createArtifactIssue(t, handler)
+		uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
 		t.Run("round trips", func(t *testing.T) {
 			for _, newDocument := range []bool{false, true} {
 				answered := roundTripOf(t, handler, "inline", within, newDocument)

@@ -426,18 +426,17 @@ func requireSupersededByTheWrite(t *testing.T, handler http.Handler, fixture rea
 // decision (requireSupersededByTheWrite).
 func TestAReadingKeepsAPersonsApprovalOfTheCurrentSpec(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "TEST", "name": "TEST project",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	fixture := func(t *testing.T, ordinal int) (http.Handler, *store.Store, readingFixture) {
+		t.Helper()
+		handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": "TEST", "name": "TEST project",
+		}, "alice"); response.Code != http.StatusCreated {
+			t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+		}
+		return handler, database, approvedReadingSpec(t, handler, database, fmt.Sprintf("Reading fixture %d", ordinal))
 	}
 	issues := 0
-	fixture := func(t *testing.T) readingFixture {
-		t.Helper()
-		issues++
-		return approvedReadingSpec(t, handler, database, fmt.Sprintf("Reading fixture %d", issues))
-	}
 	for _, write := range readingWrites {
 		for _, upload := range []bool{true, false} {
 			if !upload && write.edit == nil {
@@ -447,8 +446,11 @@ func TestAReadingKeepsAPersonsApprovalOfTheCurrentSpec(t *testing.T) {
 			if upload {
 				how = "an upload of the whole document"
 			}
+			issues++
+			ordinal := issues
 			t.Run(write.name+", by "+how, func(t *testing.T) {
-				spec := fixture(t)
+				t.Parallel()
+				handler, database, spec := fixture(t, ordinal)
 				reasons := write.carryReasons(spec.approval.Version, upload)
 				advice := writeReadingSpec(t, handler, database, spec, write, upload, len(reasons))
 				requireApprovedAtTheCurrentVersion(t, handler, spec, advice, reasons, write.name+", by "+how)
@@ -458,8 +460,11 @@ func TestAReadingKeepsAPersonsApprovalOfTheCurrentSpec(t *testing.T) {
 		}
 	}
 	for _, write := range supersedingWrites {
+		issues++
+		ordinal := issues
 		t.Run(write.name, func(t *testing.T) {
-			spec := fixture(t)
+			t.Parallel()
+			handler, _, spec := fixture(t, ordinal)
 			advice := agentEdit(t, handler, spec.artifactID, spec.approval.Version+1, write.edit...)
 			requireSupersededByTheWrite(t, handler, spec, advice, write.name)
 			t.Logf("%s: version %d supersedes the person's approval of version %d", write.name, spec.approval.Version+1, spec.approval.Version)

@@ -60,11 +60,13 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	sources := readProjectionWriters(t)
 	t.Run("every write of a projected row or a projected column sits on the store writer's call path", func(t *testing.T) {
+		t.Parallel()
+		sources := readProjectionWriters(t)
 		requireEveryWriteIsOnTheStorePath(t, sources)
 	})
 	t.Run("no migration writes a projected table", func(t *testing.T) {
+		t.Parallel()
 		requireNoMigrationWritesAProjection(t)
 	})
 

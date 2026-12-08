@@ -255,22 +255,31 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 		}
 		t.Run(step.name(), func(t *testing.T) {
 			route := tour.stepRoute(t, step)
+			base := step.Setup(t, tour)
+			requestForLeaf := func() tourRequest {
+				request := base
+				request.Path = maps.Clone(base.Path)
+				request.Query = make(url.Values, len(base.Query))
+				for name, values := range base.Query {
+					request.Query[name] = slices.Clone(values)
+				}
+				return request
+			}
 			t.Run("an undeclared query key", func(t *testing.T) {
-				request := step.Setup(t, tour)
+				request := requestForLeaf()
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				contract.holdRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := step.Setup(t, tour)
-					request.Path = maps.Clone(request.Path)
+					request := requestForLeaf()
 					request.Path[missing.Param] = missing.Value
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}
 			if route.Auth != authPublic {
 				t.Run("no credential", func(t *testing.T) {
-					request := step.Setup(t, tour)
+					request := requestForLeaf()
 					request.As = tourCaller{}
 					contract.holdRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
 				})

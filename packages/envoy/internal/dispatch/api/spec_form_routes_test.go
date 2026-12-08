@@ -29,20 +29,26 @@ import (
 // written (requireEveryApprovalRouteRefuses).
 func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	for _, fault := range append(slices.Clone(formFaults), procedureFaults...) {
-		t.Run(fault.name, func(t *testing.T) { requireEveryApprovalRouteRefuses(t, tree, fault) })
+		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+			requireEveryApprovalRouteRefuses(t, tree, fault)
+		})
 	}
 	// The controls of path 6: a reopen opens the broken request again where the form does not
 	// cover it, so a build that left every approval request resolved fails here.
 	fault := formFaults[0]
 	t.Run("path 6 control: the issue stays outside the root", func(t *testing.T) {
+		t.Parallel()
+		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 		outside := createFormIssue(t, tree.handler, tree.outside, "Reopened outside the root", fault.document(fault.broken))
 		request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, outside.PrimaryArtifactID, nil)).Ask.ID
 		seq := reopenFormIssue(t, tree, outside.Key)
 		requireRestoredOpen(t, tree, outside.Key, seq, request)
 	})
 	t.Run("path 6 control: the server names no root", func(t *testing.T) {
+		t.Parallel()
 		unnamed := newSpecFormTree(t, testServerOptions{})
 		issue := createFormIssue(t, unnamed.handler, unnamed.outside, "Reopened with no root named", fault.document(fault.broken))
 		request := requireFormRequestOpened(t, requestFormApproval(t, unnamed.handler, issue.PrimaryArtifactID, nil)).Ask.ID

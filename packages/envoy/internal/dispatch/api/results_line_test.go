@@ -529,27 +529,31 @@ func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	}
 }
 
-// keptKeyFormingWords is every word the rule keeps of those built around the issue key ACME-12
-// with one rune that is neither a letter, a digit nor plain punctuation (and no blank, which ends
-// a word): that rune at the key's start, in its middle and at its end, and beside a plain
-// punctuation rune, each rune beside the next one of the set in turn. Each kept word is named by
-// its rune.
-func keptKeyFormingWords(words lineWords) []string {
+// keptKeyFormingWords is every word the rule and the control each keep of those built around the
+// issue key ACME-12 with each Unicode rune that is neither a letter, a digit nor plain punctuation
+// (and no blank, which ends a word): that rune at the key's start, in its middle
+// and at its end, and beside a plain punctuation rune, each rune beside the next one of the set in
+// turn. The runes it visits and the words it builds read plainPunctuation, not the rule's or the
+// control's punctuation, so each word is built once and judged by both. Each kept word is named by
+// its rune, in the order of the runes.
+func keptKeyFormingWords(rule, control lineWords) (ruleKept, controlKept []string) {
 	const key = "ACME-12"
 	punctuation := []rune(plainPunctuation)
-	var kept []string
 	for r := rune(0); r <= unicode.MaxRune; r++ {
 		if !utf8.ValidRune(r) || unicode.IsSpace(r) || plainWord(string(r), plainPunctuation) {
 			continue
 		}
 		s, p := string(r), string(punctuation[int(r)%len(punctuation)])
 		for _, form := range []string{s + key, key[:4] + s + key[4:], key + s, key + p + s, s + p + key} {
-			if !words.drops(form) {
-				kept = append(kept, fmt.Sprintf("U+%04X in %q", r, form))
+			if !rule.drops(form) {
+				ruleKept = append(ruleKept, fmt.Sprintf("U+%04X in %q", r, form))
+			}
+			if !control.drops(form) {
+				controlKept = append(controlKept, fmt.Sprintf("U+%04X in %q", r, form))
 			}
 		}
 	}
-	return kept
+	return ruleKept, controlKept
 }
 
 // Every rune outside the plain set drops a word built around an issue key, wherever it stands in
@@ -558,12 +562,13 @@ func keptKeyFormingWords(words lineWords) []string {
 func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
-	if kept := keptKeyFormingWords(words); len(kept) != 0 {
-		t.Fatalf("the rule keeps %d key-forming words, the first %v", len(kept), kept[:min(len(kept), 5)])
-	}
 	widened := words
 	widened.punctuation += "\u200b"
-	kept := keptKeyFormingWords(widened)
+	kept, control := keptKeyFormingWords(words, widened)
+	if len(kept) != 0 {
+		t.Fatalf("the rule keeps %d key-forming words, the first %v", len(kept), kept[:min(len(kept), 5)])
+	}
+	kept = control
 	if len(kept) == 0 {
 		t.Fatalf("with U+200B let back in the property still holds: it cannot fail")
 	}

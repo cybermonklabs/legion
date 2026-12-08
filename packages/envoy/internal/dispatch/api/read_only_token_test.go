@@ -138,40 +138,72 @@ type readOnlyWalkToken struct {
 // and at least one to carry a cut, so a walk over them cannot pass for want of either.
 func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller) []readOnlyWalkToken {
 	t.Helper()
-	answers := map[string]ciphertoken.Introspection{"the read entry's token": readOnlyToken(caller.jkt)}
-	for kind, answer := range ciphertokentest.NarrowedAnswers(t, caller.jkt, brokerTestSession, time.Now().Add(time.Hour).Unix()) {
+	var tokens []readOnlyWalkToken
+	for index, kind := range readOnlyWalkKinds(t) {
+		tokens = append(tokens, kind.make(t, rig, caller, index))
+	}
+	return tokens
+}
+
+// readOnlyWalkKind describes a token without making a credential or touching a server.
+// Each parallel walk makes only its own token on its own rig.
+type readOnlyWalkKind struct {
+	name     string
+	answer   *ciphertoken.Introspection
+	personal int
+}
+
+func readOnlyWalkKinds(t *testing.T) []readOnlyWalkKind {
+	t.Helper()
+	answers := map[string]ciphertoken.Introspection{"the read entry's token": readOnlyToken("")}
+	for kind, answer := range ciphertokentest.NarrowedAnswers(t, "", brokerTestSession, time.Now().Add(time.Hour).Unix()) {
 		answers["the token narrowed from a "+kind] = answer
 	}
-	var tokens []readOnlyWalkToken
+	var kinds []readOnlyWalkKind
 	cuts := 0
-	for index, name := range slices.Sorted(maps.Keys(answers)) {
-		token := fmt.Sprintf("a-read-only-token-walking-the-table-%d", index)
-		rig.broker.Says(token, answers[name])
-		actor, _, err := rig.served.brokerTokenActor(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
-		if err != nil || actor.Credential == nil || !actor.Credential.ReadOnly {
-			t.Fatalf("%s: Dispatch's actor is %+v (%v), want a read-only credential", name, actor, err)
-		}
-		cut := answers[name].AsOf
-		var want time.Time
-		if cut != "" {
-			parsed, err := time.Parse(time.RFC3339Nano, cut)
-			if err != nil {
-				t.Fatalf("%s: the broker answered the cut %q, which is no RFC 3339 time: %v", name, cut, err)
-			}
-			want = parsed
-		}
-		if !actor.Credential.Cut.Equal(want) {
-			t.Fatalf("%s: the broker answered the cut %q and the credential carries %v", name, cut, actor.Credential.Cut)
-		}
-		if cut != "" {
+	for _, name := range slices.Sorted(maps.Keys(answers)) {
+		answer := answers[name]
+		if answer.AsOf != "" {
 			cuts++
 		}
-		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, credential: actor.Credential})
+		kinds = append(kinds, readOnlyWalkKind{name: name, answer: &answer})
 	}
 	if cuts == 0 {
 		t.Fatal("no token the walk sends carries a cut, and one must")
 	}
-	return append(tokens, readOnlyPersonalTokens(t, rig)...)
+	for index, set := range readOnlyPersonalTokenSets {
+		kinds = append(kinds, readOnlyWalkKind{name: set.name, personal: index})
+	}
+	return kinds
+}
+
+func (kind readOnlyWalkKind) make(t *testing.T, rig *brokerTokenRig, caller *brokerCaller, index int) readOnlyWalkToken {
+	t.Helper()
+	if kind.answer == nil {
+		return readOnlyPersonalToken(t, rig, kind.personal)
+	}
+	answer := *kind.answer
+	answer.Thumbprint = caller.jkt
+	answer.ExpiresAt = time.Now().Add(time.Hour).Unix()
+	token := fmt.Sprintf("a-read-only-token-walking-the-table-%d", index)
+	rig.broker.Says(token, answer)
+	actor, _, err := rig.served.brokerTokenActor(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	if err != nil || actor.Credential == nil || !actor.Credential.ReadOnly {
+		t.Fatalf("%s: Dispatch's actor is %+v (%v), want a read-only credential", kind.name, actor, err)
+	}
+	cut := answer.AsOf
+	var want time.Time
+	if cut != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, cut)
+		if err != nil {
+			t.Fatalf("%s: the broker answered the cut %q, which is no RFC 3339 time: %v", kind.name, cut, err)
+		}
+		want = parsed
+	}
+	if !actor.Credential.Cut.Equal(want) {
+		t.Fatalf("%s: the broker answered the cut %q and the credential carries %v", kind.name, cut, actor.Credential.Cut)
+	}
+	return readOnlyWalkToken{name: kind.name, token: token, cut: cut, credential: actor.Credential}
 }
 
 // readOnlyPersonalTokenSets is every set of scopes a read-only personal token may hold, read alone
@@ -193,22 +225,28 @@ var readOnlyPersonalTokenSets = []struct {
 func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkToken {
 	t.Helper()
 	tokens := make([]readOnlyWalkToken, 0, len(readOnlyPersonalTokenSets))
-	for _, set := range readOnlyPersonalTokenSets {
-		minted := rig.asPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": set.name, "scopes": set.scopes})
-		if minted.Code != http.StatusCreated {
-			t.Fatalf("mint %s: status=%d body=%s", set.name, minted.Code, minted.Body.String())
-		}
-		token := decodeBody[agentTokenResponse](t, minted).Token
-		actor, _, err := rig.served.optionalActor(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+token, ""))
-		if credential := actor.Credential; err != nil || credential == nil || !credential.ReadOnly || !credential.Cut.IsZero() ||
-			slices.Contains(credential.Scopes, model.ScopeRead) ||
-			credential.Holds(model.ScopePerson) != slices.Contains(set.scopes, model.ScopePerson) {
-			t.Fatalf("%s: Dispatch's credential is %+v (%v), want a read-only one with no cut, holding person exactly where the token does and never read",
-				set.name, credential, err)
-		}
-		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, credential: actor.Credential, personal: true})
+	for index := range readOnlyPersonalTokenSets {
+		tokens = append(tokens, readOnlyPersonalToken(t, rig, index))
 	}
 	return tokens
+}
+
+func readOnlyPersonalToken(t *testing.T, rig *brokerTokenRig, index int) readOnlyWalkToken {
+	t.Helper()
+	set := readOnlyPersonalTokenSets[index]
+	minted := rig.asPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": set.name, "scopes": set.scopes})
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint %s: status=%d body=%s", set.name, minted.Code, minted.Body.String())
+	}
+	token := decodeBody[agentTokenResponse](t, minted).Token
+	actor, _, err := rig.served.optionalActor(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+token, ""))
+	if credential := actor.Credential; err != nil || credential == nil || !credential.ReadOnly || !credential.Cut.IsZero() ||
+		slices.Contains(credential.Scopes, model.ScopeRead) ||
+		credential.Holds(model.ScopePerson) != slices.Contains(set.scopes, model.ScopePerson) {
+		t.Fatalf("%s: Dispatch's credential is %+v (%v), want a read-only one with no cut, holding person exactly where the token does and never read",
+			set.name, credential, err)
+	}
+	return readOnlyWalkToken{name: set.name, token: token, credential: actor.Credential, personal: true}
 }
 
 // readOnlyAnswer is the refusal the gate, or the row's own scopes, answer token on route, and
@@ -328,66 +366,69 @@ func (tally *readOnlyTally) count(want string) {
 // that skipped a row, or walked none, fails.
 func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
-	caller := newBrokerCaller(t)
-	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := readOnlyTable()
-	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
-
-	for _, token := range tokens {
-		var tally readOnlyTally
-		for _, route := range table {
-			name := route.Method + " " + route.Pattern
-			ran := 0
-			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
-				ran++
-				w.WriteHeader(http.StatusNoContent)
+	kinds := readOnlyWalkKinds(t)
+	for index, kind := range kinds {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+			caller := newBrokerCaller(t)
+			token := kind.make(t, rig, caller, index)
+			mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
+			var tally readOnlyTally
+			for _, route := range table {
+				name := route.Method + " " + route.Pattern
+				ran := 0
+				route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+					ran++
+					w.WriteHeader(http.StatusNoContent)
+				}
+				response := httptest.NewRecorder()
+				rig.served.routeHandler(route).ServeHTTP(response, token.probe(t, caller, route))
+				want := readOnlyAnswer(route, token)
+				switch want {
+				case "":
+					if ran != 1 || response.Code != http.StatusNoContent {
+						t.Errorf("%s: %s is a read, and its handler ran %d times (status=%d body=%s), want once",
+							token.name, name, ran, response.Code, response.Body.String())
+					}
+				case readWalkScopeCode:
+					if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || refusal.Code != readWalkScopeCode {
+						t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its scopes' 403 %s and no handler",
+							token.name, name, ran, response.Code, response.Body.String(), readWalkScopeCode)
+					}
+				default:
+					if ran != 0 {
+						t.Errorf("%s: %s ran its handler %d times, want none", token.name, name, ran)
+					}
+					if why := notTheGatesRefusal(response, want, token.cut); why != "" {
+						t.Errorf("%s: %s %s, want 403 %s", token.name, name, why, want)
+					}
+				}
+				tally.count(want)
 			}
+
+			socketOpened := 0
+			live := rig.served.liveSocketHandler(func(http.ResponseWriter, *http.Request) { socketOpened++ })
 			response := httptest.NewRecorder()
-			rig.served.routeHandler(route).ServeHTTP(response, token.probe(t, caller, route))
-			want := readOnlyAnswer(route, token)
-			switch want {
-			case "":
-				if ran != 1 || response.Code != http.StatusNoContent {
-					t.Errorf("%s: %s is a read, and its handler ran %d times (status=%d body=%s), want once",
-						token.name, name, ran, response.Code, response.Body.String())
-				}
-			case readWalkScopeCode:
-				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || refusal.Code != readWalkScopeCode {
-					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its scopes' 403 %s and no handler",
-						token.name, name, ran, response.Code, response.Body.String(), readWalkScopeCode)
-				}
-			default:
-				if ran != 0 {
-					t.Errorf("%s: %s ran its handler %d times, want none", token.name, name, ran)
-				}
-				if why := notTheGatesRefusal(response, want, token.cut); why != "" {
-					t.Errorf("%s: %s %s, want 403 %s", token.name, name, why, want)
-				}
+			live.ServeHTTP(response, token.presenting(t, caller, http.MethodGet, liveSocketPattern, nil))
+			if socketOpened != 0 {
+				t.Errorf("%s: GET %s opened the socket %d times, want none", token.name, liveSocketPattern, socketOpened)
 			}
-			tally.count(want)
-		}
+			liveWant := liveSocketAnswer(token)
+			if why := notTheGatesRefusal(response, liveWant, token.cut); why != "" {
+				t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
+			}
 
-		socketOpened := 0
-		live := rig.served.liveSocketHandler(func(http.ResponseWriter, *http.Request) { socketOpened++ })
-		response := httptest.NewRecorder()
-		live.ServeHTTP(response, token.presenting(t, caller, http.MethodGet, liveSocketPattern, nil))
-		if socketOpened != 0 {
-			t.Errorf("%s: GET %s opened the socket %d times, want none", token.name, liveSocketPattern, socketOpened)
-		}
-		liveWant := liveSocketAnswer(token)
-		if why := notTheGatesRefusal(response, liveWant, token.cut); why != "" {
-			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
-		}
-
-		if tally.walked == 0 || tally.walked != mounted {
-			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
-		}
-		t.Logf("%s: walked %d of the table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d ran their handler; GET %s refused %s",
-			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
-			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+			if tally.walked == 0 || tally.walked != mounted {
+				t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
+			}
+			t.Logf("%s: walked %d of the table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d ran their handler; GET %s refused %s",
+				token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
+				tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+		})
 	}
-	t.Logf("walked the table's %d rows and GET %s with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
+	t.Logf("walked the table's %d rows and GET %s with each of %d read-only tokens", len(table), liveSocketPattern, len(kinds))
 }
 
 // TestTheMountedServerAnswersEachReadOnlyTokenByItsClass walks the server register mounted, test
@@ -403,66 +444,69 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 // held to the rows the registered server mounts, as the walk above is.
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
-	caller := newBrokerCaller(t)
-	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := readOnlyTable()
-	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
-
-	for _, token := range tokens {
-		var tally readOnlyTally
-		for _, route := range table {
-			name := route.Method + " " + route.Pattern
-			response := rig.serve(token.probe(t, caller, route))
-			want := readOnlyAnswer(route, token)
-			switch want {
-			case "":
-				if refusal := gateRefusalOf(response); response.Code == http.StatusUnauthorized ||
-					refusal.Code == contracts.DispatchReadOnlyToken || refusal.Code == contracts.DispatchAsOfTokenNotServed {
-					t.Errorf("%s: %s is a read and answered %d %s, want its handler's own answer", token.name, name, response.Code, response.Body.String())
+	kinds := readOnlyWalkKinds(t)
+	for index, kind := range kinds {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+			caller := newBrokerCaller(t)
+			token := kind.make(t, rig, caller, index)
+			mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
+			var tally readOnlyTally
+			for _, route := range table {
+				name := route.Method + " " + route.Pattern
+				response := rig.serve(token.probe(t, caller, route))
+				want := readOnlyAnswer(route, token)
+				switch want {
+				case "":
+					if refusal := gateRefusalOf(response); response.Code == http.StatusUnauthorized ||
+						refusal.Code == contracts.DispatchReadOnlyToken || refusal.Code == contracts.DispatchAsOfTokenNotServed {
+						t.Errorf("%s: %s is a read and answered %d %s, want its handler's own answer", token.name, name, response.Code, response.Body.String())
+					}
+				case readWalkScopeCode:
+					if refusal := gateRefusalOf(response); response.Code != http.StatusForbidden || refusal.Code != readWalkScopeCode {
+						t.Errorf("%s: %s answered %d %s, want its scopes' 403 %s", token.name, name, response.Code, response.Body.String(), readWalkScopeCode)
+					}
+				default:
+					if why := notTheGatesRefusal(response, want, token.cut); why != "" {
+						t.Errorf("%s: %s %s, want 403 %s", token.name, name, why, want)
+					}
 				}
-			case readWalkScopeCode:
-				if refusal := gateRefusalOf(response); response.Code != http.StatusForbidden || refusal.Code != readWalkScopeCode {
-					t.Errorf("%s: %s answered %d %s, want its scopes' 403 %s", token.name, name, response.Code, response.Body.String(), readWalkScopeCode)
+				if name == asOfCallerRow || name == asOfCallerV2Row {
+					wantCut := "null"
+					if token.cut != "" {
+						wantCut = `"` + token.cut + `"`
+					}
+					var answer struct {
+						Cut json.RawMessage `json:"cut"`
+					}
+					if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK || string(answer.Cut) != wantCut {
+						t.Errorf("%s: %s answered %d %s, want 200 with the cut %s", token.name, name, response.Code, response.Body.String(), wantCut)
+					}
 				}
-			default:
-				if why := notTheGatesRefusal(response, want, token.cut); why != "" {
-					t.Errorf("%s: %s %s, want 403 %s", token.name, name, why, want)
-				}
+				tally.count(want)
 			}
-			if name == asOfCallerRow || name == asOfCallerV2Row {
-				wantCut := "null"
-				if token.cut != "" {
-					wantCut = `"` + token.cut + `"`
-				}
-				var answer struct {
-					Cut json.RawMessage `json:"cut"`
-				}
-				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK || string(answer.Cut) != wantCut {
-					t.Errorf("%s: %s answered %d %s, want 200 with the cut %s", token.name, name, response.Code, response.Body.String(), wantCut)
-				}
+
+			live := rig.serve(token.presenting(t, caller, http.MethodGet, liveSocketPattern, nil))
+			liveWant := liveSocketAnswer(token)
+			if why := notTheGatesRefusal(live, liveWant, token.cut); why != "" {
+				t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
 			}
-			tally.count(want)
-		}
+			room := "/ws/doc/00000000-0000-0000-0000-000000000001"
+			if document := rig.serve(token.presenting(t, caller, http.MethodGet, room, nil)); document.Code != http.StatusUnauthorized {
+				t.Errorf("%s: GET %s answered %d %s, want 401: the document socket takes a cookie alone", token.name, room, document.Code, document.Body.String())
+			}
 
-		live := rig.serve(token.presenting(t, caller, http.MethodGet, liveSocketPattern, nil))
-		liveWant := liveSocketAnswer(token)
-		if why := notTheGatesRefusal(live, liveWant, token.cut); why != "" {
-			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
-		}
-		room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-		if document := rig.serve(token.presenting(t, caller, http.MethodGet, room, nil)); document.Code != http.StatusUnauthorized {
-			t.Errorf("%s: GET %s answered %d %s, want 401: the document socket takes a cookie alone", token.name, room, document.Code, document.Body.String())
-		}
-
-		if tally.walked == 0 || tally.walked != mounted {
-			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
-		}
-		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} 401",
-			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
-			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+			if tally.walked == 0 || tally.walked != mounted {
+				t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
+			}
+			t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} 401",
+				token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
+				tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+		})
 	}
-	t.Logf("walked the mounted table's %d rows, GET %s and GET /ws/doc/{room} with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
+	t.Logf("walked the mounted table's %d rows, GET %s and GET /ws/doc/{room} with each of %d read-only tokens", len(table), liveSocketPattern, len(kinds))
 }
 
 // TestTheLiveSocketRefusesAReadOnlyPersonalToken: GET /ws/live under a read-only personal token,

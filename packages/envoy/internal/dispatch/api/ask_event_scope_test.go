@@ -800,6 +800,8 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	}
 
 	t.Run("an event keeps the id of its write after the ask moves", func(t *testing.T) {
+		t.Parallel()
+		f := newAskScopeFixture(t)
 		moved, _, _ := f.shapeBlock(t)
 		opened := storedAskEventsAfter(t, f.database, "ask.opened", moved.id, 0)
 		if len(opened) == 0 {
@@ -813,6 +815,8 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	})
 
 	t.Run("an event keeps the id of its write after its document is removed", func(t *testing.T) {
+		t.Parallel()
+		f := newAskScopeFixture(t)
 		removed := uploadDocument(t, f.handler, "/api/v1/issues/"+f.issue, "removed.md", "# Removed\n\nA quoted passage.\n").Artifact.ID
 		awaitSettled(t, f.database, removed)
 		created := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks", map[string]any{
@@ -843,6 +847,8 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	})
 
 	t.Run("the /api/v2 reads carry the id", func(t *testing.T) {
+		t.Parallel()
+		f := newAskScopeFixture(t)
 		asks := f.everyShape(t)
 		onSpec, _, _ := f.blockAsk(t, f.spec)
 		for _, shape := range scopeShapes {
@@ -878,6 +884,8 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	})
 
 	t.Run("the /api/v2 writes answer the id", func(t *testing.T) {
+		t.Parallel()
+		f := newAskScopeFixture(t)
 		opened := v2Write(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/asks", map[string]any{
 			"question": "Opened through /api/v2?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
 			"anchor": map[string]string{"artifact": f.anchors, "quote": "quiet harbor"},
@@ -901,6 +909,8 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	})
 
 	t.Run("a keyed repeat answers the bytes its key kept", func(t *testing.T) {
+		t.Parallel()
+		f := newAskScopeFixture(t)
 		const key = "scope-keyed-open"
 		target := "/api/v2/issues/" + f.issue + "/asks"
 		body := map[string]any{"question": "Opened under a key?"}

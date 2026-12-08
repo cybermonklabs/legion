@@ -135,6 +135,7 @@ func TestAskAskedOf(t *testing.T) {
 	// Handing a question to a person is one person asking another, so the route is the person's
 	// alone: the deployment's shared bearer holds no person to hand one from.
 	t.Run("the shared agent bearer and an anonymous caller are refused", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "SCOPE", "Who may hand an ask on", "A spec")
 		askID := createIssueAsk(t, handler, issue.Key, "Which transport?")
@@ -157,6 +158,7 @@ func TestAskAskedOf(t *testing.T) {
 	// A person's own credential moves it, and the address they wrote is stored as the canonical
 	// login both sides of askedOfPersonExpression compare with.
 	t.Run("a person-scoped caller moves the ask and the login is canonical", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		seedPeople(t, database, "bob@example.com")
 		issue := createInteractionIssue(t, handler, "MOVE", "A question for somebody else", "A spec")
@@ -187,6 +189,7 @@ func TestAskAskedOf(t *testing.T) {
 	// caller needs no second request to learn what its own write decided - a hand-back to the
 	// assignee, which stores nobody, included.
 	t.Run("the answer says whom the ask waits on, after a hand-on and after a hand-back", func(t *testing.T) {
+		t.Parallel()
 		handler, _ := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "ANSWER", "A question handed to and fro", "A spec")
 		askID := createIssueAsk(t, handler, issue.Key, "Which transport?")
@@ -208,6 +211,7 @@ func TestAskAskedOf(t *testing.T) {
 	// asked_of is a required string, never null: a body that omits it and one that sends null
 	// both name nobody, and the route says so before it reads the ask.
 	t.Run("a body naming nobody is refused", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "EMPTY", "A question handed to nobody", "A spec")
 		askID := createIssueAsk(t, handler, issue.Key, "Which transport?")
@@ -227,6 +231,7 @@ func TestAskAskedOf(t *testing.T) {
 
 	// The person must be somebody who has signed in, held by the check the assignee is held by.
 	t.Run("a login nobody has signed in with is refused", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "UNKNOWN", "A question for a stranger", "A spec")
 		askID := createIssueAsk(t, handler, issue.Key, "Which transport?")
@@ -245,6 +250,7 @@ func TestAskAskedOf(t *testing.T) {
 	// `asked_of`, so they ignore one a caller sends, as every route of this build ignores a
 	// member it does not declare (decodeJSON), and an ask opens empty whatever its author sent.
 	t.Run("the create route ignores an asked_of it does not declare and an ask opens with it empty", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "CREATE", "An ask opens on nobody", "A spec")
 		document := createProjectDocument(t, handler, "CREATE", "Design notes", "# Design notes\n")
@@ -285,6 +291,7 @@ func TestAskAskedOf(t *testing.T) {
 	// An empty field means the ask follows its issue; a filled one means it does not, and handing
 	// an ask back to the issue's own assignee empties the field rather than repeating them in it.
 	t.Run("an empty field follows the issue assignee and a filled one does not", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		seedPeople(t, database, "carol")
 		issue := createInteractionIssue(t, handler, "FOLLOW", "A question that follows its issue", "A spec")
@@ -325,6 +332,7 @@ func TestAskAskedOf(t *testing.T) {
 	// A project document is always open, so the close check a document ask passes refuses it
 	// nothing, and it has no assignee to empty the field against.
 	t.Run("a document ask is handed on and refused nothing", func(t *testing.T) {
+		t.Parallel()
 		handler, _ := newTestHandlerWithStore(t)
 		if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 			"key": "DOCS", "name": "Docs",
@@ -345,6 +353,7 @@ func TestAskAskedOf(t *testing.T) {
 
 	// Only an open ask moves: an answered one is fixed, as the hidden control on its card says.
 	t.Run("an answered ask is refused", func(t *testing.T) {
+		t.Parallel()
 		handler, _ := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "SETTLED", "An answered question", "A spec")
 		askID := createIssueAsk(t, handler, issue.Key, "Which transport?")
@@ -361,6 +370,7 @@ func TestAskAskedOf(t *testing.T) {
 
 	// A closed issue refuses this write as it refuses every other write to its asks.
 	t.Run("an issue ask on a closed issue is refused", func(t *testing.T) {
+		t.Parallel()
 		handler, _ := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "CLOSED", "A question on a closed issue", "A spec")
 		askID := createIssueAsk(t, handler, issue.Key, "Which transport?")
@@ -371,6 +381,7 @@ func TestAskAskedOf(t *testing.T) {
 
 	// The two restores write state back and leave the person where they found them.
 	t.Run("the person survives the reopen of a closed issue", func(t *testing.T) {
+		t.Parallel()
 		handler, _ := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "REOPEN", "A question reopened with its issue", "A spec")
 		askID := createIssueAsk(t, handler, issue.Key, "Which transport?")
@@ -399,6 +410,7 @@ func TestAskAskedOf(t *testing.T) {
 	// is unchanged: asked_of survives the block's removal, the settlement's retraction and the
 	// restore.
 	t.Run("the person survives a block settlement's restore", func(t *testing.T) {
+		t.Parallel()
 		handler, _, documentService := blockAskHandlerWithDocuments(t)
 		issue, askID := seedBlockAsk(t, handler, "A block ask handed on", "decision", transportAsk, "Which transport?")
 		handAskOn(t, handler, askID, "bob", "alice")
@@ -425,6 +437,7 @@ func TestAskAskedOf(t *testing.T) {
 	// The schema half: one timestamped pair, a census that counts nobody and an `up` that writes
 	// no row, so the deploy takes the catalog write and nothing else.
 	t.Run("the migration is a timestamped pair that writes no row", func(t *testing.T) {
+		t.Parallel()
 		_, database := newTestHandlerWithStore(t)
 		const directory = "../store/migrations"
 		found, err := filepath.Glob(filepath.Join(directory, "*_asks_asked_of.*.sql"))
@@ -484,6 +497,7 @@ func TestAskAskedOf(t *testing.T) {
 
 	// The route is the person's in the declaration the gate reads, not only in the handler.
 	t.Run("the route's declaration names it person-scoped", func(t *testing.T) {
+		t.Parallel()
 		route, declared := declaredRoute("PUT /api/v1/asks/{id}/asked-of")
 		if !declared || !slices.Equal(route.OAuthScopes, routeScopeSet{model.ScopePerson}) {
 			t.Fatalf("the hand-on route's scopes are %v (declared=%t), want exactly %v",
@@ -494,6 +508,7 @@ func TestAskAskedOf(t *testing.T) {
 	// The three columns ride docs.AskColumns, so the ask read and every ask event the census
 	// lists carry them. Each event type below is produced by the flow its name describes.
 	t.Run("the ask read and every ask event the census lists carry the field", func(t *testing.T) {
+		t.Parallel()
 		var documentService *docs.Service
 		handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 			documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
@@ -589,6 +604,7 @@ func TestAskAskedOf(t *testing.T) {
 	// The hand-on moves whose list the ask is in and nothing else: no rewording, so the ask's
 	// wording history and its edit list are as they were.
 	t.Run("the hand-on appends one ask.asked_of and no ask.edited", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "THREAD", "A question handed to bob", "A spec")
 		askID := createIssueAsk(t, handler, issue.Key, "Which transport?")
