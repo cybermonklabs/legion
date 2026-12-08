@@ -424,6 +424,8 @@ jobs:
           CACHE_JOB: ${{ github.job }}-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
+      # Of this job's own steps, this one holds the bucket, region and setup-bazel's credential
+      # outputs in its env:.
       # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
       - &daily_comparison
         name: Compare the daily test results with the cache

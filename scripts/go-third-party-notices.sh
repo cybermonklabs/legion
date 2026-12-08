@@ -62,8 +62,8 @@ EOF
 # toolchain's own GOHOSTOS and GOHOSTARCH, which a GOOS or GOARCH in the environment does not
 # change, and it is in the directory's name: a cache entry that another CPU filled can bring its
 # go-licenses here, and that binary is then at another host's path, so this one is built rather
-# than the foreign one run (an x86_64 lint that ran an arm64 one failed with "Exec format error",
-# run 44437023306). The build names those two values as its GOOS and GOARCH, where an empty value
+# than the foreign one run, which would fail with "Exec format error".
+# The build names those two values as its GOOS and GOARCH, where an empty value
 # would fall back to a `go env -w` file's, and it builds with CGO_ENABLED=0, so whether the tool
 # links a C library no longer depends on which caller's environment builds it first. It takes the
 # caller's GOFLAGS, with -mod=readonly after them: go takes the last -mod a GOFLAGS names, so no

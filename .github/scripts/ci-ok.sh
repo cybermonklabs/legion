@@ -37,9 +37,9 @@
 # or absent it was, because they are not one fault. A skip means the job's `if:` did not admit the
 # run, or a job it needs did not succeed (a `changes` that failed skips every job that needs it),
 # and a verdict that accepted it would pass with nothing tested. A cancellation is the job cut off
-# instead: its own `timeout-minutes` (a job its limit cut off reports `cancelled`, measured on
-# probe run 41869007039), a cancelled run, a force-cancel, or a runner shutdown, so that error
-# sends the author to the job's log and its limit rather than to its `if:`.
+# instead: its own `timeout-minutes` (a job its limit cut off reports `cancelled`), a cancelled
+# run, a force-cancel, or a runner shutdown, so that error sends the author to the job's log and
+# its limit rather than to its `if:`.
 #
 # A runner shutdown is the one of those that GitHub reports as a `failure`: the platform takes
 # the machine away under a running job and the job's check run carries the runner's "has
@@ -56,10 +56,9 @@
 # changes is who it sends the author to. A failure runner-shutdown.sh cannot read that way, a read
 # GitHub refused among them, stays a failure.
 #
-# A re-run of only the failed jobs leaves no such skip: `gh run rerun <id> --failed` was
-# measured twice on pull request #2734, and each re-run kept 30 of the run's 31 jobs, ran only
-# the failed job again, and ci-ok passed both times. A merge_group run of ci.yaml is never
-# re-run at all: every job of a re-run attempt of a merge-group run but the `ci-ok` and `pr-title`
+# A re-run of only the failed jobs leaves no such skip: `gh run rerun <id> --failed` keeps the
+# successful jobs' results and runs only the failed jobs again.
+# A merge_group run of ci.yaml is never re-run at all: every job of a re-run attempt but the `ci-ok` and `pr-title`
 # jobs skips, each held back by a term of its own `if:`, deliberately, because a group is tested
 # once, and a pull request the queue removed is tested again when it is added again. Those two
 # jobs run on such an attempt, because each is named for a required check and a skipped job's

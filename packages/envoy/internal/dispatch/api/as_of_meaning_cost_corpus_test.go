@@ -56,18 +56,18 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // of events, the keyword table, embeddings and each of its HNSW indexes, and the time of each
 // build step.
 //
-// Why the data is synthetic: no text of production may leave production
-// (dispatch://INFRA-5539/spec#b-rd4-copy), and production's own embeddings cannot be copied, as
-// no dump of them exists. So every text of the corpus is made of a fixed vocabulary of made-up
-// words, every key, id and actor is made up, and each vector is random. Random vectors of 1,536
-// dimensions are near orthogonal: they spread pgvector's HNSW graph unlike production's
+// Why the data is synthetic: no text of production may leave production, and production's own
+// embeddings cannot be copied, as no dump of them exists. So every text of the corpus is made of
+// a fixed vocabulary of made-up words, every key, id and actor is made up, and each vector is
+// random. Random vectors of 1,536 dimensions are near orthogonal: they spread pgvector's HNSW
+// graph unlike production's
 // embeddings, which cluster by meaning, and no window scores above searchMeaningFloor against a
 // query. The figure is what these arms cost over a graph of production's size, and no measure of
 // what production's arms cost. Nor does the corpus hold what the event log does not give: the
 // graph's nodes, the blocks of a document and its text, as TestAsOfCostOnACorpusCopy's copy does
 // not.
 //
-// The counts are production's, read on 2026-11-24 (asOfProductionCounts), and the events are
+// The counts are production's (asOfProductionCounts), and the events are
 // spread over production's span as production's log grew (asOfProductionLog), so each cut holds
 // about the share of the log it holds in production. What the counts do not give is a choice of
 // this test, each named beside asOfSyntheticProjectShare, and the busy issues of
@@ -97,8 +97,7 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // stopped, which the test refuses: make a new one. It is gated on DISPATCH_ASOF_SYNTHETIC_URL and
 // on the benchdb tag, so CI never runs it, and it fails no bound.
 //
-// It is an opt-in measurement, outside INFRA-3149's R1 as internal/dispatch/benchtime's
-// DISPATCH_BENCH_DATABASE_URL is (dispatch://INFRA-3149/comment/a7fdd745-bc3e-4680-aedb-0379debe979d):
+// It is an opt-in measurement, as internal/dispatch/benchtime's DISPATCH_BENCH_DATABASE_URL is:
 // DISPATCH_ASOF_SYNTHETIC_URL names a database the operator makes for it, this test alone reads
 // the variable, no workflow or test command of the repository sets it, and a read stopped at
 // asOfCostCap is a row of the record, never a failure.
