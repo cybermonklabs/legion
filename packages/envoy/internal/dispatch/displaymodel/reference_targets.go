@@ -3,7 +3,7 @@ package displaymodel
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // ReferenceTarget is what one reference of a batched reference read points at: Ref, the

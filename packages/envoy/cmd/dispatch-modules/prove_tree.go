@@ -14,8 +14,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
-	"github.com/sjawhar/envoy/programfile"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/tables"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
 )
 
 // makeProof plans the proof over the checkout, plants each run in a scratch tree under scratch,

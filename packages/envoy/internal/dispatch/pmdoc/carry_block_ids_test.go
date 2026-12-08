@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // An upload writes the whole document's markdown over the live one, and that markdown names no

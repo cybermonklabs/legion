@@ -7,9 +7,9 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // A search hit for an ask a document's typed block holds links the block only while the block is

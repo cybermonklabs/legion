@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/legionagents"
 )
 
 // A record the bucket holds that does not decode, bytes that are not JSON or JSON that is not an

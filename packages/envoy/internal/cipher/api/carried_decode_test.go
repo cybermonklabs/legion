@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/enroll"
 )
 
 // emptyIDs is the body {"session_ids":["","",…]} of n empty ids (n at least 1), written as it is

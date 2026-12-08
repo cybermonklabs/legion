@@ -3,7 +3,7 @@ package displaymodel
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // Deploy is one recorded build of one deployed program. A nil RunAttempt means that

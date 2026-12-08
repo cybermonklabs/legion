@@ -6,7 +6,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/migrationid"
+	"github.com/cybermonklabs/legion/packages/envoy/migrationid"
 )
 
 // craftedNumbered is how many numbered migrations a crafted set holds, and the number such a set's

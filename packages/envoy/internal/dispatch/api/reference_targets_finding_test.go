@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
 
 // TestAFindingNamedAsAReferenceTargetAnswersItsTextTree reads a lens's finding through

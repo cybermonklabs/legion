@@ -7,7 +7,7 @@ package api_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // TestAnotherPersonDoesNotSeeACaseOneRequestButMayApproveIt: a session acting for alice asks for

@@ -6,7 +6,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // ReadInView reads, inside a document's apply check, the tree ReadForRendering reads once the

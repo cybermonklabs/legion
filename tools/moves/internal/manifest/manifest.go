@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
 )
 
 // RegistryDir holds one directory per move, named by the move's ID.

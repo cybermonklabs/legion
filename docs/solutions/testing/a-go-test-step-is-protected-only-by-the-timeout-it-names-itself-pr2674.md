@@ -71,7 +71,7 @@ Job `test` 125688799071, attempt 1, `failure`:
 | 48 | Test the concurrent packages under the race detector | **failure** | 04:13:59Z → 04:25:41Z (702 s) |
 
 The failure printed `panic: test timed out after 10m0s` with
-`FAIL github.com/sjawhar/legion/daemon/internal/daemon 600.113s`, naming
+`FAIL github.com/cybermonklabs/legion/packages/daemon/internal/daemon 600.113s`, naming
 `TestThePromptReferenceProbeOnTheRealOhMyPi` under `running tests:` — which had run for seconds.
 Step 47, with its 20 minutes, passed on the same runner at 841 s.
 

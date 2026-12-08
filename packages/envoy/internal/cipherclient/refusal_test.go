@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // A refusal vouches that its sentence is fixed words, the identity it names, and the broker's
