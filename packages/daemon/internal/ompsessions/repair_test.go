@@ -38,6 +38,7 @@ var verdictNames = map[verdict]string{
 // does. Last, the errors of the helper's own steps: one carrying 42P01 is no "no table", and a
 // failed COMMIT's says whether the transaction did not commit or whether that is not known.
 func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
+	t.Parallel()
 	server := func(severity, code, message string) *pgconn.PgError {
 		return &pgconn.PgError{Severity: severity, SeverityUnlocalized: severity, Code: code, Message: message}
 	}
@@ -393,8 +394,9 @@ func repairDatabase(t *testing.T, prefix string) (string, *pgx.Conn) {
 // tracedConn is the package's own kind of connection, a Conn around one pgx connection as
 // ConnectURL builds one, opened from dsn with trace as its tracer, and closed when the test ends.
 // It sends in the query mode ConnectURL gives a connection (clientMode), not one written here
-// again, so it sends as the client does whatever mode ConnectURL sets, and the pooled cases of
-// TestTheClientHoldsUnderEveryLeftSetting fail where ConnectURL stops setting execMode.
+// again, so it sends as the client does whatever mode ConnectURL sets. The cases of
+// TestTheClientHoldsUnderEveryLeftSetting send in that mode too, read once a run (leftRun.mode), so
+// its pooled cases fail where ConnectURL stops setting execMode.
 func tracedConn(t *testing.T, dsn string, trace *tracer) *Conn {
 	t.Helper()
 	return tracedConnIn(t, dsn, trace, 0)
@@ -510,6 +512,7 @@ var claudeContent = []byte("{\"type\":\"user\",\"message\":\"größer\"}\n")
 // connection throughout, and answers the next call on it once the login has its rights; once its
 // holder closes it, a call errs and opens nothing.
 func TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFourTimes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dsn, admin := repairDatabase(t, "legion_ompsessions_repair")
 	for _, ends := range []int{1, 2, 3} {
@@ -613,6 +616,7 @@ func TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFo
 // server refuses, the login made NOLOGIN after its first connection, ends the call with that
 // refusal, which names no password.
 func TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dsn, admin := repairDatabase(t, "legion_ompsessions_lost")
 
@@ -775,6 +779,7 @@ func TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter(t *testing.T) {
 // no second connection, sent one COMMIT, and the table holds no row at the path. Once the trigger
 // is dropped, the next call on the same Conn writes the row, on a new connection.
 func TestACommitTheServerRefusesOnALiveConnectionSaysTheTransactionDidNotCommit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dsn, admin := repairDatabase(t, "legion_ompsessions_refusedcommit")
 	const refusal = "the test refuses this commit"
@@ -837,6 +842,7 @@ func TestACommitTheServerRefusesOnALiveConnectionSaysTheTransactionDidNotCommit(
 // no second connection. Each read answers under it. A session-level SET another client left on the
 // connection is no default of either, and refuses no write.
 func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// refusesEachWrite holds conn, a connection under a read-only default, to refusing each write
@@ -959,6 +965,7 @@ const testMark = "/* left-setting-test */ "
 // ends during the pause, so the place of the stop is what holds. A server with no
 // transaction_timeout (PostgreSQL 16) has nothing to stop, and the test skips there.
 func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const left, pause = "SET transaction_timeout = '300ms'", 600 * time.Millisecond
 	for _, database := range []struct {

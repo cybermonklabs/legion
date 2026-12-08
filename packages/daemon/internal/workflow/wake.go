@@ -524,12 +524,13 @@ func (e *Engine) listenerWakeReleased(ctx context.Context, tx pgx.Tx, released s
 // listenerWakeInRelease is a report that found held, a live claim whose issue's release mark,
 // marked then, still stands (Pods.ClaimInReleaseBySession, Pods.ClaimInReleaseByToken). A release
 // stops a role's process before it records the claim as released, and that record waits for the
-// stop to end. The report is then applied again after wakeRetryInRelease (intake.RetryLater,
-// Waiting): once the release records the claim, the report marks and wakes it, and once a cancel
-// ends the release, the report finds the claim live or its start queued, and marks it. A report
-// still in that gap WakeHeldForRelease after its own time drops its wake with one warning, once
-// the fact that drops it commits, and marks the claim as every other report marks the claim it
-// names (markMessage): the message still waits for the role, whatever wake brings it back.
+// stop to end. The report is then applied again after wakeRetryInRelease, or a test's
+// Config.WakeRetryInRelease (intake.RetryLater, Waiting): once the release records the claim, the
+// report marks and wakes it, and once a cancel ends the release, the report finds the claim live or
+// its start queued, and marks it. A report still in that gap WakeHeldForRelease after its own time
+// drops its wake with one warning, once the fact that drops it commits, and marks the claim as
+// every other report marks the claim it names (markMessage): the message still waits for the role,
+// whatever wake brings it back.
 func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supervise.Claim, marked time.Time, kind, detail string, fact intake.ListenerWake) error {
 	deadline := fact.At.Add(WakeHeldForRelease)
 	if !e.now().Before(deadline) {
@@ -537,7 +538,11 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 			"issue", held.Issue, "role", held.Role, "kind", kind, "detail", detail, "report", fact.Report, "at", fact.At)
 		return e.markMessage(ctx, tx, held.Token, fact.At)
 	}
-	return &intake.RetryLater{After: wakeRetryInRelease, Waiting: true, Err: fmt.Errorf(
+	retry := e.cfg.WakeRetryInRelease
+	if retry <= 0 {
+		retry = wakeRetryInRelease
+	}
+	return &intake.RetryLater{After: retry, Waiting: true, Err: fmt.Errorf(
 		"the %s wake for %s finds %s's %s in a release marked at %s; it is applied again until the release ends, at the latest until %s",
 		kind, detail, held.Issue, held.Role, marked.UTC().Format(time.RFC3339), deadline.UTC().Format(time.RFC3339))}
 }

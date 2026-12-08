@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -314,7 +315,12 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		// launch of the admitted issue, its architect's.
 		launches = 94
 	)
-	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = roles + 10 })
+	// Issue 102 must be admitted by the resume's own passes, as the test checks below, rather than
+	// relying on the rig's recurring one-second admission pass over the project's issues.
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.AdmissionCap = roles + 10
+		cfg.ControllerWakeInterval = time.Hour
+	})
 	worker := func(n int) claim.Token { return r.token(r.issue(n), claim.RoleImplementer) }
 	noticed := []int{1, 2, 3, noticeOnly}
 	for n := 1; n <= roles; n++ {
@@ -473,10 +479,11 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 
-	// On to twenty minutes after the resume, reading the state each half minute.
+	// On to twenty minutes after the resume, reading the state each half minute, once a wake tick
+	// has read the moved moment (the stuck warnings below are the wake tick's).
 	for r.clock.Now().Before(resumedAt.Add(20 * time.Minute)) {
 		r.clock.advance(30 * time.Second)
-		time.Sleep(3 * pauseRigTick)
+		testwait.Receive(t, "a wake tick at "+r.clock.Now().String(), r.wakes.reached(r.clock.Now(), 1))
 		notStranded(r.state())
 	}
 	// No wake is warned stuck before ten minutes after the pacing let its launch out: the warning
@@ -544,9 +551,9 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 // until want launches have been made since launch number since, and hands each launch to made as
 // it is read and each state it reads to read. Each turn runs one launch, at its own moment: the
 // clock moves to the wake's due time and no further until that launch has reached the runtime.
+// Between turns it reads the state until the pacing holds a wake or the launches are all made.
 func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read func(api.State)) {
 	r.t.Helper()
-	deadline := time.Now().Add(10 * time.Minute)
 	handled := 0
 	for {
 		launched := r.rt.launches()[since:]
@@ -556,17 +563,15 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		if len(launched) >= want {
 			return
 		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("%d of %d launches made in ten minutes of the wall clock", len(launched), want)
-		}
-		state := r.d.state()
-		read(state)
-		waiting := state.WakesWaiting
-		slices.SortStableFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
+		waiting := testwait.Until(r.t, fmt.Sprintf("a wake the pacing holds, or %d launches since launch %d (%d made)", want, since, len(launched)), func() ([]api.WakeWaiting, bool) {
+			state := r.d.state()
+			read(state)
+			return state.WakesWaiting, len(state.WakesWaiting) != 0 || len(r.rt.launches()[since:]) >= want
+		})
 		if len(waiting) == 0 {
-			time.Sleep(100 * time.Millisecond)
 			continue
 		}
+		slices.SortStableFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
 		before := len(r.rt.launches())
 		r.clock.advanceTo(waiting[0].DueAt)
 		testwait.Eventually(r.t, fmt.Sprintf("the launch of %s at its turn, %s", waiting[0].Claim, waiting[0].DueAt), func() bool {
@@ -616,12 +621,21 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	r.applyFact("listener", "wake-h", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(H), At: r.clock.Now(), Report: "report-h"})
 
 	restarted := len(r.rt.launches())
+	// The restarted boot says when it has made its first pass over the launches it raises
+	// (overrides.bootSettled); each restored claim's machine then handles every event posted to it
+	// before and ends the work those started (settled), so a launch the boot raised has reached the
+	// runtime.
+	settled := make(chan struct{})
+	var settledOnce sync.Once
+	r.o.bootSettled = func() { settledOnce.Do(func() { close(settled) }) }
 	r.restart()
 	testwait.Eventually(t, "the second boot to apply its boot fact", func() bool {
 		return r.count(`select count(*) from processed_events where source = 'daemon' and event_id like 'boot:%'`) == 2
 	})
-	// A second of the wall clock, for a relaunch the boot raised to reach the runtime.
-	time.Sleep(time.Second)
+	testwait.Receive(t, "the restarted boot's first pass over the launches it raises", settled)
+	for _, token := range []claim.Token{G, H, S, T, R, controller} {
+		r.settled(token)
+	}
 	bootLaunches := r.rt.launches()[restarted:]
 
 	// The same pause stands, the boot launched nothing but the controller, and it queued no start

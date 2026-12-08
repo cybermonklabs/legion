@@ -193,6 +193,7 @@ var claimLeftHolders = map[record.ClaimLeftReason][]string{
 // The control is the band taken out of the entry: the row of the contract just below the entry
 // then fails, served the key its reader does not know.
 func TestEachClaimAReleaseLeavesIsReadInTheRecordWithItsReasonAtEveryContract(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.serveRecords()
 	at := time.Date(2026, 11, 27, 18, 4, 5, 0, time.UTC)
@@ -454,6 +455,7 @@ var leftControllerRoutes = []struct {
 // controller's claim, on no issue, forgotten through the route that reaches it, queues no row and
 // tells nothing.
 func TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute(t *testing.T) {
+	t.Parallel()
 	for _, route := range leftSessionRoutes {
 		t.Run(route.name, func(t *testing.T) {
 			h := newHarness(t)

@@ -184,9 +184,7 @@ func tookDescriptor(pid, fd int) string {
 // owned by another uid, as a process that is not dumpable has its status owned by root, the same
 // microVM check admits it: it reads both owners again at each connection.
 func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) {
-	// Not parallel: it writes the package variable peerProc (newPeerRig), which the session
-	// peer check reads; outside the tests that set it, only a launcher with a writer audience
-	// runs that check, and every test that gives a launcher one is serial.
+	t.Parallel()
 	r := newPeerRig(t)
 	dir := filepath.Join(r.pod.proc, strconv.Itoa(peerAgent))
 	status := filepath.Join(dir, "status")
@@ -247,9 +245,7 @@ func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) 
 // runner's Yama decides nothing; the launcher, which owns the role's user namespaces, still reads
 // every file the check reads of it, its stat, exe, ns/pid and status, and admits its connection.
 func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
-	// startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes,
-	// launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
+	t.Parallel()
 	if !inMicroVMStage(t) {
 		return
 	}
@@ -282,9 +278,8 @@ func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 // launcher names no module and takes out the one and the parent the start command carried, so
 // the agent gets the pod's BUN_OPTIONS as they are and stays dumpable.
 func TestAMicroVMGenerationsAgentIsPreloadedNotDumpable(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
-	// startPeerGeneration), which parallel tests read (roleCoverFlags), and the process's
-	// environment (t.Setenv).
+	// Not parallel: it sets the environment variable BUN_OPTIONS of the whole process (t.Setenv),
+	// which every generation a launcher starts inherits.
 	for _, tc := range []struct {
 		name    string
 		microVM bool

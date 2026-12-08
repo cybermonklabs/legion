@@ -169,10 +169,10 @@ const (
 var storeOpenRetry = bootprobe.Retry{Initial: time.Second, Max: 16 * time.Second, Attempts: 10}
 
 // storeOpenLongest is the longest the store's attempts take under retry: every attempt at its
-// limit (storeOpenAttempt), and every wait between two of them as bootprobe.Run waits it
-// (bootprobe.Retry.Delay).
-func storeOpenLongest(retry bootprobe.Retry) time.Duration {
-	longest := time.Duration(retry.Attempts) * storeOpenAttempt
+// limit, attempt (storeOpenAttempt in production), and every wait between two of them as
+// bootprobe.Run waits it (bootprobe.Retry.Delay).
+func storeOpenLongest(retry bootprobe.Retry, attempt time.Duration) time.Duration {
+	longest := time.Duration(retry.Attempts) * attempt
 	for transients := range retry.Attempts - 1 {
 		longest += retry.Delay(transients)
 	}
@@ -190,14 +190,36 @@ type overrides struct {
 	clock supervise.Clock
 	// getenv is the environment the OMP invocation is resolved against; nil is the process's.
 	getenv func(string) string
-	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
-	// nkey seed is read from when the configuration names no file; nil is the process's.
+	// environ is the environment the plugin gate and provider keys run under, the NATS nkey
+	// seed is read from when the configuration names no file, and the clone credential fix-up's
+	// git inherits; nil is the process's.
 	environ []string
 	// orphanSweep is how often orphans are reconciled; zero is orphanSweepInterval.
 	orphanSweep time.Duration
+	// controllerKept and controllerSweepPass, when not nil, are called at the end of each pass
+	// of the controller keeper's loop (controllerKeeper.run, after its keep) and of the liveness
+	// sweep's (watchController); nil calls nothing. Only a test sets them, to count those passes
+	// rather than wait out a span of their tickers.
+	controllerKept, controllerSweepPass func()
+	// bootSettled, when not nil, is called once the boot's supervision has made its first pass
+	// over the launches it relaunches (relaunchUnfinished's first launchUnfinished), or at the
+	// end of supervision.start when it has none to make; nil calls nothing. Only a test sets it,
+	// to read what the boot launched once the boot has asked for it, rather than wait a span out.
+	bootSettled func()
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
 	// it); zero is outboxLease.
 	outboxSweep time.Duration
+	// retryBackoff is how long the outbox waits before it runs a failed row again, given the row's
+	// attempts before that run (outbox.retryBackoff, which attach hands it); nil is
+	// record.RetryBackoff, the shipped binary's one second doubled to RetryBackoffMost. Only a test
+	// sets it, to let a row's tries come in milliseconds rather than wait out the backoff's seconds.
+	retryBackoff func(attempts int) time.Duration
+	// wakeRetryInRelease is how long a listener's wake report that finds its claim in a release that
+	// has not ended waits before it is applied again (workflow.Config.WakeRetryInRelease, which
+	// openWorkflow hands the engine only when this is not zero); zero is the workflow's production
+	// 30 s. Only a test sets it, so a release it holds open for seconds is read again within them
+	// rather than half a minute later.
+	wakeRetryInRelease time.Duration
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
@@ -216,6 +238,12 @@ type overrides struct {
 	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
 	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
 	idleTick time.Duration
+	// wakeTicked and outboxLanePass, when not nil, are called at the end of each tick of the wake
+	// pass (tickWakes, with the moment it read) and of each drain of an outbox lane (with the lane's
+	// key); nil calls nothing. Only a test sets them, to count those passes rather than wait out
+	// spans of their ticker and of the outbox sweep.
+	wakeTicked     func(now time.Time)
+	outboxLanePass func(record.LaneKey)
 	// mergeStateRetry is how long the merge-state ladder, the merge-queue read and the second read
 	// of a conflicting head wait between two reads of GitHub, and the unit the reads after a
 	// ladder wait in (workflowRuntime.mergeStateRetry, read through mergeStateWait); zero is the
@@ -247,6 +275,22 @@ type overrides struct {
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
 	// milliseconds rather than 95 s.
 	storeOpenRetry *bootprobe.Retry
+	// readinessRetry is the policy of this daemon's NATS and Dispatch readiness probes,
+	// including its broker credential trade, its Dispatch whoami and its Envoy listener role
+	// lookup (settleCredentials); nil is the production readinessRetry.
+	// A test shortens the waits on its own daemon, not on the process.
+	readinessRetry *bootprobe.Retry
+	// storeOpenAttempt bounds each of the boot's attempts to open the store; zero is the
+	// production storeOpenAttempt. A test whose database takes a connection and never answers it
+	// shortens it, so that attempt ends in milliseconds rather than 10 s.
+	storeOpenAttempt time.Duration
+	// bootTimeout is the bound of each of the boot's budgets (bootBudget): the cluster check's,
+	// and each the boot opens afresh after the store's open, the Apps' logins, the image probe and
+	// the readiness probes; zero is the production bootTimeout. A test of a step the boot runs
+	// outside those budgets shortens it, so that step outlasts a budget of milliseconds rather than
+	// one of 30 s. The bounds the boot gives a step of its own (bootTimeout in run's other uses)
+	// stay the production one.
+	bootTimeout time.Duration
 	// projectLockWait is the policy of the boot's tries of its project's hold
 	// (takeProjectHold); nil is the production projectLockWait. A test of a refusal gives it a
 	// try or two, milliseconds apart, so it waits out none of the production 92 s.
@@ -260,9 +304,10 @@ type overrides struct {
 	// os.Exit(code). A test reads the call in its place.
 	exitProcess func(code int, holder string)
 	// holdStep is told each step of the stop around the project's hold, on the goroutine that runs
-	// it: "stop" once the stop has begun and the hold's check has stopped, before the drain
-	// (supervision.halt), and "release" just before the hold is let go, last of all
-	// (projectHold.release). nil, in production, tells no one. A step waits for it to return.
+	// it: "checked" as the hold's check returns (projectHold.watch), "stop" once the stop has begun
+	// and the hold's check has stopped, before the drain (supervision.halt), and "release" just
+	// before the hold is let go, last of all (projectHold.release). nil, in production, tells no
+	// one. A step waits for it to return.
 	holdStep func(step string)
 	// workflowTokens replaces the GitHub App token manager in a workflow integration test. The
 	// production daemon always mints through appauth.New.
@@ -384,6 +429,12 @@ type overrides struct {
 	// the decision would hold the machine's lock, which an agent's request waits on at its grant
 	// check (supervise.Machine.Claim).
 	beforeDecision func(claim.Token, supervise.Event)
+	// halted, when not nil, is called at the end of supervision's halt, after its cancel of the
+	// machines' context (supervision.halt); helloParked, when not nil, as a hello whose boot token
+	// was real parks until the boot has restored its claims (supervisor.helloResolver). nil calls
+	// nothing. Only a test sets them, to act at those moments of a stop and of a boot rather than
+	// after a span of the wall clock.
+	halted, helloParked func()
 	// experimentSource is the random source admission and the workflow draw every `random`
 	// experiment with: admission's draw of each tree and issue it records, and the workflow's of
 	// each child it records (experiment.Draw). nil, in production, is experiment.CryptoSource; a
@@ -467,19 +518,24 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 	return func(string, string) (net.Listener, error) { return listener, nil }
 }
 
-// bootBudget is a budget of bootTimeout for a step of the boot, on ctx's values but not its
-// cancellation: a step run on it ends at that bound and not on the signal. It carries the boot's
-// hold mark (store.WithTransactionTracking), since the boot's steps run one after another on it: a
-// step that asks the pool for a connection while one of its own transactions holds one is refused
-// at that call (store.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
-// Which context each step of the boot runs on, this budget or ctx, is said where run calls it.
-func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), bootTimeout)
+// bootBudget is a budget of bound (bootTimeout, or overrides.bootTimeout) for a step of the boot,
+// on ctx's values but not its cancellation: a step run on it ends at that bound and not on the
+// signal. It carries the boot's hold mark (store.WithTransactionTracking), since the boot's steps
+// run one after another on it: a step that asks the pool for a connection while one of its own
+// transactions holds one is refused at that call (store.ErrNestedAcquire) rather than waiting out
+// a boot that can no longer finish. Which context each step of the boot runs on, this budget or
+// ctx, is said where run calls it.
+func bootBudget(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), bound)
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
 	if log == nil {
 		log = slog.Default()
+	}
+	retry := readinessRetry
+	if o.readinessRetry != nil {
+		retry = *o.readinessRetry
 	}
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
@@ -517,7 +573,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	settled, err := settleCredentials(ctx, cfg, plan.dispatchToken, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
-	}, log)
+	}, retry, log)
 	if err != nil {
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it settled its credentials", "project", cfg.Project)
@@ -527,13 +583,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	plan.listener = settled.listener
 
+	// Each budget of the boot (bootBudget) is bootTimeout, or a test's shorter one (overrides).
+	budget := o.bootTimeout
+	if budget == 0 {
+		budget = bootTimeout
+	}
 	// The cluster's refusals run before the store opens, so before any schema write, image probe or
 	// reconcile: Agent Sandbox must be installed, and no per-claim Sandbox of the layout before issue
 	// pods may remain. The claims' half of that layout fence runs once the store opens, before it
 	// migrates. The check has a budget of its own (bootTimeout), which starts once the plugin gate
 	// has passed, since no budget bounds the gate, and ends with the check.
 	if plan.clusterCheck != nil {
-		check, cancelCheck := bootBudget(ctx)
+		check, cancelCheck := bootBudget(ctx, budget)
 		err := plan.clusterCheck(check)
 		cancelCheck()
 		if err != nil {
@@ -543,22 +604,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 
 	// The store opens on ctx, outside the budget the cluster check spent: a connection error the
 	// next attempt can clear (store.OpenRetryable) is tried again within storeOpenRetry, each
-	// attempt bounded by storeOpenAttempt, and a stop ends the attempts at once. The steps after
-	// the open get a budget of their own.
+	// attempt bounded by storeOpenAttempt (or a test's shorter bound, overrides.storeOpenAttempt),
+	// and a stop ends the attempts at once. The steps after the open get a budget of their own.
 	openRetry := storeOpenRetry
 	if o.storeOpenRetry != nil {
 		openRetry = *o.storeOpenRetry
 	}
+	openAttempt := o.storeOpenAttempt
+	if openAttempt == 0 {
+		openAttempt = storeOpenAttempt
+	}
 	log.Info("daemon: opening the store; a connection error that the next attempt can clear is tried again",
-		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
-		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
+		"attempts", openRetry.Attempts, "attemptLimit", openAttempt.String(), "firstWait", openRetry.Initial.String(),
+		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry, openAttempt).String())
 	var st *store.Store
 	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
 			st, err = store.Open(attempt, cfg.PostgresDSN)
 			return err
-		}, storeOpenAttempt, store.OpenRetryable))
+		}, openAttempt, store.OpenRetryable))
 	if err != nil {
 		if st != nil {
 			// The stop came as the attempt that opened the store returned.
@@ -589,7 +654,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	plan.projectHold = hold
 	// The boot's budget for the steps after the open. The loops the boot starts take marks of their
 	// own, since they run beside each other (store.ForConcurrentWorker).
-	boot, cancelBoot := bootBudget(ctx)
+	boot, cancelBoot := bootBudget(ctx, budget)
 	defer cancelBoot()
 	if plan.claimsCheck != nil {
 		if err := plan.claimsCheck(boot, st); err != nil {
@@ -653,7 +718,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines (dispatch://INFRA-3759).
-	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls)
+	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, o.wakeRetryInRelease)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
@@ -674,10 +739,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		var cancelAfterMint context.CancelFunc
 		// A fresh budget for the rest of the boot, since the boot budget bounds neither the
 		// Apps' logins nor their key proof above.
-		boot, cancelAfterMint = bootBudget(ctx)
+		boot, cancelAfterMint = bootBudget(ctx, budget)
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
-		workflow.outboxSweep = o.outboxSweep
+		workflow.outboxSweep, workflow.retryBackoff = o.outboxSweep, o.retryBackoff
+		workflow.wakeTicked, workflow.outboxLanePass = o.wakeTicked, o.outboxLanePass
 		workflow.catchUpRetryDelay = o.catchUpRetry
 		workflow.controllerTicks = o.controllerTicks
 		// The reads of the agents' totals before each fact run on their own clock, and a test's
@@ -797,7 +863,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			st.Close()
 			return err
 		}
-		if err := reconfigureCloneCredential(boot, cfg, plan.tools, log); err != nil {
+		if err := reconfigureCloneCredential(boot, cfg, plan.tools, o.environ, log); err != nil {
 			workflow.stop()
 			st.Close()
 			return err
@@ -855,7 +921,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// The probe waits out a cold node and an image pull, which the boot budget does not bound,
 		// as it does not bound the plugin gate: the work after the probe has a budget of its own.
 		var cancelAfterProbe context.CancelFunc
-		boot, cancelAfterProbe = bootBudget(ctx)
+		boot, cancelAfterProbe = bootBudget(ctx, budget)
 		defer cancelAfterProbe()
 	} else if plan.modelFallback != nil {
 		// The tmux counterpart of the probe's model-fallback mark, read from the host's Oh My Pi
@@ -918,13 +984,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			cancelRepairing()
 		}
 		if err == nil {
-			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
+			err = bootprobe.Run(probing, "connect Envoy NATS", retry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
 				}, bootTimeout, plan.nats.credential.WaitsOut))
 		}
 		if err == nil {
-			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
+			err = bootprobe.Run(probing, "list Dispatch issues for admission", retry, log,
 				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
 		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
@@ -935,7 +1001,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// catch-up that would never end. The durable consumers start only after it, so no live
 		// fact meets a root still held.
 		if err == nil {
-			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
+			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", retry, log,
 				readinessAttempt(workflow.catchUpAwaiting, catchUpAttemptBound, dispatch.Unreachable))
 		}
 		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
@@ -972,7 +1038,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// what follows gets a budget of its own, as the App mint and the image probe's callers
 		// already do, for supervision's start (starting).
 		var cancelAfterReady context.CancelFunc
-		boot, cancelAfterReady = bootBudget(ctx)
+		boot, cancelAfterReady = bootBudget(ctx, budget)
 		defer cancelAfterReady()
 	}
 
@@ -1228,7 +1294,9 @@ type credentials struct {
 // every call to the Envoy listener presents (listenerCredentialOf). dispatchToken is the bearer
 // dispatch_token_file names and envoyToken the one envoy_token_file names, each "" where the
 // configuration names none (readBoot); release is the build the daemon runs, which its Dispatch
-// client names (dispatchCredential).
+// client names (dispatchCredential); retry is this daemon's boot gate pacing
+// (overrides.readinessRetry, readinessRetry in production), at which the first trade, Dispatch's
+// whoami and the listener's role lookup each wait a server out.
 //
 // Where either presents the daemon's own broker token — under dispatch_token_broker, or under
 // runtime: kubernetes with no envoy_token_file (config.Config.ListenerPresentsBrokerToken) — the
@@ -1237,16 +1305,16 @@ type credentials struct {
 // loop, whichever of the two needs it. The renewal starts only once every check here has passed,
 // so a boot that refuses leaves none running. These reads and the first trade are boot's alone,
 // never `legion config check`'s (readBoot).
-func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, envoyToken, release string, getenv func(string) string, log *slog.Logger) (credentials, error) {
-	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, log)
+func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, envoyToken, release string, getenv func(string) string, retry bootprobe.Retry, log *slog.Logger) (credentials, error) {
+	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, retry, log)
 	if err != nil {
 		return credentials{}, err
 	}
-	dispatchTransport, err := dispatchCredential(ctx, cfg, dispatchToken, release, brokerClient, log)
+	dispatchTransport, err := dispatchCredential(ctx, cfg, dispatchToken, release, brokerClient, retry, log)
 	if err != nil {
 		return credentials{}, err
 	}
-	listener, err := listenerCredentialOf(ctx, cfg, envoyToken, brokerClient, log)
+	listener, err := listenerCredentialOf(ctx, cfg, envoyToken, brokerClient, retry, log)
 	if err != nil {
 		return credentials{}, err
 	}
@@ -1277,23 +1345,24 @@ const brokerCredentialProbe = "daemon's broker credential trade"
 
 // tradeBrokerCredential is the broker client of the daemon's own pod identity (daemonBrokerClient)
 // and the token its first trade got, where the daemon presents its broker token anywhere
-// (brokerReason), and nil, nil, nil otherwise. The first trade runs at the boot gate's pacing
-// (readinessRetry): a refusal no retry cures (cipherclient.RefusedError.Permanent) refuses the boot
-// in the broker's words, and any other failure is logged and tried again. After boot, a failed
-// trade is a failed call that sent nothing: a Dispatch call's dispatch.TransientError, which the
-// outbox waits out as it waits out a Dispatch outage, and a listener call's error, which each of
-// the listener's callers already reads as a listener it could not reach.
-func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(string) string, log *slog.Logger) (*cipherclient.Client, *cipherclient.Token, error) {
+// (brokerReason), and nil, nil, nil otherwise. The first trade runs at this daemon's boot gate
+// pacing (retry, readinessRetry in production): a refusal no retry cures
+// (cipherclient.RefusedError.Permanent) refuses the boot in the broker's words, and any other
+// failure is logged and tried again. After boot, a failed trade is a failed call that sent
+// nothing: a Dispatch call's dispatch.TransientError, which the outbox waits out as it waits out a
+// Dispatch outage, and a listener call's error, which each of the listener's callers already reads
+// as a listener it could not reach.
+func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(string) string, retry bootprobe.Retry, log *slog.Logger) (*cipherclient.Client, *cipherclient.Token, error) {
 	why := brokerReason(cfg)
 	if why == "" {
 		return nil, nil, nil
 	}
-	client, broker, err := daemonBrokerClient(cfg, why, getenv, log)
+	client, broker, err := daemonBrokerClient(cfg, why, getenv, log, tlsSettings{})
 	if err != nil {
 		return nil, nil, err
 	}
 	var held *cipherclient.Token
-	err = bootprobe.Run(ctx, brokerCredentialProbe, readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+	err = bootprobe.Run(ctx, brokerCredentialProbe, retry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
 		held, err = client.Token(ctx)
 		return err
@@ -1320,7 +1389,8 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // for a token of the session legion-daemon:<PROJECT> (dispatch.DaemonSession; tradeBrokerCredential),
 // as `Authorization: DPoP` beside a proof of the request's own URL (cipherclient.NewTokenTransport),
 // renewed ahead of its expiry off the request path (renewBrokerCredential). Dispatch's reading of
-// that token, GET /api/v1/whoami, waited out as the boot waits out a Dispatch that does not answer
+// that token, GET /api/v1/whoami, waited out at this daemon's boot gate pacing (retry,
+// readinessRetry in production) as the boot waits out a Dispatch that does not answer
 // (dispatch.Unreachable), must name the daemon's session, its project and a person
 // (checkDaemonCaller).
 //
@@ -1330,7 +1400,7 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // The transition token dispatch_token_transition_file holds (sandbox.DispatchCredential.Transition)
 // is never this credential: it is the sandbox runtime's alone, for a launch into a pod built before
 // the setting.
-func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, release string, brokerClient *cipherclient.Client, log *slog.Logger) (http.RoundTripper, error) {
+func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, release string, brokerClient *cipherclient.Client, retry bootprobe.Retry, log *slog.Logger) (http.RoundTripper, error) {
 	switch {
 	case cfg.DispatchURL == "":
 		return nil, nil
@@ -1341,7 +1411,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 	transport := cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)
 	daemonDispatch := daemonDispatchClient(cfg, transport, release, log)
 	var caller dispatch.Caller
-	err := bootprobe.Run(ctx, "Dispatch whoami of the daemon's credential", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+	err := bootprobe.Run(ctx, "Dispatch whoami of the daemon's credential", retry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
 		caller, err = daemonDispatch.Whoami(ctx)
 		return err
@@ -1403,8 +1473,9 @@ type listenerCredential struct {
 // sender limit (packages/envoy/cmd/listener's daemonCaller).
 //
 // Under the broker the boot reads the project's controller role at the listener with that token
-// first, at the boot gate's pacing (readinessRetry), and waits out a listener that does not
-// answer, or answers 429, 502, 503 or 504 (listenerUnanswered), as it waits out Dispatch's whoami.
+// first, at this daemon's boot gate pacing (retry, readinessRetry in production), and waits out a
+// listener that does not answer, or answers 429, 502, 503 or 504 (listenerUnanswered), as it
+// waits out Dispatch's whoami.
 // The boot goes on only on an answer the listener gives behind its credential check: a holder, no
 // holder (its 404 naming the role unclaimed), or a 500, which only its route handlers write (a
 // role claim it cannot decode), and which the boot does not wait out, since asking again changes
@@ -1420,7 +1491,7 @@ type listenerCredential struct {
 // transport answers when it trades again, as it does once the token in hand lapses while the boot
 // waits, refuses the boot too, in the broker's words, as the first trade's refusal does
 // (tradeBrokerCredential).
-func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
+func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, retry bootprobe.Retry, log *slog.Logger) (listenerCredential, error) {
 	if !cfg.ListenerPresentsBrokerToken() {
 		return listenerCredential{bearer: envoyToken}, nil
 	}
@@ -1430,7 +1501,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	}
 	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)}
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
-	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", retry, log, readinessAttempt(func(ctx context.Context) error {
 		_, _, err := lookup(ctx, string(claim.ControllerToken(project)))
 		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && refused.Status == listenerwire.FaultStatus {
 			return nil
@@ -1513,11 +1584,11 @@ func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, hel
 // (MachineIdentity's own words), and AGENT_SECRETS_URL.
 //
 // Before it reads the identity it has every client cipherclient.HTTPClient makes in the process
-// record each TLS handshake timeout it meets (RecordBrokerTLSTimeouts, tlsTimeouts): the client the
+// record each TLS handshake timeout it meets through tls's transport: the client the
 // trade sends over, and those MachineIdentity hands a pool or github-actions identity for its own
 // exchange.
-func daemonBrokerClient(cfg config.Config, why string, getenv func(string) string, log *slog.Logger) (*cipherclient.Client, cipheraddr.Address, error) {
-	RecordBrokerTLSTimeouts(tlsTimeouts)
+func daemonBrokerClient(cfg config.Config, why string, getenv func(string) string, log *slog.Logger, tls tlsSettings) (*cipherclient.Client, cipheraddr.Address, error) {
+	cipherclient.SetTransport(tls.transport())
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("%s, so the daemon trades its own pod identity for its broker credential: %w", why, err)
@@ -1550,10 +1621,10 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 // which hands the call the transport's own error, so the call fails as it would without it
 // (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
 // cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
-// so a caller calls it before it reads its identity. The two processes of legion that trade at the
-// broker call it: the daemon, for its broker credential (daemonBrokerClient, with tlsTimeouts),
-// and `legion controller start`, for its check of the controller's (cmd/legion's
-// controllerDispatchBroker); every other process of legion keeps cipherclient's default.
+// so a caller calls it before it reads its identity. `legion controller start` calls it for its
+// credential check (cmd/legion's controllerDispatchBroker). The daemon sets the same transport,
+// for its broker credential, through its own tlsSettings before reading its identity
+// (daemonBrokerClient); every other process of legion keeps cipherclient's default.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
 }
@@ -1856,8 +1927,9 @@ type plan struct {
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
-	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
-	// names; nil holds, runs, tells, drops and fails nothing.
+	// beforeOutboxStatusWrite, dropConsumedEvent, failOutboxFinish, controllerKept,
+	// controllerSweepPass and bootSettled are the overrides of those names; nil holds, runs, tells,
+	// drops, fails and calls nothing.
 	holdOutbox              func(record.OutboxRow) bool
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
@@ -1866,10 +1938,15 @@ type plan struct {
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
+	controllerKept          func()
+	controllerSweepPass     func()
+	bootSettled             func()
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
 	// beforeDecision is overrides.beforeDecision; nil runs nothing.
 	beforeDecision func(claim.Token, supervise.Event)
+	// halted and helloParked are the overrides of those names; nil runs nothing.
+	halted, helloParked func()
 	// streamListen is overrides.streamListen; nil binds the worker stream's address.
 	streamListen func(network, address string) (net.Listener, error)
 	// fleetAlerts is overrides.fleetAlerts; nil runs nothing.
@@ -2060,8 +2137,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		controllerKept: o.controllerKept, controllerSweepPass: o.controllerSweepPass, bootSettled: o.bootSettled,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
-		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
+		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen, halted: o.halted, helloParked: o.helloParked,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock,
 	}
@@ -2111,7 +2189,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 		return err
 	}
 	if p.newRuntime == nil {
-		env, err := gateEnvironment(os.Environ(), cfg.StateDir, providerEnvDir, cfg.Runtime.Tmux)
+		env, err := gateEnvironment(o.environment(), cfg.StateDir, providerEnvDir, cfg.Runtime.Tmux)
 		if err != nil {
 			return err
 		}
@@ -2361,7 +2439,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 // answers no pane now, so its first push would fail. It runs the git boot resolved (tools), as the
 // outbox's provisioning does, and logs each clone it rewrote. A state directory with no clone yet
 // is nothing to do: provisioning writes the helper into a clone it makes.
-func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, log *slog.Logger) error {
+func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, environ []string, log *slog.Logger) error {
 	if tools == nil {
 		return nil
 	}
@@ -2370,7 +2448,7 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 		return err
 	}
 	for _, clone := range clones {
-		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), clone.Clone)
+		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunnerIn(procgroup.NoReaper, environ, workspace.CommandTimeout, tools), clone.Clone)
 		if err != nil {
 			return fmt.Errorf("set the shared clone %s's git credential helper: %w", clone.Clone, err)
 		}
@@ -2766,6 +2844,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
+	sup.helloParked = p.helloParked
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
 	if err != nil {
@@ -3273,6 +3352,8 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {
 		s.relaunchUnfinished(unfinished, deaths, reconciled)
+	} else if s.plan.bootSettled != nil {
+		s.plan.bootSettled()
 	}
 	return nil
 }
@@ -3758,6 +3839,9 @@ func (s *supervision) halt(cause error) {
 		s.supervisor.halt()
 		s.stream.Narrow(s.decided.Holds)
 		s.cancel()
+		if s.plan.halted != nil {
+			s.plan.halted()
+		}
 	})
 }
 
@@ -3880,6 +3964,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
+		keeper.kept = p.controllerKept
 	}
 	// The readiness latch the API's /readyz answers from. It is built here, unset: by the time
 	// this runs the runtime is built and the launcher acceptor installed, and what is left of the

@@ -110,8 +110,7 @@ func TestTheBootReportAnswersWhenThePoolHasOneConnection(t *testing.T) {
 func oneConnectionDaemonOfAReleasedPod(t *testing.T) config.Config {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	cfg := testConfig(t)
-	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg := testConfigWithDSN(t, pool.Config().ConnString())
 	issue := cfg.Project + "-1"
 	putPreviousRun(t, cfg, previousRun{
 		issues: []record.Issue{runningRoot(issue, phase.Implementing)},

@@ -27,11 +27,10 @@ func TestADaemonBootsAndServesForAProjectWithNoRepository(t *testing.T) {
 		// reconciles ENVOY_NOTIFICATIONS on it on its first connection.
 		natsURL := testnats.URL(t)
 		baseURL, token := startScratchDispatchWithNATS(t, natsURL)
-		cfg := workflowConfig(t, natsURL)
-		// Dispatch takes a project key of at most ten characters; workflowConfig's is longer.
+		cfg := workflowConfigWithDSN(t, natsURL, blockersDatabase(t))
+		// Dispatch takes a project key of at most ten characters; this test uses its own prefix.
 		cfg.Project = "N" + randomSuffix(t)[:9]
 		cfg.Projects = map[string]config.Project{cfg.Project: {}}
-		cfg.PostgresDSN = blockersDatabase(t)
 		cfg.DispatchURL = baseURL
 		if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {
 			t.Fatalf("write the scratch Dispatch bearer: %v", err)

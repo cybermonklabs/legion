@@ -44,7 +44,9 @@ import (
 //
 // A row that stops a pack at its bound ends that bound at a fact of the stand-in's run, the moment
 // it has made its files, rather than at a time a loaded machine can reach first (standInBound).
-// The rows that drive a real launcher are serial, and say why.
+// The rows that drive a real launcher run beside the others too: each names the working directory
+// its launcher's sweep derives the workspace from and sets every seam it changes on its own
+// launcher (useLauncherWorkDir, withLauncher), never on the process.
 
 // packClone is the clone newJJClone builds with every ref packed, so the loose refs a row counts
 // are the ones it wrote: jj's import and `jj workspace add` leave loose refs of their own, keep
@@ -1762,11 +1764,10 @@ func TestRefPackWritesAnUnchangedCountOnce(t *testing.T) {
 // Only the container's first process packs, as only it sweeps (serveGitLockSweep): a launcher
 // started anywhere else packs nothing.
 func TestRefPackNotByALauncherThatIsNotTheFirstProcess(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), and it
-	// changes the whole process's working directory (t.Chdir).
+	t.Parallel()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 300)...)
-	t.Chdir(c.dir)
+	useLauncherWorkDir(t, c.dir)
 	useContainerInit(t, false)
 	shortGitLockClock(t, 20*time.Millisecond, time.Millisecond)
 	f := newFleet(t, 2*time.Second, "tester")
@@ -1783,11 +1784,10 @@ func TestRefPackNotByALauncherThatIsNotTheFirstProcess(t *testing.T) {
 // The launcher's first pass packs before it serves a role: by the time it connects, which is
 // before any role start can reach it, no ref under refs/jj is loose.
 func TestRefPackRunsBeforeTheFirstRoleStarts(t *testing.T) {
-	// Not parallel: it writes the package variables useSweepingLauncher sets, and it changes the
-	// whole process's working directory (t.Chdir).
+	t.Parallel()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 300)...)
-	t.Chdir(c.dir)
+	useLauncherWorkDir(t, c.dir)
 	useSweepingLauncher(t)
 	f := newFleet(t, 2*time.Second, "tester")
 	c.requireLoose(f.stderr, 0)
@@ -1798,12 +1798,11 @@ func TestRefPackRunsBeforeTheFirstRoleStarts(t *testing.T) {
 // names one, and packs it there under the first pass's rule, before the start's own child runs
 // (manager.start calls learn before process.start, and answers the start after both).
 func TestRefPackAtTheFirstRoleStartWhereTheDirectoryIsNoWorkspace(t *testing.T) {
-	// Not parallel: it writes the package variables useSweepingLauncher sets, and it changes the
-	// whole process's working directory (t.Chdir).
+	t.Parallel()
 	requireRoleNamespaces(t)
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 300)...)
-	t.Chdir(t.TempDir())
+	useLauncherWorkDir(t, t.TempDir())
 	useSweepingLauncher(t)
 	f := newFleet(t, 5*time.Second, "tester")
 	c.requireLoose(f.stderr, 300)

@@ -49,6 +49,10 @@ type supervisor struct {
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
+	// helloParked is overrides.helloParked, called as a hello whose boot token was real parks on
+	// restored (helloResolver); nil, in production, calls nothing. It is set before the stream
+	// listens.
+	helloParked func()
 
 	mu      sync.RWMutex
 	stopped bool
@@ -627,6 +631,9 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 	return func(bootToken string) (claim.Token, uint64, bool, bool, error) {
 		if _, known, err := resolve(bootToken); err != nil || !known {
 			return "", 0, false, false, err
+		}
+		if s.helloParked != nil {
+			s.helloParked()
 		}
 		select {
 		case <-s.restored:

@@ -63,6 +63,7 @@ func captureNames(t *testing.T) (names, files []string) {
 // five store tables' names, and nothing else. The test names each name of the class the list lacks,
 // each entry that is not of the class, and each name more than one entry holds.
 func TestLeftSettingsHoldsEveryParameterOfTheClass(t *testing.T) {
+	t.Parallel()
 	names, files := captureNames(t)
 	want := map[string]bool{"role": true}
 	for _, name := range names {
@@ -237,6 +238,7 @@ func settingFaults(setting LeftSetting) []string {
 // exempt.
 // The left statements the left-setting test needs at least are the ones it names (heldLefts).
 func TestEveryLeftSettingHasOneKindAndItsReason(t *testing.T) {
+	t.Parallel()
 	byName := map[string]LeftSetting{}
 	for _, setting := range LeftSettings {
 		byName[setting.Name] = setting
@@ -378,6 +380,7 @@ func plainSQLFaults(text, begin string) []string {
 // and the set_config statement last. The test reads open.go with go/parser, and the literal it reads
 // must be the constant the package compiles.
 func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
+	t.Parallel()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "open.go", nil, parser.ParseComments)
 	if err != nil {
@@ -557,6 +560,7 @@ func openingFaults(opening string, read bool) []string {
 // missing, and a copy with a SET LOCAL of the first entry the list marks exempt, which must be
 // named as not marked.
 func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
+	t.Parallel()
 	const dropped = "SET LOCAL lock_timeout TO DEFAULT;\n"
 	exemptIndex := slices.IndexFunc(LeftSettings, func(setting LeftSetting) bool { return setting.Kind == Exempt && setting.Servers == "" })
 	if exemptIndex < 0 {

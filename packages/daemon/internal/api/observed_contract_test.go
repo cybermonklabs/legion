@@ -103,6 +103,7 @@ func observedPart(state State) State {
 // same caller at the same contract. The whole body is the reference: its members are read from its
 // own JSON (observedMembers), not from the view's Go value.
 func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
+	t.Parallel()
 	// The narrowings the comparison passes through, so a run that met none of them proves nothing
 	// of the rule: a body below entryNumber(stateSeqContract) without `stateSeq` and one at it with
 	// the key, and a body below treeContract without `admission.trees`.

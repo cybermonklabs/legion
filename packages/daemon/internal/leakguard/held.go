@@ -28,6 +28,16 @@ func init() {
 	programbound.Register(&heldReadBound)
 }
 
+// heldReadBound is the bound each held read of this guard takes: Options.heldReadBound where a
+// test set one, else the package's heldReadBound through programbound, the registered variable
+// itself, so that cmd/legion's tests can still give it their deadline.
+func (g *Guard) heldReadBound() time.Duration {
+	if g.opts.heldReadBound != 0 {
+		return g.opts.heldReadBound
+	}
+	return programbound.Of(&heldReadBound)
+}
+
 // fetchesNothing makes object checks report a missing object rather than fetch it from a promisor.
 var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 
@@ -58,7 +68,7 @@ func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string,
 	if url == "" {
 		return nil, errors.New("the hook was handed no URL, so there is no destination to read")
 	}
-	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
+	bounded, cancel := context.WithTimeout(ctx, g.heldReadBound())
 	defer cancel()
 	var stderr strings.Builder
 	status, out, err := g.run(bounded, child{

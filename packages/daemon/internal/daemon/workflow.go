@@ -206,11 +206,15 @@ type workflowRuntime struct {
 	// daemon's store, which holds the idle view and the release's mark, and idleRuntime the
 	// runtime the pass asks about the pod itself — its image, its Sandbox (issuePods); both nil
 	// when release is off. idleTick is the tick's period, zero being idleTickInterval; a test
-	// shortens it.
-	idlePeriod  time.Duration
-	idleStore   *store.Store
-	idleRuntime issuePods
-	idleTick    time.Duration
+	// shortens it. wakeTicked is overrides.wakeTicked: when not nil, called at the end of each tick
+	// of tickWakes, with the now it read; nil, in production, calls nothing. outboxLanePass is
+	// overrides.outboxLanePass, which attach hands the outbox (outbox.lanePassed).
+	idlePeriod     time.Duration
+	idleStore      *store.Store
+	idleRuntime    issuePods
+	idleTick       time.Duration
+	wakeTicked     func(now time.Time)
+	outboxLanePass func(record.LaneKey)
 	// idleRepositoryDrifted is whether the issue's pod was built from a repository its record no
 	// longer holds (supervision.podRepositoryDrifted), the idle rule's repository hold. It is a
 	// function and not the runtime for the reason plan.recordedRepository is one: the
@@ -224,8 +228,11 @@ type workflowRuntime struct {
 	// together; nil, in a runtime a test builds by hand, is the wall clock (clockNow).
 	now func() time.Time
 	// entrySweep is tickEntrySweep's period, zero being entrySweepInterval; a test shortens it
-	// so it waits out its own period rather than the daemon's minute.
+	// so it waits out its own period rather than the daemon's minute. entrySwept, when not nil, is
+	// called at the end of each of tickEntrySweep's passes; nil, in production, calls nothing, and
+	// only a test sets it, before the sweep runs, to count the passes rather than wait out periods.
 	entrySweep time.Duration
+	entrySwept func()
 	// lingerWake carries the deadline each admission pass that judges the block reports (admit's
 	// block rule, Admission.Apply), the next moment that block can change with no write, to the
 	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
@@ -235,6 +242,9 @@ type workflowRuntime struct {
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
+	// retryBackoff is the outbox's wait before a failed row runs again (overrides.retryBackoff),
+	// which attach hands the outbox (outbox.retryBackoff); nil is record.RetryBackoff.
+	retryBackoff func(attempts int) time.Duration
 	// holdWarnAfter and holdWarnEvery bound the watchdog log a hold that never releases gets: zero
 	// means the production defaults. A test shortens both to bound how long the warning takes to
 	// observe.
@@ -277,7 +287,11 @@ type workflowRuntime struct {
 	// whether a run of the recovery has begun with that bound passed (recoverRepositories), after
 	// which the refresher no longer cuts its wait to it.
 	// recheckAfter is the refresher's wait before it runs a job of its own (refreshRepositories),
-	// time.After when nil; a test sees each wait through it.
+	// time.After when nil; a test sees each wait through it. refresherTurn, when not nil, is
+	// called at each turn of the refresher as it begins to wait, with the moment the wait it armed
+	// ends, zero when it armed none and waits for a wake alone; nil, in production, calls nothing.
+	// Only a test sets it, before the refresher runs: a turn after a wake that runs no job says the
+	// job before it has ended, and what the refresher waits for next.
 	repositories         *repositories
 	installs             appauth.Installations
 	followMu             sync.Mutex
@@ -292,6 +306,11 @@ type workflowRuntime struct {
 	recoveryHeldSince    time.Time
 	recoveryBoundChecked bool
 	recheckAfter         func(time.Duration) <-chan time.Time
+	refresherTurn        func(next time.Time)
+	// beforeAwaitRecoveryLock, when not nil, is called as awaitRecovery is about to take
+	// recoveringMu. nil, in production, calls nothing. Only a test sets it, to hold the lock and
+	// know a release's wait has come to it without waiting a span out.
+	beforeAwaitRecoveryLock func()
 	// listedWritesOwed is each recorded issue a listing left out of admission because the read of
 	// its event log for the write of its listed status failed on Dispatch's side
 	// (listedWriteLeftOut), with what the retry after the boot owes it (listedWriteOwed), under
@@ -421,6 +440,11 @@ type workflowRuntime struct {
 	baseReadOf        map[string]string
 	baseAsks          uint64
 	baseChunk         int
+	// ladderEnded, when not nil, is called as each merge-state ladder returns: a base's batch
+	// ladder with its key (baseLadder, baseReadKey), an issue's ladder with the issue
+	// (mergeStateLadder). nil, in production, calls nothing. Only a test sets it, before the
+	// reader runs, so it knows a ladder has stopped reading rather than waiting a span out.
+	ladderEnded func(key string)
 	// gates is each installation's GraphQL queries, by the implement App's scope for the owner
 	// (implementScope; merge_state_gate.go's queryGate): one rate-limit hold, one pace and one
 	// query at a time, shared by every base's batch of that installation. gateMu guards the map.
@@ -826,7 +850,11 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 //
 // appCalls are the start's App-call bounds (overrides.appCalls): nil, in production, is
 // productionAppCalls.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds) (opened *workflowRuntime, _ error) {
+//
+// wakeRetry is how long a listener's wake report that meets a release that has not ended waits
+// before it is applied again (overrides.wakeRetryInRelease): zero, in production, leaves the
+// engine its own 30 s (workflow.Config.WakeRetryInRelease).
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, wakeRetry time.Duration) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -846,7 +874,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		// The manager mints at the same GitHub root as the workflow reads (empty is
 		// api.github.com).
 		var counter *githubrate.Counter
-		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log, tlsSettings{})
 		tokens = owned
 		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
 	}
@@ -941,6 +969,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// runtime's passes read too (dispatch://INFRA-3759).
 	engineCfg.Clock = clock
 	engineCfg.ExperimentSource = source
+	// Only a test retries a wake that meets a release sooner than the engine's own 30 s.
+	if wakeRetry != 0 {
+		engineCfg.WakeRetryInRelease = wakeRetry
+	}
 	// The status repair asks these locks whether a sign_off or a close_root is under way on an
 	// issue, which the API's routes and the outbox's status rows share (issueLocks).
 	w.issueLocks = &issuelock.Locks{}
@@ -2861,7 +2893,8 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
-	w.outbox.sweepEvery = w.outboxSweep
+	w.outbox.sweepEvery, w.outbox.retryBackoff = w.outboxSweep, w.retryBackoff
+	w.outbox.lanePassed = w.outboxLanePass
 	w.outbox.engine = w.engine
 	if w.engine != nil {
 		w.outbox.deployment = w.engine.Deployment()
@@ -3757,6 +3790,9 @@ func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
 			w.applyEntrySweep(ctx, at)
 			if err := w.queueOwedDesignNews(ctx); err != nil {
 				w.log.Warn("queue the reconcile of the news each tree is owed failed", "error", err)
+			}
+			if w.entrySwept != nil {
+				w.entrySwept()
 			}
 		}
 	}

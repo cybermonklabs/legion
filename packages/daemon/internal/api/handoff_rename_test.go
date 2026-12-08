@@ -142,6 +142,7 @@ func (g *transferGitHub) requests() []string {
 // HANDOFF_NO_PULL_REQUEST: that is what held 47 trees for 42 minutes on 2026-11-06. The pull
 // request the read finds is recorded under the name the record keeps, which no resolution moves.
 func TestHandoffCompleteOfAnImplementerOnATransferredRepositoryListsTheHeadOfTheOwnerGitHubServes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range transferStates {
 		t.Run(tc.name, func(t *testing.T) {
 			owner := ghrepo.MustParse(tc.serving).Owner()

@@ -360,7 +360,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 				return fmt.Errorf("give the role its own %s: %w", path, err)
 			}
 		case roleTerminals:
-			return privateTerminals(path)
+			return privateTerminals(path, cfg.systemPath("dev/ptmx"))
 		case roleQueues:
 			return privateQueues(path)
 		case roleHidden:
@@ -417,16 +417,15 @@ const homeLayerOptions = "size=256m,mode=0755"
 // the pts directory the one list names (RoleCover.replaced). A new devpts instance there: the
 // container's lists, and lets the opener of a sibling's terminal read and write it, every
 // terminal of every role, all the same user outside their namespaces; the new one holds only
-// those the role opens, with the image's ptmx opening into it (bound over a ptmx that is a node;
-// a link to pts/ptmx already resolves there). Linux lets the owner of a user namespace mount
-// devpts, and gVisor registers it as mountable there (runsc/boot/vfs.go: devpts AllowUserMount,
-// which takes newinstance). ptmxmode 0666 is what container runtimes give /dev/ptmx, so the
-// role's unprivileged agent can open it.
-func privateTerminals(pts string) error {
+// those the role opens, with the image's ptmx, the cover's own (RoleCover.systemPath), opening
+// into it (bound over a ptmx that is a node; a link to pts/ptmx already resolves there). Linux
+// lets the owner of a user namespace mount devpts, and gVisor registers it as mountable there
+// (runsc/boot/vfs.go: devpts AllowUserMount, which takes newinstance). ptmxmode 0666 is what
+// container runtimes give /dev/ptmx, so the role's unprivileged agent can open it.
+func privateTerminals(pts, ptmx string) error {
 	if err := unix.Mount("devpts", pts, "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666"); err != nil {
 		return fmt.Errorf("give the role its own %s: %w", pts, err)
 	}
-	ptmx := systemPath("dev/ptmx")
 	info, err := os.Lstat(ptmx)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), err == nil && info.Mode()&fs.ModeSymlink != 0:

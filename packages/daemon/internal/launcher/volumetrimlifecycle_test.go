@@ -61,10 +61,9 @@ type launchedTrimmer struct {
 	stopped chan struct{}
 }
 
-// useLauncherTrimmer puts f's machine into whatever trimmer the launcher builds, and holds the
-// loop it runs. It is called before the launcher starts, and so before the rig that stops it,
-// because the cleanups run in reverse: the launcher is stopped and waited for while this seam is
-// still in place.
+// useLauncherTrimmer puts f's machine into whatever trimmer every launcher of the case builds
+// (Config.podTrimmer, withLauncher), and holds the loop it runs. It is called before the launcher
+// starts, since a launcher takes the seams of its test as it is built (launcherFor).
 //
 // Every launcher the case starts takes its test process for the container's first process until
 // the case's end (useContainerInit), since only that launcher builds a trimmer (serveVolumeTrim)
@@ -82,8 +81,7 @@ func useLauncherTrimmer(t *testing.T, f *trimFixture, prepare ...func(trim *trim
 	t.Helper()
 	useGuardPod(t, newGuardPod(t), nil)
 	l := &launchedTrimmer{t: t, started: make(chan *trimmer, 1), stopped: make(chan struct{})}
-	previous := podTrimmer
-	podTrimmer = func(ctx context.Context, trim *trimmer) {
+	loop := func(ctx context.Context, trim *trimmer) {
 		// Aimed as a trimmer the case builds is (trimFixture.aim), its sweeps deleting in this
 		// process for the same reason: what these cases are about is the trimmer's life in the
 		// launcher process, and the deleter the pod runs is a child of `legion`, which a test
@@ -105,7 +103,7 @@ func useLauncherTrimmer(t *testing.T, f *trimFixture, prepare ...func(trim *trim
 		l.started <- trim
 		trim.run(ctx)
 	}
-	t.Cleanup(func() { podTrimmer = previous })
+	withLauncher(t, func(cfg *Config) { cfg.podTrimmer = loop })
 	return l
 }
 
@@ -186,20 +184,14 @@ func offerSettingsTicksUntil(t *testing.T, f *trimFixture, what string, done fun
 	})
 }
 
+// offerTickOf offers the trimmer one tick on its clock of period once that clock is live, and
+// waits, under the test binary's deadline (testwait.Until), until the trimmer has taken one.
 func offerTickOf(t *testing.T, f *trimFixture, period time.Duration, what string) {
 	t.Helper()
-	deadline := time.Now().Add(beforeDeadline(t))
-	for time.Now().Before(deadline) {
+	testwait.Until(t, "the trimmer to take a tick on "+what, func() (struct{}, bool) {
 		at, live := f.ticks.live(period)
-		if !live {
-			time.Sleep(testwait.Poll)
-			continue
-		}
-		if f.ticks.offer(t, at, 200*time.Millisecond) {
-			return
-		}
-	}
-	t.Fatalf("the trimmer took no tick: it is not waiting on %s", what)
+		return struct{}{}, live && f.ticks.offer(t, at, 200*time.Millisecond)
+	})
 }
 
 // awaitClosed waits for a channel the trimmer's own work closes, naming what it waited for.
@@ -270,8 +262,7 @@ func (g *roleConn) refuseVolumeReport(bound time.Duration) {
 // makes or the clock it waits on. One connection decides the settings and carries the reports,
 // so a report can never meet a daemon that did not send the settings that produced it.
 func TestThePodsTrimmerRunsByTheFirstRolesAnswerAlone(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	f := newTrimFixture(t, 10) // forty entries, four points: the sweep ends above the low mark and reports
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
@@ -330,8 +321,7 @@ func TestThePodsTrimmerRunsByTheFirstRolesAnswerAlone(t *testing.T) {
 // termination grace is what bounds the whole of it. A launcher that returned under a running
 // sweep would leave the pod's volume part way through a deletion as the container went.
 func TestRunReturnsOnlyOnceThePodsTrimmerHasStopped(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	f := newTrimFixture(t, 25)
 	f.useVolume(f.modelled(95))
 	f.setSettings(trimSettings())
@@ -393,8 +383,7 @@ func TestRunReturnsOnlyOnceThePodsTrimmerHasStopped(t *testing.T) {
 // asks its budget and not the container's stop: it reads on through its tree until its budget ends
 // it, some twenty seconds after the stop, and Run is still waiting for it when the grace runs out.
 func TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInsideTheGrace(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	const (
 		step    = 2 * time.Second
 		stopAt  = 10                     // the reading the stop arrives at: the sweep's start, the used-path set's, then the listing's eighth
@@ -476,8 +465,7 @@ func TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInside
 // container's stop does not reach: it waits for its budget, which nothing here ticks, and Run is
 // still waiting for it when the grace runs out.
 func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	const blockAt = 3
 	grace := shim.DefaultStopGrace
 	f := newTrimFixture(t, 10) // forty entries, four points: the first sweep leaves 86%, still at the high mark
@@ -574,8 +562,7 @@ func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTh
 // uses, whose volume belongs to its sandbox rather than to an issue and whose report no
 // architect would read.
 func TestNoTrimmerRunsWithoutSettingsOrInTheControllersPod(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	t.Run("the bound connection's answer carries no settings", func(t *testing.T) {
 		f := newTrimFixture(t, 5)
 		f.useVolume(f.modelled(95))
@@ -657,18 +644,18 @@ func TestNoTrimmerRunsWithoutSettingsOrInTheControllersPod(t *testing.T) {
 // serveVolumeTrim without the check, which enters that loop on the first role's answer and
 // writes no off line.
 func TestTheCacheTrimmerRunsOnlyInTheContainersFirstProcess(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	useContainerInit(t, false)
 	var entered atomic.Int32
-	previous := podTrimmer
-	podTrimmer = func(ctx context.Context, _ *trimmer) {
-		// Counted and held to the container's context, never run: a trimmer the launcher built
-		// with no fixture put into it is the pod's own, over this machine's /legion and /proc.
-		entered.Add(1)
-		<-ctx.Done()
-	}
-	t.Cleanup(func() { podTrimmer = previous })
+	withLauncher(t, func(cfg *Config) {
+		cfg.podTrimmer = func(ctx context.Context, _ *trimmer) {
+			// Counted and held to the container's context, never run: a trimmer the launcher
+			// built with no fixture put into it is the pod's own, over this machine's /legion
+			// and /proc.
+			entered.Add(1)
+			<-ctx.Done()
+		}
+	})
 
 	pod := newFleetDialed(t, 2*time.Second, podRoles...)
 	// Every answer is in force once ackPod returns: a role's state frame, which it reads, is
@@ -710,8 +697,7 @@ func TestTheCacheTrimmerRunsOnlyInTheContainersFirstProcess(t *testing.T) {
 // started under, and the interval after it is the new settings' own. A daemon that restarts
 // mid-sweep must not move the mark the sweep is working towards under it.
 func TestALaterAnswerAppliesToTheNextSweepAndNotOneInFlight(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	f := newTrimFixture(t, 50) // two hundred entries, twenty points: the low mark 70% is reachable from 90%
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
@@ -771,8 +757,7 @@ func TestALaterAnswerAppliesToTheNextSweepAndNotOneInFlight(t *testing.T) {
 // operator turning the trimmer off, and a report the daemon never got is a volume nobody was
 // told about.
 func TestADroppedConnectionLeavesTheSettingsInForceAndHoldsTheReport(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	f := newTrimFixture(t, 25) // a hundred entries, ten points: the sweep ends below the high mark and above the low one
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
@@ -824,8 +809,7 @@ func TestADroppedConnectionLeavesTheSettingsInForceAndHoldsTheReport(t *testing.
 // discarded rather than sent to a daemon that would close the connection on it — once a second
 // for every role of the pod.
 func TestAnAnswerWithNoSettingsStopsTheSweepInFlightAndDiscardsTheHeldReport(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	f := newTrimFixture(t, 25) // a hundred entries: the first sweep ends on its budget and leaves the rest
 	f.useVolume(func(call int) volumeUsage {
 		if call == 1 {
@@ -912,8 +896,7 @@ func TestAnAnswerWithNoSettingsStopsTheSweepInFlightAndDiscardsTheHeldReport(t *
 // frame at all reaches that connection; the control is the same window with an answer that
 // carries settings, where the report goes.
 func TestAReportIsNeverWrittenOnAConnectionWhoseAnswerCarriesNoSettings(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		set  *shimwire.LauncherVolumeTrim
@@ -1013,8 +996,7 @@ func plantEntries(t *testing.T, f *trimFixture, count int) {
 // A trimmer that ended with the first such answer would leave the volume of a pod that lives for
 // days unguarded with nothing told to anybody.
 func TestThePodsTrimmerSweepsAgainWhenTheSettingsComeBack(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	f := newTrimFixture(t, 25) // a hundred entries, ten points: the first sweep ends above the low mark
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
@@ -1081,8 +1063,7 @@ func TestThePodsTrimmerSweepsAgainWhenTheSettingsComeBack(t *testing.T) {
 // nothing and reads nothing while it waits, which is what R2 asks of a value outside the ranges:
 // the trimmer stays off rather than starting its ticker.
 func TestATrimmerGivenNothingItCanRunStartsWhenSettingsArrive(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		first *shimwire.LauncherVolumeTrim
@@ -1138,8 +1119,7 @@ func TestATrimmerGivenNothingItCanRunStartsWhenSettingsArrive(t *testing.T) {
 // that starts nothing. A trimmer that came back from them would recover a panic, sweep, recover
 // it again and go on for ever in the process that is PID 1 of the roles container.
 func TestThreeFaultsInARowEndThePodsTrimmerForTheLifeOfTheProcess(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	f := newTrimFixture(t, 5)
 	f.setOnRead(func(call int) { panic(fmt.Sprintf("the volume reader fell over on call %d", call)) })
 	f.useVolume(steady(50))
@@ -1201,8 +1181,7 @@ func TestThreeFaultsInARowEndThePodsTrimmerForTheLifeOfTheProcess(t *testing.T) 
 // TestAVolumeTheTrimmerCannotReadIsSaidOnce), because the clearing is on the loop's entry,
 // which is the one path an interval never takes.
 func TestAVolumeTheTrimmerCannotReadIsSaidAgainWhenTheSettingsComeBack(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
+	t.Parallel()
 	f := newTrimFixture(t, 1)
 	f.useVolume(steady(50)) // below the high mark: a reading that got through would sweep nothing
 	f.setSettings(trimSettings())

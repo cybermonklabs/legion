@@ -101,6 +101,13 @@ type Config struct {
 	// settings' deployment (config.Config.Deployment), with each role of `roles`.
 	Deployment plan.Deployment
 	Clock      func() time.Time
+	// WakeRetryInRelease is how long a listener's wake report that finds its claim in a release
+	// that has not ended waits before it is applied again (listenerWakeInRelease). Zero, which every
+	// deployment runs, is the production wakeRetryInRelease, 30 s. Only a test sets it, through the
+	// daemon's unexported overrides.wakeRetryInRelease, so a release it holds open for seconds is read
+	// again within them rather than half a minute later. No configuration file reaches it: the daemon
+	// builds this Config in code (engineConfig) and decodes it from nothing.
+	WakeRetryInRelease time.Duration
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
 	// it submits is the reviewer's own only when its Legion footer also names the session the
 	// reviewer's claim records (byReviewer), and only then does it decide a round whatever GitHub

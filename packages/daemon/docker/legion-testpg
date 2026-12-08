@@ -1,11 +1,11 @@
 #!/bin/sh
 # legion-testpg: the pod's own PostgreSQL for tests, on loopback, from the server the worker image
 # ships. `ensure` serves exactly the server LEGION_TEST_PG_DSN names, so the deployment's DSN is the
-# one contract and no caller has to agree on a port. A DSN naming anything but a loopback host, or
-# carrying a password, is refused rather than served: this script never serves a database that holds
-# real rows. The refusal binds this script alone — it does not stop a test from opening a sessions
-# DSN it was handed, which is why the runtime refuses LEGION_TEST_PG_DSN in a deployment's pod.env
-# and sets it itself.
+# one contract and no caller has to agree on a port. A DSN naming anything but a loopback host or
+# this cluster's own socket directory (parse_dsn), or carrying a password, is refused rather than
+# served: this script never serves a database that holds real rows. The refusal binds this script
+# alone — it does not stop a test from opening a sessions DSN it was handed, which is why the
+# runtime refuses LEGION_TEST_PG_DSN in a deployment's pod.env and sets it itself.
 #
 # The data directory is LEGION_TESTPG_DIR, /var/run/legion/roles/testpg: a volume the daemon
 # mounts there, a disk emptyDir or, where the deployment sets runtime.kubernetes.test_postgres_disk,
@@ -135,12 +135,24 @@ bindir() {
 # host that is not loopback means a server outside this pod, where creating and dropping databases
 # is not ours to do. The user and the database are held to plain identifiers because start() names
 # both in SQL and in pg_hba.conf.
+#
+# A DSN with no host before its database, postgres://<user>@/<database>?host=<sockets>[&port=<n>],
+# names this cluster's own socket directory and no address at all (socket_query), and the server
+# that serves it binds no TCP port: a server of another cluster that answers on the same port of
+# the loopback, with the same role and database, is then never the one this script finds serving,
+# probes, starts beside or resets. The launcher's own tests serve their clusters so, beside each
+# other and beside the machine's (internal/launcher's TestPGDisk tests); a pod's DSN names the
+# loopback, and everything below serves that one as it always has.
 parse_dsn() {
 	rest=${1#postgres://}
 	if [ "$rest" = "$1" ]; then
 		rest=${1#postgresql://}
 		[ "$rest" != "$1" ] || die "DSN $1 is no postgres:// URL"
 	fi
+	query=
+	case $rest in
+	*\?*) query=${rest#*\?} ;;
+	esac
 	rest=${rest%%\?*}
 	case $rest in
 	*@*) ;;
@@ -165,18 +177,62 @@ parse_dsn() {
 	if [ "$port" = "$rest" ]; then
 		port=5432
 	fi
-	# No bracketed [::1] arrives here: the host is everything before the first colon, so an IPv6
-	# literal would already have lost its tail.
-	case $host in
-	127.0.0.1 | localhost) ;;
-	*) die "DSN names host $host, which is no loopback address: a test database is this pod's own" ;;
-	esac
+	socket_only=
+	if [ -z "$rest" ]; then
+		socket_query "$query"
+	else
+		# No bracketed [::1] arrives here: the host is everything before the first colon, so an
+		# IPv6 literal would already have lost its tail.
+		case $host in
+		127.0.0.1 | localhost) ;;
+		*) die "DSN names host $host, which is no loopback address: a test database is this pod's own" ;;
+		esac
+	fi
 	case $port in
 	'' | *[!0-9]*) die "DSN names port $port, which is no number" ;;
 	esac
 	case $database in
 	'' | *[!A-Za-z0-9_]*) die "DSN names database $database, which is no plain identifier" ;;
 	esac
+	# probe_host is where listening and answering ask for a server, listen the addresses the
+	# server binds, and where what a line of ensure names: the loopback, or for a DSN of the socket
+	# directory that directory alone, with no address bound.
+	if [ -n "$socket_only" ]; then
+		probe_host=$sockets
+		listen="''"
+		where="$sockets/.s.PGSQL.$port"
+	else
+		probe_host=127.0.0.1
+		listen=127.0.0.1
+		where=127.0.0.1:$port
+	fi
+}
+
+# socket_query reads the query of a DSN with no host (parse_dsn): host, which must be $sockets
+# itself, written whole or with each / as %2F, as a URL's query may write it, so a DSN naming any
+# other directory, /tmp among them, is refused rather than served from a socket another process
+# may bind; and port, a number, 5432 where it is not given. It refuses any other parameter, since
+# libpq reads every parameter of the query as a setting of the connection, and one of them,
+# hostaddr, names an address to reach in place of the socket.
+socket_query() {
+	socket_only=1
+	given=
+	remaining=$1
+	while [ -n "$remaining" ]; do
+		pair=${remaining%%&*}
+		if [ "$pair" = "$remaining" ]; then
+			remaining=
+		else
+			remaining=${remaining#*&}
+		fi
+		case $pair in
+		host=*) given=$(printf '%s\n' "${pair#host=}" | sed 's/%2[Ff]/\//g') ;;
+		port=*) port=${pair#port=} ;;
+		*) die "DSN with no host names ${pair%%=*} in its query, which this script does not take: libpq would read it as a setting of the connection" ;;
+		esac
+	done
+	[ "$given" = "$sockets" ] ||
+		die "DSN with no host names the socket directory ${given:-none}, which is not this cluster's own $sockets: a DSN with no host is served on that directory alone"
 }
 
 # need_dsn is the first step of ensure and of reset: it refuses an unset LEGION_TEST_PG_DSN and
@@ -192,24 +248,26 @@ need_dsn() {
 # enough: start() has the postmaster up before it makes the role, the extensions in template1
 # and the DSN's database, so any failure after that leaves a server answering the port with no usable DSN,
 # and a port test would call that served for the pod's whole life. -w never prompts for a password
-# (the DSN carries none and pg_hba trusts loopback, so a prompt would mean something is wrong, not
-# something to wait on) and PGCONNECT_TIMEOUT bounds the connect, so a half-open port costs one
-# tick and never holds the launcher.
+# (the DSN carries none and pg_hba trusts loopback, and the DSN's own user on the socket where the
+# DSN names that alone, so a prompt would mean something is wrong, not something to wait on) and
+# PGCONNECT_TIMEOUT bounds the connect, so a half-open port costs one tick and never holds the
+# launcher.
 serving() {
 	PGCONNECT_TIMEOUT=5 psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c 'select 1' > /dev/null 2>&1
 }
 
-# listening: a server on the port accepts connections. start() tests this rather than the DSN to
-# decide whether to launch a postmaster, because `pg_ctl start` against a running server fails:
-# the postmaster is started only when there is none, and the steps after it then run against the
-# server that is already up.
+# listening: a server on the port accepts connections, on the loopback or on the socket directory
+# a DSN with no host names (probe_host). start() tests this rather than the DSN to decide whether
+# to launch a postmaster, because `pg_ctl start` against a running server fails: the postmaster is
+# started only when there is none, and the steps after it then run against the server that is
+# already up.
 listening() {
-	pg_isready -q -h 127.0.0.1 -p "$port"
+	pg_isready -q -h "$probe_host" -p "$port"
 }
 
 # answering: a server holds the port, ready (0) or starting or recovering (1); 2 is no server.
 answering() {
-	pg_isready -q -h 127.0.0.1 -p "$port" || [ $? -ne 2 ]
+	pg_isready -q -h "$probe_host" -p "$port" || [ $? -ne 2 ]
 }
 
 # ownmnt is this script's own mount namespace, the ns/mnt link of its process, read once; it is
@@ -319,12 +377,18 @@ start() {
 		# other role on loopback, so a login role a test creates can connect as itself. It is
 		# written before every launch, not at initdb alone: a start that died between initdb
 		# and here would otherwise leave the next launch reading initdb's file. A server that
-		# is already up read this same file, from the launch that started it.
-		printf '%s\n' \
-			"local all  $superuser  trust" \
-			"host  all  $superuser  all  reject" \
-			"host  all  all  127.0.0.1/32 trust" \
-			"host  all  all  0.0.0.0/0 reject" > "$data/pg_hba.conf" ||
+		# is already up read this same file, from the launch that started it. A server of a DSN
+		# with no host listens on no address, so the file also trusts the DSN's own user on the
+		# socket, the one route that server has: ensure's serving() and every client of that DSN
+		# arrive there as that user. The socket directory is this user's own, mode 0700.
+		{
+			printf '%s\n' "local all  $superuser  trust"
+			[ -z "$socket_only" ] || printf '%s\n' "local all  $user  trust"
+			printf '%s\n' \
+				"host  all  $superuser  all  reject" \
+				"host  all  all  127.0.0.1/32 trust" \
+				"host  all  all  0.0.0.0/0 reject"
+		} > "$data/pg_hba.conf" ||
 			die "writing $data/pg_hba.conf failed"
 		# This process holds the lock and no server answers, so a postmaster.pid or socket
 		# lock left here names a server that died with its PID namespace; postgres would test
@@ -382,7 +446,7 @@ start() {
 		# of log per connection over 4241 connections.
 		# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
 		"$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
-			--options "-p $port -k $sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
+			--options "-p $port -k $sockets -c listen_addresses=$listen -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
 			start >> "$log" 2>&1 ||
 			die "pg_ctl start failed; $log holds its output"
 	fi
@@ -470,7 +534,7 @@ locked() {
 ensure() {
 	need_dsn
 	serving && {
-		echo "$name: a server already serves 127.0.0.1:$port"
+		echo "$name: a server already serves $where"
 		return 0
 	}
 	# flock serialises the callers that start together; the second finds the first's server

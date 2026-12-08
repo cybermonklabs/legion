@@ -274,9 +274,11 @@ func freshSessionCases() []freshSessionCase {
 // on CI, or a worker an idle release suspended, would come back in a new session with nothing to
 // do. A claim that still owes a task keeps it, and a root architect works no phase at all.
 func TestAFreshSessionStartsEveryClaimThatIsNotInATurn(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		for _, tc := range freshSessionCases() {
 			t.Run(door.name+": "+tc.name, func(t *testing.T) {
+				t.Parallel()
 				facts := &phaseRestarter{}
 				h := freshSessionHarness(t, facts)
 				token := tc.start(t, h)
@@ -425,8 +427,10 @@ func lineKeys(line []record.LineEntry) []string {
 // slot, so the answer names the wait (dispatch://INFRA-5649 R1): an empty answer would say the
 // start ran.
 func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			h, records := freshSessionWorkflow(t)
 			token := stoppedWaitingImplementer(t, h)
 			line, facts := freshSessionLine(t, h, records)
@@ -504,6 +508,7 @@ func freshSessionNote(t *testing.T, recorder *httptest.ResponseRecorder) string 
 // doors lift; the controller's door refuses the operator's own
 // (TestTheControllerCannotGetPastTheOperatorsSuspension).
 func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		for _, tc := range []struct {
 			name  string
@@ -521,6 +526,7 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 			{"a ready worker owing no task", readyImplementer},
 		} {
 			t.Run(door.name+": "+tc.name, func(t *testing.T) {
+				t.Parallel()
 				facts := refusedRestart()
 				h := freshSessionHarness(t, facts)
 				token := tc.start(t, h)
@@ -580,9 +586,11 @@ func (r *ruleResumingRestart) Apply(ctx context.Context, tx pgx.Tx, fact intake.
 // against a rule — and this route's own resume then met a launching claim, which the machine
 // refuses: the caller read a 409 for a claim that was relaunching.
 func TestAFreshSessionOutrunsTheRuleResumeThePhaseFactWakes(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		for _, by := range []supervise.SuspendSource{supervise.SuspendedByDaemon, supervise.SuspendedByReleased} {
 			t.Run(door.name+": suspended by "+string(by), func(t *testing.T) {
+				t.Parallel()
 				facts := &ruleResumingRestart{}
 				h := freshSessionHarness(t, facts)
 				token := suspendedImplementer(t, h, by)
@@ -628,8 +636,10 @@ func TestAFreshSessionOutrunsTheRuleResumeThePhaseFactWakes(t *testing.T) {
 // it back in a new session with nothing to do. Both doors are held to it, since the effect behind
 // them is one.
 func TestAFreshSessionOfAWorkerHoldingOnlyARelaunchDeliveryRestartsItsPhase(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			facts := &phaseRestarter{}
 			h := freshSessionHarness(t, facts)
 			token := readyImplementer(t, h)
@@ -678,8 +688,10 @@ func TestAFreshSessionOfAWorkerHoldingOnlyARelaunchDeliveryRestartsItsPhase(t *t
 // dispatch://INFRA-175's census, item 10). Both doors are held to it, since the effect behind them
 // is one.
 func TestAFreshSessionOfAWorkerHoldingOnlyANewsTaskRestartsItsPhase(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			facts := &phaseRestarter{}
 			h := freshSessionHarness(t, facts)
 			token := readyImplementer(t, h)
@@ -724,10 +736,12 @@ func TestAFreshSessionOfAWorkerHoldingOnlyANewsTaskRestartsItsPhase(t *testing.T
 // issue in the workflow whatever its look is, so a look that had ended too would change nothing.
 // Both doors are held to it, since the effect behind them is one.
 func TestAFreshSessionOfATesterHoldingALooksTaskOfAnIssueThatRunsAgainRestartsItsPhase(t *testing.T) {
+	t.Parallel()
 	opened := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	const lookID = "LOOKIDFRESHSESSION00000001"
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			facts := &phaseRestarter{}
 			h := freshSessionHarness(t, facts)
 			token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
@@ -783,8 +797,10 @@ func TestAFreshSessionOfATesterHoldingALooksTaskOfAnIssueThatRunsAgainRestartsIt
 // turn off, and that turn may be the one that ends the run of provider errors. The claim is left
 // exactly as it was, its session included.
 func TestAFreshSessionIsRefusedForAClaimInATurn(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := readyImplementer(t, h)
 			m, _ := h.supervisor.Machine(token)
@@ -812,8 +828,10 @@ func TestAFreshSessionIsRefusedForAClaimInATurn(t *testing.T) {
 // compaction's answer to the same claim is its own route's (compact_test.go), and the fixture
 // both read is shared (recovery_refusals_test.go).
 func TestAFreshSessionOfAReadyClaimUnderAHeldSuspensionIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			h := compactHarness(t, nil)
 			token := suspensionHeldOverAReadyAgent(t, h)
 			launches := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn"))
@@ -874,8 +892,10 @@ func (s *turnStartingStop) Err() error {
 // because the answer the caller gets says nothing happened: held, it would stop the worker when
 // its turn ended, behind that answer, with the session it was told was kept.
 func TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			facts := &phaseRestarter{}
 			decisions := NewRouteDecisions()
 			race := &turnStartingStop{Context: context.Background(), decisions: decisions}
@@ -915,6 +935,7 @@ func TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension(t *test
 // be on, and the project's controller is none of them. The refusal comes before the grant is
 // redeemed, as every check of this route's body does.
 func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	grant := controllerGrant(t, h)
 
@@ -930,6 +951,7 @@ func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 // its token and so can name the controller's: the daemon's controller keeper is what starts the
 // controller in every state, so no fresh session is run on it here.
 func TestAFreshSessionRefusesTheControllersOwnClaim(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	// The refusal comes before any state is read, so the launched claim needs no agent: the
 	// controller is refused whatever it is doing.
@@ -945,12 +967,14 @@ func TestAFreshSessionRefusesTheControllersOwnClaim(t *testing.T) {
 // was its way back, but no hold is left, so its keeper retries it as any failed controller and
 // both forms of the operator's retry are refused, leaving the claim failed with its session.
 func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		fresh bool
 		code  string
 	}{{"asking for a new session", true, "NOT_THE_CONTROLLER"}, {"asking for none", false, ""}} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := claim.ControllerToken(testProject)
 			m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
@@ -982,6 +1006,7 @@ func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.
 // moved on. The refusal says the claim is launching and which states a fresh session does
 // reach, and names no moment the launch will bring (api's freshSession, askAgainLater).
 func TestAFreshSessionIsRefusedForAClaimWhoseLaunchIsInFlight(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	if got := h.stored(token).State; got != supervise.StateLaunching {
@@ -997,6 +1022,7 @@ func TestAFreshSessionIsRefusedForAClaimWhoseLaunchIsInFlight(t *testing.T) {
 // The controller's door refuses a grant that is not the controller's, as every controller route
 // does, and names a claim the daemon does not supervise with a 404 of its own.
 func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	registered := h.registered(h.bootToken(token), "ses_implementer")
@@ -1027,6 +1053,7 @@ func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) 
 // forget would drop the session of an agent whose resume the machine then refuses, and the
 // controller would read a 200 for an agent only the operator can start.
 func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		start  func(t *testing.T, h *harness) claim.Token
@@ -1054,6 +1081,7 @@ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := tc.start(t, h)
 			m, _ := h.supervisor.Machine(token)
@@ -1097,6 +1125,7 @@ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(
 // phaseNotRestarted. Said as an error, or as "nothing of the claim changed", the caller would read
 // the agent as resumable on the session it can no longer reach.
 func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeftBehind(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := controllerSuspendedImplementer(t, h)
 	m, _ := h.supervisor.Machine(token)
@@ -1138,6 +1167,7 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeft
 // The same hold, to a caller below the claim start entry: it is answered as before that entry,
 // the hold's own refusal, 409 with the session left behind (dispatch://INFRA-5649 R3).
 func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetAnswersACallerBelowTheEntryAsBefore(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := controllerSuspendedImplementer(t, h)
 	m, _ := h.supervisor.Machine(token)
@@ -1180,9 +1210,11 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetAnswersACallerBelowTh
 // stopped and left suspended with no session in each row, because the answer changes and the
 // effect does not.
 func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefore(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		for _, contract := range []int{103, shapedAnswersContract} {
 			t.Run(door.name+" stating "+strconv.Itoa(contract), func(t *testing.T) {
+				t.Parallel()
 				var logged bytes.Buffer
 				h := compactHarnessLogging(t, nil, slog.New(slog.NewJSONHandler(&logged, nil)))
 				token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
@@ -1296,6 +1328,7 @@ func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
 // highest 104, and the two readings give different answers: the 103 process reads the 200 as a
 // claim that runs again, so the whole pod gets the failure that the daemon gave before 104.
 func TestAFreshSessionAnswersAPodBelow104ByItsLowestContract(t *testing.T) {
+	t.Parallel()
 	pod := []supervise.Claim{
 		claimInPod("legion-legion-legion-208-planner", statePodUID, 103),
 		claimInPod("legion-legion-legion-208-implementer", statePodUID, processReadContract),
@@ -1306,6 +1339,7 @@ func TestAFreshSessionAnswersAPodBelow104ByItsLowestContract(t *testing.T) {
 	}
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			h := podPlacedHarness(t, pod)
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})

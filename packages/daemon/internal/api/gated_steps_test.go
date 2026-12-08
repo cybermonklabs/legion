@@ -19,6 +19,7 @@ func gateRow(step record.DesignStep, artifact string, version int) record.Design
 // states a record can say, in the order the deployment gates them. A row of a step the deployment
 // does not gate is in no entry, and a gated step with no row is answered all the same.
 func TestGatedStepsAnswerEachConfiguredStepsOwnState(t *testing.T) {
+	t.Parallel()
 	approvedAtFour, approvedBelowLatest := 4, 4
 	criteriaApproved := gateRow(record.DesignStepCriteria, "4c1b8e2a-6f9d-4304-8b5e-1c8a2f6d940b", 4)
 	criteriaApproved.ApprovedVersion = &approvedAtFour
@@ -92,6 +93,7 @@ func TestGatedStepsAnswerEachConfiguredStepsOwnState(t *testing.T) {
 // entry and the `designGate` beside it say the same of the same row: the wire a reader of one
 // gate reads is what it was.
 func TestGatedStepsUnderRootIssuesAnswerTheSpecStepBesideTheDesignGate(t *testing.T) {
+	t.Parallel()
 	approved := 6
 	spec := gateRow(record.DesignStepSpec, "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", 7)
 	spec.ApprovedVersion = &approved
@@ -141,6 +143,7 @@ func TestGatedStepsUnderRootIssuesAnswerTheSpecStepBesideTheDesignGate(t *testin
 // deployment that gates nothing — writes no `gatedSteps` key at all, as it writes no `designGate`:
 // the wire carries no empty list, and a reader before this contract is served none of the field.
 func TestGatedStepsOfAnIssueWithNoneAreLeftOffTheWire(t *testing.T) {
+	t.Parallel()
 	encoded, err := json.Marshal(Issue{
 		Key:        "LEGION-209",
 		Phase:      Unrecorded,
@@ -162,6 +165,7 @@ func TestGatedStepsOfAnIssueWithNoneAreLeftOffTheWire(t *testing.T) {
 // gatedStepsContract is the contract whose entry in version.go added the field, and this daemon's
 // own contract is never below it: a caller at this contract is served the gated steps.
 func TestGatedStepsContractIsTheContractThatAddedTheField(t *testing.T) {
+	t.Parallel()
 	const addedGatedSteps = 55
 	if gatedStepsContract != addedGatedSteps {
 		t.Fatalf("gatedStepsContract = %d, want %d, the contract whose entry in version.go added the issues' gated steps",

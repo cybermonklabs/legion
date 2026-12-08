@@ -199,7 +199,7 @@ func (g *Guard) waitFits(ctx context.Context, limited *rateLimitError) (time.Dur
 	if wait < 0 || wait > rateLimitWaitBound {
 		return 0, false
 	}
-	if deadline, ok := ctx.Deadline(); ok && wait+lsRemoteBound >= time.Until(deadline) {
+	if deadline, ok := ctx.Deadline(); ok && wait+cmp.Or(g.opts.lsRemoteBound, lsRemoteBound) >= time.Until(deadline) {
 		return 0, false
 	}
 	return wait, true
@@ -671,7 +671,7 @@ func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, erro
 	if err != nil {
 		return "", g.ghReadRefused(slug, err)
 	}
-	bounded, cancel, wholeBound := ghReadContext(ctx)
+	bounded, cancel, wholeBound := g.ghReadContext(ctx)
 	defer cancel()
 	var stderr bytes.Buffer
 	read.stderr = &stderr
@@ -1020,7 +1020,7 @@ func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, 
 		return "", fmt.Errorf("the empty home for git ls-remote could not be made: %w", err)
 	}
 	defer removeHome()
-	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&lsRemoteBound))
+	ctx, cancel := context.WithTimeout(ctx, g.lsRemoteBound())
 	defer cancel()
 	status, printed, err := g.run(ctx, c)
 	if err != nil {
@@ -1055,13 +1055,24 @@ func anonymousGit(url string, args ...string) (child, func(), error) {
 
 // lsRemoteBound is the longest the read with no credential runs (Guard.lsRemote): as long as the
 // guard waits for a near reset, so a server that never answers costs no more than that wait would
-// have. It is a variable so that a test can shorten it, and so that cmd/legion's tests, whose
-// `legion gh` runs this read on a stand-in git, can give it their own deadline (programbound): a
-// stand-in slower than 2 min is stopped here and the read refused.
+// have. A test of this package sets a shorter one for its own guard (Options.lsRemoteBound). It is
+// a variable so that cmd/legion's tests, whose `legion gh` runs this read on a stand-in git, can
+// give it their own deadline (programbound): a stand-in slower than 2 min is stopped here and the
+// read refused.
 var lsRemoteBound = rateLimitWaitBound
 
 func init() {
 	programbound.Register(&lsRemoteBound)
+}
+
+// lsRemoteBound is the bound of the guard's read with no credential: Options.lsRemoteBound where
+// a test set one, else the package's through programbound, the registered variable itself, so
+// that cmd/legion's tests can still give it their deadline.
+func (g *Guard) lsRemoteBound() time.Duration {
+	if g.opts.lsRemoteBound != 0 {
+		return g.opts.lsRemoteBound
+	}
+	return programbound.Of(&lsRemoteBound)
 }
 
 // lsRemoteInherits selects entries of the caller's environment by name for the anonymous Git

@@ -377,6 +377,9 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 		} else if len(deaths) > 0 {
 			s.launchUnfinished(relaunching, nil, deaths...)
 		}
+		if s.plan.bootSettled != nil {
+			s.plan.bootSettled()
+		}
 		ticker := time.NewTicker(s.plan.orphanSweep)
 		defer ticker.Stop()
 		for len(waiting) > 0 {

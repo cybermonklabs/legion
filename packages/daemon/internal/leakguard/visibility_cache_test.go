@@ -32,6 +32,7 @@ func (c *visibilityTestClock) Sleep(ctx context.Context, wait time.Duration) err
 // live in the role's own state volume. Neither store trusts a link, a directory or file accessible
 // to group or others, or an entry of the wrong kind or time.
 func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
+	t.Parallel()
 	const slug = "invented-org/invented-repo"
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	writeEntry := func(t *testing.T, path string, visibility Visibility) {
@@ -233,6 +234,7 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 // the future, never honoured from $XDG_STATE_HOME, never written through an untrusted directory or
 // entry, never written when no writable role volume exists, and bypassed by FreshVisibility.
 func TestVisibilityKeepsAPrivateAnswerForItsBound(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 11, 27, 12, 0, 0, 123456789, time.UTC)
 
 	readPrivateEntry := func(t *testing.T, path string) (Visibility, time.Time) {
@@ -935,6 +937,7 @@ func boundPastAWait(t *testing.T) context.Context {
 // A rate limit reset close enough to the call's bound is waited out once, then the visibility is
 // read again rather than treating an unchecked call as safe.
 func TestVisibilityRetriesRateLimitAtNearReset(t *testing.T) {
+	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
 	reset := clock.Now().Add(time.Minute)
 	var reads int
@@ -968,6 +971,7 @@ func TestVisibilityRetriesRateLimitAtNearReset(t *testing.T) {
 // the refusal names the reset of the retried read, the latest GitHub gave, rather than the one
 // already waited out.
 func TestVisibilityReadsWithoutRESTWhenTheRetryIsStillLimited(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// graphql is what the stand-in gh's GraphQL read does, given the file it records its call
@@ -1047,6 +1051,7 @@ func TestVisibilityReadsWithoutRESTWhenTheRetryIsStillLimited(t *testing.T) {
 // reset, instead of waiting through a call it cannot clear. A secondary limit never goes to
 // GraphQL (TestVisibilityReadsASecondaryRateLimitWithLsRemote).
 func TestVisibilityRefusesRateLimitBeyondTheWaitBound(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string

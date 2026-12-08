@@ -212,6 +212,7 @@ func startedTask(t *testing.T, h *harness, issue string, role claim.Role) string
 // The record is driven through the supervision's own terminal path rather than written by hand:
 // a view built from a claim no failure wrote would pass whatever the daemon records.
 func TestTheFailureRecordOverTheRoutes(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	limits := h.supervisor.deps.Limits
 	failed := failedWorker(t, h, failureHeldIssue, "ses_implementer_220")
@@ -438,6 +439,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 // site that fails a claim writes a sentence with the cause and the migration backfills only
 // where one stands.
 func TestAClaimWithACauseAndNoSentenceCarriesNoRecord(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 9, 22, 8, 47, 3, 0, time.UTC)
 	relaunched := supervise.Claim{Token: "legion-legion-220-implementer", State: supervise.StateWorking,
 		FailureCause: supervise.CauseDied, FailedAt: at, Budgets: supervise.Budgets{Deaths: 1}}

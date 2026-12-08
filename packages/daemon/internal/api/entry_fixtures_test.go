@@ -908,6 +908,7 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 // entry whose rows moved after its fixture was written is red here until its fixture is written
 // again.
 func TestEntryFixtures(t *testing.T) {
+	// Not parallel: under -update or -update-entry it writes the entry fixtures under the source tree (packageEntryFixtures), which the package's record tests read.
 	entries := NumberedEntries()
 	if !rewritingFixtures() {
 		composed := buildRecords(t, packageEntryFixtures)
@@ -1162,6 +1163,7 @@ func entriesTestRows() []entryTestRows {
 // is the type its handler decodes, which an entry's row adds and does not move. A registration of
 // no entry would add its rows to no table, and a second row of one route would hide the first.
 func TestEveryEntrysTestRowsAddToTheTables(t *testing.T) {
+	t.Parallel()
 	registered := map[int]bool{}
 	for _, entry := range NumberedEntries() {
 		registered[entry.ID] = true
@@ -1196,6 +1198,7 @@ var entryFixtureExamples = filepath.Join("..", "..", "..", "contracts", "testdat
 // naming the entry and the operation, as the shape gate refuses a fixture an order puts before the
 // entry whose key it changes.
 func TestTheCompositionOfTheExampleFixtures(t *testing.T) {
+	t.Parallel()
 	dir := entryFixtureExamples
 	read := func(name string) contractRecords {
 		encoded, err := os.ReadFile(filepath.Join(dir, name))
@@ -1280,6 +1283,7 @@ func pairEntries() []contractEntry {
 // and its removal. The negative control of c-stamped-gate runs the shape gate itself
 // (shapeGate) over this registry, stamped in that order.
 func TestTheGateComposesATestRegistrysEntriesInItsStampedOrder(t *testing.T) {
+	// Not parallel: its subtests call installContractRegistry, which replaces the package's registry (currentRegistry) that every route and accessor reads.
 	t.Run("stamped in the order that adds the key first", func(t *testing.T) {
 		installContractRegistry(t, testRegistry(t, stampOf(pairAddTestContract, pairRemoveTestContract), pairEntries()...))
 		composed, err := composedBuild(t, pairEntryFixtures)
@@ -1347,6 +1351,7 @@ const (
 // given its routes with `-entry-requests`, it holds none of the later entry's field, which the
 // later entry's fixture adds.
 func TestAnEarlierEntrysFixtureTakesNoRequestFieldOfALaterEntry(t *testing.T) {
+	// Not parallel: installContractRegistry replaces the package's registry (currentRegistry), which every route and accessor reads.
 	base := lastNumberedRecords(t)
 	base.Records = []contractShape{}
 	base.Requests = []requestShape{{Contract: LastNumberedContract, Route: requestsTestRoute, FieldPaths: []string{"title"}}}

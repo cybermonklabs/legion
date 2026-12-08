@@ -337,6 +337,7 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 // the block, so the narrowing is held to the reader it is written for, and its drift gate holds
 // every key of the file to that copy.
 func TestStateNarrowedRepositoriesGolden(t *testing.T) {
+	t.Parallel()
 	server := stateServer(t, populatedState(t), podClaims(repositoriesLiveContract-1))
 	body, taken := apifixture.WithoutContractMarks(t, stateStating(t, server, statePodAddr+":41000", repositoriesLiveContract-1), "daemon")
 	if want := map[string]int{"daemon": DaemonAPIVersion()}; !maps.Equal(taken, want) {
@@ -349,6 +350,7 @@ func TestStateNarrowedRepositoriesGolden(t *testing.T) {
 // the whole-project body holds under `issues.LEGION-208`, which a test of the route holds the
 // two to, field for field.
 func TestIssueRecordGolden(t *testing.T) {
+	t.Parallel()
 	stateGolden(t, "issue-record.json", populatedState(t).Issues[recordGoldenIssue])
 }
 
@@ -358,11 +360,13 @@ func TestIssueRecordGolden(t *testing.T) {
 // issue with the members Dispatch observes (ObservedIssue), so `legion-api.test.ts` holds the
 // observed schema to the body a deployment with this state serves.
 func TestObservedStateGolden(t *testing.T) {
+	t.Parallel()
 	stateGolden(t, "observed-state.json", observedOf(populatedState(t)))
 }
 
 // What `GET /healthz` answers: that the daemon is serving, and the project it serves.
 func TestHealthGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "health.json", Health{Status: "ok", Project: "legion"})
 }
 
@@ -376,6 +380,7 @@ func TestHealthGolden(t *testing.T) {
 // (AgentActionResponse), which no plugin below the contract that added them calls; the guard
 // beside `legion-api.test.ts`'s schema tests holds the same property on the schema side.
 func TestNoSessionFacingBodyCarriesSuspendedBy(t *testing.T) {
+	t.Parallel()
 	// The body where the key does live, so a guard over nothing cannot pass for a clean one.
 	operator, err := json.Marshal(OperatorClaims{Claims: []OperatorClaim{
 		{Issue: "LEGION-211", Role: claim.RoleImplementer, State: "suspended", SuspendedBy: "released"},
@@ -428,14 +433,15 @@ func (s stubPauses) Paused() (int64, bool) { return s.paused, s.paused != 0 }
 
 // pauseRouteAnswer is what the operator's route at target answers with svc behind it (nil for a
 // daemon with no pause service), held to want and decoded strictly into into, so a key the Go type
-// does not name fails here before it reaches a fixture. The server reads a record of its own: the
-// operator's spawn reads the claim of the agent on the role's step before the pause refuses it, so
-// the refusal names the claim the spawn would have reached.
-func pauseRouteAnswer(t *testing.T, svc PauseService, target string, body any, want int, into any) {
+// does not name fails here before it reaches a fixture. The server reads its records through pool,
+// nil for a route that reads none: the operator's spawn reads the claim of the agent on the role's
+// step before the pause refuses it, so the refusal names the claim the spawn would have reached,
+// while the pause and resume routes answer from svc alone and need no database.
+func pauseRouteAnswer(t *testing.T, svc PauseService, pool *store.Pool, target string, body any, want int, into any) {
 	t.Helper()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	handler := NewServer("127.0.0.1", 8437, Options{Project: testProject, OperatorToken: testOperatorToken, Pause: svc, Log: quiet,
-		Pool: testStore(t).Pool(), Record: record.NewStore()}).Handler
+		Pool: pool, Record: record.NewStore()}).Handler
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -459,39 +465,42 @@ func pauseRouteAnswer(t *testing.T, svc PauseService, target string, body any, w
 // held rows it let out; a blank reason; a daemon whose configuration cannot hold a pause, naming
 // the setting; a daemon with no workflow, which names no setting; a second pause, naming the pause
 // that stands; a resume of a running project, naming the last pause; and a turn refused while the
-// project is paused (PROJECT_PAUSED, here the operator's spawn), naming the pause that stands.
+// project is paused (PROJECT_PAUSED, here the operator's spawn), naming the pause that stands. The
+// spawn's case alone reads a record, so it alone is given a database of its own.
 func TestPauseRouteGoldens(t *testing.T) {
+	t.Parallel()
 	const pauseRoute, resumeRoute = "/legion/v1/operator/project/pause", "/legion/v1/operator/project/resume"
 	reason := OperatorPauseRequest{Reason: apifixture.Pause(false).Reason}
 
 	var paused ProjectPauseResponse
-	pauseRouteAnswer(t, stubPauses{pause: apifixture.Pause(false)}, pauseRoute, reason, http.StatusOK, &paused)
+	pauseRouteAnswer(t, stubPauses{pause: apifixture.Pause(false)}, nil, pauseRoute, reason, http.StatusOK, &paused)
 	golden(t, "project-pause.json", paused)
 
 	var resumed ProjectResumeResponse
-	pauseRouteAnswer(t, stubPauses{resumed: apifixture.Pause(true), released: 3}, resumeRoute, nil, http.StatusOK, &resumed)
+	pauseRouteAnswer(t, stubPauses{resumed: apifixture.Pause(true), released: 3}, nil, resumeRoute, nil, http.StatusOK, &resumed)
 	golden(t, "project-resume.json", resumed)
 
 	var blank Failure
-	pauseRouteAnswer(t, stubPauses{pauseErr: pause.ErrReasonRequired}, pauseRoute, OperatorPauseRequest{}, http.StatusBadRequest, &blank)
+	pauseRouteAnswer(t, stubPauses{pauseErr: pause.ErrReasonRequired}, nil, pauseRoute, OperatorPauseRequest{}, http.StatusBadRequest, &blank)
 	golden(t, "project-pause-reason-required.json", blank)
 
 	for name, tc := range map[string]struct {
 		svc    PauseService
+		pool   *store.Pool
 		target string
 		body   any
 	}{
-		"project-pause-unavailable.json": {stubPauses{pauseErr: &pause.UnavailableError{Setting: pause.SettingTmux}}, pauseRoute, reason},
-		"project-pause-no-workflow.json": {nil, pauseRoute, reason},
+		"project-pause-unavailable.json": {stubPauses{pauseErr: &pause.UnavailableError{Setting: pause.SettingTmux}}, nil, pauseRoute, reason},
+		"project-pause-no-workflow.json": {nil, nil, pauseRoute, reason},
 		"project-pause-refused.json": {stubPauses{pauseErr: fmt.Errorf("pause LEGION: %w",
-			&store.AlreadyPausedError{Standing: apifixture.Pause(false)})}, pauseRoute, reason},
+			&store.AlreadyPausedError{Standing: apifixture.Pause(false)})}, nil, pauseRoute, reason},
 		"project-resume-refused.json": {stubPauses{resumeErr: &store.NotPausedError{Project: "LEGION"},
-			last: apifixture.Pause(true), lastFound: true}, resumeRoute, nil},
-		"project-paused.json": {stubPauses{paused: 7, open: apifixture.Pause(false), openFound: true}, "/legion/v1/operator/claims",
+			last: apifixture.Pause(true), lastFound: true}, nil, resumeRoute, nil},
+		"project-paused.json": {stubPauses{paused: 7, open: apifixture.Pause(false), openFound: true}, testStore(t).Pool(), "/legion/v1/operator/claims",
 			SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer}},
 	} {
 		var refused PauseFailure
-		pauseRouteAnswer(t, tc.svc, tc.target, tc.body, http.StatusConflict, &refused)
+		pauseRouteAnswer(t, tc.svc, tc.pool, tc.target, tc.body, http.StatusConflict, &refused)
 		golden(t, name, refused)
 	}
 }
@@ -535,6 +544,7 @@ func frozenGolden(t *testing.T, name string, value any) {
 // The register response is what the plugin reads its claim, its secret and the task agents its
 // role's prompts dispatch from.
 func TestRegisterResponseGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "register.json", claim.RegisterResponse{
 		ClaimToken:   "legion-legion-legion-208-architect",
 		Tree:         "LEGION-208",
@@ -551,6 +561,7 @@ func TestRegisterResponseGolden(t *testing.T) {
 // (LEGION-663, INFRA-927): the one request body of the claim routes the contract pins, since the
 // report is the one with a shape of its own.
 func TestReadyRequestGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "ready.json", claim.ReadyRequest{
 		ClaimToken: "legion-legion-legion-208-implementer",
 		SessionID:  "ses_implementer_208",
@@ -573,6 +584,7 @@ func TestReadyRequestGolden(t *testing.T) {
 // answer counts for — and the head of `legion/<issue>@origin` it reports, which the daemon
 // records and verifies nothing of.
 func TestReadyForUpdateRequestGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "ready-for-update.json", claim.ReadyForUpdateRequest{
 		ClaimToken: "legion-legion-legion-208-implementer",
 		SessionID:  "ses_implementer_208",
@@ -604,6 +616,7 @@ func TestReadyForUpdateRequestGolden(t *testing.T) {
 //     reported in `detail`, and a teardown's overtaken hold, which reads a hold and not the view
 //     behind it and so carries no detail at all (outbox.cancelRelease).
 func TestReleaseRecordsResponseGolden(t *testing.T) {
+	t.Parallel()
 	released := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	golden(t, "release-records.json", releaseRecordsBody(store.PodReleaseRecords{
 		Releases: []store.PodRelease{
@@ -634,6 +647,7 @@ func TestReleaseRecordsResponseGolden(t *testing.T) {
 // in the report's order, and both sides are arrays on the wire even when empty: a session that
 // proved every row has `"open": []`, not `null`, under the plugin's reader.
 func TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull(t *testing.T) {
+	t.Parallel()
 	measured := time.Date(2026, 10, 10, 2, 18, 59, 0, time.UTC)
 	report := capabilities.Report{
 		Claim: "legion-legion-legion-208-implementer", Generation: 5, MeasuredAt: measured,
@@ -679,6 +693,7 @@ func TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull(t *testing.T)
 // and role, the capability's generation, its registration's secret and the project's watched
 // workflows, here one workflow watching two events — no tree and no issue.
 func TestControllerRegisterResponseGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "register-controller.json", ControllerRegisterResponse{
 		ClaimToken:       "legion-legion-controller",
 		Role:             claim.RoleController,
@@ -698,6 +713,7 @@ var goldenWatchedWorkflows = []WatchedWorkflow{
 // design-gate steps the deployment gates, in the order it gates them, and the project's watched
 // workflows.
 func TestControllerSecretResponseGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "controller-secret.json", ControllerSecretResponse{
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
 		DesignGateSteps:  []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
@@ -708,6 +724,7 @@ func TestControllerSecretResponseGolden(t *testing.T) {
 // What `legion controller start` fetches for the review App's read-only tokens, one per owner,
 // each rendered as the two files `gh` reads, with the owner accounts that App is installed on.
 func TestControllerCredentialResponseGolden(t *testing.T) {
+	t.Parallel()
 	expiresAt := time.Date(2026, 9, 22, 10, 15, 2, 0, time.UTC)
 	acme := ghconfig.Render("ghs_placeholder_acme_token", "review", expiresAt)
 	sjawhar := ghconfig.Render("ghs_placeholder_sjawhar_token", "review", expiresAt)
@@ -725,6 +742,7 @@ func TestControllerCredentialResponseGolden(t *testing.T) {
 
 // Every refusal a route answers is one sentence under `error`.
 func TestErrorResponseGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "error.json", claim.SameAgentRefusal)
 }
 
@@ -789,6 +807,7 @@ func operatorClaim() OperatorClaim {
 
 // What the spawn, deliver, suspend, resume, and stop routes answer.
 func TestOperatorClaimGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "operator-claim.json", operatorClaim())
 }
 
@@ -798,6 +817,7 @@ func TestOperatorClaimGolden(t *testing.T) {
 // it again cleared it (supervise's launchNow), which is why the record stands on a failed claim
 // alone.
 func TestForgetSessionOperatorClaimGolden(t *testing.T) {
+	t.Parallel()
 	failedAt := time.Date(2026, 9, 22, 9, 28, 41, 0, time.UTC)
 	golden(t, "operator-forget-session.json", OperatorClaim{
 		Token:                "legion-legion-legion-208-architect",
@@ -827,6 +847,7 @@ func TestForgetSessionOperatorClaimGolden(t *testing.T) {
 // because the shared public leak check could not be installed in its pod: it is launching with
 // no process, its two refused tries charged, and the sentence of the latest beside them.
 func TestOperatorClaimsGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "operator-claims.json", OperatorClaims{Claims: []OperatorClaim{
 		{
 			Token:      "legion-legion-legion-208-architect",
@@ -853,6 +874,7 @@ func TestOperatorClaimsGolden(t *testing.T) {
 // An issue the daemon has admitted but not yet given a worker still has to answer the plugin's
 // reader: `workers` is an object, never `null`.
 func TestIssueWithoutWorkersMarshalsAnEmptyObject(t *testing.T) {
+	t.Parallel()
 	encoded, err := json.Marshal(Issue{Key: "LEGION-209", Phase: phase.Held})
 	if err != nil {
 		t.Fatalf("marshal issue: %v", err)
@@ -865,6 +887,7 @@ func TestIssueWithoutWorkersMarshalsAnEmptyObject(t *testing.T) {
 // Every Task 3.10 route has a fixture. The TypeScript Go-daemon client parses these exact
 // responses, so adding a route cannot quietly leave its wire shape undocumented.
 func TestTask310RouteGoldens(t *testing.T) {
+	t.Parallel()
 	golden(t, "grant.json", GrantResponse{
 		GrantID: "grant-for-one-command", ExpiresAt: "2026-09-23T12:01:00Z",
 	})
@@ -903,6 +926,7 @@ func TestTask310RouteGoldens(t *testing.T) {
 // fact route. `@legion/contracts` parses both, so a field the daemon adds to either is caught
 // there.
 func TestOwnerPlanRouteGoldens(t *testing.T) {
+	t.Parallel()
 	golden(t, "plan-register.json", PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
 		ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
 		Version:    4,
@@ -921,6 +945,7 @@ func TestOwnerPlanRouteGoldens(t *testing.T) {
 // (entryFixture's answerRows), so two entries edit no line of it, and TestEntryFixtures holds
 // this file and those rows to the build's Answers().
 func TestAnswersGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "answers.json", frozenAnswers)
 }
 
@@ -934,6 +959,7 @@ func TestAnswersGolden(t *testing.T) {
 // numbered entries' rows alone (enumeratedFields()), as answers.json does, and TestEntryFixtures
 // holds it and the entries' rows to the build's EnumeratedFields().
 func TestEnumeratedFieldsGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "enumerated-fields.json", enumeratedFields())
 }
 
@@ -942,5 +968,6 @@ func TestEnumeratedFieldsGolden(t *testing.T) {
 // what it holds). It is a golden because `@legion/contracts` reads it (LegionTurnOutcomeResponse),
 // and every answer schema that module exports is held to one.
 func TestTurnOutcomeResponseGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "turn-outcome.json", claim.TurnOutcomeResponse{RefusedRun: 3})
 }

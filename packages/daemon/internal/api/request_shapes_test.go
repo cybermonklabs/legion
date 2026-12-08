@@ -313,6 +313,7 @@ func requestShapeProblems(onFile []requestShape, walked map[string][]string, dec
 // contract above L is an entry's, in that entry's fixture (TestEntryFixtures), and
 // TestEveryRecordedRequestFieldIsReadByName holds each record to the types.
 func TestRequestShapesFixture(t *testing.T) {
+	t.Parallel()
 	onFile, written := readRequestShapes(t)
 	if !written {
 		t.Fatalf("%s is missing: it holds the frozen records of the numbered entries, which no flag writes", requestShapesFixture)
@@ -329,6 +330,7 @@ func TestRequestShapesFixture(t *testing.T) {
 // `-update` is red here, and so is one that reads a field its record does not hold and no row
 // declares.
 func TestEveryRecordedRequestFieldIsReadByName(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -387,6 +389,7 @@ func withScratchRequestEntry(t *testing.T, records []requestShape, walked map[st
 // and the table are read as that entry's, and the scratch entry's record is the one `-update`
 // writes into its fixture (withScratchRequestEntry).
 func TestTheRequestGateCatchesARemovedField(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -463,6 +466,7 @@ func TestTheRequestGateCatchesARemovedField(t *testing.T) {
 // declares. With neither, the gate names the field, so the row that says why a field is still read
 // cannot vanish unseen.
 func TestTheRequestGateCatchesAReadFieldItsRecordDoesNotHold(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -508,6 +512,7 @@ func TestTheRequestGateCatchesAReadFieldItsRecordDoesNotHold(t *testing.T) {
 // and an entry whose contract is above this daemon's own would let this daemon's own record carry
 // the route.
 func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -581,6 +586,7 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 // reaches it, or reads no body, and every route the three tables name is a registered route. A
 // route added tomorrow that reads a plugin's body is red here until its type is recorded.
 func TestEveryPostRouteIsARequestRowOrSaysWhyNot(t *testing.T) {
+	t.Parallel()
 	requests := pluginRequests()
 	registered := map[string]bool{}
 	for _, pattern := range registeredPatterns(t) {

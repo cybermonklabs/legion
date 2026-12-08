@@ -81,9 +81,10 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(records, engine, 1, sweepProject, log)
+	passes := &passCount{}
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
-		dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
+		dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond, entrySwept: passes.pass,
 	}
 	swept := func() (n int) {
 		t.Helper()
@@ -108,12 +109,13 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 		t.Fatalf("the sweep's gate over %s with its start queued answers owed = %t, %v; want nothing owed: a start already on its way is not owed twice",
 			root.Key, owed, err)
 	}
-	// Twenty more periods of the sweep.
-	time.Sleep(20 * w.entrySweep)
+	// Two more passes of the sweep (entrySwept): a pass whose gate answers nothing owed is where a
+	// second sweep would already be in processed_events.
+	testwait.Receive(t, "two more passes of the sweep", passes.reached(passes.count()+2))
 	stop()
 	<-done
 	if n := swept(); n != 1 {
-		t.Fatalf("the runtime applied %d sweeps over twenty periods, want the one that sent the start: a sweep is applied only while something is owed", n)
+		t.Fatalf("the runtime applied %d sweeps over the passes after the start, want the one that sent the start: a sweep is applied only while something is owed", n)
 	}
 
 	want := sweptStart{id: first.id, role: claim.RoleArchitect,

@@ -176,6 +176,7 @@ func releaseWave(t *testing.T, h *harness, architect liveClaim, issues ...string
 // The answer lists all released children and names each held child's unfinished blockers in
 // request order. The free child starts at the rank read after the fixture records the response.
 func TestWaveReleaseListsBlockersAndTheFreeChildStartsAfterItsRankRead(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	held, free, waiting := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[held] = todoChild(held, "LEGION-300")
@@ -208,6 +209,7 @@ func TestWaveReleaseListsBlockersAndTheFreeChildStartsAfterItsRankRead(t *testin
 // issue it waits on, so the architect sees what the wait is even when the daemon has never heard
 // of it. The answer's other lists are arrays, never null, for the plugin's reader.
 func TestWaveReleaseHoldsAChildOnABlockerTheDaemonHasNeverObserved(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	child := "LEGION-209"
 	statuses.issues[child] = todoChild(child, "LEGION-400")
@@ -232,6 +234,7 @@ func TestWaveReleaseHoldsAChildOnABlockerTheDaemonHasNeverObserved(t *testing.T)
 // gate's own opening starts them (the workflow's advanceAdmittedTree), so calling them started
 // here would be a lie and holding them would name a blocker that does not exist.
 func TestWaveReleaseUnderAClosedDesignGateHoldsNoChild(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, false)
 	first, second := "LEGION-209", "LEGION-210"
 	statuses.issues[first] = todoChild(first)
@@ -261,6 +264,7 @@ func TestWaveReleaseUnderAClosedDesignGateHoldsNoChild(t *testing.T) {
 // one is held at admitted and named with its blocker. The free child starts on the next rank
 // read. When the consumer delivers the write's todo event, it records and starts nothing again.
 func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	blocked, free := "LEGION-209", "LEGION-210"
 	statuses.issues[blocked] = backlogChild(blocked, "LEGION-300")
@@ -319,6 +323,7 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 // Before, the record stayed parked at done until that event came back through the consumer. The
 // event itself, delivered later, changes nothing.
 func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		waits  []string
@@ -367,6 +372,7 @@ func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 // admitted, and a parked child its todo event has not re-entered yet were started by nothing here;
 // a parked child that event did re-enter, as a new run, was.
 func TestStartedByReleaseIsAFirstPhaseTheReleaseBegan(t *testing.T) {
+	t.Parallel()
 	at := func(p phase.Phase, generation uint64) *record.Issue {
 		return &record.Issue{Key: "LEGION-209", Phase: p, Generation: generation}
 	}
@@ -397,6 +403,7 @@ func TestStartedByReleaseIsAFirstPhaseTheReleaseBegan(t *testing.T) {
 // answered 502 DISPATCH_FAILED "Dispatch read of <child> failed", while Dispatch's own reader read
 // it. The listing is read once for the whole wave.
 func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	alreadyTodo, unreleased := "LEGION-209", "LEGION-210"
 	statuses.issues[alreadyTodo] = todoChild(alreadyTodo)
@@ -430,6 +437,7 @@ func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 // too) is not released: the answer names both failures, so the next one says what Dispatch
 // answered, and nothing is written or recorded.
 func TestWaveReleaseNamesAFailedReadTheListingDoesNotCover(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	child := "LEGION-209"
 	statuses.issues[child] = todoChild(child)
@@ -454,6 +462,7 @@ func TestWaveReleaseNamesAFailedReadTheListingDoesNotCover(t *testing.T) {
 // answers it released, and the write's todo event, when the consumer delivers it, records it.
 // Failing the call would send the architect to retry a release that already happened.
 func TestWaveReleaseStandsWhenTheRecordDoesNotTakeALandedWrite(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	child := "LEGION-209"
 	statuses.issues[child] = backlogChild(child)
@@ -487,6 +496,7 @@ func TestWaveReleaseStandsWhenTheRecordDoesNotTakeALandedWrite(t *testing.T) {
 // writes todo under none of the wave's todo children is written, and recorded from its own write,
 // before the stuck child answers.
 func TestWaveReleaseWritesAndRecordsTheWaveBeforeAStuckTodoChildAnswers(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	stuck, unrecordedParent, free := "LEGION-209", "LEGION-299", "LEGION-210"
 	parent := releaseRoot
@@ -517,6 +527,7 @@ func TestWaveReleaseWritesAndRecordsTheWaveBeforeAStuckTodoChildAnswers(t *testi
 // When the todo child cannot be recorded (CHILD_NOT_RECORDED), the child under it is neither
 // written nor recorded, and the architect's retry releases both once the parent is recorded.
 func TestWaveReleaseWritesNoChildUnderATodoChildItCannotRecord(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	stuck, unrecordedParent, under := "LEGION-209", "LEGION-299", "LEGION-210"
 	parent := releaseRoot
@@ -542,6 +553,7 @@ func TestWaveReleaseWritesNoChildUnderATodoChildItCannotRecord(t *testing.T) {
 // turn, are recorded in the request once that todo child is: each written one after its parent, a
 // chain of the wave's own children, named in whatever order.
 func TestWaveReleaseRecordsWrittenDescendantsOfATodoChildOfTheWave(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	top, middle, bottom := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[top] = todoChild(top)
@@ -579,6 +591,7 @@ func labelledChild(key, parent, status string) dispatch.Issue {
 // parent. Recorded from its write before its parent, no handler of the workflow would record it,
 // and admission would take it for an orphan and record it as a root of its own.
 func TestWaveReleaseRecordsALabelledChildUnderAnUnrecordedTodoChildInItsTree(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	parent, labelled := "LEGION-209", "LEGION-210"
 	statuses.issues[parent] = todoChild(parent)
@@ -603,6 +616,7 @@ func TestWaveReleaseRecordsALabelledChildUnderAnUnrecordedTodoChildInItsTree(t *
 // the release writes todo, under a todo child of the wave, is recorded only after the written child
 // is, and joins the tree.
 func TestWaveReleaseRecordsATodoChildUnderAWrittenChildOfTheWaveInItsTree(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	top, middle, bottom := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[top] = todoChild(top)
@@ -657,6 +671,7 @@ func assertWaveStartsChildrenFirst(t *testing.T, h *harness, leafToTop ...string
 // under it: named once, it has its own depth in releaseOrder, not that depth counted once per
 // naming, which put it after its child and had admission record the child as a root of its own.
 func TestWaveReleaseNamingAChildTwiceKeepsItAheadOfItsChild(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	top, middle, bottom := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[top] = todoChild(top)
@@ -687,6 +702,7 @@ func TestWaveReleaseNamingAChildTwiceKeepsItAheadOfItsChild(t *testing.T) {
 // older than what Dispatch has said since, so it applies nothing, and no planner starts for a child
 // Dispatch shows in backlog.
 func TestWaveReleaseDoesNotRecordAChildFromAWriteALaterEventOvertook(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	child := "LEGION-209"
 	statuses.issues[child] = backlogChild(child)
@@ -715,6 +731,7 @@ func TestWaveReleaseDoesNotRecordAChildFromAWriteALaterEventOvertook(t *testing.
 // CHILD_NOT_RECORDED, and the architect's retry, once the parent's own todo event has recorded it,
 // records the child: each attempt is its own fact, so the retry applies Dispatch's view again.
 func TestWaveReleaseRetryRecordsATodoChildOnceItsParentIsRecorded(t *testing.T) {
+	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	child, parentKey, root := "LEGION-210", "LEGION-209", releaseRoot
 	statuses.issues[parentKey] = dispatch.Issue{Key: parentKey, ResolvedRepo: "acme/widgets", Title: parentKey, Status: "triage", Parent: &root, LastSeq: 2}

@@ -848,7 +848,7 @@ const probeStatusRowKind = record.StatusRowKind("probe")
 // list and the switch are made to disagree from this file rather than in the production list, so
 // the hole is probed without one being left open.
 func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
-	// Not parallel: it writes the package variable record.StatusRowKinds, which parallel tests read.
+	// Not parallel: record.NewOutboxRow and record.DecodeOutboxPayload validate against the process-wide record.StatusRowKinds, which this missing-rule fixture extends.
 	listed := record.StatusRowKinds
 	record.StatusRowKinds = append(slices.Clone(listed), probeStatusRowKind)
 	t.Cleanup(func() { record.StatusRowKinds = listed })

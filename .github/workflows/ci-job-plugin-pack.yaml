@@ -24,15 +24,16 @@ name: CI job plugin-pack
 # release lays them out. That layout is packages/pi-legion/agents copied and each plugin's
 # partition of skills/ staged with scripts/pi-plugin-prepack.sh itself.
 # TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName probes a plugin it writes
-# itself. They were tests of .github/workflows/ci-job-daemon-go.yaml's race step, which skips them
-# by name now: their reads are the whole reason that job's filter named the lockfile and skills/,
-# and a change to either then ran the daemon's entire Go suite, 1,083 s of tests that could not
-# see it (dispatch://INFRA-1413). With the tests here, a change to bun.lock or to one skill runs
-# them and no other daemon Go test.
+# itself. They were tests of .github/workflows/ci-job-daemon-go.yaml's race step, whose legs leave
+# them out of their -run now: their reads are the whole reason that job's filter named the lockfile
+# and skills/, and a change to either then ran the daemon's entire Go suite, 1,083 s of tests that
+# could not see it (dispatch://INFRA-1413). With the tests here, a change to bun.lock or to one
+# skill runs them and no other daemon Go test.
 #
 # The tests' names are written in .github/scripts/ci_job_reads.py (PLUGIN_PACK_TESTS), which
-# builds this step's `-run` and the race step's `-skip` from the one list and holds each step's
-# whole script to the text it builds, so the two cannot come to name different tests.
+# builds this step's `-run` from the list and holds this step's whole script to the text it builds,
+# and holds the `elsewhere` of internal/daemon's groups file, the tests the race legs leave out, to
+# the same list, so the two jobs cannot come to name different tests.
 #
 # Everything the plugin-pack job holds is what those tests need:
 #   * Bun and a frozen install. `bun pm pack` is the pack test's first act. Each prepack builds
@@ -129,9 +130,9 @@ jobs:
       # it (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
 
-      # The three tests, by name. .github/scripts/ci_job_reads.py builds this text and the
-      # daemon-go race step's `-skip` from PLUGIN_PACK_TESTS and holds both steps to what it
-      # builds.
+      # The three tests, by name. .github/scripts/ci_job_reads.py builds this text from
+      # PLUGIN_PACK_TESTS, holds this step to it, and holds the daemon-go race legs to leaving
+      # exactly those tests out.
       - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/plugin-pack.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -run '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$' ./internal/daemon/
         working-directory: packages/daemon

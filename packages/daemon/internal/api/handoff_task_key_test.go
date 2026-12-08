@@ -91,6 +91,7 @@ func holdForTheStop(t *testing.T, h *harness, key string) {
 // with no plan rows keeps today's key byte for byte, its pass read from its implementer's row (the
 // control).
 func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
+	t.Parallel()
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	for _, tc := range []struct {
 		name  string

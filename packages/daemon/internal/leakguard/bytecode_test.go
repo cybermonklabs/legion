@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -300,6 +301,7 @@ func resolved(t *testing.T, path string) string {
 // the call answers. Told no pair, a guarded call copies the four files alone and the stand-in
 // compiles the module from source.
 func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(t *testing.T) {
+	t.Parallel()
 	python, tag := bytecodePython(t)
 	dir, bytecode, manifest, builds, build := bytecodeInstall(t, python, bytecodeProgram("deployment", 0))
 	pycName, sumsName := bytecodeNames(tag)
@@ -410,7 +412,9 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 	})
 }
 
-// copyTree copies the directories and regular files under src to dst, each with its mode.
+// copyTree copies the directories and regular files under src to dst, each with its mode. It
+// writes each file with execfile.Write, since a test runs the launcher it copies (runInstalled)
+// beside tests that fork.
 func copyTree(t *testing.T, src, dst string) {
 	t.Helper()
 	if err := filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
@@ -433,7 +437,7 @@ func copyTree(t *testing.T, src, dst string) {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, body, info.Mode().Perm())
+		return execfile.Write(target, body, info.Mode().Perm())
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -549,6 +553,7 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 // from its private copy, whose module refuses the write, and the forged module never runs, though
 // the install's own launcher runs it from the swapped install.
 func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
+	t.Parallel()
 	python, tag := bytecodePython(t)
 	pristine, bytecode, manifest, _, _ := bytecodeInstall(t, python, bytecodeProgram("deployment", 3))
 	pycName, sumsName := bytecodeNames(tag)

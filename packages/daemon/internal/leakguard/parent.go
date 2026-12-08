@@ -1,6 +1,7 @@
 package leakguard
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
@@ -94,7 +94,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 // publicParentURL asks GitHub afresh about the destination, using the guard's ordinary REST
 // credential. A non-fork or a parent GitHub explicitly calls non-public has no URL to read.
 func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
+	ctx, cancel := context.WithTimeout(ctx, g.heldReadBound())
 	defer cancel()
 	token, err := g.ghToken(ctx, slug)
 	if err != nil {
@@ -127,17 +127,19 @@ func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error
 // parentAdvertisement lists the direct parent's public branches and tags with no credential.
 // A successful anonymous read is the second check, after the REST lookup, that it is public.
 func (g *Guard) parentAdvertisement(ctx context.Context, url string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
+	ctx, cancel := context.WithTimeout(ctx, g.heldReadBound())
 	defer cancel()
 	return g.runParentGit(ctx, url, "git ls-remote "+url, nil, "ls-remote", "--heads", "--tags", "--", url)
 }
 
 // parentScratch makes a bare partial clone with no alternate, so Git cannot copy the push's
-// clone objects into it during fetch. A path is returned even if its setup failed.
+// clone objects into it during fetch. A path is returned even if its setup failed. It is made in
+// the TMPDIR of Env, else in this process's temporary directory (Options.processTempDir in this
+// package's tests).
 func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
 	base := value(g.base(), "TMPDIR")
 	if base == "" {
-		base = os.TempDir()
+		base = cmp.Or(g.opts.processTempDir, os.TempDir())
 	}
 	base, err := filepath.Abs(base)
 	if err != nil {
@@ -177,7 +179,7 @@ func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
 // read: a tag can name a blob or a tree, and Git sends a requested object regardless of the filter.
 // With no haves, it fetches every commit those branch tips reach, filtering out trees and blobs.
 func (g *Guard) fetchParent(ctx context.Context, url, scratch string, missing []string) error {
-	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
+	ctx, cancel := context.WithTimeout(ctx, g.heldReadBound())
 	defer cancel()
 	args := []string{"--git-dir=" + scratch, "-c", "remote.parent.url=" + url,
 		"-c", "remote.parent.promisor=true", "-c", "remote.parent.partialclonefilter=tree:0",

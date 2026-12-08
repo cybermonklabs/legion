@@ -200,6 +200,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 // table all the same. Nor does it read the values: the keys are the decision this table records,
 // and what each carries is read by the routes' own tests (TestTheFailureRecordOverTheRoutes).
 func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
+	t.Parallel()
 	current := claimWithEveryFieldSet(t)
 	document := wireOf(t, operatorView(current, current.Step))
 

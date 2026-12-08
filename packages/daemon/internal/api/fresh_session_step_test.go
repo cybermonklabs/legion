@@ -80,6 +80,7 @@ func testerStarts(t *testing.T, h *harness) []string {
 // The control is the same request with nothing moving: the claim is back in a new session and the
 // tester's step is started again at its own entry, 2.
 func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// at is where the later entry lands: "" for the control, "act" before the request's first
@@ -183,6 +184,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 // implementer with key a's agent's own token, `…-implementer`, the token the implementer's role
 // would reach, since that claim holds the tester's role.
 func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// role is the role the body names, the tester's where it is "".

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var controllerToken = claim.ControllerToken(testProject)
@@ -697,11 +698,7 @@ func TestTheOrphanSweepReadsTheControllersClaimAgainUnderThePodsLaunchTurn(t *te
 	}
 	swept := make(chan error, 1)
 	go func() { swept <- g.r.ReconcileOrphans(g.ctx, nil, 0) }()
-	select {
-	case <-store.answered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the sweep never read the controller's claim")
-	}
+	testwait.Receive(t, "the sweep to read the controller's claim", store.answered)
 	store.admit(controllerToken)
 	held()
 	if err := <-swept; err != nil {

@@ -49,15 +49,23 @@ const (
 
 // dequeueWait bounds each wait of this test on the daemon's own work: an event through the
 // intake, a read of GitHub, a fact, and an outbox row's tries, the longest of whose waits here is
-// the four seconds before a row's fourth try (the outbox's backoff, record.RetryBackoff). It is
-// the bound a fault is reported at, far above that, so a slow machine is not a failure and a row
-// that never finishes fails its case in seconds rather than at the package's deadline.
+// the 40 ms before a row's fourth try (the outbox's backoff, testRetryBackoff). It is the bound a
+// fault is reported at, far above that, so a slow machine is not a failure and a row that never
+// finishes fails its case in seconds rather than at the package's deadline.
 // dequeuePoll is how often a wait asks: each question is a read of the database or of the
 // daemon's whole log, so it is not asked a hundred times a second.
 const (
 	dequeueWait = 30 * time.Second
 	dequeuePoll = 50 * time.Millisecond
 )
+
+// testRetryBackoff is the outbox's backoff in a test's daemon that waits on a row's tries
+// (overrides.retryBackoff): record.RetryBackoff at a hundredth, 10 ms doubled at each attempt to
+// 640 ms, so a row's tries keep the shipped backoff's shape and come in milliseconds rather than
+// in the seconds to a minute the shipped one waits. A test that sets it holds what each try does
+// (a message held over two tries, a refused publish and the text the next try carries), never how
+// far apart the tries are.
+func testRetryBackoff(attempts int) time.Duration { return record.RetryBackoff(attempts) / 100 }
 
 // dequeueRetry is the wait between two failed reads of GitHub the daemon of this test makes
 // (overrides.mergeStateRetry): half a minute in production (mergeStateLadderWait), so five failed
@@ -491,8 +499,9 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 	recordOutboxWrites(t, pool)
 	natsURL := workflowNATS(t)
 	approvals := &shownApprovals{}
-	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string { return startedAgainDispatchShowing(t, project, approvals) })
-	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg := workflowConfigOnWithDSN(t, natsURL, pool.Config().ConnString(), func(t *testing.T, project string) string {
+		return startedAgainDispatchShowing(t, project, approvals)
+	})
 	// Room for every case's tree, so the cap holds no issue of the record back.
 	cfg.AdmissionCap = 20
 	project, err := claim.ProjectToken(cfg.Project)
@@ -507,6 +516,7 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 	rig.o.workflowTokens = &workflowTokenRecorder{}
 	rig.o.githubAPI = rig.github.url
 	rig.o.mergeStateRetry = dequeueRetry
+	rig.o.retryBackoff = testRetryBackoff
 	// An hour: the entry sweep's tick would queue the reconcile of a tree's news, whose news-only
 	// start resumes a released merger beside the delivery's own wake (see the test's comment).
 	rig.o.entrySweep = time.Hour

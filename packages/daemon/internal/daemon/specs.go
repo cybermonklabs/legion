@@ -41,6 +41,9 @@ var _ supervise.Specs = specs{}
 type specs struct {
 	stateDir string
 	project  string
+	// lookupEnv is the daemon's environment for launch passthrough variables; nil reads the
+	// process with os.LookupEnv. A test gives one specs its own environment.
+	lookupEnv func(string) (string, bool)
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
 	// configuration names none, and copies every copy of an instructions file and of a role's
 	// prompt file, which SpawnSpec reads again before it builds a launch
@@ -230,7 +233,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	// After the fork, so every launch is served by one seam, and after the git identity, which
 	// replaces a worker's spec.Env rather than merging into it: the stall limits are merged into
 	// whatever map the launch holds by then (stallLimitVariables).
-	passthrough(spec.Env, stallLimitVariables...)
+	passthrough(spec.Env, s.lookupEnv, stallLimitVariables...)
 	var part string
 	if spec.Backend, part, err = s.launchBackend(c.Role); err != nil {
 		return runtime.SpawnSpec{}, err
@@ -559,10 +562,13 @@ func (w *workflowRuntime) owningArchitect(ctx context.Context, project string, c
 // passthrough merges into env each of names the daemon's own environment holds, and no other: a
 // role told none of a group runs on the defaults its plugin holds. Both runtimes forward spec.Env
 // verbatim — a pane's -e pairs (runtime/tmux's panePairs) and a pod launcher's start command
-// (runtime/sandbox's mainEnvironment) — so these two calls are the whole seam.
-func passthrough(env map[string]string, names ...string) {
+// (runtime/sandbox's mainEnvironment) — so this call is the whole seam.
+func passthrough(env map[string]string, lookup func(string) (string, bool), names ...string) {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
 	for _, name := range names {
-		if value, ok := os.LookupEnv(name); ok {
+		if value, ok := lookup(name); ok {
 			env[name] = value
 		}
 	}

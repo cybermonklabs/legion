@@ -523,6 +523,17 @@ def legs_held(text):
     return "held"
 
 
+def plugin_pack_held(entry, groups):
+    import yaml
+    document = yaml.safe_load(groups)
+    elsewhere = document.pop("elsewhere", None) or {}
+    try:
+        reads.hold_plugin_pack_elsewhere(yaml.safe_load(entry), document, elsewhere)
+    except ValueError as refusal:
+        return f"RAISED: {refusal}"
+    return "held"
+
+
 def envoy_legs_held(text, root=""):
     import yaml
     try:
@@ -551,8 +562,8 @@ def alone_held(root, alone, packages):
 
 
 questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
-             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held,
-             "formal_models": formal_models}
+             "plugin_pack_held": plugin_pack_held, "envoy_legs_held": envoy_legs_held, "plain_run": plain_run,
+             "alone_held": alone_held, "formal_models": formal_models}
 
 
 def field():
@@ -8738,6 +8749,40 @@ racehome=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["unliste
 out=$(legs_held "$racehome")
 check "is refused" "$(contains "$out" '^RAISED: ')"
 check "names the plain job it must be" "$(contains "$out" "its unlisted is 'daemon-go-race', and the job whose last leg runs a package no place names is daemon-go")"
+
+# ci_job_reads.py's hold on the race legs and the plugin-pack tests: the race step passes no -skip,
+# so what keeps those tests out of it is that the legs run internal/daemon in groups and that the
+# groups file's elsewhere names exactly PLUGIN_PACK_TESTS, each to plugin-pack, and no group names
+# one. go_legs.py refuses a test in a group and in elsewhere too, but only in a race leg.
+plugin_pack_held() { ask plugin_pack_held "$1" "$2"; }
+real_groups=$(cat "$script_dir/../go-legs/packages/daemon/internal/daemon.yaml")
+echo "case: the repository's race legs and groups file leave out exactly the plugin-pack tests"
+check "passes" "$(is "$(plugin_pack_held "$real_legs" "$real_groups")" held)"
+
+echo "case: race legs that run internal/daemon whole"
+wholedaemon=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); legs = e["daemon-go-race"]; keep = sorted(legs)[-1]; e["daemon-go-race"] = {"1": ["internal/daemon"], "2": legs[keep]}; print(json.dumps(e))' "$real_legs")
+out=$(plugin_pack_held "$wholedaemon" "$real_groups")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the leg that runs it whole and why that runs the tests" \
+  "$(contains "$out" "daemon-go-race legs and the plugin-pack tests: they run internal/daemon other than as groups of its tests (daemon-go-race leg 1), and a leg that runs a package whole prints no -run, so it would run the plugin-pack tests too")"
+
+echo "case: a groups file whose elsewhere lacks a plugin-pack test"
+out=$(plugin_pack_held "$real_legs" "$(printf '%s\n' "$real_groups" | grep -v '^  TestTheRealPluginsOnTheRealOhMyPi: plugin-pack$')")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names both sets" \
+  "$(contains "$out" "internal/daemon.yaml's elsewhere is {'TestTheAgentModelCheckOnTheRealOhMyPi': 'plugin-pack', 'TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName': 'plugin-pack'}, and the tests the plugin-pack job runs are {.*'TestTheRealPluginsOnTheRealOhMyPi': 'plugin-pack'}")"
+
+echo "case: a groups file whose elsewhere leaves out another test, or names another job"
+out=$(plugin_pack_held "$real_legs" "$(printf '%s\n' "$real_groups" | sed 's/^elsewhere:$/elsewhere:\n  TestStateEventsGolden: plugin-pack/')")
+check "another test is refused" "$(contains "$out" "elsewhere is {'TestStateEventsGolden': 'plugin-pack', ")"
+out=$(plugin_pack_held "$real_legs" "$(printf '%s\n' "$real_groups" | sed 's/^  TestTheRealPluginsOnTheRealOhMyPi: plugin-pack$/  TestTheRealPluginsOnTheRealOhMyPi: step-models-chain/')")
+check "another job is refused" "$(contains "$out" "'TestTheRealPluginsOnTheRealOhMyPi': 'step-models-chain'}, and the tests")"
+
+echo "case: a group that names a plugin-pack test"
+out=$(plugin_pack_held "$real_legs" "$(printf '%s\n' "$real_groups" | sed 's/^1:$/1:\n  - TestTheRealPluginsOnTheRealOhMyPi/')")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the group and the test" \
+  "$(contains "$out" "group 1 of .github/go-legs/packages/daemon/internal/daemon.yaml names TestTheRealPluginsOnTheRealOhMyPi, which the plugin-pack job runs, so a race leg would run it too")"
 
 # The same hold on the entry for packages/envoy, which also holds the race legs to the race lane's
 # envoy-go-race packages, `twice` to the race packages whose skips the unit legs count and those

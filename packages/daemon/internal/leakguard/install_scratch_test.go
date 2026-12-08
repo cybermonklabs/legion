@@ -23,6 +23,7 @@ import (
 // makes the swap from inside the install, which is only how the test times it: a role makes it
 // from its own process.
 func TestInstallServedAnswersAParentSwappedForAFifo(t *testing.T) {
+	t.Parallel()
 	// swap moves scratch aside to out and leaves a fifo where it was.
 	swap := func(scratch, out string) error {
 		if err := os.Rename(scratch, out); err != nil {
@@ -88,6 +89,7 @@ func TestInstallServedAnswersAParentSwappedForAFifo(t *testing.T) {
 // link names; Linux, and newer gVisor, refuse that open, so only such a gVisor shows that control
 // fail.
 func TestInstallServedRemovesNothingALinkInTheOldInstallNames(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("as root a 0555 directory does not stop the unlink, so the removal never opens the link")
 	}
@@ -200,14 +202,13 @@ func beforeTheFirstWrite(t *testing.T, pattern string, plant func(dir string) (s
 	syscall.ForkLock.Lock()
 	go func() {
 		defer syscall.ForkLock.Unlock()
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			if made, _ := filepath.Glob(pattern); len(made) == 1 {
-				path, err := plant(made[0])
-				planted <- planting{path, err}
-				return
-			}
+		var made []string
+		if !testwait.Holds(10*time.Second, time.Millisecond, func() bool { made, _ = filepath.Glob(pattern); return len(made) == 1 }) {
+			planted <- planting{err: errors.New("nothing matched " + pattern + " within 10s")}
+			return
 		}
-		planted <- planting{err: errors.New("nothing matched " + pattern + " within 10s")}
+		path, err := plant(made[0])
+		planted <- planting{path, err}
 	}()
 	// The planter answers within its own 10s poll whatever it finds, so the wait here ends.
 	plantingOnce := sync.OnceValue(func() planting { return <-planted })

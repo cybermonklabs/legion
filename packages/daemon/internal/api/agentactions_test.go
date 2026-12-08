@@ -96,6 +96,7 @@ func workingImplementer(t *testing.T, h *harness) claim.Token {
 // supervises no claim for, which is what LEGION-777's tester is here. That is the only form such
 // a claim can take, so NO_CLAIM is the only answer it can get.
 func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsProject(t *testing.T) {
+	t.Parallel()
 	for _, op := range agentActionRoutes {
 		t.Run(op.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -140,6 +141,7 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 // the agent's process stops, its session is kept, and the answer and the store name the
 // controller. Its own resume lifts it, and starts the agent again in that session.
 func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := readyImplementer(t, h)
 
@@ -167,6 +169,7 @@ func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
 // A suspension that reaches an agent in a turn is held for that turn's end, as the operator's is,
 // and answered 202 with the hold named as the controller's.
 func TestTheControllersSuspensionOfAnAgentInATurnIsHeldForTheTurn(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := workingImplementer(t, h)
 
@@ -185,6 +188,7 @@ func TestTheControllersSuspensionOfAnAgentInATurnIsHeldForTheTurn(t *testing.T) 
 // retired. The controller's plain retry then starts a stopped phase worker through its issue's
 // phase, as the operator's retry does, and asks for no fresh session.
 func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h := freshSessionHarness(t, facts)
 	token := readyImplementer(t, h)
@@ -217,6 +221,7 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 // recoveries give a claim stored working, the retry before anything is asked and the resume from
 // the machine's own refusal, with nothing of the claim changed.
 func TestTheControllersRetryAndResumeRefuseAnAgentInATurn(t *testing.T) {
+	t.Parallel()
 	for _, op := range []struct {
 		route string
 		op    agentAction
@@ -276,6 +281,7 @@ func operatorHeldCompactionRefusal(token claim.Token) string {
 // it. Each of the five is refused SUSPENDED_BY_OPERATOR with nothing of the claim changed, and the
 // operator's own resume then lifts the suspension as before.
 func TestTheControllerCannotGetPastTheOperatorsSuspension(t *testing.T) {
+	t.Parallel()
 	for _, op := range controllerHoldActions {
 		t.Run(op.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -311,6 +317,7 @@ func TestTheControllerCannotGetPastTheOperatorsSuspension(t *testing.T) {
 // suspension — so the controller would read an agent it may ask again for where only the operator
 // can act (agentDoor).
 func TestTheControllerCannotGetPastTheOperatorsHeldSuspension(t *testing.T) {
+	t.Parallel()
 	for _, op := range controllerHoldActions {
 		t.Run(op.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -347,6 +354,7 @@ func TestTheControllerCannotGetPastTheOperatorsHeldSuspension(t *testing.T) {
 // The negative control is refuseState with no hold read (a nil hold for refuseNotRunning and
 // refuseHeldSuspension): both rows then name fresh_session as what starts the agent again.
 func TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension(t *testing.T) {
+	t.Parallel()
 	t.Run("landed", func(t *testing.T) {
 		h := freshSessionHarness(t, &phaseRestarter{})
 		token := operatorSuspendedImplementer(t, h)
@@ -387,6 +395,7 @@ func TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension(t *testing.T
 // retry --fresh-session of an agent the operator suspended starts it in a new session, and the
 // operator's resume lifts the controller's suspension.
 func TestTheOperatorLiftsItsOwnSuspensionAndTheControllers(t *testing.T) {
+	t.Parallel()
 	t.Run("the operator's fresh session of its own suspension", func(t *testing.T) {
 		h := freshSessionHarness(t, &phaseRestarter{})
 		token := operatorSuspendedImplementer(t, h)
@@ -414,6 +423,7 @@ func TestTheOperatorLiftsItsOwnSuspensionAndTheControllers(t *testing.T) {
 // The controller's fresh session of an agent it suspended itself runs: the suspension is its own,
 // and so is the resume that starts the agent in a new session.
 func TestTheControllersFreshSessionLiftsItsOwnSuspension(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := controllerSuspendedImplementer(t, h)
 
@@ -473,6 +483,7 @@ func askAsArchitect(t *testing.T, h *harness, architect liveClaim, route, issue 
 // The negative control is agentDoor taking an architect's grant for an agent of an issue it owns,
 // as it did at 5205ab53: each row is then served, and the claim changes.
 func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
+	t.Parallel()
 	stopped := func(t *testing.T, h *harness) claim.Token {
 		t.Helper()
 		token := readyImplementer(t, h)

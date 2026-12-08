@@ -206,7 +206,10 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 			if lines := r.linesOf(supervise.WakeRanMessage, owed); len(lines) == 0 || lines[len(lines)-1]["paced"] != true {
 				t.Fatalf("the owed spawn's launch after the resume wrote %v, want a wake line that says paced", lines)
 			}
-			time.Sleep(time.Second)
+			// Pacing turns run on the rig's wave clock, which stands still now, so a second paced
+			// launch cannot come; one from the owed claim's own decision runs on its machine, whose
+			// events and work end here (settled).
+			r.settled(owed)
 			if got := len(r.rt.launchesOf(owed)) - owedBefore; got != 1 {
 				t.Fatalf("the spawn owed a launch was launched %d times after the resume, want once", got)
 			}
@@ -291,8 +294,14 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 		{name: "a held hook prompt due before the pause", hook: true, dueBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			const others = 84
-			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
+			// Facts still run their admission passes, but this test reads no periodic admission.
+			// Do not repeat the rig's one-second pass over all 85 issues beside the pacing's turns.
+			r := newPauseDaemonRig(t, func(cfg *config.Config) {
+				cfg.AdmissionCap = others + 10
+				cfg.ControllerWakeInterval = time.Hour
+			})
 			// The update rounds' sweep runs beside the machines (overrides.orphanSweep), reading the
 			// test clock at each pass. Each pass asks the fake runtime of every pod, which records each
 			// call, so a second keeps that record small over 85 pods.
@@ -507,7 +516,9 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: "The checks of your head settled."})
 	// The listener takes the message once the row runs, and keeps it for the stopped role.
 	r.envoy.hold(worker)
-	time.Sleep(time.Second)
+	// Only the outbox sweep wakes the lane of a row written behind the daemon, and a pass that
+	// skipped the held row (outboxPauseFree) is where a publish during the pause would be counted.
+	r.awaitLanePass(roleMessageLane(issue), message)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
 		t.Fatalf("the role message was published %d times while the project was paused, want it held", len(sent))
 	}
@@ -576,7 +587,15 @@ func TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivere
 	testwait.Eventually(t, "the held role message for the role the operator suspended to end after the resume", func() bool {
 		return r.count(`select count(*) from outbox where id = $1`, message) == 0
 	})
-	time.Sleep(time.Second)
+	// outbox.roleMessage ends the row inside its run and a wake it raised would be written in that
+	// run's transaction, so after the row's end only the machine's goroutines could still launch.
+	r.settled(worker)
+	if starts := r.startRows(issue, claim.RoleImplementer); len(starts) != 0 {
+		t.Fatalf("the held role message's end left the starts %v of %s's implementer, want none", starts, issue)
+	}
+	if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 0 {
+		t.Fatalf("the implementer took %d wakes once the held role message ended, want none", wakes)
+	}
 
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
 		t.Fatalf("the role message was taken %d times for a role the operator suspended, want none", len(sent))
@@ -727,9 +746,13 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 		state := r.claim(token).State
 		return state == supervise.StateReady || state == supervise.StateWorking || state == supervise.StateIdle
 	})
-	// The ready's fact is applied after the machine records the ready, in a transaction of its
-	// own; two seconds is ample for it, and what this test reads is the absence of its rows.
-	time.Sleep(2 * time.Second)
+	// The ready's fact is applied after the machine records the ready, in a transaction of its own
+	// (applyTerminal), which writes its processed_events row together with any outbox row it
+	// queues: once that row is there, so is every row the ready would queue.
+	readyFact := terminalEventID(relaunched, supervise.StateReady)
+	testwait.Eventually(t, "the relaunched spawn's ready fact "+readyFact+" applied", func() bool {
+		return r.count(`select count(*) from processed_events where source = 'supervise' and event_id = $1`, readyFact) == 1
+	})
 
 	after := rowsOf()
 	if _, kept := after[theirs]; !kept {
@@ -923,8 +946,7 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	r.pauseProject()
 	r.awaitState(token, supervise.StateSuspended, "the pause stops the ready spawn")
 	// The stop's claim write, which changes no holder and so queues no publication, is committed
-	// before the claim reads suspended; a second of settling is for nothing else.
-	time.Sleep(time.Second)
+	// before the claim reads suspended (awaitState's store read), so the rows are read at once.
 
 	if n, lease := holderRows(); n != 1 || lease != theirLease {
 		t.Errorf("after the pause's stop of the spawn the role_holders_publish rows keyed %s = %d with lease %q, want the other project's daemon's one row with its lease %q",
