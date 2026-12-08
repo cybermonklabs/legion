@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout/tlstimeouttest"
 )
 
 // TestMain is the sessionproxy package's one: it runs every test in the package's binary behind a

@@ -30,15 +30,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/backoff"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/wait"
-	"github.com/sjawhar/legion/daemon/internal/wakepace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/backoff"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wakepace"
 )
 
 // ClaimState is where a claim is in its life.
@@ -3477,11 +3477,12 @@ func (c Claim) ServingCheck() CheckLook {
 // ServingRetro is the run of the retro of no phase, after an issue's close or beside its merge,
 // that the task this claim's worker took is of, and 0 for a claim that has taken none that carried
 // one. It is what says a turn's completion that names no check is that retro's report
-// (api/handoff.go): no field of the completion names the retro, so this accessor, unlike
-// ServingCheck, decides which call it is. It reads the same three sources in the same order
-// (serving), with the same older work: anything the claim has served at all (servedAnything),
-// since the agent of a retro of no phase is the issue's own worker, which served the run's phases
-// before it.
+// (api/handoff.go), but for one that carries no rating once the record holds that retro's own
+// report, which is no report of that retro: no field of the completion names the retro, so this
+// accessor, unlike ServingCheck, decides which call it is. It reads the same three sources in the
+// same order (serving), with the same older work: anything the claim has served at all
+// (servedAnything), since the agent of a retro of no phase is the issue's own worker, which served
+// the run's phases before it.
 //
 // Two tasks take the retro back once a turn has confirmed them: a task of a phase (a worker handed
 // phase work again is back in the workflow), and the task of a look (so a report from that look's

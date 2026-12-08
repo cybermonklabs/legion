@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // keyedSessionRequest is sessionRequest under an Idempotency-Key: a session's write as its

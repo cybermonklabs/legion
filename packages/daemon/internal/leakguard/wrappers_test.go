@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
 )
 
 // The two wrappers a pod's PATH puts in front of git and jj (packages/daemon/docker/git and

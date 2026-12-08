@@ -13,9 +13,9 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // mintCall is one token a fakeMinter minted: the endpoint and user it was asked for.

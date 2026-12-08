@@ -46,7 +46,7 @@ yours and a re-run only repeats it.
 `listenerTakeoverWindow = 12 * time.Second` (`packages/envoy/internal/dispatch/api/envoy_resolve.go`)
 made every existing api test whose send met `no live session` or a refused connection wait the
 window: sixteen tests went from 13 s at the merge base to about 214 s, and `envoy-go` failed with
-`FAIL github.com/sjawhar/envoy/internal/dispatch/api 600.169s` on a package that took 462.6 s on
+`FAIL github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api 600.169s` on a package that took 462.6 s on
 main. Making it `Deps.ListenerTakeoverWindow` (`api/server.go`), defaulted to 750 ms by
 `api/server_test.go`, brought the sixteen back to 13.1 s and the package back under the limit
 (`ok … 512.639s`). A comment mentioning two ended sessions first answered after 23.6 s, two windows

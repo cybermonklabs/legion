@@ -47,7 +47,7 @@ so none of those six numbers was a package's own cost. The step later died on it
 
 sjawhar/legion#2516 moved that one package to `envoy-go-race-docs` with `-timeout 60m`. On its
 own job (run 40921821162, job 123625657214) the same package reported
-`ok  github.com/sjawhar/envoy/internal/dispatch/docs  1015.560s` — **43% below the shared
+`ok  github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs  1015.560s` — **43% below the shared
 figure, from nothing but the removal of its neighbours**. The two packages left behind show the
 same gap from the other side: in that run the surviving step reported `api 871.539s` and
 `pmdoc 1210.064s`, while sjawhar/legion#2517 measured the same two alone at 746.7 s and
@@ -57,8 +57,8 @@ The stack rule comes from the same lane. Job 123643922299 printed
 `panic: test timed out after 30m0s` under four subtests of
 `TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDecision`, and its
 package lines named `api`, `pmdoc`, `delivery`, `store` and `bus` as `ok`. Goroutine 1 held
-`github.com/sjawhar/envoy/internal/dispatch/store/storetest.Main` →
-`github.com/sjawhar/envoy/internal/dispatch/docs.TestMain`
+`github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest.Main` →
+`github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs.TestMain`
 (`packages/envoy/internal/dispatch/docs/persistence_test.go:19`), so the binary that died was
 the document service's. A report of that run that read the directory out of the test's name
 instead proposed a race job for `packages/envoy/internal/dispatch`, which holds no Go file at

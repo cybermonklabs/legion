@@ -3,7 +3,7 @@ package supervise
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // A phase task already queued on a claim survives an operator suspension. The operator resumes the

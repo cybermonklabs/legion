@@ -22,16 +22,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The edge project every row of this file's rig admits, and the second project a row names when
@@ -92,8 +92,8 @@ type relaySocketRig struct {
 type relaySocketRigOption func(*relaySocketRigConfig)
 
 type relaySocketRigConfig struct {
-	// natsLatency is the round trip the socket replica's own connection is given (a
-	// testnats.Proxy with ProxyLatency), so a row can tell a subscribe that reached the server
+	// natsLatency is the round trip the socket replica's own connection is given once it has
+	// connected (testnats.Proxy.SetLatency), so a row can tell a subscribe that reached the server
 	// from one that has not yet; none by default.
 	natsLatency time.Duration
 	// proxied puts the socket replica's connection behind a proxy with no added latency
@@ -182,15 +182,17 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 
 	url := owner.url
 	var proxy *testnats.Proxy
-	switch {
-	case config.natsLatency > 0:
-		proxy = testnats.StartProxy(t, url, testnats.ProxyLatency(config.natsLatency))
-		url = proxy.URL()
-	case config.proxied:
+	if config.natsLatency > 0 || config.proxied {
 		proxy = testnats.StartProxy(t, url)
 		url = proxy.URL()
 	}
 	rig := newRelaySocketReplica(t, url, config)
+	// The replica connects (newRelaySocketReplica) before its link slows: through the latency, its
+	// CONNECT would reach nats-server a round trip after the server sent its INFO, against the
+	// server's auth timeout (Proxy.SetLatency).
+	if config.natsLatency > 0 {
+		proxy.SetLatency(config.natsLatency)
+	}
 	rig.owner, rig.proxy = owner, proxy
 	return rig
 }

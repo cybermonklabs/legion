@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // EndedWork is the claim's record of what the last let-go of its process ended of the work its

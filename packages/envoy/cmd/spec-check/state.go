@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
-	"github.com/sjawhar/envoy/internal/runnerlog"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/runnerlog"
 )
 
 // runState is "spec-check state --scenario <dir> [--json]": it reads a scenario in the format of

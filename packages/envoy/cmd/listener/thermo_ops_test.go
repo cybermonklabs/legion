@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/config"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 func TestThermoOpsListenerConfigDefaultsToLoopback(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
 )
 
 // hostOrigins is the router's one table of the origins it picks among by a request's Host: the

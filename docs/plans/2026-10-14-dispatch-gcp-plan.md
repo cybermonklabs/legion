@@ -503,7 +503,7 @@ which pass the check and dial.
   GOWORK=off go mod tidy` (`go.mod` gains one direct requirement; `go.sum` swaps the two
   `golang.org/x/net` lines); in `packages/daemon`, `GOWORK=off go get golang.org/x/net@v0.59.0`
   alone, which raises `go.mod:117` (`golang.org/x/net v0.58.0 // indirect`) to v0.59.0 and adds
-  its two `go.sum` lines. The daemon needs the raise because it requires `github.com/sjawhar/envoy`
+  its two `go.sum` lines. The daemon needs the raise because it requires `github.com/cybermonklabs/legion/packages/envoy`
   through `replace … => ../envoy`, so a build of it outside the workspace reads Envoy's new
   requirement. Not `go work sync`, and no `go mod tidy` in `packages/daemon`: at the base
   (`envoy-infra-gcp` 5194ca07) the workspace is already out of sync, and `go work sync` on an
