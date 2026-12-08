@@ -82,6 +82,14 @@ func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write fun
 	if deliveryIDOf(ctx) == "" {
 		return write(pool)
 	}
+	return appliedInTx(ctx, pool, effect, write)
+}
+
+// appliedInTx runs write as effect in one transaction with the effect's claim (claimEffect), and
+// not at all where the delivery ctx carries applied the effect before. A ctx with no delivery
+// claims nothing, and write still runs in the transaction, so an effect of several statements
+// commits them together.
+func appliedInTx(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err

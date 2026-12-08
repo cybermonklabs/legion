@@ -8,10 +8,11 @@ body: |-
   GitHub made from two minutes before the last sweep's start on, each counted once and none
   older, so `listing_requests` is at most `deliveries_in_window` divided by 100, rounded down,
   plus one. The delivery reconcile reads no jobs of a completed run whose jobs a listing stored
-  after that attempt of the run ended, using the new `delivery_runs.jobs_final_attempt` column
-  that a migration adds as the proof. It reads once more a run only the previous release marked
-  complete (`jobs_complete`), a run whose jobs the job intake listed while it ran, and a re-run once
-  its new attempt ends.
+  after that attempt of the run ended, using the new `delivery_runs.jobs_final_attempt` and
+  `delivery_runs.jobs_final_digest` columns that a migration adds as the proof: the attempt, and a
+  digest of the run's stored jobs as that listing left them. It reads once more a run only the
+  previous release marked complete (`jobs_complete`), a run whose jobs the job intake listed while
+  it ran, a re-run once its new attempt ends, and a run whose stored jobs a later write changed.
   It logs
   `msg="dispatch delivery: reconcile workflow run jobs"` with `jobs_read` and `jobs_skipped`.
   Every GET of the GitHub App client that GitHub answered `200` with an `ETag` is kept in one

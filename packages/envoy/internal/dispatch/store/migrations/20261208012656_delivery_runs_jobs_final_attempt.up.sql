@@ -1,20 +1,26 @@
--- delivery_runs.jobs_final_attempt holds the attempt whose jobs were stored from a listing made
--- after that attempt ended, with every listed job finished. It is 0 where GitHub named no
--- attempt, since GitHub numbers attempts from 1, and null where no such listing was stored.
+-- delivery_runs.jobs_final_attempt and delivery_runs.jobs_final_digest are the proof that a run's
+-- stored jobs come from a listing made after an attempt ended, with every listed job finished.
+-- jobs_final_attempt holds that attempt. It is 0 where GitHub named no attempt, since GitHub
+-- numbers attempts from 1. jobs_final_digest holds the digest of the run's delivery_run_jobs rows
+-- as that listing's write left them, recorded in the write's transaction (delivery.UpsertRunJobs,
+-- delivery.runJobsDigest). Both are null where no such listing was stored. The reconcile skips a
+-- run's jobs only while the attempt is the one listed and the digest of the job rows stored then
+-- equals the recorded one, so a later write that changes a job row has the jobs read again.
 --
--- Only this release writes it. The previous release writes jobs_complete from a listing made
--- while the run ran, so jobs_complete cannot prove a final listing.
--- The nullable column has no default, so the add rewrites no stored row. The previous release
--- names its insert columns and never names this one, so it keeps working beside this release.
+-- Only this release writes them. The previous release writes jobs_complete from a listing made
+-- while the run ran, so jobs_complete cannot prove a final listing. Its jobs write leaves both
+-- columns as they are, and a job row it changes no longer matches the recorded digest.
+-- The nullable columns have no default, so the add rewrites no stored row. The previous release
+-- names its insert columns and never names these, so it keeps working beside this release.
 -- The migration holds ACCESS EXCLUSIVE on delivery_runs until its transaction commits.
 --
 -- CREATE OR REPLACE keeps the trigger bound to this function. A write that changes only
--- jobs_complete and jobs_final_attempt logs no change.
-alter table delivery_runs add column jobs_final_attempt integer;
+-- jobs_complete, jobs_final_attempt and jobs_final_digest logs no change.
+alter table delivery_runs add column jobs_final_attempt integer, add column jobs_final_digest bytea;
 
 create or replace function delivery_runs_changed() returns trigger language plpgsql as $$
 declare
-  ignored constant text[] := array['jobs_complete', 'jobs_final_attempt'];
+  ignored constant text[] := array['jobs_complete', 'jobs_final_attempt', 'jobs_final_digest'];
 begin
   if tg_op = 'INSERT' then
     perform delivery_change_log('run', new.kind, new.repo, new.run_id::text, null, greatest(new.head_commit_at, new.started_at));

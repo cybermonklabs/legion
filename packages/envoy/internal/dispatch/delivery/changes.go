@@ -74,15 +74,20 @@ const ChangesChannel = "delivery_changes"
 // never meets a row below it later.
 //
 // Each table whose rows a path that takes the lock locks has one position for the lock against
-// those row locks, and every writer of the table takes it there: first, before any row lock of
-// the table, or last, in the change triggers of the statement that ends its transaction, after
-// the rows that statement writes. A writer that took it first beside one that takes it last on
-// the same rows would wait for the row the other holds while the other waited for the lock, a
-// deadlock. The writers that take it, by position:
+// those row locks, and every writer of the table takes it there: first, before its row locks, or
+// after the row locks it might wait for. Later statements may rewrite rows already locked without
+// adding a row-lock wait. A writer that took it first beside one that takes it after those rows
+// would wait for the row the other holds while the other waited for the lock, a deadlock.
+// The writers that take it, by position:
 //
 //   - Last, in one statement: every one-statement write of a delivery row (a pull request, a run,
-//     the settings), and a run's jobs write (UpsertRunJobs), which locks the run for no key
-//     update, then its jobs in name order, then the change log.
+//     the settings).
+//   - After its run and job row locks: a run's jobs write (UpsertRunJobs), which locks the run for
+//     no key update, then its jobs in name order, then takes the change log's lock in its triggers.
+//     A non-final listing without a delivery ID remains one statement. A potentially final listing
+//     uses a transaction; when its jobs statement sets the proof, a second statement records the
+//     digest. That statement only rewrites the already-locked run and reads jobs without row locks,
+//     so it adds no new row-lock wait while holding the change log's lock.
 //   - Last, in the statement that ends its transaction: the issue.deployed write
 //     (recordDeployedEvent), which appends the event and then marks its pull request's row, in
 //     the update that locks the row.
@@ -113,9 +118,10 @@ const ChangesChannel = "delivery_changes"
 // project or run. The rename pass locks the runs it will delete before locking the jobs and
 // before taking the change log's lock.
 //
-// A path that takes it last holds it for its last statement and its commit; one that takes it
-// first, for the rest of its transaction, so those transactions are short and do their reads
-// before it.
+// A path that takes it after its row locks holds it through its remaining statements and commit.
+// Any later write revisits only rows already locked or written by that transaction, so it adds no
+// new row-lock wait. A path that takes it first holds it for the rest of its transaction, so those
+// transactions are short and do their reads before it.
 //
 // No Legion facts or filings write takes it: their changes wait in the outbox
 // (delivery_changes_pending, migration 20261117100001), and the drain moves them into the log in

@@ -541,8 +541,8 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	}
 	// MarkRunJobsUnfetchable refuses a run that holds job rows, so the mark is set by hand: what
 	// matters here is that the write's clearing of it moves the run's row, which the run's change
-	// trigger logs (delivery_runs_changed ignores the job-listing markers jobs_complete and
-	// jobs_final_attempt).
+	// trigger logs (delivery_runs_changed ignores the job-listing markers jobs_complete,
+	// jobs_final_attempt and jobs_final_digest).
 	if _, err := pool.Exec(ctx, `
 		update delivery_runs set jobs_unfetchable_at = now(), jobs_unfetchable_reason = 'a listing that failed'
 		where repo = 'acme/widgets' and run_id = 811
