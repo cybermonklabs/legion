@@ -641,6 +641,21 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum"')
         run: .github/scripts/check-go-work-sum.sh
 
+      # The real mise `scripts/e2e/lib/claude-backend-choices.test.ts#realMise` runs, whose row
+      # fails by name under GITHUB_ACTIONS without LEGION_TEST_MISE_BIN: install-mise's default
+      # `tools: none` installs the checksum-pinned mise alone and puts it on PATH. After the
+      # harnesses above are queued, so none of them inherits it.
+      - uses: ./.github/actions/install-mise
+
+      # Its path reaches the step below as an output: a $GITHUB_ENV write would make the CI filter
+      # check count the listener build held-port.test.ts starts as reading every Go file
+      # (`.github/scripts/ci_filter_coverage.py#job_reason`).
+      - id: mise-bin
+        name: Name the mise install-mise put on PATH
+        run: |
+          mise=$(command -v mise)
+          echo "path=$mise" >> "$GITHUB_OUTPUT"
+
       # After setup-go, since held-port.test.ts builds the real envoy-listener and hands it a held
       # socket; and after the harnesses above are queued, so they run beside it rather than
       # after it (check-ci-filters.test.sh alone took 100 s in run 45107561644's test job).
@@ -663,6 +678,8 @@ jobs:
       # one file in one worker, the floor of the step at any worker count.
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the proof human's check, the model gateway key command, the held-port helper)
+        env:
+          LEGION_TEST_MISE_BIN: ${{ steps.mise-bin.outputs.path }}
         run: >-
           .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
           --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
