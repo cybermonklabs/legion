@@ -47,6 +47,12 @@ import {
 } from "./harness-postgres";
 import { isDispatchProcess } from "./harness-processes";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
+import {
+  prepareSupersedeStack,
+  type SupersedeStack,
+  selectedSupersedeFixture,
+  verifySupersedeBrowserPair,
+} from "./harness-supersede";
 import { Interrupted } from "./local-instance-support";
 import { controlPortVariable } from "./process-control";
 import { armsStopListener } from "./signal-ignores";
@@ -89,6 +95,7 @@ interface Running extends Stack {
   readonly bus: StackBus | undefined;
   readonly control: ControlServer | undefined;
   readonly harness: Harness;
+  readonly supersede: SupersedeStack | undefined;
   /** Where its processes write their output, unset for a run of one stack, which writes to this
    *  process's stderr as it always has. */
   readonly logDir: string | undefined;
@@ -434,6 +441,10 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
   const env = options.env ?? process.env;
   watchSignals();
   try {
+    const fixture = selectedSupersedeFixture(env);
+    if (fixture !== undefined) {
+      await verifySupersedeBrowserPair(fixture, env, options.listeners, stopping.signal);
+    }
     const given = (env.DATABASE_URL ?? "").trim();
     runDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-run-"));
     // A run of one stack against the database the caller named starts no Postgres, which is what
@@ -467,6 +478,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       let stackOwnBus: StackBus | undefined;
       let harness: Harness | undefined;
       let control: ControlServer | undefined;
+      let supersede: SupersedeStack | undefined;
       try {
         stackOwnBus = await bus?.start(index, logDir, stopping.signal);
         const own: Record<string, string> = {};
@@ -482,12 +494,25 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         if (stackOwnBus !== undefined) own.DISPATCH_E2E_NATS_URLS = stackOwnBus.url;
         const bucket = await stackBucket(index, count, env);
         if (bucket !== undefined) own.DISPATCH_E2E_FILE_STORE_BUCKET = bucket;
+        // Preparation installs N without any application, including against a caller's database.
+        // startHarness constructs the listener table only after this command has completed.
+        if (fixture !== undefined) {
+          supersede = await prepareSupersedeStack(
+            fixture,
+            url,
+            join(runDir, `worker-${index}`),
+            stopping.signal
+          );
+        }
         harness = await startHarness({
           env: own,
           listeners: options.listeners,
+          firstDispatch: supersede?.firstDispatch,
+          onServing: supersede?.onServing,
           logDir,
           signal: stopping.signal,
         });
+        await supersede?.rebootAndFinalize(harness);
         if (harness.processControl !== undefined) {
           control = await startControlServer(harness.processControl);
           own[controlPortVariable] = String(control.port);
@@ -500,6 +525,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           harness,
           index,
           logDir,
+          supersede,
         });
       } catch (error) {
         await control?.close();
@@ -590,9 +616,23 @@ async function stopEveryStack(keepLogs: boolean, printContainerLogs: boolean): P
   await Promise.allSettled(stacks.map((stack) => stack.harness.stop()));
   // After the harnesses, whose server and fake listener are the bus's clients.
   await Promise.allSettled(stacks.map((stack) => stack.bus?.stop()));
+  // Recheck migration identities and the marker after scenario resets and process restarts, but
+  // never repeat the old consumer's data probes: resetDatabase deliberately deleted those rows.
+  // A cancelled/failed start already reports its command failure and must keep unwinding.
+  const verdicts =
+    starting === undefined && !terminating
+      ? await Promise.allSettled(stacks.map((stack) => stack.supersede?.finalize()))
+      : [];
   await Promise.allSettled(stacks.map((stack) => stack.database?.stop(printContainerLogs)));
-  clearRunDir(keepLogs);
+  const failures = verdicts.filter((verdict) => verdict.status === "rejected");
+  clearRunDir(keepLogs || failures.length !== 0);
   stacks.length = 0;
   stopped = false;
   unwatchSignals();
+  if (failures.length !== 0) {
+    throw new AggregateError(
+      failures.map((failure) => failure.reason),
+      "The supersede browser fixture failed its post-suite verdict."
+    );
+  }
 }
