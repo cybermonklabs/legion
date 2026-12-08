@@ -152,8 +152,8 @@ func TestEachExistingClassKeepsItsKey(t *testing.T) {
 			{ProjectStandingMissing(), "hashtextextended($1, 0)", []any{"project-standing:missing"}},
 			{StoretestTemplate(), "hashtext($1)", []any{"envoy broker storetest template"}},
 			{MigrationRunner(), "hashtextextended('cipher-migration-runner:', 0)", nil},
-			// The loader's class is new in this release: its key is the text its prefix names,
-			// bound rather than spliced, so a change of the registry's expression fails here.
+			// The loader's key binds its prefix's text rather than splicing it, so a change of the
+			// registry's expression fails here.
 			{PolicyLoader(), "hashtextextended($1, 0)", []any{"cipher-policy-loader:"}},
 		}
 		seen := make(map[int64]string)

@@ -846,7 +846,8 @@ the person's own included, still get the secrets at once.
 The broker reads the namespace when it starts, and refuses to start when it cannot. After that, the
 broker processes on one database share one scheduled read of the whole namespace in each five-minute
 period, a fixed time rather than a setting (`policyRefresh` in `packages/envoy/cmd/cipherd/main.go`).
-The other processes adopt the policy that read commits, with no read of their own
+The other processes adopt the head that read commits, with no read of their own when their own view
+matches it, and otherwise verify it with one read of the namespace
 ([The shared scheduled policy load](/legion/broker/operate/#the-shared-scheduled-policy-load)).
 A change is served at once when something asks the broker to
 reread it: `POST /v1/secrets/{name}/reread`, which `agent-secrets secret` sends after each write it

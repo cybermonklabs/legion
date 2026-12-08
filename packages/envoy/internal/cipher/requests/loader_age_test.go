@@ -11,6 +11,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -112,11 +115,11 @@ func (f *leasedFleet) settle(t *testing.T) time.Time {
 // served is whether the fleet's period row is served.
 func (f *leasedFleet) served(t *testing.T) bool {
 	t.Helper()
-	var served bool
-	if err := f.m.Store.Pool.QueryRow(t.Context(), `select coalesce((select served and period_start=$2 from policy_loader_periods where period_seconds=$1), false)`, f.seconds(), f.start).Scan(&served); err != nil {
+	row, err := f.m.Store.PolicyLoaderPeriod(t.Context(), f.seconds())
+	if err != nil {
 		t.Fatal(err)
 	}
-	return served
+	return row.Found && row.Served && row.PeriodStart.Equal(f.start)
 }
 
 // awaitReleased waits until the fleet's period row holds the period's first attempt released by
@@ -350,19 +353,19 @@ func TestTheLeasedFleetUsesThe599And600SecondBoundary(t *testing.T) {
 				f.leased(t, view, attemptClock, attemptMetrics)
 				attemptClock.AwaitArmedAt(t, "the other process's period boundary", f.start)
 				f.exec(t, `update policy_loader_periods set served=false, claim_until=clock_timestamp() - interval '1 microsecond', retry_at=null where period_seconds=$1`, f.seconds())
+				var drop func()
 				if event == "failed_load" {
 					view.fail.Store(true)
 				} else {
-					f.exec(t, `create function refuse_head_stamp() returns trigger language plpgsql as $$ begin raise exception 'fixture: the head''s update is refused'; end $$;
-						create trigger refuse_head_stamp before update on policy_head for each row execute function refuse_head_stamp()`)
+					drop = storetest.RefuseHeadUpdates(t, m.Store)
 				}
 				attemptClock.Set(f.fake.Now())
 				testwait.Until(t, "the other process's scheduled failure", func() (string, bool) {
 					text := string(attemptMetrics.Text("broker_policy_full_loads_total"))
 					return text, containsLine(text, `broker_policy_full_loads_total{cause="scheduled",result="failure"} 1`)
 				})
-				if event == "failed_commit" {
-					f.exec(t, `drop trigger refuse_head_stamp on policy_head`)
+				if drop != nil {
+					drop()
 				}
 			}
 			if head := headOf(t, m); head.ValidatedRevision != validated.ValidatedRevision || !head.ValidatedAt.Equal(validated.ValidatedAt) {
@@ -452,12 +455,12 @@ func TestOneFailedScheduledReloadCausesNoRefusal(t *testing.T) {
 			req := askDeel(t, m, enr, key)
 			_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
 			last := headOf(t, m)
+			var drop func()
 			switch row {
 			case "failed_listing":
 				failing.fail.Store(true)
 			case "failed_publication":
-				f.exec(t, `create function refuse_head_stamp() returns trigger language plpgsql as $$ begin raise exception 'fixture: the head''s update is refused'; end $$;
-					create trigger refuse_head_stamp before update on policy_head for each row execute function refuse_head_stamp()`)
+				drop = storetest.RefuseHeadUpdates(t, m.Store)
 			default:
 				held.hold.Store(true)
 			}
@@ -474,7 +477,7 @@ func TestOneFailedScheduledReloadCausesNoRefusal(t *testing.T) {
 				failure(t)
 			case "failed_publication":
 				failure(t)
-				f.exec(t, `drop trigger refuse_head_stamp on policy_head`)
+				drop()
 			case "deadline":
 				testwait.Receive(t, "the claimant's listing to be held", held.entered)
 				claimantClock.AwaitArmedAt(t, "the claimant's deadline", f.start.Add(policyrev.LoaderAttempt))
@@ -524,17 +527,7 @@ func TestOneFailedScheduledReloadCausesNoRefusal(t *testing.T) {
 
 // containsLine reports whether text holds line as one of its lines.
 func containsLine(text, line string) bool {
-	for start := 0; start < len(text); {
-		end := start
-		for end < len(text) && text[end] != '\n' {
-			end++
-		}
-		if text[start:end] == line {
-			return true
-		}
-		start = end + 1
-	}
-	return false
+	return slices.Contains(strings.Split(text, "\n"), line)
 }
 
 // rewriteHead points the fleet's head, revision and observation alike, at a copy of the head's

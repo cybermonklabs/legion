@@ -444,12 +444,10 @@ func signMachineLoginRequest(t *testing.T, key *ecdsa.PrivateKey, audience, logi
 
 // deviceClient is the OAuth client a machine logs in with: the broker's device authorization and
 // token endpoints, its requests carrying DPoP proofs signed by key, as the helper's are. It sends
-// on a transport of its own, whose idle connections t's cleanup closes, never on
-// http.DefaultTransport, whose idle connections every test server's Close closes too
+// on the server's own transport (e2eServer.client), never on http.DefaultTransport, whose idle
+// connections every test server's Close closes too
 // (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
-func (s *e2eServer) deviceClient(t *testing.T, key *ecdsa.PrivateKey) (*oauth2.Config, context.Context) {
-	transport := &http.Transport{}
-	t.Cleanup(transport.CloseIdleConnections)
+func (s *e2eServer) deviceClient(key *ecdsa.PrivateKey) (*oauth2.Config, context.Context) {
 	return &oauth2.Config{
 			ClientID: oauthwire.ClientID, Scopes: []string{oauthwire.Scope},
 			Endpoint: oauth2.Endpoint{
@@ -458,7 +456,7 @@ func (s *e2eServer) deviceClient(t *testing.T, key *ecdsa.PrivateKey) (*oauth2.C
 				AuthStyle:     oauth2.AuthStyleInParams,
 			},
 		},
-		context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: cipherclient.NewDPoPTransport(key, transport)})
+		context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: cipherclient.NewDPoPTransport(key, s.client.Transport)})
 }
 
 // deviceLogin asks for a device code for a machine of person on host, signed by key, as the
@@ -469,7 +467,7 @@ func (s *e2eServer) deviceLogin(t *testing.T, key *ecdsa.PrivateKey, person, hos
 	if err != nil {
 		t.Fatalf("thumbprint: %v", err)
 	}
-	config, ctx := s.deviceClient(t, key)
+	config, ctx := s.deviceClient(key)
 	da, err := config.DeviceAuth(ctx, oauth2.SetAuthURLParam("request", signMachineLoginRequest(t, key, s.URL, person, host)), oauth2.SetAuthURLParam("dpop_jkt", jkt))
 	if err != nil {
 		t.Fatalf("POST /v1/oauth/device_authorization (%s): %v", person, err)
@@ -552,7 +550,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 		launcherCredentialID := *approved.CredentialID
 
-		config, ctx := ts.deviceClient(t, machineKey)
+		config, ctx := ts.deviceClient(machineKey)
 		tok := deviceToken(ctx, t, config, da)
 		if got, _ := tok.Extra("credential_id").(string); got != launcherCredentialID || tok.RefreshToken == "" {
 			t.Fatalf("token = credential_id %v, refresh token %t; want %s and a refresh token", tok.Extra("credential_id"), tok.RefreshToken != "", launcherCredentialID)

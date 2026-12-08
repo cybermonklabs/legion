@@ -83,9 +83,10 @@ type Current struct {
 	// start of the latest period this process's own scheduled load confirmed served, NaN before;
 	// only recordServed moves it, and never back.
 	served atomic.Uint64
-	// failing is whether the scheduled loads before the last were failing, the run
-	// LoadFailedMessage starts and LoadRecoveredMessage ends; only the scheduler's goroutine
-	// touches it.
+	// failing is whether the background loads before the last were failing, the run
+	// LoadFailedMessage starts and LoadRecoveredMessage ends (logOutcome); only the goroutine of
+	// those background loads touches it, the scheduler's (schedule) or an unbound Current's
+	// (reloadEvery), of which a Current runs one.
 	failing bool
 }
 
@@ -136,9 +137,9 @@ type valueOutcome struct {
 // NewCurrent loads the policy once, failing when that load fails, reads and decodes the value of
 // each type secret it serves (readValues), on ctx like the load, so a value the decoder refuses
 // is refused before NewCurrent answers and so before the first request, and then keeps it loaded
-// until ctx ends. A bound loader (Loader.Revisions) shares one scheduled full load per period of
-// every with every other process on its database (schedule) and follows the committed head
-// between those loads (HeadChanged, followHead); an unbound one, a parser or policy fixture,
+// until ctx ends. A bound loader (Loader.Revisions) shares one scheduled full load in each period
+// of length every with every other process on its database (schedule) and follows the committed
+// head between those loads (HeadChanged, followHead); an unbound one, a parser or policy fixture,
 // reloads every interval on its own, each reload given that interval before it fails, so one
 // stuck on a Secrets Manager that does not answer holds the writer lock no longer. The first load
 // writes a RefusedMessage line for each secret it refuses, a value refused by its reads included,
@@ -204,7 +205,6 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 func (c *Current) reloadEvery(ctx context.Context, every time.Duration) {
 	ticks := clock.NewTicker(c.clock, every, false)
 	defer ticks.Stop()
-	failing := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -214,29 +214,28 @@ func (c *Current) reloadEvery(ctx context.Context, every time.Duration) {
 			reload, cancel := c.clock.WithTimeout(ctx, every)
 			err := c.refresh(reload, causeScheduled)
 			cancel()
-			failing = c.logOutcome(ctx, err, failing)
+			c.logOutcome(ctx, err)
 			ticks.Next()
 		}
 	}
 }
 
 // logOutcome writes the line a background load's outcome calls for, given whether the loads
-// before it were failing, and answers whether they are now: none once ctx has ended,
+// before it were failing, and records in failing whether they are now: none once ctx has ended,
 // HeadMovedMessage for a load whose start head moved, LoadFailedMessage at the first failure of a
 // run, and LoadRecoveredMessage at the success that ends one.
-func (c *Current) logOutcome(ctx context.Context, err error, failing bool) bool {
+func (c *Current) logOutcome(ctx context.Context, err error) {
 	switch {
 	case ctx.Err() != nil:
 	case errors.Is(err, policyrev.ErrHeadMoved):
 		slog.Info(HeadMovedMessage, "error", err)
-	case err != nil && !failing:
+	case err != nil && !c.failing:
 		slog.Error(LoadFailedMessage, "error", err)
-		return true
-	case err == nil && failing:
+		c.failing = true
+	case err == nil && c.failing:
 		slog.Info(LoadRecoveredMessage)
-		return false
+		c.failing = false
 	}
-	return failing
 }
 
 // lock takes the writer lock, or answers ctx's error, holding nothing, once ctx has ended first.

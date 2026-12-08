@@ -113,8 +113,8 @@ func (c Candidate) SameIdentity(h Head) bool {
 // another's live claim looks again LoaderRecheck later, however far that claim's expiry, so a
 // release ahead of the expiry reaches it within that long, while one that finds a pending retry
 // looks again at the moment it may claim. Each is capped at the end of the attempt's period. A
-// known failure releases its attempt and sets the period's shared retry time LoaderBackoff later
-// (LoaderBackoffAfter).
+// known failure releases its attempt and sets the period's shared retry time
+// LoaderBackoffAfter(attempt) later.
 const (
 	LoaderAttempt = 120 * time.Second
 	LoaderLease   = 135 * time.Second
@@ -149,11 +149,6 @@ type LoaderClaim struct {
 	ClaimantID    string
 	ClaimUntil    time.Time
 	AttemptNumber int64
-}
-
-// PeriodEnd is the moment claim's period ends.
-func (c LoaderClaim) PeriodEnd() time.Time {
-	return c.PeriodStart.Add(time.Duration(c.PeriodSeconds) * time.Second)
 }
 
 // LoaderRequest asks for the claim of one period for one process: the period is the one the
@@ -271,10 +266,7 @@ func DecideClaim(row LoaderPeriod, request LoaderRequest, now time.Time) LoaderA
 		}
 		attempt = row.AttemptNumber + 1
 	}
-	until := now.Add(LoaderLease)
-	if until.After(end) {
-		until = end
-	}
+	until := now.Add(min(LoaderLease, end.Sub(now)))
 	return LoaderAnswer{
 		State:  LoaderClaimed,
 		Claim:  LoaderClaim{PeriodSeconds: request.PeriodSeconds, PeriodStart: start, ClaimantID: request.ClaimantID, ClaimUntil: until, AttemptNumber: attempt},

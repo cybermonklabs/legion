@@ -92,15 +92,7 @@ func (c *Counter) Add(delta int64, labels ...[2]string) {
 	if c == nil || delta <= 0 {
 		return
 	}
-	key := labelKey(labels)
-	c.mu.Lock()
-	e, ok := c.series[key]
-	if !ok {
-		e = &counterEntry{formatted: labelFormat(labels)}
-		c.series[key] = e
-	}
-	c.mu.Unlock()
-	e.value.Add(delta)
+	c.entry(labels).value.Add(delta)
 }
 
 // Declare makes the series of labels exist at zero, for a counter whose every label combination
@@ -112,12 +104,20 @@ func (c *Counter) Declare(labels ...[2]string) {
 	if c == nil {
 		return
 	}
+	c.entry(labels)
+}
+
+// entry is the series of labels, created at zero where it does not exist yet.
+func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()
-	if _, ok := c.series[key]; !ok {
-		c.series[key] = &counterEntry{formatted: labelFormat(labels)}
+	defer c.mu.Unlock()
+	e, ok := c.series[key]
+	if !ok {
+		e = &counterEntry{formatted: labelFormat(labels)}
+		c.series[key] = e
 	}
-	c.mu.Unlock()
+	return e
 }
 
 // ---------------------------------------------------------------------------

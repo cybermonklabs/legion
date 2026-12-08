@@ -430,15 +430,6 @@ func (r *leaseRig) claim(t *testing.T, claimant string) policyrev.LoaderAnswer {
 	return answer
 }
 
-// refuseHeadUpdates makes every update of policy_head fail by a trigger, a real SQL failure of
-// the guarded commit, and answers the statement that drops it.
-func (r *leaseRig) refuseHeadUpdates(t *testing.T) func() {
-	t.Helper()
-	r.exec(t, `create function refuse_head_update() returns trigger language plpgsql as $$ begin raise exception 'fixture: the head''s update is refused'; end $$;
-		create trigger refuse_head_update before update on policy_head for each row execute function refuse_head_update()`)
-	return func() { r.exec(t, `drop trigger refuse_head_update on policy_head`) }
-}
-
 // commitElsewhere has another process, a replica of the rig with a live view, change name's tag and
 // commit the complete revision that change makes, and answers the head it left.
 func (r *leaseRig) commitElsewhere(t *testing.T, other *replica, name, tag, value string) policyrev.Head {
@@ -1361,7 +1352,7 @@ func TestFailedPublicationCannotClaimSuccess(t *testing.T) {
 			if row == "changed_revision" {
 				r.retag("KEY", policy.TagTier, policy.TierHuman)
 			}
-			allow := r.refuseHeadUpdates(t)
+			allow := storetest.RefuseHeadUpdates(t, r.st)
 			head, published := r.head(), rep.Get()
 			revisions, rows := r.counts()
 			before := rep.evidence(t)
@@ -2338,7 +2329,7 @@ func TestAHeadCommitNotifiesFollowers(t *testing.T) {
 			writer := r.replica(r.after())
 			hints := listenRaw(t, r.st)
 			if row == "rollback" {
-				allow := r.refuseHeadUpdates(t)
+				allow := storetest.RefuseHeadUpdates(t, r.st)
 				r.retag("KEY", policy.TagTier, policy.TierHuman)
 				if err := writer.Refresh(t.Context()); err == nil {
 					t.Fatal("the refused commit answered no error")
@@ -2538,7 +2529,7 @@ func TestLoaderEvidenceCountsActualLoads(t *testing.T) {
 	t.Run("failed_publication", func(t *testing.T) {
 		r := newLeaseRig(t)
 		rep := r.replica(r.before())
-		r.refuseHeadUpdates(t)
+		storetest.RefuseHeadUpdates(t, r.st)
 		before := rep.evidence(t)
 		r.tick(t, rep, r.start)
 		requireEvidence(t, rep, before, map[string]int64{"calls": 1, "raw": 1, "scheduled/failure": 1})

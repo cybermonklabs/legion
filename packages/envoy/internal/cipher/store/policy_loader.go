@@ -77,11 +77,11 @@ func (s *Store) ClaimPolicyLoad(ctx context.Context, request policyrev.LoaderReq
 			return err
 		}
 		answer = policyrev.DecideClaim(row, request, now)
-		if answer.State == policyrev.LoaderClaimed && request.Now != nil {
-			answer.Deadline = decided.Add(answer.Budget)
-		}
 		if answer.State != policyrev.LoaderClaimed {
 			return nil
+		}
+		if request.Now != nil {
+			answer.Deadline = decided.Add(answer.Budget)
 		}
 		claim := &answer.Claim
 		return tx.QueryRow(ctx, `insert into policy_loader_periods
@@ -157,7 +157,7 @@ func serveLoaderClaim(ctx context.Context, tx pgx.Tx, claim policyrev.LoaderClai
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("%w: period %d of %s, attempt %d (%s)", policyrev.ErrClaimLost, claim.PeriodSeconds, claim.PeriodStart.UTC().Format(time.RFC3339), claim.AttemptNumber, claim.AttemptID)
+		return claimLost(claim)
 	}
 	return nil
 }
@@ -175,13 +175,16 @@ func lockLoaderClaim(ctx context.Context, tx pgx.Tx, claim policyrev.LoaderClaim
 	var live bool
 	err := tx.QueryRow(ctx, `select `+loaderClaimLive+` from policy_loader_periods where period_seconds=$1`,
 		claim.PeriodSeconds, claim.PeriodStart, claim.AttemptID, claim.ClaimantID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) {
-		live = false
-	} else if err != nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if !live {
-		return fmt.Errorf("%w: period %d of %s, attempt %d (%s)", policyrev.ErrClaimLost, claim.PeriodSeconds, claim.PeriodStart.UTC().Format(time.RFC3339), claim.AttemptNumber, claim.AttemptID)
+		return claimLost(claim)
 	}
 	return nil
+}
+
+// claimLost is policyrev.ErrClaimLost for claim, naming its period and attempt.
+func claimLost(claim policyrev.LoaderClaim) error {
+	return fmt.Errorf("%w: period %d of %s, attempt %d (%s)", policyrev.ErrClaimLost, claim.PeriodSeconds, claim.PeriodStart.UTC().Format(time.RFC3339), claim.AttemptNumber, claim.AttemptID)
 }

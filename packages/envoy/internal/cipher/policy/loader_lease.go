@@ -193,7 +193,7 @@ func (c *Current) scheduled(ctx context.Context, claim policyrev.LoaderClaim, de
 	}
 	cancel()
 	if err == nil || errors.Is(err, errServedUnadopted) {
-		c.failing = c.logOutcome(ctx, nil, c.failing)
+		c.logOutcome(ctx, nil)
 		if err != nil && ctx.Err() == nil {
 			slog.Info("broker: the scheduled policy load served its period, and the head moved past its commit before this process adopted it", "attempt_id", claim.AttemptID, "error", err)
 		}
@@ -208,7 +208,7 @@ func (c *Current) scheduled(ctx context.Context, claim policyrev.LoaderClaim, de
 		_, wait := c.tick(ctx, claim.PeriodSeconds, claim.PeriodStart, false)
 		return wait
 	}
-	c.failing = c.logOutcome(ctx, err, c.failing)
+	c.logOutcome(ctx, err)
 	release, cancel := c.clock.WithTimeout(context.WithoutCancel(ctx), loaderCall)
 	wait, releaseErr := c.loader.Revisions.ReleasePolicyLoad(release, claim)
 	cancel()

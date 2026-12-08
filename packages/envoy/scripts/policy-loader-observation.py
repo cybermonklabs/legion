@@ -91,7 +91,7 @@ class Series:
 
 
 def same(a, b):
-    return a == b or (isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b))
+    return a == b or (is_nan(a) and is_nan(b))
 
 
 def parse_time(text, what):

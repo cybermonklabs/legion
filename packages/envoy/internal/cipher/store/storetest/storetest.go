@@ -554,6 +554,23 @@ func RejectRevisions(t testing.TB, st *store.Store) {
 	}
 }
 
+// RefuseHeadUpdates makes every update of st's policy_head fail, by a trigger of the test's own
+// that raises 'fixture: the head's update is refused', so a guarded commit fails at its head
+// update and rolls back whole. It answers drop, which drops that trigger.
+func RefuseHeadUpdates(t testing.TB, st *store.Store) (drop func()) {
+	t.Helper()
+	if _, err := st.Pool.Exec(context.Background(), `create function refuse_head_update() returns trigger language plpgsql as $$ begin raise exception 'fixture: the head''s update is refused'; end $$;
+		create trigger refuse_head_update before update on policy_head for each row execute function refuse_head_update()`); err != nil {
+		t.Fatalf("refuse every policy head update: %v", err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := st.Pool.Exec(context.Background(), `drop trigger refuse_head_update on policy_head`); err != nil {
+			t.Fatalf("drop the policy head update refusal: %v", err)
+		}
+	}
+}
+
 // ForgeRequestSignature writes a copy of record recordID whose embedded request object carries an
 // altered signature, under the id its own body hashes to (the append-only trigger refuses updates,
 // not inserts), with an approved event by the record's own approver, and returns the copy's id.

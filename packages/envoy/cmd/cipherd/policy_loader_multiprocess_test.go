@@ -189,10 +189,23 @@ type loaderSample struct {
 
 func loaderSampleOf(t *testing.T, p *fleetProcess) loaderSample {
 	t.Helper()
-	s := loaderSample{lists: listings(t, p), loads: map[string]float64{},
-		revision: gauge(t, p, "broker_policy_revision"), age: gauge(t, p, "broker_policy_age_seconds"),
-		served: gauge(t, p, "broker_policy_loader_served_period_start_seconds")}
-	samples := scrapeMetric(t, p.MetricsAddr(t), "broker_policy_full_loads_total")
+	addr := p.MetricsAddr(t)
+	body := scrapeMetrics(t, addr)
+	// one is the one sample, with no labels, of metric in body, as gauge reads it.
+	one := func(metric string) float64 {
+		t.Helper()
+		samples := metricSamples(t, addr, body, metric)
+		value, ok := samples[""]
+		if !ok || len(samples) != 1 {
+			t.Fatalf("the broker at %s exports %s as %v; want one sample with no labels", p.Addr, metric, samples)
+		}
+		return value
+	}
+	reads := metricSamples(t, addr, body, "broker_policy_store_reads_total")
+	s := loaderSample{lists: int(reads[`read="list"`]), loads: map[string]float64{},
+		revision: one("broker_policy_revision"), age: one("broker_policy_age_seconds"),
+		served: one("broker_policy_loader_served_period_start_seconds")}
+	samples := metricSamples(t, addr, body, "broker_policy_full_loads_total")
 	for _, cause := range []string{"initial", "scheduled", "catch_up"} {
 		for _, result := range []string{"success", "failure", "lost_claim"} {
 			if result == "lost_claim" && cause != "scheduled" {
@@ -211,8 +224,7 @@ func loaderSampleOf(t *testing.T, p *fleetProcess) loaderSample {
 	}
 	// Unlike the seven declared full-load series, NewStoreReads creates a read label
 	// on its first call. An absent Describe series means this PID has not described.
-	s.describes = int(scrapeMetric(t, p.MetricsAddr(t), "broker_policy_store_reads_total")[`read="describe"`])
-	t.Logf("PID %d evidence: lists=%d describes=%d loads=%v revision=%v age=%v own_served=%v", p.Cmd.Process.Pid, s.lists, s.describes, s.loads, s.revision, s.age, s.served)
+	s.describes = int(reads[`read="describe"`])
 	return s
 }
 
@@ -220,7 +232,9 @@ func (r *loaderFleet) samples(t *testing.T) [4]loaderSample {
 	t.Helper()
 	var samples [4]loaderSample
 	for i, p := range r.processes {
-		samples[i] = loaderSampleOf(t, p)
+		s := loaderSampleOf(t, p)
+		t.Logf("PID %d evidence: lists=%d describes=%d loads=%v revision=%v age=%v own_served=%v", p.Cmd.Process.Pid, s.lists, s.describes, s.loads, s.revision, s.age, s.served)
+		samples[i] = s
 	}
 	return samples
 }
@@ -277,13 +291,10 @@ func (r *loaderFleet) joinedClaims(t *testing.T) map[string]int {
 
 func (r *loaderFleet) awaitClaim(t *testing.T, start time.Time, served bool) loaderClaim {
 	t.Helper()
-	var claim loaderClaim
-	testwait.WithinPolling(t, 270*time.Second, 50*time.Millisecond, "a committed claim of the real UTC period", func() bool {
+	return testwait.Until(t, "a committed claim of the real UTC period", func() (loaderClaim, bool) {
 		c, found := r.claim(t, false, "")
-		claim = c
-		return found && c.start.Equal(start) && (!served || c.served)
+		return c, found && c.start.Equal(start) && (!served || c.served)
 	})
-	return claim
 }
 
 func (r *loaderFleet) claimant(t *testing.T, c loaderClaim) int {
@@ -669,22 +680,21 @@ func TestTheBrokerFleetVerifiesAChangedHead(t *testing.T) {
 	if !released.Add(15 * time.Second).Before(claim.until) {
 		t.Fatalf("15s follower deadline %s is not before real claim expiry %s", released.Add(15*time.Second), claim.until)
 	}
-	var revision int64
-	testwait.WithinPolling(t, 15*time.Second, 20*time.Millisecond, "matching followers to adopt and count actual verification before any operation", func() bool {
-		revision = r.head(t).revision
-		if revision <= oldRevision {
-			return false
+	revision := testwait.Until(t, "matching followers to adopt and count actual verification before any operation", func() (int64, bool) {
+		latest := r.head(t).revision
+		if latest <= oldRevision {
+			return latest, false
 		}
 		for i, p := range r.processes {
 			if i == old || i == owner {
 				continue
 			}
 			s := loaderSampleOf(t, p)
-			if s.revision != float64(revision) || s.loads["catch_up,success"]-before[i].loads["catch_up,success"] != 1 {
-				return false
+			if s.revision != float64(latest) || s.loads["catch_up,success"]-before[i].loads["catch_up,success"] != 1 {
+				return latest, false
 			}
 		}
-		return true
+		return latest, true
 	})
 	adoptedAt := time.Now().UTC()
 	if adoptedAt.Sub(released) > 15*time.Second || !adoptedAt.Before(claim.until) {
