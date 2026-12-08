@@ -53,6 +53,10 @@
       "types": "./src/accept-user-turn.ts",
       "bun": "./src/accept-user-turn.ts"
     },
+    "./attempt-table": {
+      "types": "./src/attempt-table.ts",
+      "bun": "./src/attempt-table.ts"
+    },
     "./shell-command": {
       "types": "./src/shell-command.ts",
       "bun": "./src/shell-command.ts"
@@ -120,6 +124,10 @@
     "./jj-attribution": {
       "types": "./src/jj-attribution.ts",
       "bun": "./src/jj-attribution.ts"
+    },
+    "./test/attempt-orders": {
+      "types": "./test/attempt-orders.ts",
+      "bun": "./test/attempt-orders.ts"
     },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
