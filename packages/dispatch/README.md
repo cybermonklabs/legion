@@ -231,8 +231,10 @@ rows are
 the frames of their document and live sockets come from typed builders, as every stubbed row's do
 (`e2e/stub/answers/rows/layout-rule.ts` lists each route's), and the value test
 (`bun run e2e:stub:values`) holds each to what the real server answers for the stress layer;
-nothing records them. The rows draw the app's font stacks in faces committed under
-`e2e/fonts/` (each directory holds its licence), the faces CI resolves for them: the root's
+nothing records them. Before the next width, the row moves the pointer to the viewport
+origin so a resize does not open a link preview at the previous click's position.
+The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds
+its licence), the faces CI resolves for them: the root's
 `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
 in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
 `JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run

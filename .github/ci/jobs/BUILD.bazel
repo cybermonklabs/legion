@@ -1149,7 +1149,9 @@ job_steps_test(
     ],
 )
 
-# text-checks: .github/workflows/ci-job-text-checks.yaml.
+# text-checks: .github/workflows/ci-job-text-checks.yaml. Its step "Download the Go workspace's
+# modules for legion-carry's offline build" runs `go mod download` in tools, a module of the root
+# go.work, so it reads the workspace and module files (//:go_work).
 job_steps_test(
     name = "text-checks_steps",
     data = [
@@ -1157,8 +1159,10 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_setup_bazel",
+        ":action_setup_bun",
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//:go_work",
         "//packages/envoy:go.mod",
     ],
 )
