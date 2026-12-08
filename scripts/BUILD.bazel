@@ -189,46 +189,16 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Files the step targets of //.github/ci/jobs read (the worker image's contract-order step, the
-# files .github/scripts/check-ci-images.sh reads image references out of), and the scripts the
-# image targets' builds copy (//packages/daemon:worker_image, //packages/envoy:merge_window_image,
-# //packages/envoy:smoke_image).
+# The scripts the image targets' builds copy (//packages/daemon:worker_image,
+# //packages/envoy:merge_window_image, //packages/envoy:smoke_image).
 # keep
 exports_files(
     [
         "assemble-third-party-notices.sh",
-        "daemon-contract-order.sh",
-        "e2e/burstable-kind.sh",
-        "e2e/claude-backend-tmux.sh",
-        "e2e/controller-sweep-kind.sh",
-        "e2e/issue-pod-start-kind.sh",
-        "e2e/share-volumes-kind.sh",
-        "e2e/stage1-skeleton.sh",
-        "e2e/tar-pin.sh",
         "go-third-party-notices.sh",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//scripts/approval-eval:all_files",
-        "//scripts/conflicts:all_files",
-        "//scripts/dispatch:all_files",
-        "//scripts/e2e/lib:all_files",
-        "//scripts/github-apps:all_files",
-        "//scripts/red-at-base:all_files",
-        "//scripts/search-measure:all_files",
-        "//scripts/sessions:all_files",
-    ],
-    visibility = ["//visibility:public"],
 )

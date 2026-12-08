@@ -450,16 +450,13 @@ go_test_part(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the dispatch-ui
-# job's step targets: the census of the Dispatch web package's guides holds this README's
-# citations of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "README.md",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/delivery:__pkg__",
         "//packages/envoy/internal/dispatch/processes:__pkg__",
@@ -500,15 +497,4 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dev-oidc-issuer",
     ],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
 )

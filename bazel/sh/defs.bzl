@@ -20,13 +20,6 @@ image build, the Lean build): its command, from its working directory of the che
 (checkout.sh), on a machine where the caller has set up the services and tools it needs, with
 each variable its ${NAME} arguments read passed with --test_env=NAME. It is tagged no-sandbox, and
 its data names every file the command reads, which is what the tool hashes.
-
-job_steps_test: //.github/ci/jobs:<job>_steps, which holds in data the local actions, scripts and
-files it checks: the actions a job's steps use, the scripts its steps run and the files those read
-in turn, and :action_setup_bazel, which most targets hold though only lint's Gazelle step and
-ci-caches.yaml use it.
-job-steps.sh checks each of them: an action parses and names files that exist, a shell script
-passes bash -n, a Python script compiles.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -109,22 +102,5 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
         tags = tags,
-        **kwargs
-    )
-
-def job_steps_test(name, data, **kwargs):
-    """//.github/ci/jobs:<job>_steps: the step files of the job of ci.yaml named <job>.
-
-    Args:
-      name: <ci.yaml job id>_steps, the id as ci.yaml writes it.
-      data: what the target checks: each local action the job's steps use (its filegroup of what
-        it reads), each script the steps run and each file those read in turn; most targets also
-        hold :action_setup_bazel, which only lint's Gazelle step and ci-caches.yaml use.
-      **kwargs: passed to sh_test.
-    """
-    sh_test(
-        name = name,
-        srcs = ["//bazel/sh:job-steps.sh"],
-        data = data + ["//:bazel_pins"],
         **kwargs
     )

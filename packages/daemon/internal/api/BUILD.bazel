@@ -457,18 +457,6 @@ exports_files(
     ],
 )
 
-# worker-image's contract_order step reads version.go to detect pre-cutover heads
-# (//.github/ci/jobs:worker-image_steps).
-# keep
-exports_files(
-    [
-        "version.go",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
-)
-
 # The sources of this package's test binary and of everything it imports, which
 # packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
 # host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.

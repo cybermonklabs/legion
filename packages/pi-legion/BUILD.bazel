@@ -249,18 +249,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# A file .github/scripts/check-ci-images.sh reads an image reference out of, for the step targets
-# of //.github/ci/jobs.
-# keep
-exports_files(
-    [
-        "scripts/skill-scenarios/rig.sh",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
-)
-
 # Files the tests of other packages read, each named in the data of that test: graphstore's scan
 # of every non-test Go file under packages/ reads this one too.
 # keep

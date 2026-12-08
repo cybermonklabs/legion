@@ -41,17 +41,6 @@ exports_files(
     ],
 )
 
-# The configuration of lint's boundary step, for its step target (//.github/ci/jobs:lint_boundary_steps).
-# keep
-exports_files(
-    [
-        ".golangci-boundaries.yml",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
-)
-
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list.
 # keep
@@ -748,40 +737,23 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# go.mod for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and the
-# step targets of //.github/ci/jobs, whose setup-go reads it.
+# go.mod for //:go_work and the harnesses of .github/scripts that read it or run its Go too.
 # keep
 exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and which the
-# architecture-check and spec-check actions read (//.github/ci/jobs).
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
 # keep
 exports_files(
     ["go.sum"],
     visibility = [
         "//:__pkg__",
-        "//.github/ci/jobs:__pkg__",
     ],
-)
-
-# Files the step targets of //.github/ci/jobs read: docker/Dockerfile, whose base images
-# envoy-smoke's steps read (envoy-smoke_steps), and the compose files and docker/Dockerfile that
-# .github/scripts/check-ci-images.sh reads image references out of (check_ci_images).
-# keep
-exports_files(
-    [
-        "deploy/compose/dispatch.acceptance.compose.yml",
-        "deploy/compose/single-node.compose.yml",
-        "docker/Dockerfile",
-    ],
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Job merge-window-image: its step "Build the merge window worker's image"
@@ -1183,17 +1155,6 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/dispatch/store/cmd/connections",
-    ],
-)
-
-# What .github/scripts/pg-connection-ceiling.sh builds with `go run`
-# (//.github/ci/jobs:pg_connection_ceiling): the connections command's sources, compiling nothing.
-# keep
-go_srcs(
-    name = "pg_connections_go_srcs",
-    visibility = ["//.github/ci/jobs:__pkg__"],
-    deps = [
         "//packages/envoy/internal/dispatch/store/cmd/connections",
     ],
 )
@@ -1922,11 +1883,4 @@ exports_files(
 exports_files(
     ["infra/core/testdata/authorization-callout.golden"],
     visibility = ["//packages/envoy/scripts:__pkg__"],
-)
-
-# The image scanner's input under the infra module.
-# keep
-exports_files(
-    ["infra/host/heldportwrapper/Dockerfile"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )

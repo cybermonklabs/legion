@@ -66,15 +66,3 @@ go_test(
         "//packages/envoy/testexec",
     ],
 )
-
-# The baseline that check and prove read, for the step target of lint's boundary step
-# (//.github/ci/jobs:lint_boundary_steps).
-# keep
-exports_files(
-    [
-        "baseline.txt",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
-)

@@ -53,26 +53,22 @@ TREES=(
   packages/envoy
   packages/envoy-client
   packages/envoy/cmd
-  packages/envoy/cmd/dispatch
   packages/envoy/internal/cipher/proxyrules
   packages/envoy/internal/cipher/secretstore
   packages/envoy/internal/dispatch
   packages/envoy/internal/dispatch/docs
   packages/envoy/internal/dispatch/store/storetest
-  packages/envoy/internal/fold
-  packages/envoy/modelreplay/fixturelock
   packages/pi-envoy
   packages/pi-legion
   packages/pi-shared
   packages/proof-editor
   patches
-  scripts
   skills
-  tests/models
 )
 
-# The directories whose Go packages some step type-checks or walks whole, each a Bazel package:
-# packages/envoy, for lint's boundary step (//.github/ci/jobs:lint_boundary_steps).
+# The directories whose Go packages some target walks whole, each a Bazel package: packages/envoy,
+# whose go_tree the docs site's build (//docs/site:build) and the tests of internal/dispatch/api
+# (//packages/envoy/internal/dispatch/api:api_test) hold.
 GO_TREES=(
   packages/envoy
 )

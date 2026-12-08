@@ -419,18 +419,3 @@ harness_test(
     src = "vm/sample.test.sh",
     data = ["vm/sample.sh"],
 )
-
-# Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of
-# //.github/ci/jobs.
-# keep
-exports_files(
-    [
-        "cluster/cluster.sh",
-        "cluster/manifests/nats.yaml",
-        "cluster/render-nats.sh",
-        "vm/deployment.example.json",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
-)

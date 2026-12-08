@@ -431,14 +431,6 @@ filegroup(
     ],
 )
 
-# formal-models' step target (//.github/ci/jobs:formal-models_steps).
-exports_files(
-    ["airlock-lean-axioms.sh"],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
-)
-
 # Files the Go tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
@@ -656,25 +648,14 @@ go_srcs(
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
-# Files the step targets of //.github/ci/jobs read (the two-build job's build script, the
-# backend-count/database-skips/e2e-local step scripts, and the files
-# .github/scripts/check-ci-images.sh reads image references out of), and the database URL helper
-# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run.
+# The database URL helper the browser legs of //packages/dispatch and the docs site's build
+# (//docs/site:build) run.
 # keep
 exports_files(
     [
-        "backend-count.sh",
-        "build-dispatch-build.sh",
-        "corpus-copy.sh",
-        "database-skips.sh",
-        "dev-postgres.sh",
-        "e2e-local.sh",
-        "legacy-subjects-gate.sh",
-        "legacy-subjects-purge.sh",
         "lib/pg-url.sh",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
     ],
@@ -687,13 +668,11 @@ exports_files(
 # environment names (PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT: the commits the job's resolve steps read
 # from the release tags, which a run passes with --test_env) from a git archive of it, into the
 # directory its environment names (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), which
-# the job's cache restore may already hold whole. Its one file input is the script, which the job's
-# _steps target holds too: the commits it builds there, the previous release's tag and the first
-# rollout's pin, are older than the checkout, and the build reads their trees out of git history,
-# not the checkout's files. Built at HEAD, it reads this tree's install, contracts, web app,
-# dispatch command and server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the
-# same-build job's step target, holds instead. The job builds both before the two-build tests that
-# read the directories.
+# the job's cache restore may already hold whole. Its one file input is the script: the commits it
+# builds there, the previous release's tag and the first rollout's pin, are older than the
+# checkout, and the build reads their trees out of git history, not the checkout's files. Built at
+# HEAD, it reads this tree's install, contracts, web app, dispatch command and server too, which its
+# data does not hold. The job builds both before the two-build tests that read the directories.
 [
     step_test(
         name = name,

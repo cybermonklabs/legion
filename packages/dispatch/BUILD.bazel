@@ -188,16 +188,14 @@ _BUILD_DATA = _LANE_DATA + glob([
     "web/**/*.test.tsx",
 ])
 
-# What the web app's build reads from the sources: the browser legs, the docs site's build and
-# dispatch-two-builds-same's build of this tree (//.github/ci/jobs:dispatch-two-builds-same_steps)
-# run the build in the checkout with the job's own bun and node_modules, so they name these files
-# (and //:bun_install_inputs) and not a bun_script_test target, whose data would fetch @bun and
-# install @bun_deps.
+# What the web app's build reads from the sources: the browser legs and the docs site's build run
+# the build in the checkout with the job's own bun and node_modules, so they name these files (and
+# //:bun_install_inputs) and not a bun_script_test target, whose data would fetch @bun and install
+# @bun_deps.
 filegroup(
     name = "build_inputs",
     srcs = _BUILD_DATA,
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
     ],
 )
@@ -482,21 +480,6 @@ filegroup(
         "web/src/**/*.tsx",
     ]),
     visibility = ["//.github/scripts:__pkg__"],
-)
-
-# Files the step targets of //.github/ci/jobs read: the leg rows the browser job's merge reads,
-# the retention tool the multiprocess job's step "Find the retention pair the roll rows need" runs,
-# and the visual run .github/scripts/check-ci-images.sh reads an image reference out of.
-# keep
-exports_files(
-    [
-        "e2e/tools/leg-rows.ts",
-        "e2e/tools/retention-pair.ts",
-        "e2e/visual-run.sh",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test: pmdoc's web

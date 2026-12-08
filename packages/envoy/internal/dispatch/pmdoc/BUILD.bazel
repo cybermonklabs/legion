@@ -406,14 +406,3 @@ filegroup(
     ),
     visibility = ["//packages/pi-legion:__pkg__"],
 )
-
-# What //packages/envoy/scripts/build-dispatch-build.sh copies of this package when it builds the
-# tree at HEAD for dispatch-two-builds-same: the corpus and the block manifest
-# (//.github/ci/jobs:dispatch-two-builds-same_steps). The package's Go sources reach that target
-# through cmd/dispatch's go_srcs.
-# keep
-filegroup(
-    name = "head_build_inputs",
-    srcs = glob(["testdata/corpus/**"]) + ["schema/blocks.json"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
-)
