@@ -25,6 +25,17 @@ on:
       - "go.work"
       - "go.work.sum"
       - "packages/envoy/**"
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-workspace
+      - "tools/go.mod"
+      - "tools/go.sum"
+      - "tools/go.work"
+      - "tools/go.work.sum"
+      - "tools/moves/cmd/**"
+      - "tools/moves/internal/**"
+      - "!tools/**/*_test.go"
+      - "!tools/**/testdata/**"
+      - "!tools/moves/internal/testrepo/**"
+      - "!tools/moves/internal/splittest/**"
       - "packages/envoy-client/**"
       - "packages/cipher-client/**"
       - "packages/contracts/**"
@@ -103,6 +114,7 @@ env:
     packages/cipher-client/ packages/pi-legion/agents/ skills/
     scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
   # why: .github/ci-notes/release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages
+  # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-workspace
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/ --patch-path packages/daemon/internal/prompts/go/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
@@ -124,6 +136,9 @@ env:
     packages/envoy/roleholder/
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
     packages/envoy/go.mod packages/envoy/go.sum go.work go.work.sum
+    tools/go.mod tools/go.sum tools/go.work tools/go.work.sum tools/moves/cmd/ tools/moves/internal/
+    :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
+    :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct

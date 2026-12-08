@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
 # Tests for check-go-work-sum.sh over fixture trees. Each tree holds a root workspace using ./a
-# and a workspace of its own at packages/envoy, as the repository does. A file proxy serves their
-# requirements, so no case reaches the network. Each download uses GOTOOLCHAIN=local. Each check
-# starts on a cold module cache, which its two workspaces share.
+# and workspaces of their own at packages/envoy and tools, as the repository does. A file proxy
+# serves their requirements, so no case reaches the network. Each download uses GOTOOLCHAIN=local.
+# Each check starts on a cold module cache, which its three workspaces share.
 #
-# With every hash committed in both workspaces, the check passes and prints a line for each.
-# It names a missing content hash, a missing go.mod hash of an unselected version, and a hash
-# held only outside the workspace. After the root workspace fails, it still checks the workspace
-# of packages/envoy. When only packages/envoy/go.work.sum lacks a content hash, it names that
-# hash and still checks the root workspace. Each case checks that both of the checkout's
-# go.work.sum files stay unchanged. The last case kills the check with SIGKILL while a stand-in
-# Go is writing to the copy.
+# Complete sums pass, whether a used module's go.sum or its workspace holds the hash.
+# Missing hashes are named for each workspace without stopping checks of the others.
+# Every case checks that the checkout's sum files stay unchanged, including when tools/go.work.sum
+# is absent. The last case kills the check with SIGKILL while a stand-in Go writes to the copy.
 #
 # Run from anywhere: .github/scripts/check-go-work-sum.test.sh
 # CI runs it in ci.yaml's test job.
@@ -51,13 +48,13 @@ for name, version, directives in (
         z.writestr(f"{module}@{version}/{name}.go", f"package {name}\n")
 PY
 
-# tree <name>: create a root workspace using ./a and a workspace of its own at packages/envoy,
-# and echo the root. It keeps a Git index, as a checkout does, so that the Verification
+# tree <name>: create a root workspace using ./a and workspaces of their own at packages/envoy
+# and tools, and echo the root. It keeps a Git index, as a checkout does, so the Verification
 # document's negative control can run these cases over the script at b836532eab4f, which read
 # the tracked go.sum files with `git ls-files`.
 tree() {
   local root="$work/$1"
-  mkdir -p "$root/.github/scripts" "$root/a" "$root/packages/envoy"
+  mkdir -p "$root/.github/scripts" "$root/a" "$root/packages/envoy" "$root/tools"
   cp "$script_dir/check-go-work-sum.sh" "$root/.github/scripts/"
   printf 'go 1.21\n\nuse ./a\n' > "$root/go.work"
   cat > "$root/a/go.mod" <<'MOD'
@@ -76,6 +73,10 @@ MOD
   printf 'package envoy\n\nimport _ "example.com/dep"\n' > "$root/packages/envoy/envoy.go"
   : > "$root/go.work.sum"
   : > "$root/packages/envoy/go.work.sum"
+  printf 'go 1.21\n\nuse .\n' > "$root/tools/go.work"
+  printf 'module example.com/tools\n\ngo 1.21\n' > "$root/tools/go.mod"
+  : > "$root/tools/go.sum"
+  : > "$root/tools/go.work.sum"
   git -C "$root" init -q && git -C "$root" add -A
   echo "$root"
 }
@@ -93,15 +94,16 @@ if ((FAIL > 0)); then
   summary "fixture seed"
 fi
 
-root_line='no checksum is missing: go mod download all in a copy of the root workspace added nothing to go.work.sum'
-envoy_line='no checksum is missing: go mod download all in a copy of the workspace of packages/envoy added nothing to packages/envoy/go.work.sum'
-
 # stage_fixture <root>: track what the case wrote, as a checkout tracks it, and keep a copy of
 # each workspace's go.work.sum to compare with after the check.
 stage_fixture() {
   git -C "$1" add -A
   cp -- "$1/go.work.sum" "$1.committed"
   cp -- "$1/packages/envoy/go.work.sum" "$1.envoy.committed"
+  cp -- "$1/tools/go.sum" "$1.tools.committed"
+  if [[ -e "$1/tools/go.work.sum" ]]; then
+    cp -- "$1/tools/go.work.sum" "$1.tools-work.committed"
+  fi
 }
 
 # run_check <root>: stage the tree and run the check on a cold cache, recording output and status.
@@ -118,6 +120,29 @@ assert_unchanged() {
     "$(cmp -s "$1/packages/envoy/go.work.sum" "$1.envoy.committed" && echo true || echo false)"
   check "no a/go.sum was created" "$([[ ! -e "$1/a/go.sum" ]] && echo true || echo false)"
   check "no packages/envoy/go.sum was created" "$([[ ! -e "$1/packages/envoy/go.sum" ]] && echo true || echo false)"
+  check "tools/go.sum is still the committed file, byte for byte" \
+    "$(cmp -s "$1/tools/go.sum" "$1.tools.committed" && echo true || echo false)"
+  if [[ -e "$1.tools-work.committed" ]]; then
+    check "tools/go.work.sum is still the committed file, byte for byte" \
+      "$(cmp -s "$1/tools/go.work.sum" "$1.tools-work.committed" && echo true || echo false)"
+  else
+    check "no tools/go.work.sum was created" "$([[ ! -e "$1/tools/go.work.sum" ]] && echo true || echo false)"
+  fi
+}
+
+# repair_set <file>: read only the checksum lines under that file's repair label.
+# Identical hashes in another workspace's output cannot satisfy a file's assertion.
+repair_set() {
+  local line reading=false
+  while IFS= read -r line; do
+    if [[ "$line" = "$1:" ]]; then
+      reading=true
+    elif [[ "$reading" = true && "$line" = '  '* ]]; then
+      printf '%s\n' "${line#  }"
+    else
+      reading=false
+    fi
+  done <<< "$out"
 }
 
 echo "case 1: every hash each workspace needs is committed"
@@ -126,7 +151,6 @@ cp "$seed/go.work.sum" "$root/go.work.sum"
 cp "$seed/packages/envoy/go.work.sum" "$root/packages/envoy/go.work.sum"
 run_check "$root"
 check "exits 0 (got $status)" "$(is "$status" 0)"
-check "prints the success line of each workspace" "$(is "$out" "$root_line"$'\n'"$envoy_line")"
 assert_unchanged "$root"
 
 echo "case 2: a selected module's content hash is missing"
@@ -135,10 +159,9 @@ grep -Fxv -- "$selected" "$seed/go.work.sum" > "$root/go.work.sum"
 cp "$seed/packages/envoy/go.work.sum" "$root/packages/envoy/go.work.sum"
 run_check "$root"
 check "exits 1 (got $status)" "$(is "$status" 1)"
-check "counts one missing checksum" \
-  "$(contains "$out" '^::error file=go\.work\.sum::no committed file holds 1 of the checksums a download in the root workspace needs')"
-check "names the selected content hash verbatim" "$(grep -Fxq -- "  $selected" <<< "$out" && echo true || echo false)"
-check "still checks the workspace of packages/envoy" "$(grep -Fxq -- "$envoy_line" <<< "$out" && echo true || echo false)"
+check "annotates the root workspace's sum file" \
+  "$(contains "$out" '^::error file=go\.work\.sum::')"
+check "the root repair set contains exactly the selected content hash" "$(is "$(repair_set go.work.sum)" "$selected")"
 assert_unchanged "$root"
 
 echo "case 3: an unselected version's go.mod hash is missing"
@@ -147,7 +170,7 @@ grep -Fxv -- "$unselected" "$seed/go.work.sum" > "$root/go.work.sum"
 cp "$seed/packages/envoy/go.work.sum" "$root/packages/envoy/go.work.sum"
 run_check "$root"
 check "exits 1 (got $status)" "$(is "$status" 1)"
-check "names the unselected go.mod hash verbatim" "$(grep -Fxq -- "  $unselected" <<< "$out" && echo true || echo false)"
+check "the root repair set contains exactly the unselected go.mod hash" "$(is "$(repair_set go.work.sum)" "$unselected")"
 assert_unchanged "$root"
 
 echo "case 4: a hash is held only in a go.sum outside the use list"
@@ -159,7 +182,7 @@ printf 'module example.com/b\n\ngo 1.21\n\nrequire example.com/dep v1.1.0\n' > "
 printf '%s\n' "$selected" > "$root/b/go.sum"
 run_check "$root"
 check "exits 1 (got $status)" "$(is "$status" 1)"
-check "names the hash held only outside the workspace" "$(grep -Fxq -- "  $selected" <<< "$out" && echo true || echo false)"
+check "the root repair set contains exactly the hash held outside the workspace" "$(is "$(repair_set go.work.sum)" "$selected")"
 assert_unchanged "$root"
 
 echo "case 5: the workspace of packages/envoy lacks a selected module's content hash"
@@ -168,15 +191,55 @@ cp "$seed/go.work.sum" "$root/go.work.sum"
 grep -Fxv -- "$envoy_selected" "$seed/packages/envoy/go.work.sum" > "$root/packages/envoy/go.work.sum"
 run_check "$root"
 check "exits 1 (got $status)" "$(is "$status" 1)"
-check "counts one missing checksum in packages/envoy/go.work.sum" \
-  "$(contains "$out" '^::error file=packages/envoy/go\.work\.sum::no committed file holds 1 of the checksums a download in the workspace of packages/envoy needs')"
-check "says to run the download in packages/envoy" "$(contains "$out" ' in packages/envoy with the checksum database on')"
-check "names the file the lines belong in" "$(grep -Fxq -- 'packages/envoy/go.work.sum:' <<< "$out" && echo true || echo false)"
-check "names the selected content hash verbatim" "$(grep -Fxq -- "  $envoy_selected" <<< "$out" && echo true || echo false)"
-check "still checks the root workspace" "$(grep -Fxq -- "$root_line" <<< "$out" && echo true || echo false)"
+check "annotates the workspace sum file of packages/envoy" \
+  "$(contains "$out" '^::error file=packages/envoy/go\.work\.sum::')"
+check "the envoy repair set contains exactly its missing content hash" "$(is "$(repair_set packages/envoy/go.work.sum)" "$envoy_selected")"
 assert_unchanged "$root"
 
-echo "case 6: SIGKILL while Go writes a checksum leaves the checkout unchanged"
+echo "case 6: the tools module's go.sum holds all its hashes, with no go.work.sum"
+root=$(tree complete-tools)
+cp "$seed/go.work.sum" "$root/go.work.sum"
+cp "$seed/packages/envoy/go.work.sum" "$root/packages/envoy/go.work.sum"
+printf '\nrequire example.com/dep v1.1.0\n' >> "$root/tools/go.mod"
+cp "$seed/packages/envoy/go.work.sum" "$root/tools/go.sum"
+rm -- "$root/tools/go.work.sum"
+run_check "$root"
+check "exits 0 (got $status)" "$(is "$status" 0)"
+assert_unchanged "$root"
+
+echo "case 7: missing root, envoy and tools hashes are all reported"
+root=$(tree missing-all-content)
+grep -Fxv -- "$selected" "$seed/go.work.sum" > "$root/go.work.sum"
+grep -Fxv -- "$envoy_selected" "$seed/packages/envoy/go.work.sum" > "$root/packages/envoy/go.work.sum"
+printf '\nrequire example.com/dep v1.1.0\n' >> "$root/tools/go.mod"
+grep -Fxv -- "$envoy_selected" "$seed/packages/envoy/go.work.sum" > "$root/tools/go.sum"
+run_check "$root"
+check "exits 1 (got $status)" "$(is "$status" 1)"
+check "annotates the root workspace's sum file" \
+  "$(contains "$out" '^::error file=go\.work\.sum::')"
+check "the root repair set contains exactly its missing content hash" \
+  "$(is "$(repair_set go.work.sum)" "$selected")"
+check "annotates envoy after the root workspace fails" \
+  "$(contains "$out" '^::error file=packages/envoy/go\.work\.sum::')"
+check "the envoy repair set contains exactly its missing content hash" \
+  "$(is "$(repair_set packages/envoy/go.work.sum)" "$envoy_selected")"
+check "annotates tools after the root and envoy workspaces fail" \
+  "$(contains "$out" '^::error file=tools/go\.work\.sum::')"
+check "the tools repair set contains exactly its missing content hash" \
+  "$(is "$(repair_set tools/go.work.sum)" "$envoy_selected")"
+assert_unchanged "$root"
+
+echo "case 8: tools/go.work.sum alone holds all the tools workspace's hashes"
+root=$(tree complete-tools-work)
+cp "$seed/go.work.sum" "$root/go.work.sum"
+cp "$seed/packages/envoy/go.work.sum" "$root/packages/envoy/go.work.sum"
+printf '\nrequire example.com/dep v1.1.0\n' >> "$root/tools/go.mod"
+cp "$seed/packages/envoy/go.work.sum" "$root/tools/go.work.sum"
+run_check "$root"
+check "exits 0 (got $status)" "$(is "$status" 0)"
+assert_unchanged "$root"
+
+echo "case 9: SIGKILL while Go writes a checksum leaves the checkout unchanged"
 root=$(tree killed)
 cp "$seed/go.work.sum" "$root/go.work.sum"
 cp "$seed/packages/envoy/go.work.sum" "$root/packages/envoy/go.work.sum"

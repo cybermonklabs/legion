@@ -23,6 +23,13 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     'skills/**',
     'go.work',
     'go.work.sum',
+    # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-workspace
+    'tools/go.mod',
+    'tools/go.sum',
+    'tools/go.work',
+    'tools/go.work.sum',
+    'tools/moves/cmd/**',
+    'tools/moves/internal/**',
     'packages/envoy/*',
     'packages/envoy/agentloop/**',
     'packages/envoy/awsbody/**',
@@ -85,6 +92,10 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     '!packages/*/.changes/**',
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-filter-leaves-out-daemon-test-files-and-testdata
     '!packages/daemon/**/*_test.go',
+    # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-workspace
+    '!tools/**/*_test.go',
+    '!tools/moves/internal/testrepo/**',
+    '!tools/moves/internal/splittest/**',
     '!**/testdata/**',
     'packages/envoy/testpool/**',
     'packages/envoy/natsurl/**',

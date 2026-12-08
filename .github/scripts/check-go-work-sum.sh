@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Fails when a download in one of two Go workspaces needs a checksum that neither that
-# workspace's go.work.sum nor the go.sum files of the modules it uses hold. The two are the root
-# workspace (go.work at the repository root) and the workspace of packages/envoy
-# (packages/envoy/go.work). The array `workspaces` below names them.
+# Fails when a download in one of three Go workspaces needs a checksum that neither that
+# workspace's go.work.sum nor the go.sum files of the modules it uses hold. The three are the root
+# workspace, packages/envoy and tools. The array `workspaces` below names them.
 #
 # Why: the worker image's go mod download (the go-modules stage of
 # packages/daemon/docker/worker.Dockerfile) died on 2026-11-24 after 864 s on
@@ -15,7 +14,8 @@
 # checks among them.
 # A hash no committed file holds sends each of those commands that needs it to sum.golang.org.
 # Go then writes the hash into packages/envoy/go.work.sum.
-# This check does not cover downloads that read neither go.work.sum: go install pkg@version
+# The tools workspace is downloaded for the worker image's legion-carry build too.
+# This check does not cover downloads outside these workspaces: go install pkg@version
 # outside a module (the go-licenses install in scripts/go-third-party-notices.sh, whose database
 # request failed the listener image's job 138687314598), module-mode downloads such as the listener
 # image's go mod download and the GOWORK=off builds that .github/scripts/build-envoy-command.sh
@@ -23,7 +23,7 @@
 # with its own go.work.
 #
 # Each workspace is checked in a copy of its own. A workspace that fails does not stop the check
-# of the next one, so one run names every missing hash. The check exits 1 if either fails.
+# of the next one, so one run names every missing hash. The check exits 1 if any fails.
 #
 # Resolve each workspace's pinned toolchain once with go env GOROOT under its go.work. An older
 # Go can switch here and verify the toolchain against the checksum database, as a build does.
@@ -41,7 +41,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 # The workspaces this check covers, each named by the directory that holds its go.work.
-workspaces=(. packages/envoy)
+workspaces=(. packages/envoy tools)
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT

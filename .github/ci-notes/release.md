@@ -126,6 +126,15 @@ and the files git reads them as, so it also holds go.work, the release scripts a
 which no `go list` names. The check's header says which program it asks each question of, and
 what it fails on.
 
+The list also includes `tools/go.mod`, `tools/go.sum`, `tools/go.work`, `tools/go.work.sum`, `tools/moves/cmd/` and `tools/moves/internal/`.
+The worker image compiles `legion-carry` from those paths, though the daemon binary does not link it.
+A tools-only fix must release a new legion version so `worker_image_release` names its image on a release and the pin route can deliver it.
+Git exclusion pathspecs omit tools' `_test.go` files, testdata, `internal/testrepo` and `internal/splittest`.
+The registry, moves README and other tools commands are not version inputs.
+`.github/scripts/check-image-trigger-paths.sh` checks the release push paths against the Dockerfile and its context, including the carry inputs.
+`.github/scripts/check-legion-release-paths.sh` checks the daemon binary's dependency closure and root workspace, not the carry's version inputs.
+`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools workspace", records the carry's dependency and embed reading.
+
 ## Why GOPROXY falls through to direct
 
 A `|` between proxy entries makes a go command fall through to the next source after ANY error,
