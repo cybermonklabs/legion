@@ -48,3 +48,5 @@ body: |-
   Required environment surfaces, constructor defaults, timing bounds, migrations, race rounds
   and case matrices remain unchanged, including every per-person compiled hold probe.
 time: 2026-12-08T07:50:01Z
+custom:
+  Issue: pr8126
