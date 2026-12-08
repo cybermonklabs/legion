@@ -83,3 +83,29 @@ func TestSupersedeEmptyHistoryComparesOnlySharedForwardText(t *testing.T) {
 		})
 	}
 }
+
+// A migration renamed under a replaces line, as the statement rule lets a landed file be renamed,
+// keeps its version in both trees. A fresh head database records the candidate's text of that
+// version as applied, a text the base's file neither has nor names in a replaces line, so the
+// base's reader refuses that row (pgmigrate.Reconcile) for a cause no supersede has, as it refuses
+// the head's text of a file that keeps its name. History (c) names it as a shared difference too:
+// an ordinary run skips that history and an explicit run fails it, rather than letting the base's
+// release fail to boot.
+func TestSupersedeEmptyHistoryComparesARenamedSharedMigrationByVersion(t *testing.T) {
+	t.Parallel()
+	const baseName, headName = "20261201000000_widgets.up.sql", "20261201000000_gadgets.up.sql"
+	renamed := "-- replaces: " + identity(baseName, widgets).String() + "\n" + widgets
+	f, err := NewSupersedeFixture(
+		supersedeTree("base", map[string]string{baseName: widgets}),
+		supersedeTree("candidate", map[string]string{headName: renamed}),
+		nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.SharedDifferences) == 0 {
+		t.Errorf("SharedDifferences is empty; want it to name version 20261201000000, which the candidate renamed from %s to %s and whose text it changed", baseName, headName)
+	}
+	if _, err := f.History(SupersedeFromEmpty); err == nil {
+		t.Errorf("History(%s) accepted the candidate's %s, whose text a fresh head database records as applied and the base's reader refuses", SupersedeFromEmpty, headName)
+	}
+}
