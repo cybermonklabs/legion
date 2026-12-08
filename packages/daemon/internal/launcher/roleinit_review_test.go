@@ -311,6 +311,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err != nil {
 		return err
 	}
+	fmt.Printf("stage second=%s\n", second)
 	if _, err := git(located.Clone, "fetch", "--quiet", "origin"); err != nil {
 		return err
 	}
@@ -326,6 +327,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err != nil {
 		return err
 	}
+	fmt.Printf("stage third=%s\n", third)
 	if err := generation("reviewer", "agent-reviewer3", located.Dir, third); err != nil {
 		return err
 	}
