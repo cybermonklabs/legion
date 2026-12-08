@@ -11,9 +11,11 @@ import (
 
 // TestAReadHoldsAWindowKeyOnlyAnotherWriterWrote's order on a real three-member cluster, with the
 // bucket's stream on all three: the watcher reads through one member and the other listener
-// writes through another. The read's list of the bucket's keys is the stream leader's
-// (bus.KeyValue.StoredKeys), which answers whichever member the request reaches, so the read
-// completes holding K, written only by the other listener.
+// writes through another. The first window write waits until the consumer's leader reports its
+// pause applied: the cluster's pause reply alone acknowledges only a metadata proposal.
+// The read's list of the bucket's keys is the stream leader's (bus.KeyValue.StoredKeys), which
+// answers whichever member the request reaches, so the read completes holding K, written only by
+// the other listener.
 func TestAReadOnAClusterHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)

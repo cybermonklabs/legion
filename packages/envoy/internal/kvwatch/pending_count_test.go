@@ -106,6 +106,10 @@ func readHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T, kv, other bus.KeyVa
 	w.Start()
 
 	wait(t, paused.held.created, "the read's watch to make and pause its consumer")
+	// A cluster's pause reply acknowledges the metadata proposal, not its application by the
+	// consumer's leader. Wait for that leader's state before writing, or the consumer can
+	// deliver the barrier before its pause takes effect and the read need never arm its wait.
+	eventually(t, "the read's consumer to apply its pause", func() bool { return paused.consumerInfo(t).Paused })
 	if _, err := other.Put("k", []byte("1")); err != nil {
 		t.Fatalf("the other listener's window write of k: %v", err)
 	}
@@ -116,7 +120,7 @@ func readHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T, kv, other bus.KeyVa
 	if err := barrier.failure(); err != nil {
 		t.Fatalf("the write after the barrier: %v", err)
 	}
-	eventually(t, "the server to count B@2 and K@3 as the consumer's pending records", func() bool { return paused.consumerPending(t) == 2 })
+	eventually(t, "the server to count B@2 and K@3 as the consumer's pending records", func() bool { return paused.consumerInfo(t).NumPending == 2 })
 	paused.resume(t)
 	eventually(t, "the read's completion", cache.targetDone)
 
@@ -342,9 +346,9 @@ func (p *pausedWatch) barrierPending() uint64 {
 	return p.pending
 }
 
-// consumerPending is the server's count of the records the paused consumer has left to deliver
-// (its CONSUMER.INFO's NumPending).
-func (p *pausedWatch) consumerPending(t *testing.T) uint64 {
+// consumerInfo asks the read's consumer's leader for its current state (CONSUMER.INFO), including
+// its applied pause and the count of records it has left to deliver.
+func (p *pausedWatch) consumerInfo(t *testing.T) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := p.ctx
 	p.mu.Lock()
@@ -358,7 +362,7 @@ func (p *pausedWatch) consumerPending(t *testing.T) uint64 {
 	if err != nil {
 		t.Fatalf("read the read's consumer %s: %v", consumer, err)
 	}
-	return info.NumPending
+	return info
 }
 
 // unexpectedConsumers is the error of a pause that found other than the one consumer it pauses.
