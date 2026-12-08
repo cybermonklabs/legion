@@ -148,11 +148,12 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // An item that stood in old in the same state keeps its since. The terms only a read gives (its
 // checks, open children, unapproved set and Unread) stand whole through the one failed read after
 // a counted read (failedRead), and take their since from those kept terms after failed reads. The
-// second failed read in a row shows its own Unread. Recovery restores the Counted marker the wait
-// held before the failures, including its absence in a legacy wait. Every other item is built
-// from view and stands from now unless old held it in the same state. Entered is old's: only an
-// entry into verifying sets it (enterVerifying, endChange). Ended and Closed are set by the
-// change's end and the close alone, so each is said in one version.
+// second failed read in a row shows its own Unread. A recovered wait is built from view like any
+// other, each of those terms with its since from the kept terms (readTermsOf), so recovery needs
+// no marker of the read the failures replaced. Every other item is built from view and stands
+// from now unless old held it in the same state. Entered is old's: only an entry into verifying
+// sets it (enterVerifying, endChange). Ended and Closed are set by the change's end and the close
+// alone, so each is said in one version.
 //
 // Withdrawn is old's, whole: a withdrawal stays in the wait until a version of close-wait.md
 // holding it is uploaded, which is what says it once (daemon's closeWaitPublish clears exactly
@@ -164,14 +165,6 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	stored := record.StoredWait{Entered: old.Entered, Withdrawn: slices.Clone(old.Withdrawn)}
 	var keeps bool
 	stored.Failed, keeps = failedRead(view, old)
-	// The read counts as record.CloseWaitOf counts it: it answered, its answer decodes, and it
-	// began after the newest entry into verifying.
-	stored.Counted = keeps || (view.answer != nil && view.facts.Read.ReadAt.After(view.facts.Entered))
-	// A successful recovery keeps the pre-failure representation, not a marker inferred while
-	// retaining a legacy wait's terms (markCountedWait).
-	if view.answer != nil && old.Failed != nil {
-		stored.Counted = stored.Counted && old.Failed.Counted
-	}
 	prior := readTermsOf(old)
 	blocks := map[string]dispatch.CheckBlock{}
 	if view.answer != nil {
@@ -280,43 +273,30 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	return stored
 }
 
-// failedRead keeps the terms only a read gives, as old showed them before the first failed read
-// of this entry, and says whether they stand in place of that read's Unread: they do where a
-// counted read gave them (StoredWait.Counted), so the one failed read after a counted read changes
-// no term close-wait.md renders. Judging the same failed read again keeps that answer; a later
-// failed read shows Unread and keeps the terms only for their since. A wait no counted read gave
-// keeps its terms, for their since, only where it shows one.
+// failedRead is the terms only a read gives that old keeps across failed reads of this entry
+// (StoredWait.Failed), and whether they stand in place of the newest read's Unread. The first
+// failed read in a row keeps them as the wait showed them (keepFailedRead), and they stand in
+// place of that one read's Unread where the read it replaced counted (WaitFailed.Counted), so that
+// failed read changes no term close-wait.md renders. Judging the same failed read again keeps that
+// answer; a later failed read shows Unread and keeps the terms only for their since. No read, a
+// read that answered or began before the entry, a wait of another entry, and a wait that kept
+// nothing keep no terms.
 func failedRead(view closeView, old record.StoredWait) (*record.WaitFailed, bool) {
 	read := view.facts.Read
-	if read == nil || read.Failure == "" || !read.ReadAt.After(view.facts.Entered) || !old.Entered.Equal(view.facts.Entered) {
+	if read == nil || read.Failure == "" || !read.ReadAt.After(view.facts.Entered) || !old.Entered.Equal(view.facts.Entered) || old.Failed == nil {
 		return nil, false
 	}
-	if old.Failed != nil {
-		kept := old.Failed
-		if kept.ReadAt.IsZero() {
-			// markCountedWait captured the terms before marking the legacy wait. Stamp the
-			// first failure only once its read has been accepted, without changing old.
-			first := *kept
-			first.ReadAt = read.ReadAt
-			kept = &first
-		}
-		return kept, old.Counted && kept.ReadAt.Equal(read.ReadAt)
-	}
-	kept := readTermsOf(old)
-	if !old.Counted && len(kept.Checks) == 0 && len(kept.OpenChildren) == 0 && kept.Unapproved == nil {
-		return nil, false
-	}
-	kept.ReadAt = read.ReadAt
-	return &kept, old.Counted
+	return old.Failed, old.Failed.Counted && old.Failed.ReadAt.Equal(read.ReadAt)
 }
 
-// readTermsOf is the terms only a read gives in old and their original Counted marker: the kept
-// terms across failed reads when present, otherwise old's own terms and marker.
+// readTermsOf is the terms only a read gives in old: the kept terms across failed reads when
+// present (StoredWait.Failed), otherwise old's own checks, open children, unapproved set and
+// Unread.
 func readTermsOf(old record.StoredWait) record.WaitFailed {
 	if old.Failed != nil {
 		return *old.Failed
 	}
-	return record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved, Unread: old.Unread, Counted: old.Counted}
+	return record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved, Unread: old.Unread}
 }
 
 // waitIssues is the issues keys name, each with its status in statuses and since when it stands:
@@ -547,15 +527,20 @@ func bulleted(items []string) string {
 
 // closeChecksRead applies the read of an issue's checks (intake.CloseChecksRead): it stores the
 // read as the issue's newest (record.Store.PutCheckRead), which keeps a read only where no later
-// one stands, and judges the close of an issue in verifying on it. A failed read of an issue it
-// judges first marks the stored wait as a counted read's where the read it replaces counted
-// (markCountedWait), since that stored read is what says so once it is replaced.
+// one stands, and judges the close of an issue in verifying on it. Where the store keeps a failed
+// read of an issue it judges, it first keeps in the stored wait the terms only a read gives as the
+// wait shows them, and whether the read the failure replaced counted (keepFailedRead). That read
+// is read before the put, since the store holds it no more once the failed read replaces it; a
+// failed read the store refuses keeps nothing.
 func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.CloseChecksRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	read := record.CheckRead{Issue: fact.Issue, Generation: fact.Generation, ReadAt: fact.ReadAt.UTC(), Failure: fact.Failure, RecordedAt: e.now()}
+	// The read's moment is kept at the precision close_reads keeps (timestamptz, to the
+	// microsecond), so it equals the stored read's when the judge reads that back.
+	read := record.CheckRead{Issue: fact.Issue, Generation: fact.Generation, ReadAt: fact.ReadAt.UTC().Truncate(time.Microsecond),
+		Failure: fact.Failure, RecordedAt: e.now()}
 	if fact.Answer != nil && fact.Failure == "" {
 		encoded, err := json.Marshal(fact.Answer)
 		if err != nil {
@@ -565,14 +550,21 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	} else if read.Failure == "" {
 		read.Failure = "the read carried no answer"
 	}
-	if read.Failure != "" && (issue.Phase == phase.Verifying || record.OnNextChange(*issue)) {
-		if err := e.markCountedWait(ctx, tx, issue); err != nil {
+	keepsFailure := read.Failure != "" && (issue.Phase == phase.Verifying || record.OnNextChange(*issue))
+	var replaced *record.CheckRead
+	if keepsFailure {
+		if replaced, err = e.store.NewestCheckRead(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
 	}
 	kept, err := e.store.PutCheckRead(ctx, tx, read)
 	if err != nil || !kept {
 		return intake.Result{}, err
+	}
+	if keepsFailure {
+		if err := e.keepFailedRead(ctx, tx, issue, replaced, read.ReadAt); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if issue.Phase != phase.Verifying {
 		if record.OnNextChange(*issue) {
@@ -589,34 +581,39 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	return intake.Result{}, e.judgeClose(ctx, tx, *issue)
 }
 
-// markCountedWait marks issue's stored wait as one a counted read gave (StoredWait.Counted) where
-// the newest stored read, which a failed read is about to replace, counted after the wait's entry
-// (readCounted). It first captures the terms and original marker in Failed, so recovery can keep
-// the stored representation, including an absent Counted key. Failed.ReadAt stays zero in this
-// local copy until failedRead stamps the accepted failure; that change makes writeWait persist
-// the retention. A newest read that failed, began before the entry or does not decode, or no read
-// at all, marks nothing. Only issue's copy changes: the judge that follows writes it.
-func (e *Engine) markCountedWait(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
+// keepFailedRead keeps in issue's stored wait (StoredWait.Failed), at the first failed read in a
+// row, the moment readAt that read began, the terms only a read gives as the wait shows them (its
+// checks, open children, unapproved set and Unread), each with its since, and whether replaced,
+// the stored read the failure replaced, counted after the wait's entry (readCounted). The judge
+// that follows reads them (failedRead): where replaced counted, that one failed read shows them
+// whole in place of its Unread, and each later read takes each term's since from them. A wait
+// that holds Failed already keeps the first failure's capture, and a wait never stored or a read
+// that began no later than the entry keeps nothing. A wait no counted read gave keeps its terms,
+// for their since, only where it shows a check, an open child or an unapproved set. The capture
+// changes no term close-wait.md renders, so it is written to the issue's row here and queues no
+// row of the document; issue's copy changes with it for the judge that follows.
+func (e *Engine) keepFailedRead(ctx context.Context, tx pgx.Tx, issue *record.Issue, replaced *record.CheckRead, readAt time.Time) error {
 	if len(issue.CloseWait) == 0 {
 		return nil
 	}
 	stored, err := storedWaitOf(*issue)
-	if err != nil || stored.Counted {
+	if err != nil || stored.Failed != nil || !readAt.After(stored.Entered) {
 		return err
 	}
-	newest, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
-	if err != nil || !readCounted(newest, stored.Entered) {
+	failed := record.WaitFailed{ReadAt: readAt, Checks: stored.Checks, OpenChildren: stored.OpenChildren,
+		Unapproved: stored.Unapproved, Unread: stored.Unread, Counted: readCounted(replaced, stored.Entered)}
+	if !failed.Counted && len(failed.Checks) == 0 && len(failed.OpenChildren) == 0 && failed.Unapproved == nil {
+		return nil
+	}
+	stored.Failed = &failed
+	if err := putStoredWait(issue, stored); err != nil {
 		return err
 	}
-	kept := readTermsOf(stored)
-	stored.Failed = &kept
-	stored.Counted = true
-	return putStoredWait(issue, stored)
+	return e.WriteIssue(ctx, tx, *issue)
 }
 
 // readCounted says whether read counts for a wait entered at entered, as record.CloseWaitOf counts
-// it and waitOf reads it from its view: it answered, it began after the entry, and its answer
-// decodes.
+// it: it answered, it began after the entry, and its answer decodes.
 func readCounted(read *record.CheckRead, entered time.Time) bool {
 	if read == nil || read.Failure != "" || len(read.Answer) == 0 || !read.ReadAt.After(entered) {
 		return false
@@ -936,7 +933,7 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 }
 
 // writeWait writes the stored wait where its JSON changed. Only a change of the terms
-// close-wait.md renders queues its row: a change of Failed or Counted alone writes no version.
+// close-wait.md renders queues its row: a change of Failed alone writes no version.
 func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait) error {
 	same, after, err := sameStoredWait(old, stored)
 	if err != nil || same {
@@ -946,8 +943,8 @@ func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, o
 	if err := e.WriteIssue(ctx, tx, issue); err != nil {
 		return err
 	}
-	if old.Failed != nil || stored.Failed != nil || old.Counted != stored.Counted {
-		old.Failed, old.Counted, stored.Failed, stored.Counted = nil, false, nil, false
+	if old.Failed != nil || stored.Failed != nil {
+		old.Failed, stored.Failed = nil, nil
 		if shownSame, _, err := sameStoredWait(old, stored); err != nil || shownSame {
 			return err
 		}

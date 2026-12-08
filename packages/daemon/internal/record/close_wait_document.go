@@ -51,17 +51,10 @@ type StoredWait struct {
 	Ended            *WaitChangeEnd   `json:"ended,omitempty"`
 	Withdrawn        []WaitWithdrawal `json:"withdrawn,omitempty"`
 	Closed           *time.Time       `json:"closed,omitempty"`
-	// Failed keeps when the first failed read in a row began, the terms only a read gives and
-	// their original Counted marker, each term with its since. close-wait.md does not render it.
+	// Failed keeps, from the first failed read in a row, when that read began, whether the read it
+	// replaced counted, and the terms only a read gives as the wait showed them, each with its
+	// since. close-wait.md does not render it.
 	Failed *WaitFailed `json:"failed,omitempty"`
-	// Counted says that a counted read gave the terms only a read gives: one that answered and
-	// began after Entered (CloseWaitOf), whether or not each check's basis names the newest merge.
-	// It holds for the newest read's terms, and for the counted read's terms that the one failed
-	// read after it keeps whole (Failed). A wait stored without it is marked from the newest
-	// stored read before a failed read replaces that read (workflow's markCountedWait), after
-	// Failed captures the original marker. Recovery restores that marker, including its absence
-	// in a legacy wait. close-wait.md does not render it.
-	Counted bool `json:"counted,omitempty"`
 }
 
 // ProductionHolds lists the displayed production terms. The singular term carries OpenedAt
@@ -148,11 +141,13 @@ type WaitUnapproved struct {
 	Since  time.Time `json:"since"`
 }
 
-// WaitFailed keeps the first failed read's moment and the terms only a read gives, as the wait
-// before it showed them: its checks, open children, unapproved set and Unread, so each term keeps
-// its since across failed reads, and the one failed read after a counted read shows them whole.
-// Counted is the wait's original marker, not an inference from these terms, so recovery preserves
-// whether the stored wait had that marker before the failures.
+// WaitFailed is what the first failed read in a row keeps (StoredWait.Failed): when it began
+// (ReadAt), and the terms only a read gives as the wait before it showed them (its checks, open
+// children, unapproved set and Unread), so each term keeps its since across failed reads. Counted
+// says that the read the first failure replaced counted as CloseWaitOf counts a read: it answered,
+// it began after the wait's entry (StoredWait.Entered) and its answer decodes, whether or not each
+// check's basis names the newest merge. Only then does that one failed read show the kept terms
+// whole.
 type WaitFailed struct {
 	ReadAt       time.Time       `json:"readAt"`
 	Checks       []WaitCheck     `json:"checks,omitempty"`

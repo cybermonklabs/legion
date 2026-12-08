@@ -22,7 +22,6 @@ func TestLegacyCountedWaitRecoversItsOriginalStoredState(t *testing.T) {
 
 	legacy := rig.issue(waitRoot)
 	stored := rig.stored(waitRoot)
-	stored.Counted = false
 	if err := putStoredWait(&legacy, stored); err != nil {
 		t.Fatal(err)
 	}
