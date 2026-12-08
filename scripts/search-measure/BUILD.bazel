@@ -1,0 +1,31 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job test: the search-measure helpers' test (`python3 -m unittest -v <the ten
+# modules>` in scripts/search-measure). Stand-ins answer for psql, Dispatch and the model gateway
+# on 127.0.0.1, so the tests need no Postgres and no outside network; pg_test.py reads Envoy's DSN
+# corpus.
+harness_test(
+    name = "unittest_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/search-measure",
+        "pg_test",
+        "stream_test",
+        "measure_test",
+        "quality_set_test",
+        "quality_run_test",
+        "quality_score_test",
+        "quality_judge_test",
+        "quality_outcome_test",
+        "quality_gate_test",
+        "quality_candidates_test",
+    ],
+    data = glob(["**"]) + ["//packages/envoy/scripts:reads_scripts_search_measure"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
