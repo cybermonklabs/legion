@@ -457,6 +457,23 @@ func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
 	// The route's budget and its first resolution's budget share the arrival. Wait for both:
 	// moving after the first arm could end the second before its claim read even starts.
 	fake.AwaitArmedCountAt(t, "the route's and the first resolution's budgets", deadline, 2)
+	// One nanosecond short of the budget both are still armed and the publish is unanswered, so the
+	// 503 does not come before the budget ends.
+	fake.Set(deadline.Add(-time.Nanosecond))
+	armedAtDeadline := 0
+	for _, at := range fake.Armed() {
+		if at.Equal(deadline) {
+			armedAtDeadline++
+		}
+	}
+	if armedAtDeadline < 2 {
+		t.Fatalf("the route's and the first resolution's budgets were not both still armed at %v one nanosecond short of it: %v", deadline, fake.Armed())
+	}
+	select {
+	case early := <-answered:
+		t.Fatalf("the publish was answered %d %s one nanosecond short of the route's budget", early.Code, early.Body.String())
+	default:
+	}
 	fake.Set(deadline)
 	recorder := testwait.Receive(t, "the frozen claim read's 503 at the route's budget", answered)
 	if recorder.Code != http.StatusServiceUnavailable {
