@@ -74,6 +74,9 @@ async function waitForPersistedTyping(
     .toBeGreaterThanOrEqual(text.length);
 }
 
+// SLOW(>=2s): it makes two document loads with a Yjs sync each: it severs the socket, types and
+// polls IndexedDB until it holds the typing, reloads, then polls the server's text until the edit
+// lands.
 // @webkit @firefox: IndexedDB-backed recovery, here an edit the store holds across a reload.
 test("an edit typed while the document transport is down survives a reload @webkit @firefox", async ({
   browser,

@@ -650,6 +650,9 @@ test("a hand-back is an Activity line, live and after a reload, and leaves one a
   }
 });
 
+// SLOW(>=2s): it seeds an approval request and a comment, signs in and makes three loads across
+// two pages, opening the Inbox drawer on each with a hand-back between them, then polls until the
+// answer lands.
 test("an answer started before a hand-back that rewords nothing is saved, and the card gains no edit history", async ({
   browser,
 }) => {

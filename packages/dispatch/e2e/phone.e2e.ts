@@ -401,6 +401,8 @@ function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAnd
 // with no render of the sheet - here a block that arrives in it, as a picture loading would - and
 // the bar follows it, so it never comes to cover the sheet's handle, its toggle or its tabs
 // (dispatch://INFRA-5200).
+// SLOW(>=2s): it seeds an issue with a spec, signs in, loads the issue at 390 px, opens the review
+// panel and selects a word in the editor, then grows the sheet and reads both edges again.
 test("on a phone the selection bar stays above an open review panel that grows @phone", async ({
   browser,
 }) => {

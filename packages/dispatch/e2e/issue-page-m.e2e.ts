@@ -3880,6 +3880,9 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
 // shows once Details opens - Blocked by, which reads the titles of the issues it names - grows
 // when that read lands, after the focus.
 // Here the titles' read is held back until the focus has landed, as a slow answer is, so it lands after the focus.
+// SLOW(>=2s): it seeds six issues, signs in with the new page on and makes two loads, opening
+// Details by t o and by /collaborators; each time it holds the blockers' titles until the focus
+// lands, lets them through and waits for Details to stand still for two frames.
 test("t o and a load of /collaborators keep the focused Collaborators control in Details' view when a row above it grows", async ({
   browser,
 }) => {
@@ -4139,6 +4142,9 @@ async function grows(
 // move, so it puts nothing back.
 // The hold lasts while the focus stays on the control, and takes the place where the
 // reader's scroll left it.
+// SLOW(>=2s): it seeds six issues, then at each of two widths signs in with the new page on, loads
+// the issue, presses t o, turns the wheel over Details and lets the blockers' titles through,
+// waiting for Details to stand still for two frames after the wheel and after the growth.
 test("t o, then a wheel that leaves Blocked by partly in view above the focused control: the control stays where the wheel left it as Blocked by grows", async ({
   browser,
 }) => {
@@ -4187,6 +4193,9 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
 // After `t o` the reader presses Shift, a key that leaves the focus on the control and scrolls
 // nothing, and Blocked by, in view above the control, grows as the titles land. The hold lasts
 // while the focus stays on the control.
+// SLOW(>=2s): it seeds six issues, then at each of three widths signs in with the new page on,
+// loads the issue, presses t o and Shift and lets the blockers' titles through, waiting for
+// Details to stand still for two frames after the growth.
 test("t o, then Shift: the focused Collaborators control stays where it landed as Blocked by grows above it", async ({
   browser,
 }) => {
@@ -4275,6 +4284,9 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 // down until the control is in view again, which makes it the place to keep once more, and Blocks,
 // in view above it, grows as the issues waiting on this one land: the control stays where the
 // wheel left it. The window is short, so the control lies out of view below the rows above it.
+// SLOW(>=2s): it seeds eleven issues, signs in with the new page on, loads the issue and presses
+// t o, then turns the wheel over Details twice and lets two held reads through, waiting for
+// Details to stand still for two frames after each.
 test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as Blocked by grows, and keeps the control again once a wheel brings it back", async ({
   browser,
 }) => {
@@ -4358,6 +4370,9 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
 // has the focus, so the anchor's observer starts after the hold's, as it does when the log
 // answers slowly; the waiting issues until the pointer is on an entry; the titles until the focus
 // has left the control.
+// SLOW(>=2s): it seeds eleven issues, signs in with the new page on, loads the issue and presses
+// t o, then lets three held reads through one at a time around a pointer's rest and a Shift+Tab,
+// waiting out the page's frames between steps and for Details to stand still after each growth.
 test("a growth above Details' view once the t o hold has ended leaves the rows in view where they stood, though the hold scrolled while the history kept the pointer's entry", async ({
   browser,
 }) => {

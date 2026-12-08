@@ -21,6 +21,8 @@ import { sql } from "./psql";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 
+// SLOW(>=2s): it seeds two projects, three issues, an ask and a message, then reads the backlinks
+// on the issue page and in the Inbox: two loads, two resizes and four screenshots.
 // @pr: The backlink surface's own row: a cross-project message and the structural backlinks an issue and its ask carry.
 test("an issue and its ask show a cross-project message and structural backlinks @pr", async ({
   page,

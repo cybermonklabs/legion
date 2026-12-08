@@ -132,6 +132,10 @@ async function boxOf(
 
 // c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no
 // conversation list @phone".
+// SLOW(>=2s): it seeds two issues, a check and an ask, signs in with the new page on, then makes
+// nine loads of the issue and two trips away and back: it measures the rail, Details and the
+// Contents pane from 1440 px down to 390 px, widens Details and keeps it across a reload, and
+// walks six widths with Details closed and open.
 test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
   browser,
 }) => {
@@ -499,6 +503,10 @@ async function rowControls(page: Page): Promise<{
 // query's answer @phone", its "the filter row is one line at every width @phone" less the words
 // box, and five chords of `e2e/keyboard-issue.e2e.ts`'s "every chord the page bound before the
 // redesign brings a target on screen with the focus in it".
+// SLOW(>=2s): it seeds two issues, a check and an ask, signs in with the new page on, then makes
+// twenty loads of the issue: it presses four views on and off, loads all seven by address, presses
+// seven t chords, reads the menu at 1279 and 390 px, and measures every control of the row at six
+// widths.
 test("the controls are toggles with an address each, one line at every width, and the t chords reach them @phone", async ({
   browser,
 }) => {

@@ -46,6 +46,9 @@ async function seedSessionClaim(): Promise<string> {
   return issue.key;
 }
 
+// SLOW(>=2s): it seeds an issue a session claims through a minted token, signs in and makes three
+// loads, moving the page's clock through each read's retries until the header, the chip and the
+// Claimed by filter each name the refilling list.
 // @pr: A refilling agent list must never lapse a claim: the chip and the Claimed by filter both read the live list, and both are wrong if this breaks.
 test("a refilling agent list never lapses a session's claim on the chip or in the Claimed by filter @pr", async ({
   browser,

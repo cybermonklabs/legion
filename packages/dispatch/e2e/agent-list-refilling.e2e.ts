@@ -289,6 +289,9 @@ async function expectFreshViewsRefilling(page: Page, fixture: RefillFixture): Pr
   await expect(page.getByTestId("issue-route-unreachable")).toHaveCount(0);
 }
 
+// SLOW(>=2s): it seeds an issue, an ask and a document, signs in and makes a dozen loads across
+// four pages, reading each view before the list refills, while it refills and after it recovers;
+// it moves the page's clock through each poll and retry until the view shows the change.
 test("a list that starts refilling after a complete read claims no agent absent, and recovers", async ({
   browser,
 }) => {
@@ -400,6 +403,9 @@ test("a list that starts refilling after a complete read claims no agent absent,
   }
 });
 
+// SLOW(>=2s): it seeds an issue, an ask and a document, signs in and makes ten loads across four
+// pages, reading each view on the complete empty list and again while it refills; it moves the
+// page's clock through each poll and retry until the view shows the refilling notice.
 test("an empty list that starts refilling never says nobody is connected", async ({ browser }) => {
   // Four pages and ten loads of them, each a few seconds' work on a busy machine; the waits on
   // the agent list are page timers the clock spends, so they cost this deadline only the real
@@ -479,6 +485,10 @@ test("an empty list that starts refilling never says nobody is connected", async
   }
 });
 
+// SLOW(>=2s): it seeds an issue, an ask and a document, polls the server's agent list until its
+// copy of the listener's answer, up to 5 s old, carries the new Retry-After, then signs in and
+// makes six loads, moving the page's clock through each read's retries until each view says the
+// list is refilling.
 test("a listener refilling from the first read shows every view refilling", async ({ browser }) => {
   const fixture = await seedRefillFixture([planner, watcher]);
   // What every view below reads: Dispatch's own refilling answer, not an unreachable listener,
@@ -524,6 +534,9 @@ test("a listener refilling from the first read shows every view refilling", asyn
   }
 });
 
+// SLOW(>=2s): it seeds an issue, an ask and a document, signs in and makes eight loads across
+// three pages, moving the page's clock through each read's two retries, and each polling page's
+// next poll, until every view says the listener is unreachable.
 test("a listener that cannot answer reads as unreachable on every view, never as refilling", async ({
   browser,
 }) => {

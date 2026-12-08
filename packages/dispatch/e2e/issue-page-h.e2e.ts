@@ -1818,6 +1818,9 @@ test.describe("the shared controls of Details keep the focus while their write l
     });
   });
 
+  // SLOW(>=2s): it seeds 25 issues, 20 documents and an imported component model, signs in with
+  // the new page on and loads the issue once, then holds the Blocked by save while it is out and
+  // the issue's read after it, waiting out the page's frames at each of three focus readings.
   test("Details' Blocked by Cancel keeps the focus in its row while the save is out, and the save sends one write", async ({
     browser,
   }) => {
