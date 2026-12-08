@@ -337,16 +337,10 @@ job, and its claude-envoy steps run only when it succeeded.
 
 ## Why the jobs that read a secret run on the release Environment
 
-DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environment, not of the
-repository, and the Environment's branch policy admits runs from main alone. A push or a
-dispatched run of any other branch runs that branch's own workflow files, and a pull request's
-jobs run its own, so a repository secret could be printed by any change that edits a workflow
-before a person reviews it; an Environment secret reaches a job only when the run is on main,
-whose workflow files came through review and the merge queue.
-Each names and publish job that reads a stored secret names `environment: release` itself,
-with `deployment: false`. The names jobs call the scanner action from their own steps:
-an Environment secret resolves to an empty string in a reusable workflow if the caller does
-not pass it. .github/scripts/check-workflow-secrets.py disallows forwarding stored secrets.
+DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environment, not of the repository, and the Environment's branch policy admits runs from main alone.
+A push or a dispatched run of any other branch runs that branch's own workflow files, and a pull request's jobs run its own, so a repository secret could be printed by any change that edits a workflow before a person reviews it; an Environment secret reaches a job only when the run is on main, whose workflow files came through review and the merge queue.
+Each names and publish job that reads a stored secret names `environment: release` itself, with `deployment: false`.
+The names jobs call the scanner action from their own steps: an Environment secret resolves to an empty string in a reusable workflow if the caller does not pass it.
 The Environment and its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages

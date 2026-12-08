@@ -1,9 +1,10 @@
-# COPIES of two files of #4902's plan guidance change, at its head, the merge of `main` `8e961beb11c1` into `caac8d029844`
+# COPIES of two files of the plan guidance change, ported onto `force-march/int-base` `06e38f48`
 
 `architect-common.md` and `plan.md` here are copies, byte for byte, of
 `packages/daemon/internal/prompts/go/architect-common.md` and
-`skills/legion-architect/references/plan.md` at the change's head, the commit of branch
-`legion/INFRA-4115` that merges `main` `8e961beb11c1` into `caac8d029844`. The files are fixtures
+`skills/legion-architect/references/plan.md` at the resolved port of approved head
+`e5f2c713310099832fbf73e2d2c3c138c355491b` onto `force-march/int-base`
+`06e38f48d289f54730819c0196fb348452cb72db`. The files are fixtures
 of the owner-walk manifests of every form (`owner-walk-head.txt` for A, B and C, `owner-walk-D.txt`
 for D and `owner-walk-E.txt` for E), not guidance: do not edit them.
 `../patches/README.md` names the commits, their blobs, their sha256 and the command that extracts

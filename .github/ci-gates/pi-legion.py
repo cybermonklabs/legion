@@ -2,32 +2,27 @@
 # (pi-legion-build.py) is the half a pull request runs, the typecheck and the pack.
 GATE = gate("pi_legion", "pi-legion", runs=[
     script_run("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts",
-               '["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args],',
+               'const result = Bun.spawnSync(["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {',
                f"daemon-pane.test.ts and daemon-standin.test.ts, run by {at('pi-legion', 'Test pi-legion')}", DAEMON, ["./cmd/daemon-pane"], mode="build",
                overlay={f"{DAEMON}/cmd/daemon-pane/main.go": "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go"}),
-    script_run("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts",
-               '["go", "test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],',
-               f"daemon-pane.test.ts, run by {at('pi-legion', 'Test pi-legion')}", DAEMON, ["./cmd/daemon-pane"], mode="test",
-               overlay={f"{DAEMON}/cmd/daemon-pane/main.go": "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go",
-                        f"{DAEMON}/cmd/daemon-pane/main_test.go": "packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go"}),
     script_run("packages/pi-legion/scripts/skill-scenarios/label-texts.sh",
                'go test -c -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api',
                "`label-texts.sh build`, which rig.sh batch-scored runs in a build pod's scored Job (scored-job.sh), "
-               f"and in {at('pi-legion', 'Test pi-legion')} for each of the two batches of "
+               f"and in {at('pi-legion', 'Test pi-legion')} for each of the two labels of the one batch of "
                "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice`; label-texts.test.ts runs this line with a planted go",
                DAEMON, ["./internal/workflow", "./internal/daemon", "./internal/api"], mode="test"),
-    # The kept-notice row runs a child owner's whole run through rig.sh: each batch builds the
-    # Envoy listener and runs the connections program, and each run starts its own Dispatch
-    # server through run-server.sh, all three of the envoy module.
+    # The kept-notice row runs a child owner's whole run through rig.sh: its one batch builds the
+    # Envoy listener and runs the connections program, and each of its two runs starts its own
+    # Dispatch server through run-server.sh, all three of the envoy module.
     script_run("packages/pi-legion/scripts/skill-scenarios/rig.sh",
                '(cd "$root/packages/envoy" && go build -o "$S/envoy-listener" ./cmd/listener)',
                "rig.sh's listener_up, which each batch's services_up runs: "
-               f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs two batches in {at('pi-legion', 'Test pi-legion')}",
+               f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs one batch in {at('pi-legion', 'Test pi-legion')}",
                ENVOY, ["./cmd/listener"], mode="build"),
     script_run("packages/pi-legion/scripts/skill-scenarios/rig.sh",
                'per_run=$(cd "$root/packages/envoy" && go run ./internal/dispatch/store/cmd/connections -process) &&',
                "rig.sh's connections_needed, which each batch's services_up runs: "
-               f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs two batches in {at('pi-legion', 'Test pi-legion')}",
+               f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs one batch in {at('pi-legion', 'Test pi-legion')}",
                ENVOY, ["./internal/dispatch/store/cmd/connections"], mode="build"),
     script_run(RUN_SERVER, DISPATCH_SERVER_BUILD,
                "started by rig.sh's start_dispatch for each run's own Dispatch, each run of "
@@ -81,7 +76,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                              "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies it beside rig.sh, and "
                                              "`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#pgUrl` copies it into its scratch checkout beside rig.sh"),
     (".omp-pin", "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies .omp-pin"),
-    ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts", "`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts#goInDaemonModule` writes the overlay and runs go run, go test -c and its test binary"),
+    ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts", "`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts#runDaemonPane` writes the overlay and runs go run"),
     ("packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "`packages/pi-legion/scripts/skill-scenarios/label-texts.sh#compile` runs go test -c of three daemon packages"),
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")

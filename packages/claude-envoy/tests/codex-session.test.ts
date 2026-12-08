@@ -3,7 +3,11 @@ import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
-import { agentStreamControlSubject, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
+import {
+  AGENT_STREAM_PROTOCOL,
+  agentStreamControlSubject,
+  IDEMPOTENCY_KEY_COMMITTED,
+} from "@legion/contracts"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
@@ -394,6 +398,43 @@ describe("the Codex live view", () => {
       frames: [],
     })
     stream.stop()
+  })
+
+  test("ignores an interrupt and still replays the conversation", async () => {
+    const nats = new FakeNats()
+    const stream = startCodexAgentStream({ connection: nats, sessionId: "s2" })
+    const subject = agentStreamControlSubject("s2")
+    try {
+      stream.event({ at: 1, id: "u1", kind: "user", text: "keep this conversation" })
+      nats.emit(
+        subject,
+        JSON.stringify({ type: "interrupt", turnId: "some-turn", v: AGENT_STREAM_PROTOCOL }),
+        "_INBOX.stop",
+      )
+      nats.emit(subject, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
+      nats.emit(
+        subject,
+        JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }),
+        "_INBOX.replay",
+      )
+      await waitFor(
+        async () => nats.repliesOn("_INBOX.replay").length > 0,
+        "the replay after interrupt",
+      )
+      expect(nats.repliesOn("_INBOX.stop")).toEqual([])
+      expect(JSON.parse(nats.repliesOn("_INBOX.replay")[0] ?? "null")).toMatchObject({
+        frames: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "message",
+            message: expect.objectContaining({
+              parts: [{ text: "keep this conversation", type: "text" }],
+            }),
+          }),
+        ]),
+      })
+    } finally {
+      stream.stop()
+    }
   })
 
   // Under a broker token the connection is admitted as one session at a time, and the server
