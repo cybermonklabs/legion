@@ -237,3 +237,49 @@ func TestStoredTextReadRendersAVersionOfAnotherRendererVersion(t *testing.T) {
 		t.Fatalf("the read rendered the document %d times, want %d", counted, storedTextReadRendersUnserved)
 	}
 }
+
+// A paragraph line whose colon follows a no-break space reads as a directive to the browser
+// editor's reading, which trims that space, and renderer version 4 wrote the colon as it is: a
+// version that renderer stored holds `\u00a0:0{x}`, which Parse refuses. That version is not this
+// build's to serve, so the read renders the document again and answers this build's escaped
+// colon, which Parse reads back.
+func TestStoredTextReadRendersAVersionWhoseRendererWroteADirectiveLikeLineAsItIs(t *testing.T) {
+	// Not parallel: it records every document render the process makes in the package variable
+	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
+	// the tests beside it.
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	const written = "\u00a0\\:0{x}\n"
+	seedSettledDocument(t, service, artifactID, written)
+	// unescapedColonRenderer is the last renderer version that wrote such a colon as it is, and
+	// stale is what it wrote of this document.
+	const unescapedColonRenderer, stale = 4, "\u00a0:0{x}\n"
+	if _, err := pmdoc.Parse(stale); err == nil {
+		t.Fatalf("Parse(%q) read the stale rendering, want it refused as a directive", stale)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		update artifact_versions set markdown = $2, renderer_version = $3
+		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+	`, artifactID, stale, unescapedColonRenderer); err != nil {
+		t.Fatalf("store renderer version %d's rendering as the latest version: %v", unescapedColonRenderer, err)
+	}
+
+	renders := countRenders(t)
+	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	counted := len(renders())
+	if err != nil {
+		t.Fatalf("read the document's text: %v", err)
+	}
+	if markdown != written {
+		t.Fatalf("the read answered %q, want this build's rendering %q", markdown, written)
+	}
+	if _, err := pmdoc.Parse(markdown); err != nil {
+		t.Fatalf("Parse(%q) = %v, want the read's answer read back", markdown, err)
+	}
+	if token == "" {
+		t.Fatal("the read answered no document token")
+	}
+	if counted != storedTextReadRendersUnserved {
+		t.Fatalf("the read rendered the document %d times, want %d", counted, storedTextReadRendersUnserved)
+	}
+}
