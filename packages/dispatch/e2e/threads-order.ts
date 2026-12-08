@@ -23,7 +23,7 @@ import { hidePhoneOptions } from "./inbox-filter";
 import { inboxPane } from "./inbox-pane";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
 import { chooseView } from "./inbox-view";
-import { settledState } from "./settled";
+import { settledState, standingValue } from "./settled";
 export const ROOT = "How far back does a replay go?";
 /** The six replies, oldest first; the newest two are the ones a collapsing surface keeps. */
 export const REPLIES = [1, 2, 3, 4, 5, 6].map((place) => `Reply ${place} about the replay budget.`);
@@ -157,9 +157,7 @@ export async function verticalOrder(items: Record<string, Locator>): Promise<str
   }
   const page = parts[0]?.[1].page();
   if (page === undefined) return [];
-  const failure = "a part never stood on the page for one read";
-  let read: number[] | null | undefined;
-  const readTops = async (): Promise<number[] | null> => {
+  const tops = await standingValue("a part", async () => {
     // Every handle is let go only once all have settled, so none taken after another fails
     // outlives the cleanup.
     const taken = await Promise.allSettled(
@@ -172,29 +170,26 @@ export async function verticalOrder(items: Record<string, Locator>): Promise<str
       });
       // A node the page replaced after its handle was taken has left the page or lost its box:
       // take the handles again.
-      read = await page.evaluate(
+      return await page.evaluate(
         (elements) =>
           elements.every((element) => element.getClientRects().length > 0)
             ? elements.map((element) => element.getBoundingClientRect().y)
             : null,
         nodes
       );
-      return read;
     } finally {
       await Promise.all(
         taken.map((result) => (result.status === "fulfilled" ? result.value.dispose() : undefined))
       );
     }
-  };
-  await expect.poll(readTops, { message: failure }).not.toBeNull();
-  // A poll whose row has already ended passes without reading, and leaves no tops behind.
-  const tops = read;
-  if (tops === undefined || tops === null) throw new Error(failure);
+  });
   return parts
     .map(([name], index): [string, number] => {
       // A reading without one part's top is no reading of this layout: no top is made up for it.
       const top = tops[index];
-      if (typeof top !== "number") throw new Error(`${failure}: no top for ${name}`);
+      if (typeof top !== "number") {
+        throw new Error(`a part never stood on the page for one read: no top for ${name}`);
+      }
       return [name, top];
     })
     .sort((left, right) => left[1] - right[1])

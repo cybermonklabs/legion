@@ -58,6 +58,7 @@ import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
+import { standingValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 
@@ -1026,9 +1027,8 @@ function markedCard(root: Locator): Locator {
 async function expectUnclippedInCard(words: Locator): Promise<void> {
   // The card can draw its decision text again after the text shows, and a node read after that
   // has left the page and has no box. Such a read answers nothing, so the text is found again.
-  let unclipped: boolean | null | undefined;
-  const read = async () => {
-    unclipped = await words.evaluate((element, cardSelector) => {
+  const unclipped = await standingValue("the card's decision text", () =>
+    words.evaluate((element, cardSelector) => {
       if (!element.isConnected) return null;
       const range = document.createRange();
       range.selectNodeContents(element);
@@ -1046,12 +1046,8 @@ async function expectUnclippedInCard(words: Locator): Promise<void> {
         if (parent.matches(cardSelector)) return true;
       }
       return false;
-    }, CARD);
-    return unclipped;
-  };
-  await expect
-    .poll(read, { message: "the card's decision text never stood on the page for one read" })
-    .not.toBeNull();
+    }, CARD)
+  );
   expect(unclipped, "the card clips its decision text").toBe(true);
 }
 async function expectDecision(

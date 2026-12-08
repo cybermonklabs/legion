@@ -12,6 +12,7 @@ import {
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { conversationTurn, expandedComment } from "./reference-surfaces";
+import { standingValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
@@ -546,21 +547,6 @@ test("a document table edits the clicked cells and saves their words @webkit @fi
   expect(engineTables(stored)).toEqual([[headings, expected, secondRow]]);
 });
 
-/** What one read of a place's table measures. */
-type PlaceReading = {
-  readonly alignment: { readonly leftGap: number; readonly rightGap: number };
-  readonly columns: readonly number[];
-  readonly look: Record<string, string>;
-  readonly width: {
-    readonly actual: number;
-    readonly client: number;
-    readonly expected: number;
-    readonly overflow: string;
-    readonly scroll: number;
-    readonly words: number | undefined;
-  };
-};
-
 async function readPlaceTable(place: string, table: Locator): Promise<Record<string, string>> {
   await expect(table, `${place}: one table`).toHaveCount(1);
   await expect(table, `${place}: table is drawn`).toBeVisible();
@@ -568,13 +554,11 @@ async function readPlaceTable(place: string, table: Locator): Promise<Record<str
   await expect(table.locator("th"), `${place}: column headers`).toHaveText(PLACE_HEADERS);
   await table.page().evaluate(() => document.fonts.ready.then(() => undefined));
   const probe = { capEm: CAP_EM, place };
-  const failure = `${place}: the table never stood on the page for one read`;
   // A host can draw its Markdown again just after its first draw, each time with a new table:
   // the margin decision passage does, up to five times in 50 ms. A table read after such a draw
   // has left the page, so the read answers nothing and the table is found again.
-  let read: PlaceReading | null | undefined;
-  const readTable = async (): Promise<PlaceReading | null> => {
-    read = await table.evaluate((element, { capEm, place }) => {
+  const measured = await standingValue(`${place}: the table`, () =>
+    table.evaluate((element, { capEm, place }) => {
       if (!element.isConnected) return null;
       const cells = [
         ["header cell", "th:first-child"],
@@ -640,13 +624,8 @@ async function readPlaceTable(place: string, table: Locator): Promise<Record<str
           words: long.textContent?.trim().split(/\s+/u).length,
         },
       };
-    }, probe);
-    return read;
-  };
-  await expect.poll(readTable, { message: failure }).not.toBeNull();
-  // A poll whose row has already ended passes without reading, and leaves no reading behind.
-  const measured = read;
-  if (measured === undefined || measured === null) throw new Error(failure);
+    }, probe)
+  );
   const { alignment, columns, look, width } = measured;
   expect(columns, `${place}: four columns in every row`).toEqual([4, 4, 4, 4, 4, 4]);
   expect(width.words, `${place}: a 60-word cell`).toBe(60);
