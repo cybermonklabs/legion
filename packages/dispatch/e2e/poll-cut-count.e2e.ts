@@ -11,11 +11,11 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, recordWireReads, WAITING_COUNT } from "./wire-reads";
 
-// c-count (dispatch://INFRA-8052, the Verification document), steps 2 to 4: the sidebar draws its
-// one number from the count read (`GET /api/v1/me/asks/waiting-count`, whose body is the number
-// alone) plus the credential requests that wait on the reader and the unread threads; the margin
-// draws its owner's open asks from the issue's own ask list; and the project page's Blocked on you
-// pill reads the project's count read. No page of the three reads `GET /api/v1/inbox`.
+// c-count, steps 2 to 4: the sidebar draws its one number from the count read
+// (`GET /api/v1/me/asks/waiting-count`, whose body is the number alone) plus the credential
+// requests that wait on the reader and the unread threads; the margin draws its owner's open asks
+// from the issue's own ask list; and the project page's Blocked on you pill reads the project's
+// count read. No page of the three reads `GET /api/v1/inbox`.
 //
 // The seed and what each surface shows for it:
 // - CORE, alice's project, holds the issue the row opens. On it a session asked an unanchored

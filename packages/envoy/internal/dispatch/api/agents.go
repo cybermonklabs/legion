@@ -206,9 +206,9 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	if !roster.answered {
 		// The roster's reason is the one every process reads, stored on the row beside the
 		// answer, so a refill one process met answers ENVOY_REFILLING here too, with the
-		// Retry-After the listener sent, never the unreachable listener dispatch://INFRA-261
-		// forbids (readIssueListing, the issue list of both versions, refuses a judged filter the
-		// same way).
+		// Retry-After the listener sent, and never ENVOY_UNAVAILABLE: the listener answered, so it
+		// is not unreachable (readIssueListing, the issue list of both versions, refuses a judged
+		// filter the same way).
 		if roster.reason == model.RouteReasonRefilling {
 			writeEnvoyRefilling(w, r, roster.retryAfter)
 			return nil, false

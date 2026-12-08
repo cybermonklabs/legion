@@ -11,7 +11,7 @@ import (
 )
 
 // The count reads answer, from the asks GET /api/v1/inbox lists, the numbers the pages that show
-// no Inbox list draw, so none of them reads the Inbox's rows (dispatch://INFRA-8052, R2):
+// no Inbox list draw, so none of them reads the Inbox's rows:
 // GET /me/asks/waiting-count, the asks waiting on the caller that the sidebar's number adds up;
 // GET /projects/{key}/asks/waiting-count, the same for one project, which the project page's
 // "Blocked on you" pill draws; and GET /me/asks/by-session, each session's counts and issue keys,

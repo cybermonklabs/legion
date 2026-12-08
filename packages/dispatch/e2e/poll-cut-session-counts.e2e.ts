@@ -10,9 +10,9 @@ import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, recordWireReads } from "./wire-reads";
 
-// c-session-counts (dispatch://INFRA-8052, the Verification document), steps 2 and 3: the Agents
-// page and a machine page draw each session's counts from the per-session count read
-// (`GET /api/v1/me/asks/by-session`), not from `GET /api/v1/inbox`, and draw for this seed:
+// c-session-counts, steps 2 and 3: the Agents page and a machine page draw each session's counts
+// from the per-session count read (`GET /api/v1/me/asks/by-session`), not from `GET /api/v1/inbox`,
+// and draw for this seed:
 // - the Asker's question on alice's issue A waits on her: `Needs you 1`, and its pane on the
 //   machine page is in `needs-you`;
 // - the Waiter's question on alice's issue B, which alice answered in its thread, waits on the

@@ -14,18 +14,17 @@ import {
 import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
-// When the reader's ask counts are read again (decision 6 of dispatch://INFRA-8052's plan, one row
-// here for each row of its table). The counts hold no row, so no rule that tests the Inbox's
-// cached rows can decide them: an event that can move one of them refreshes the prefix all three
-// sit under, and an event that cannot moves none, since every count read the shell makes on every
-// page is a request. The table's row for a write of this tab is held where each write is
+// When the reader's ask counts are read again. The counts hold no row, so no rule that tests the
+// Inbox's cached rows can decide them: an event that can move one of them refreshes the prefix all
+// three sit under, and an event that cannot moves none, since every count read the shell makes on
+// every page is a request. The refresh after a write of this tab is tested where each write is
 // (`useAskSnooze.test.tsx`, `useAskHandOn.test.tsx`, and the answer rows of `Inbox.test.tsx`).
 //
-// The table's row for an issue event of an unknown type has no row here. `ownerTargets` refreshes
-// the counts in its last branch, beside the Inbox, for an issue event no branch above routes, but
-// every type this build knows is routed by one, and `eventRefreshTargets` cannot be given a type it
-// does not know (`questionMapTargets` has no rule for it); an event of a type the build cannot read
-// takes `unknownEventTargets` instead, which refreshes no Inbox read and no count read.
+// This file tests no issue event of an unknown type. `ownerTargets` refreshes the counts in its
+// last branch, beside the Inbox, for an issue event no branch above routes, but every type this
+// build knows is routed by one, and `eventRefreshTargets` cannot be given a type it does not know
+// (`questionMapTargets` has no rule for it); an event of a type the build cannot read takes
+// `unknownEventTargets` instead, which refreshes no Inbox read and no count read.
 
 /** The three count reads: the shell's waiting count, the project page's, and the sessions'. */
 const COUNT_KEYS = [
