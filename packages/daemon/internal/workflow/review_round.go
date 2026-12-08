@@ -45,21 +45,17 @@ import (
 // the record holds exactly what the worker is sent.
 //
 // A role the deployment or the issue's plan defines whose step at step is of the type review
-// is named the commit its row holds, read by the same rules, in its own sentence, ` Last reviewed
-// commit: <sha>.` (record.PhaseRow.ReviewedHead, which the workflow's recordStepReview writes for
-// a review step alone), and where its row holds none, the commit another agent's review step on
-// the task read, ` Commit another agent's review read: <sha>.` (record.AnotherAgentsReview over
-// rows, the issue's phases rows), so a review step whose agent has no review of its own on the
-// task reads the whole change and sees what changed since, as the reviewer does. It is told no
-// `none`: where it gets neither sentence it has no commit to read from, as in its first run of a
-// generation with no other agent's review before it. Such a step reports with its verdict and
-// submits no review of GitHub's, so it gets no entry's sentence. A step of any other type gets
-// neither sentence, though its row can hold a commit: a version of the plan that gives a stopped
-// task's role another type keeps the row of each of its steps, and the commit an earlier review
-// step of the role read with it, since only the clear of a generation empties the commit. So the
-// type is the one stored, the plan in force as the task is named, gives the step, never a type the
-// row was written under.
-func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, rows []record.PhaseRow) string {
+// is named its agent's newest reviewed commit on the same task and role, in its own sentence,
+// ` Last reviewed commit: <sha>.` (record.PhaseRow.ReviewedHead). Where it holds none, other is
+// the newest head another agent reviewed on that task and role (record.AnotherAgentsReview),
+// including the same place, named as ` Commit another agent's review read: <sha>.`.
+// An agent with no review of its own reads the whole change. It gets no `none`: where it gets
+// neither sentence, no agent has reviewed this task yet. Such a step reports its verdict and
+// submits no GitHub review, so it gets no entry sentence. A step of any other type gets neither
+// sentence, though its row keeps the history earlier review steps wrote. Changing back to review
+// restores that agent's history; only a new generation clears it. The type is the one the plan
+// in force gives the step, never a type the row was written under.
+func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, other string) string {
 	if role != claim.RoleReviewer {
 		switch {
 		case !stepTypeNamesTheRound(role, at) || stepTypeOf(stored, row) != plan.TypeReview:
@@ -67,7 +63,7 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *
 		case row.ReviewedHead != "":
 			return task + reviewround.CommitSentence(row.ReviewedHead)
 		}
-		return task + reviewround.AnotherAgentsSentence(record.AnotherAgentsReview(rows, row))
+		return task + reviewround.AnotherAgentsSentence(other)
 	}
 	if at != phase.Reviewing {
 		return task + reviewround.Sentences("", 0)
@@ -77,6 +73,36 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *
 		entry = row.Entry
 	}
 	return task + reviewround.Sentences(row.ReviewedHead, entry)
+}
+
+// otherReviewForRound reads the other-agent head only for a custom review step. The builtin
+// reviewer receives only its own head or none, and other step types receive no review sentence.
+func otherReviewForRound(issue record.Issue, at phase.Phase, stored *record.StoredPlan, rows []record.PhaseRow, row record.PhaseRow) (string, error) {
+	if !recordsSteps(issue) || row.Role == claim.RoleReviewer || !stepTypeNamesTheRound(row.Role, at) || stepTypeOf(stored, row) != plan.TypeReview ||
+		row.ReviewedHead != "" || row.StepTask == "" {
+		return "", nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.AnotherAgentsReview(project, rows, row)
+}
+
+// recordReview writes head as the commit the review of row's worker read: into the row's history
+// under that worker (record.RecordReview) and as the row's own commit. An issue whose key names no
+// claim (recordsSteps) has no worker to file it under, and no entry of it reads the history, so
+// it keeps only the row's own commit, as before the history.
+func recordReview(issue record.Issue, row *record.PhaseRow, head string) error {
+	if !recordsSteps(issue) {
+		row.ReviewedHead = head
+		return nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
+	}
+	return record.RecordReview(project, row, head)
 }
 
 // stepTypeNamesTheRound says whether the type of the step a task of role runs decides the sentences

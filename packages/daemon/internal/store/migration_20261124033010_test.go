@@ -96,7 +96,7 @@ func TestThePlanWayBacksRunOnceForEachProjectOfADatabase(t *testing.T) {
 	for _, project := range []string{"LEGION", "OTHER"} {
 		// plan_roles holds a foreign key on issue_plans, so the drop of issue_plans is refused while
 		// the table stands: each project's rollback runs the way back of plan_roles first, as that
-		// migration's header and docs/kubernetes.md say. Its two statements run again with no error.
+		// migration's header and docs/kubernetes.md say. Its transaction runs again with no error.
 		runPlanRolesWayBack(t, store)
 		for _, block := range []struct{ name, sql string }{
 			{"the way back of the givers of a plan version", givers},

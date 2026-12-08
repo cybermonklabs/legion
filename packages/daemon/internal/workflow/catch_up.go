@@ -397,7 +397,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// role's row, and the type the plan of the scope, the plan in force, gives that row's step.
 	named := NamesTheRound(role)
 	if named {
-		resume = namingTheReviewRound(resume, role, stood, scope.plan, row, workers.rows)
+		other, err := otherReviewForRound(issue, stood, scope.plan, workers.rows, row)
+		if err != nil {
+			return err
+		}
+		resume = namingTheReviewRound(resume, role, stood, scope.plan, row, other)
 	}
 	worker, err := claimNamed(issue, role, token)
 	if err != nil {

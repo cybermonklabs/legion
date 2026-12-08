@@ -1204,7 +1204,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
 				"issue", issue.Key, "pull_request", pr.Number, "head", reviewer.Decision.Head, "footer_entry", fact.LegionEntry(), "entry", reviewer.Entry)
 		} else {
-			reviewer.ReviewedHead = reviewer.Decision.Head
+			if err := recordReview(*issue, &reviewer, reviewer.Decision.Head); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	}
 	if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {

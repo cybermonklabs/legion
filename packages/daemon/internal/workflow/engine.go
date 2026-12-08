@@ -1541,7 +1541,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		row.Decision = &decision
 	}
 	if current && issue.Phase == phase.Step {
-		e.recordStepReview(ctx, s.walk, &row, fact)
+		if err := e.recordStepReview(ctx, *issue, s.walk, &row, fact); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return intake.Result{}, err
@@ -1623,17 +1625,17 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // before handoff persists it once. Only the current step reaches this call. The entry and task
 // fences (stepCommitStays) leave the earlier commit in place and log the same reason when a
 // completion cannot move it.
-func (e *Engine) recordStepReview(ctx context.Context, w Walk, row *record.PhaseRow, fact intake.HandoffComplete) {
+func (e *Engine) recordStepReview(ctx context.Context, issue record.Issue, w Walk, row *record.PhaseRow, fact intake.HandoffComplete) error {
 	step, ok := w.stepAt(w.Place)
 	if !ok || claim.Role(step.Role) != fact.Role || step.Type != plan.TypeReview {
-		return
+		return nil
 	}
 	if why := stepCommitStays(fact, *row); why != "" {
 		e.logOnCommit(ctx, stepCommitStaysLog+why, "issue", fact.Issue, "role", fact.Role, "task", w.Task,
 			"step", w.Place.Position, "commit", fact.Commit, "completion_entry", fact.Entry, "entry", row.Entry)
-		return
+		return nil
 	}
-	row.ReviewedHead = fact.Commit
+	return recordReview(issue, row, fact.Commit)
 }
 
 // stepCommitStaysLog begins the line recordStepReview logs for a completion of a review step that

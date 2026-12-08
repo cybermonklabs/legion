@@ -295,6 +295,7 @@ func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string,
 	var standsIn phase.Phase
 	var row record.PhaseRow
 	var rows []record.PhaseRow
+	var other string
 	if standing != nil {
 		if rows, err = store.Phases(ctx, tx, issue); err != nil {
 			return "", err
@@ -305,8 +306,11 @@ func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string,
 				return "", err
 			}
 		}
+		if other, err = otherReviewForRound(*standing, standsIn, stored, rows, row); err != nil {
+			return "", err
+		}
 	}
-	return namingTheReviewRound(task, role, standsIn, stored, row, rows), nil
+	return namingTheReviewRound(task, role, standsIn, stored, row, other), nil
 }
 
 // status queues the Dispatch write for a status the workflow has just given issue. reason is the
@@ -1024,7 +1028,11 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			if err != nil {
 				return err
 			}
-			work, marks.roundNamed = namingTheReviewRound(work, role, at, s.plan, row, rows), true
+			other, err := otherReviewForRound(s.issue, at, s.plan, rows, row)
+			if err != nil {
+				return err
+			}
+			work, marks.roundNamed = namingTheReviewRound(work, role, at, s.plan, row, other), true
 		}
 	}
 	marks.workers = workers
@@ -1697,7 +1705,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	// force as the entry is raised.
 	raised := row
 	raised.EntryTask = sent
-	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, s.plan, raised, rows)
+	other, err := otherReviewForRound(issue, issue.Phase, s.plan, rows, raised)
+	if err != nil {
+		return 0, "", err
+	}
+	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, s.plan, raised, other)
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return 0, "", err
 	}
@@ -1751,13 +1763,26 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 // (record.NoRowOfTheStep) it is now with no handoff (phaseHandoff), stamped with the step, so the
 // new row carries the record the role named last and the counts of its rounds, and the row of the
 // role's other step keeps its report. The role's row now (record.RowNow) is raised as it stands,
-// on the step it names. Once token names the entering worker, history belongs to that worker:
-// a reused row loses a different worker's head, and a new step takes this worker's newest head
-// among the role's earlier rows. Empty and explicit own claims compare as one (rowWorker).
+// on the step it names. Before an entry replaces the claim or number, a reused row folds its
+// legacy head under its stored worker. Every entering worker takes its newest review on this
+// task and role, even on a reused row; every other worker's history stays. A new place inherits
+// no map from now. Empty and explicit own claims compare as one (record.WorkerClaimOfRow).
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
 	role claim.Role, token claim.Token,
 ) (record.PhaseRow, error) {
 	row, place, found := roleRowIn(rows, issue, w, role)
+	var project string
+	if recordsSteps(issue) {
+		var err error
+		if project, err = claim.ProjectToken(issue.Project); err != nil {
+			return record.PhaseRow{}, err
+		}
+		if found != record.NoRowOfTheStep {
+			if row.Reviews, err = record.ReviewHistory(project, row); err != nil {
+				return record.PhaseRow{}, err
+			}
+		}
+	}
 	switch found {
 	case record.RowOfTheStep:
 		row.LastHandoff = now.LastHandoff
@@ -1769,31 +1794,23 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	case record.NoRowOfTheStep:
 		row = phaseHandoff{}.onto(now)
 		row.StepTask, row.StepPlace = w.Task, place.Position
+		row.Reviews = nil
+		if token != "" && w.Stored {
+			row.ReviewedHead = ""
+		}
 	}
 	if token != "" && w.Stored {
-		if found == record.NoRowOfTheStep {
-			var history record.PhaseRow
-			for _, earlier := range rows {
-				if earlier.Role != role || earlier.ReviewedHead == "" {
-					continue
-				}
-				owner, err := rowWorker(issue, role, earlier)
-				if err != nil {
-					return record.PhaseRow{}, err
-				}
-				if owner == token {
-					history = record.PhaseRowOf([]record.PhaseRow{history, earlier}, role)
-				}
+		row.Issue, row.Role = issue.Key, role
+		own, err := record.LatestReview(project, rows, row, token)
+		if err != nil {
+			return record.PhaseRow{}, err
+		}
+		row.ReviewedHead = own.Head
+		if own.Head != "" {
+			if row.Reviews == nil {
+				row.Reviews = make(map[claim.Token]record.ReviewRead, 1)
 			}
-			row.ReviewedHead = history.ReviewedHead
-		} else {
-			owner, err := rowWorker(issue, role, row)
-			if err != nil {
-				return record.PhaseRow{}, err
-			}
-			if owner != token {
-				row.ReviewedHead = ""
-			}
+			row.Reviews[token] = own
 		}
 	}
 	return row, nil

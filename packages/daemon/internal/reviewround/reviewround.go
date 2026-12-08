@@ -6,10 +6,11 @@
 // from the daemon's newsForStart); and the claim's send of a task that no such queue named, a
 // task the release before this one queued or an operator wrote (supervise's Delivery.message),
 // which names neither. Only the workflow writes the commit a review step of a role of the
-// deployment or of the plan names (CommitSentence), and the commit another agent's review on its
-// task read where that step's own row holds none (AnotherAgentsSentence). One reads the two back
-// off a task's end, through Split: the daemon's render of a task that carries news of the approved
-// design, which puts that news before them so that they stay the task's last two.
+// deployment or of the plan names (CommitSentence), and the newest commit another agent reviewed
+// on the same task and role where this agent has no review of its own (AnotherAgentsSentence).
+// Review history survives agent changes at the same place; a new generation clears it. One reads
+// the reviewer's two sentences back off a task's end, through Split: the daemon's render of a task
+// that carries news of the approved design puts that news before them so that they stay last.
 package reviewround
 
 import (

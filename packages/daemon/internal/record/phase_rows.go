@@ -1,6 +1,8 @@
 package record
 
 import (
+	"maps"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
@@ -86,28 +88,100 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 	return PhaseRow{Role: role, StepTask: task, StepPlace: place}, NoRowOfTheStep
 }
 
-// AnotherAgentsReview is the commit another agent's review on row's task read, which the task of a
-// review step of a role of the deployment or of the plan names where its own row holds no commit
-// (reviewround.AnotherAgentsSentence, workflow's namingTheReviewRound), among rows: where row holds
-// no commit of its own (ReviewedHead "") and names the agent whose runs wrote it (a claim on a row
-// of a step), the commit held by the row of row's role on row's task at the nearest earlier place,
-// from 1, whose agent (its Claim) is another than row's and whose review read one. "" for every
-// other row: one that holds a commit, one that names no step's agent, and one with no such row
-// before it. A row holds no commit while its agent has no review of its own on the task, so such
-// an agent reads the whole change and is told what another agent's review read, so it can see what
-// changed since.
-func AnotherAgentsReview(rows []PhaseRow, row PhaseRow) string {
-	if row.ReviewedHead != "" || row.StepTask == "" || row.Claim == "" {
-		return ""
+// ReviewHistory copies row's review history before a caller changes its claim or entry. An empty
+// map with a head is a legacy row: its stored worker read that head at its stored entry. No
+// metadata about displaced agents can be recovered from such a row.
+func ReviewHistory(project string, row PhaseRow) (map[claim.Token]ReviewRead, error) {
+	if len(row.Reviews) != 0 || row.ReviewedHead == "" {
+		return maps.Clone(row.Reviews), nil
 	}
-	commit, nearest := "", 0
+	agent, err := WorkerClaimOfRow(project, row.Issue, row.Role, row)
+	if err != nil {
+		return nil, err
+	}
+	return map[claim.Token]ReviewRead{agent: {Head: row.ReviewedHead, Entry: row.Entry}}, nil
+}
+
+// RecordReview records the current worker's head at row's current entry, retaining every other
+// agent's head. The caller has already applied its review's head, entry, task and claim fences.
+func RecordReview(project string, row *PhaseRow, head string) error {
+	agent, err := WorkerClaimOfRow(project, row.Issue, row.Role, *row)
+	if err != nil {
+		return err
+	}
+	history, err := ReviewHistory(project, *row)
+	if err != nil {
+		return err
+	}
+	if history == nil {
+		history = make(map[claim.Token]ReviewRead, 1)
+	}
+	history[agent] = ReviewRead{Head: head, Entry: row.Entry}
+	row.Reviews, row.ReviewedHead = history, head
+	return nil
+}
+
+// LatestReview is agent's newest review on row's task and role, including row in place of its
+// stored snapshot. Copying this record to a new place must keep its original entry.
+func LatestReview(project string, rows []PhaseRow, row PhaseRow, agent claim.Token) (ReviewRead, error) {
+	var newest ReviewRead
+	err := reviewsOnTask(project, rows, row, func(token claim.Token, read ReviewRead) {
+		if token == agent && (read.Entry > newest.Entry || newest.Head == "") {
+			newest = read
+		}
+	})
+	return newest, err
+}
+
+// AnotherAgentsReview is the newest head another agent reviewed on row's task and role, including
+// the same place and places reused after later reviews. A row with its own head needs none, and
+// a row of no task has no other-agent history. Entries are comparable only within this role;
+// equal entries break ties by token. An implicit own claim is normalized by WorkerClaimOfRow.
+func AnotherAgentsReview(project string, rows []PhaseRow, row PhaseRow) (string, error) {
+	if row.ReviewedHead != "" || row.StepTask == "" {
+		return "", nil
+	}
+	agent, err := WorkerClaimOfRow(project, row.Issue, row.Role, row)
+	if err != nil {
+		return "", err
+	}
+	var newest ReviewRead
+	var owner claim.Token
+	err = reviewsOnTask(project, rows, row, func(token claim.Token, read ReviewRead) {
+		if token != agent && (newest.Head == "" || read.Entry > newest.Entry || read.Entry == newest.Entry && token > owner) {
+			newest, owner = read, token
+		}
+	})
+	return newest.Head, err
+}
+
+// reviewsOnTask visits stored records on row's task and role, with row replacing its snapshot.
+// A moved row of no step is outside the task filter already. Snapshot legacy heads retain their
+// stored owners; row's map has already been folded before entry changed its claim and number.
+func reviewsOnTask(project string, rows []PhaseRow, row PhaseRow, visit func(claim.Token, ReviewRead)) error {
 	for _, other := range rows {
-		if other.Role == row.Role && other.StepTask == row.StepTask && other.StepPlace > nearest && other.StepPlace < row.StepPlace &&
-			other.Claim != "" && other.Claim != row.Claim && other.ReviewedHead != "" {
-			commit, nearest = other.ReviewedHead, other.StepPlace
+		if other.Issue != row.Issue || other.Role != row.Role || other.StepTask != row.StepTask || other.StepPlace == row.StepPlace {
+			continue
+		}
+		if len(other.Reviews) == 0 && other.ReviewedHead != "" {
+			agent, err := WorkerClaimOfRow(project, other.Issue, other.Role, other)
+			if err != nil {
+				return err
+			}
+			visit(agent, ReviewRead{Head: other.ReviewedHead, Entry: other.Entry})
+		}
+		for token, read := range other.Reviews {
+			if read.Head != "" {
+				visit(token, read)
+			}
 		}
 	}
-	return commit
+	for token, read := range row.Reviews {
+		if read.Head != "" {
+			visit(token, read)
+		}
+	}
+	return nil
 }
 
 // rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose

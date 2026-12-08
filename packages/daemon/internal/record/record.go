@@ -1592,6 +1592,13 @@ func (m EventMark) ID() int64 {
 	return 0
 }
 
+// ReviewRead is the head an agent reviewed and the entry of that review. Entries order reviews
+// only within one issue and role; entries of different roles are not comparable.
+type ReviewRead struct {
+	Head  string `json:"head"`
+	Entry int64  `json:"entry"`
+}
+
 // PhaseRow is the durable part of a role's work on one place of an issue's task — a step, the
 // retro or the merge (StepTask, StepPlace) — or on the issue where it has no plan rows; live claim
 // facts are joined for state.
@@ -1668,16 +1675,23 @@ type PhaseRow struct {
 	// A review-typed step of a deployment or plan role records its completion's commit instead,
 	// only for the current step and its current entry with EntryTask present (recordStepReview,
 	// stepCommitStays). A completion at no commit or outside those fences leaves it unchanged.
-	// It belongs to the agent whose Claim the row names, not to every agent of its Role. After
-	// resolving its worker, a start clears another agent's inherited head; a new step takes that
-	// worker's newest head from the role's earlier rows (enter, stepRunRow).
+	// On a plan run it is the entering agent's newest head on this task, not another agent's
+	// head or a head from another task (enter, stepRunRow). Reviews keeps every agent's record
+	// even when another agent enters and reviews at this same place. Entry resolution copies
+	// forward the agent's own record without changing the entry at which it reviewed.
 	// Unlike Decision it outlives a round: clearHandoff keeps it, so a repeat review by the same
 	// agent names its own commit (namingTheReviewRound); another agent can read it only as another
-	// agent's review (AnotherAgentsReview). A new generation clears it (Store.ClearGeneration)
-	// and EntryTask, so late reviews of the old entry move nothing. A carried hand-over keeps
-	// its rows and their commits. Empty until a fenced review records one, and on rows written
-	// before the column existed.
+	// agent's review (AnotherAgentsReview). A new generation clears it and Reviews
+	// (Store.ClearGeneration) with EntryTask, so late reviews of the old entry move nothing.
+	// A carried hand-over keeps its rows and their history. Empty until a fenced review records
+	// one, and on rows written before the column existed.
 	ReviewedHead string
+	// Reviews keeps the heads each normalized worker claim reviewed at this place, with each
+	// review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and
+	// RecordReview clone before a write. A new place inherits no map; entry resolution takes
+	// only its entering agent's newest record on the same task and role. An empty map with a
+	// ReviewedHead is a legacy row, attributed to its stored worker at its stored entry.
+	Reviews map[claim.Token]ReviewRead
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
 	// then. The reviewer's orders the reviews its round receives against the completion (workflow's
 	// reviewersAnswer and answerSkew), and is read only for a completed round (Completed). It can

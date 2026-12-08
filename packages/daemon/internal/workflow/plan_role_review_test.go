@@ -98,7 +98,7 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 				t.Fatalf("the critic's step holds the commit %q after its fail at %s, want %q", head, stepCommitX, kept)
 			}
 			if tc.cleared {
-				if _, err := pool.Exec(t.Context(), "update phases set reviewed_head = '' where issue = $1 and role = 'critic'", key); err != nil {
+				if _, err := pool.Exec(t.Context(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = $1 and role = 'critic'", key); err != nil {
 					t.Fatalf("clear the step's commit: %v", err)
 				}
 			}
@@ -140,7 +140,6 @@ func TestTheTypeOfTheStepInForceDecidesBothCommitSentences(t *testing.T) {
 	}
 	reviewed := record.PhaseRow{Role: "critic", Claim: "legion-acme-k-1-critic", StepTask: "a", StepPlace: 2, ReviewedHead: stepCommitX}
 	unreviewed := record.PhaseRow{Role: "critic", Claim: "legion-acme-k-1-critic-2", StepTask: "a", StepPlace: 3}
-	rows := []record.PhaseRow{reviewed, unreviewed}
 	for _, tc := range []struct {
 		name string
 		typ  plan.Type
@@ -158,7 +157,7 @@ func TestTheTypeOfTheStepInForceDecidesBothCommitSentences(t *testing.T) {
 			if typ := stepTypeOf(stored, tc.row); typ != tc.typ {
 				t.Fatalf("stepTypeOf(step %d) = %q, want %q", tc.row.StepPlace, typ, tc.typ)
 			}
-			if got := namingTheReviewRound(task, "critic", phase.Step, stored, tc.row, rows); got != tc.want {
+			if got := namingTheReviewRound(task, "critic", phase.Step, stored, tc.row, stepCommitX); got != tc.want {
 				t.Errorf("the critic's task at step %d = %q, want %q", tc.row.StepPlace, got, tc.want)
 			}
 		})
@@ -231,8 +230,11 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 				mustTake(t, "the replacement task", applyFacts(t, pool, engine)(planID(key, generation, 3), third))
 				reportsAtEntry(t, pool, engine, "impl-third", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 				returned := roleRowOf(t, pool, engine, key, "critic")
-				if returned.StepTask != "b" || !strings.HasSuffix(returned.EntryTask, reviewround.CommitSentence(stepCommitX)) {
-					t.Fatalf("the returning agent took another agent's newest head or lost its normalized own-claim history: %+v", returned)
+				if returned.StepTask != "b" || returned.ReviewedHead != "" || len(returned.Reviews) != 0 ||
+					strings.Contains(returned.EntryTask, reviewround.CommitLabel) ||
+					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) ||
+					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitY)) {
+					t.Fatalf("the replacement task inherited review history from task a: %+v", returned)
 				}
 			}
 		})
@@ -277,5 +279,72 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 				t.Fatalf("the next reviewer inherited or lost another agent's history: %+v, want %q", next, want)
 			}
 		})
+	}
+}
+
+// Entry counters belong to roles. Even a shared claim key must not let one role's high counter
+// replace another role's own review, or supply its other-agent sentence.
+func TestReviewHistoryKeepsRoleEntryCountersSeparate(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Project: "LEGION", Phase: phase.Step}
+	shared := claim.Token(treeRoleToken(t, issue.Key, "critic"))
+	steps := []record.PlanStep{
+		{Task: "a", Position: 1, Role: "critic", Type: plan.TypeReview},
+		{Task: "a", Position: 2, Role: "auditor", Type: plan.TypeReview},
+		{Task: "a", Position: 3, Role: "critic", Type: plan.TypeReview},
+		{Task: "a", Position: 4, Role: "auditor", Type: plan.TypeReview},
+	}
+	stored := &record.StoredPlan{Steps: map[string][]record.PlanStep{"a": steps}}
+	for _, tc := range []struct {
+		role      claim.Role
+		place     int
+		head      string
+		otherHead string
+	}{
+		{role: "critic", place: 3, head: stepCommitX, otherHead: stepCommitY},
+		{role: "auditor", place: 4, head: stepCommitY, otherHead: stepCommitX},
+	} {
+		for _, hasOwn := range []bool{true, false} {
+			name := string(tc.role) + "/new agent"
+			if hasOwn {
+				name = string(tc.role) + "/returning agent"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				rows := []record.PhaseRow{
+					{Issue: issue.Key, Role: "critic", Claim: shared, StepTask: "a", StepPlace: 1, Entry: 1,
+						ReviewedHead: stepCommitX, Reviews: map[claim.Token]record.ReviewRead{shared: {Head: stepCommitX, Entry: 1}}},
+					{Issue: issue.Key, Role: "auditor", Claim: shared, StepTask: "a", StepPlace: 2, Entry: 100,
+						ReviewedHead: stepCommitY, Reviews: map[claim.Token]record.ReviewRead{shared: {Head: stepCommitY, Entry: 100}}},
+					{Issue: issue.Key, Role: tc.role, Claim: shared, StepTask: "a", StepPlace: tc.place},
+				}
+				token := shared
+				if !hasOwn {
+					token = claim.Token(treeRoleToken(t, issue.Key, tc.role)) + "-2"
+				}
+				walk := Walk{Stored: true, Task: "a", Steps: steps, Place: record.TaskPlace{Kind: record.PlaceStep, Position: tc.place}}
+				engine := returnEngine()
+				row, err := engine.stepRunRow(t.Context(), nil, issue, walk, rows, record.PhaseRowOf(rows, tc.role), tc.role, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				row.Claim = token
+				wantOwn, wantOther := "", tc.head
+				if hasOwn {
+					wantOwn, wantOther = tc.head, ""
+				}
+				other, err := otherReviewForRound(issue, phase.Step, stored, rows, row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.ReviewedHead != wantOwn || other != wantOther {
+					t.Fatalf("own head %q, other head %q; want %q, %q", row.ReviewedHead, other, wantOwn, wantOther)
+				}
+				task := namingTheReviewRound("Review.", tc.role, phase.Step, stored, row, other)
+				if strings.Contains(task, tc.otherHead) {
+					t.Fatalf("the task received another role's review: %s", task)
+				}
+			})
+		}
 	}
 }

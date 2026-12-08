@@ -1,4 +1,4 @@
--- 20261205150814_plan_roles.up.sql — the roles an owner's plan defines (record's plan.go).
+-- 20261205150814_plan_roles.up.sql — the roles an owner's plan defines and per-agent review heads.
 --
 -- plan_roles holds each role a plan defines with a role block, for an issue at a generation: its
 -- name (the block's id), the version of the plan that wrote it, its type, its model ('' for the
@@ -10,8 +10,17 @@
 -- on no read of the plan document. A role's name is lower case and at most 32 characters, the name
 -- a step of a task can write.
 --
--- The release before this one boots without the table. It names the table in no statement, and
--- it refuses a plan that defines a role, so no plan it takes writes a row here.
+-- phases.reviewed_heads keeps each normalized worker claim's reviewed head and review entry as a
+-- JSON object on the place it reviewed (record.PhaseRow.Reviews). A new generation clears the map
+-- beside reviewed_head; entry resolves the entering agent's own head within its task and role.
+-- Existing rows start with an empty map. Go folds their reviewed_head under the stored worker at
+-- its stored entry when first touched, without inventing displaced agents' history.
+--
+-- The release before names no plan_roles table and refuses a plan that defines a role. Its
+-- phases reads and writes name every column, so the extra defaulted column does not stop it
+-- booting, but it would not clear reviewed_heads with a new generation. The way back must drop
+-- the column before that release runs. Roll-forward recreates an empty map; the current owner's
+-- reviewed_head survives through the legacy fallback, but displaced agents' heads are lost.
 --
 -- The way back below drops the table, so a rollback takes away every role a plan defines. At its
 -- boot, the release before stops each task that still has a step of such a role to run. The
@@ -38,6 +47,7 @@
 --
 -- begin;
 -- drop table if exists plan_roles;
+-- alter table phases drop column if exists reviewed_heads;
 -- delete from schema_version where version = 20261205150814;
 -- commit;
 create table plan_roles (
@@ -51,3 +61,6 @@ create table plan_roles (
   primary key (issue, generation, role),
   foreign key (issue, generation, plan_version) references issue_plans (issue, generation, version) on delete cascade
 );
+
+alter table phases add column reviewed_heads jsonb not null default '{}'::jsonb
+  constraint phases_reviewed_heads_object check (jsonb_typeof(reviewed_heads) = 'object');

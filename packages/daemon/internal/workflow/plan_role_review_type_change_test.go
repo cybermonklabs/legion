@@ -12,9 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// A former review step does not receive its review history after the owner stops the task and
-// changes the role's type to testing. The same agent name and step position keep the earlier
-// phases row, but only the type of the new step decides whether its task names a reviewed commit.
+// Changing a review role to testing suppresses both review sentences but keeps the same agent's
+// earlier history. Changing it back to review restores that head on the same task.
 func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -47,13 +46,21 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 	if second.Entry <= first.Entry {
 		t.Fatalf("the testing step's entry = %d, want a new entry after %d", second.Entry, first.Entry)
 	}
-	if strings.Contains(second.EntryTask, reviewround.CommitLabel) {
+	if strings.Contains(second.EntryTask, reviewround.CommitLabel) ||
+		strings.Contains(second.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
 		t.Errorf("the testing step received review history: %s", second.EntryTask)
+	}
+	mustTake(t, "stop the testing task", apply("stop-testing", ownersStop(t, root, "a")))
+	give(3, plan.TypeReview)
+	reportsAtEntry(t, pool, engine, "impl-3", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
+	third := roleRowOf(t, pool, engine, key, "critic")
+	if third.ReviewedHead != stepCommitX || !strings.HasSuffix(third.EntryTask, reviewround.CommitSentence(stepCommitX)) {
+		t.Fatalf("changing the same agent back to review lost its earlier history: %+v", third)
 	}
 }
 
-// Ownership changes while the role is testing must clear the old review history too. Otherwise
-// changing that same agent back to review would make another agent's head look like its own.
+// Ownership changes while the role is testing must clear the own-head projection, not another
+// agent's history. Changing back to review must never present the earlier agent's head as its own.
 func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -76,6 +83,10 @@ func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.
 	testing := roleRowOf(t, pool, engine, key, "critic")
 	if testing.ReviewedHead != "" {
 		t.Fatalf("the testing agent retained another agent's reviewed head: %+v", testing)
+	}
+	if strings.Contains(testing.EntryTask, reviewround.CommitLabel) ||
+		strings.Contains(testing.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
+		t.Fatalf("the testing agent received a review sentence: %s", testing.EntryTask)
 	}
 	reportsAtEntry(t, pool, engine, "testing-two", key, generation, "critic", "fail", stepCommitY, testing.Entry)
 	mustTake(t, "stop two", applyFacts(t, pool, engine)("stop-two", ownersStop(t, root, "a")))
