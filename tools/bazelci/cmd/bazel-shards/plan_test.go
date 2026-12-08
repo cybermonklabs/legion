@@ -633,7 +633,7 @@ func TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem(t *testing.T) {
 			PatternSets: []configurations.PatternSet{{From: name + "/unit", Patterns: []string{"//" + name + "/..."}}}}
 	}
 	file := configurations.File{Configurations: []configurations.Configuration{
-		shard("notices", "x86-64", "go-notices"), shard("notices-too", "x86-64", "go-notices"), shard("x", "x86-64"), shard("y", "arm64"),
+		shard("corpus", "x86-64", "airlock-fuzz"), shard("corpus-too", "x86-64", "airlock-fuzz"), shard("x", "x86-64"), shard("y", "arm64"),
 		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{},
 			PatternSets: []configurations.PatternSet{{From: "lint/lint", Patterns: []string{"//lint:a"}}}},
 	}}
@@ -643,7 +643,7 @@ func TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem(t *testing.T) {
 	for _, c := range file.Configurations {
 		var got []target
 		for _, label := range map[string][]string{
-			"notices": {"//n:a"}, "notices-too": {"//n:b"}, "x": {"//x:a", "//x:b", "//x:c"}, "y": {"//y:a"}, "lint": {"//lint:a"},
+			"corpus": {"//n:a"}, "corpus-too": {"//n:b"}, "x": {"//x:a", "//x:b", "//x:c"}, "y": {"//y:a"}, "lint": {"//lint:a"},
 		}[c.Name] {
 			got = append(got, target{Label: label})
 		}
@@ -651,9 +651,9 @@ func TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem(t *testing.T) {
 	}
 	// Longest first over two x86-64 entries: //n:a (100) goes to x86-64-1, //x:a (60) and //x:b
 	// (50) to x86-64-2, then //n:b (10) and //x:c (5) to x86-64-1, so x86-64-1 holds both groups
-	// that declare go-notices beside one that declares none, and x86-64-2 neither.
+	// that declare airlock-fuzz beside one that declares none, and x86-64-2 neither.
 	cold := writeColdSeconds(t, t.TempDir(),
-		"notices\t//n:a\t100", "notices-too\t//n:b\t10", "x\t//x:a\t60", "x\t//x:b\t50", "x\t//x:c\t5", "y\t//y:a\t20", "lint\t//lint:a\t15")
+		"corpus\t//n:a\t100", "corpus-too\t//n:b\t10", "x\t//x:a\t60", "x\t//x:b\t50", "x\t//x:c\t5", "y\t//y:a\t20", "lint\t//lint:a\t15")
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
 	var stdout, stderr bytes.Buffer
 	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
@@ -669,7 +669,7 @@ func TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem(t *testing.T) {
 			groups[e.Entry] = append(groups[e.Entry], g.Configuration)
 		}
 	}
-	if want := map[string][]string{"x86-64-1": {"notices", "notices-too", "x"}, "x86-64-2": {"x"}, "arm64-1": {"y"}, "lint": {"lint"}}; !reflect.DeepEqual(groups, want) {
+	if want := map[string][]string{"x86-64-1": {"corpus", "corpus-too", "x"}, "x86-64-2": {"x"}, "arm64-1": {"y"}, "lint": {"lint"}}; !reflect.DeepEqual(groups, want) {
 		t.Fatalf("the entries' groups are %v, want %v", groups, want)
 	}
 
@@ -699,7 +699,7 @@ func TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem(t *testing.T) {
 			got[name] = append([]string{}, restores...)
 		}
 	}
-	if want := map[string][]string{"x86-64-1": {"go-notices"}, "x86-64-2": nil, "arm64-1": nil, "lint": nil}; !reflect.DeepEqual(got, want) {
+	if want := map[string][]string{"x86-64-1": {"airlock-fuzz"}, "x86-64-2": nil, "arm64-1": nil, "lint": nil}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the plan file's entries hold the restores %v, want %v (nil: no restores field)", got, want)
 	}
 	for _, e := range p.entries() {

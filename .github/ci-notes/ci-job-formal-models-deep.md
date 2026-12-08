@@ -28,7 +28,6 @@ Quint legs run simulation and exhaustive TLC where the manifest calls for them. 
 needs Java installs the pinned JRE and Apalache. Lean legs install elan, which no cache holds
 (.github/ci-notes/ci-caches.md#the-elan-home), and check their proofs and
 axioms. The matrix starts PostgreSQL only for Go tests that need it and installs Bun only for a
-generator that needs it. The command prints its summary to the log and to the Actions step
-summary, and the leg uploads the Go test events on failure as well as on success, after the scan
-that no file holds a value of the cache's identity (ci.md#no-upload-holds-a-value-of-the-caches-identity).
+generator that needs it.
+The command prints its summary to the log and to the Actions step summary, and the leg uploads the Go test events on failure as well as on success.
 Each job of the file ends with its ci-ok report, under the caller's id, formal-models-deep.

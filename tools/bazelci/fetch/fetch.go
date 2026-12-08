@@ -27,10 +27,9 @@ import (
 	"strings"
 )
 
-// ApprovedExceptions are the eight targets R13 excepts, sorted: the three tests whose subject is a
-// live fetch and the five image builds whose Dockerfiles fetch their base images and packages
-// (dispatch://INFRA-7803/comment/41eec950-1b2a-49d9-a934-9e802dfd5974). No other target is
-// excepted.
+// ApprovedExceptions are the eight targets allowed to fetch at runtime, sorted: the three tests
+// whose subject is a live fetch and the five image builds whose Dockerfiles fetch their base
+// images and packages. No other target is excepted.
 var ApprovedExceptions = []string{
 	"//.github/ci/jobs:proof_sdk_offline_test",
 

@@ -968,19 +968,6 @@ harness_test(
     ],
 )
 
-# Job test: identity-out.sh, the step before each job's first upload, over Bazel's own captured
-# invocation (bep.json, the compact execution log, the test logs and the disk cache) with dummy
-# values planted in it, in binaries and in .zst, .gz and .zip files.
-harness_test(
-    name = "identity_out_test",
-    src = "identity-out.test.sh",
-    data = [
-        "identity-out.sh",
-        "test-lib.sh",
-        "//tools/bazelci:browser_report_fixtures",
-    ],
-)
-
 # Job test: the check that every checksum a root workspace download needs is committed, and that
 # go work sync changes no go.mod of the modules go.work uses. Not a harness: the check itself,
 # over a copy of the root workspace's go.work, go.work.sum and the go.mod and go.sum of each
@@ -1858,7 +1845,6 @@ exports_files(
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go_build_tags.py",
-        "identity-out.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",

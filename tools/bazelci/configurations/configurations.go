@@ -78,12 +78,10 @@ var gitReads = []string{"order", "stamp"}
 // restores are what a configuration's restores may name, each an Actions cache restore that
 // ci.yaml's shard job runs only where its entry carries it: airlock-fuzz, the airlock model's Go
 // fuzz corpus, which //tests/models:airlock_ci_test copies in through @airlock_fuzz_corpus and the
-// job restores before Bazel runs; and go-notices, main's newest go-notices entry on every run
-// (.github/actions/setup-bazel's input go-notices set to always), the build cache each part of
-// .github/scripts/go-release-notices.sh compiles from, in whichever shard entry the plan puts it.
-// The job reads them off its matrix entry, not the plan's groups: its setup step runs before it
-// downloads the plan.
-var restores = []string{"airlock-fuzz", "go-notices"}
+// job restores before Bazel runs.
+// The job reads the restore off its matrix entry, not the plan's groups: its setup step runs
+// before it downloads the plan.
+var restores = []string{"airlock-fuzz"}
 
 // The database skip reports of bazel-shards report-skips, each the value of database_skips on
 // the shard configuration whose Go test logs it reads.

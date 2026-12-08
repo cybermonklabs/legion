@@ -129,7 +129,7 @@ func declaredFieldsFixture() File {
 	}
 	file.Configurations[0].GitReads = []string{"stamp", "order"}
 	file.Configurations[0].PatternSets[0].FullRunsOnly = true
-	file.Configurations[0].Restores = []string{"go-notices"}
+	file.Configurations[0].Restores = []string{"airlock-fuzz"}
 	file.Configurations[1].DatabaseSkips = BrokerSkips
 	file.Configurations[1].Restores = []string{"airlock-fuzz"}
 	file.Configurations[1].PatternSets[0].HeldBack = "slow_lane"
@@ -178,18 +178,12 @@ func TestReadRefusesADeclaredFieldItCannotHonour(t *testing.T) {
 			`configuration "lints" names the git read "order" twice`},
 		{"the git read stamp without order", func(f *File) { f.Configurations[0].GitReads = []string{"stamp"} },
 			`configuration "reads-git" names the git read stamp and not order`},
-		{"an unknown restore", func(f *File) { f.Configurations[0].Restores = []string{"go-notices", "go-modules"} },
-			`configuration "reads-git" names the restore "go-modules", which is none of airlock-fuzz, go-notices`},
-		{"a repeated restore", func(f *File) { f.Configurations[0].Restores = []string{"go-notices", "go-notices"} },
-			`configuration "reads-git" names the restore "go-notices" twice`},
-		{"a restore of a lint configuration", func(f *File) { f.Configurations[3].Restores = []string{"go-notices"} },
-			`configuration "lints" names the restore "go-notices" and runs in the job lint`},
+		{"an unknown restore", func(f *File) { f.Configurations[0].Restores = []string{"airlock-fuzz", "go-modules"} },
+			`configuration "reads-git" names the restore "go-modules", which is none of airlock-fuzz`},
+		{"a repeated restore", func(f *File) { f.Configurations[0].Restores = []string{"airlock-fuzz", "airlock-fuzz"} },
+			`configuration "reads-git" names the restore "airlock-fuzz" twice`},
 		{"the airlock-fuzz restore of a lint configuration", func(f *File) { f.Configurations[3].Restores = []string{"airlock-fuzz"} },
 			`configuration "lints" names the restore "airlock-fuzz" and runs in the job lint`},
-		{"a restore of a browser configuration", func(f *File) {
-			c := &f.Configurations[0]
-			c.Job, c.BrowserJob = "browser", "alone"
-		}, `configuration "reads-git" names the restore "go-notices" and runs in the job browser`},
 		{"the airlock-fuzz restore of a browser configuration", func(f *File) {
 			c := &f.Configurations[1]
 			c.Job, c.BrowserJob = "browser", "alone"

@@ -169,23 +169,15 @@ checked-out commit's first parent, which is CI_BASE_SHA by the policy above
 
 ### The census of file classes and the ShellCheck error gate
 
-The lint-base configuration's `//.github/scripts:shellcheck_check` runs
-.github/scripts/check-shellcheck.sh with the ShellCheck of the `shellcheck` rows of
-.github/ci-tools.yaml (0.11.0, a `ci_tool` the target holds), with `--norc --severity=error`
-over the `shell`-class files the change adds or changes: `git diff --no-renames --diff-filter=d`
-from the base commit to the checked-out commit, through the pathspec
-`:(attr:quality-class=shell)`. When the change edits .gitattributes, .github/ci-tools.yaml or the
-script, it reads every `shell`-class file instead, because a reclassified file or another
-ShellCheck then reaches files the diff does not list. `--norc` and no `-x` make the result for
-each file depend on that file alone, so once main holds no error, the changed files are the whole
-set that can hold a new one. The base is CI_BASE_SHA (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against),
-which the configuration passes with `--test_env=CI_BASE_SHA`, so the target's key follows the
-base, and which the script fetches from origin, one commit deep and without blobs, where the
-checkout lacks it; the daemon API contract check reads the same commit. When the `shell` class
-lists no tracked file, the check prints UNKNOWN and fails: an edit of .gitattributes that leaves
-the class empty passes the census, since every path still has a value, and would leave this check
-nothing to read and a pass. A typo in one pattern that leaves the class non-empty is the quality
-report's to show, as an unknown class value.
+The lint-base configuration's `//.github/scripts:shellcheck_check` runs .github/scripts/check-shellcheck.sh with the ShellCheck of the `shellcheck` rows of .github/ci-tools.yaml (0.11.0, a `ci_tool` the target holds), with `--norc --severity=error` over the `shell`-class files the change adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the checked-out commit, through the pathspec `:(attr:quality-class=shell)`.
+When the change edits .gitattributes, the script or a ShellCheck row, it reads every `shell`-class file instead, because a reclassified file or another ShellCheck then reaches files the diff does not list.
+The manifest's pins and tools lists contribute rows named shellcheck or starting with shellcheck-.
+An edit of unrelated tool rows keeps the incremental scan.
+When the manifest changed, an unreadable or invalid manifest on either side, or one with no ShellCheck rows, selects the full scan.
+`--norc` and no `-x` make the result for each file depend on that file alone, so once main holds no error, the changed files are the whole set that can hold a new one.
+The base is CI_BASE_SHA (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), which the configuration passes with `--test_env=CI_BASE_SHA`, so the target's key follows the base, and which the script fetches from origin, one commit deep and without blobs, where the checkout lacks it; the daemon API contract check reads the same commit.
+When the `shell` class lists no tracked file, the check prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census, since every path still has a value, and would leave this check nothing to read and a pass.
+A typo in one pattern that leaves the class non-empty is the quality report's to show, as an unknown class value.
 
 The script runs one ShellCheck process per file, with `--` before the file's name. One
 ShellCheck process holds the memory of every file it read, so a process over many files grows
@@ -457,6 +449,11 @@ The harness runs the check with every proxy and package index pointed at a close
 The file retains the published `lint` row of `//.github/scripts:go_release_notices`: 521.0 s, its share of a group in run 47736009707 in which it timed out at 900.7 s.
 That is a historical placement weight, not a passing measurement of the complete notices path.
 The unpublished four-part estimates are not scheduling inputs; the single notices target remains in lint while a native conversion is prepared separately.
+
+### Main's go-notices entry, where a configuration restores it and in place of a go-modules entry
+
+The `go_release_notices` target runs in lint, which passes no `--test_env=HOME`, so its HOME is its test's `$TEST_TMPDIR`, which .bazelrc gives each test through an empty `--test_env=HOME=`.
+It uses the declared `GO_LICENSES_BIN`, not a checker from that HOME or from the restore.
 
 ### The census of file classes and the ShellCheck error gate
 

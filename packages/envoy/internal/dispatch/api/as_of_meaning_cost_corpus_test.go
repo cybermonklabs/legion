@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -36,25 +35,6 @@ const (
 	asOfSyntheticQueryEnv   = "DISPATCH_ASOF_SYNTHETIC_QUERY"
 	asOfSyntheticCutEnv     = "DISPATCH_ASOF_SYNTHETIC_CUT"
 )
-
-// asOfProductionCounts are production's counts, read on 2026-11-24: the windows from GET
-// /api/v1/search/coverage at 13:3xZ (current), every other count from a copy of production's event
-// log, 1,116,567 events from 2026-10-16T05:50:24.691734Z to 2026-11-24T13:41:25.812227Z, by the
-// type of its events. documents, files and images are the artifact.created events of each kind;
-// versions the artifact.version events, over versionedDocuments documents; asks the ask.opened
-// events; messageAnswers the message.answered events, each a reply message.
-var asOfProductionCounts = asOfSyntheticCounts{
-	projects: 22, issues: 13_493,
-	documents: 30_417, files: 29_870, images: 5_377,
-	versions: 321_077, versionedDocuments: 26_714,
-	issueComments: 146_936, documentComments: 861,
-	messages: 29_642, messageAnswers: 2_716,
-	asks: 10_388, askAnswers: 6_647, askEdits: 5_268, askResolutions: 3_613,
-	issueUpdates: 99_681, issueCloses: 10_585, issueClaims: 16_941, issueReleases: 7_222,
-	results: 209_287, childStatuses: 70_343, handoffs: 46_995,
-	issueWindows: 13_490, documentWindows: 1_280_668, commentWindows: 279_605,
-	messageWindows: 56_166, askWindows: 17_717,
-}
 
 // asOfSyntheticQueries are the queries the timed searches send: the plan's three, which
 // TestAsOfCostOnACorpusCopy sends too (asOfCostSearches), and a made-up word. The test refuses
@@ -326,54 +306,4 @@ func asOfSyntheticCheckQueries(t *testing.T, database *store.Store, queries []st
 	if len(shared) > 0 {
 		t.Fatalf("a query shares a lexeme with a text of the corpus, so a keyword leg could match it: %s", strings.Join(shared, "; "))
 	}
-}
-
-// buildAsOfSyntheticCorpus builds the corpus of counts in an empty, migrated database: it writes
-// the event log into corpus.events, derives the present tables from it, fills the keyword table to
-// its newest event, loads the embeddings and builds each index of asOfSyntheticVectorIndexes. It
-// answers the time of each step.
-func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
-	t.Helper()
-	ctx := t.Context()
-	started := time.Now()
-	corpus := newAsOfSyntheticCorpus(t, counts)
-	corpus.copyEvents(t, database)
-	steps := []string{fmt.Sprintf("generation %v (%d events into corpus.events)", time.Since(started).Round(time.Millisecond), len(corpus.events))}
-
-	started = time.Now()
-	if derived, _ := deriveAsOfCorpus(t, database); !derived {
-		t.Fatalf("derived no present table from corpus.events")
-	}
-	// A session's answers are the ask.answered events whose published_destinations hold its
-	// topic, which the outbox records as it publishes each event to the ask's followers, of whom
-	// the session that opened the ask is one. No event of the log holds them, and the derivation
-	// writes none.
-	tag, err := database.Pool.Exec(ctx, `
-		update public.events e
-		   set published_destinations = array[$1 || (a.author->>'id')]
-		  from public.asks a
-		 where e.type = 'ask.answered' and e.payload->>'id' = a.id::text and a.author->>'kind' = 'session'`,
-		contracts.LegacyAgentSubject(""))
-	if err != nil {
-		t.Fatalf("record the destinations of the answers: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.events`); err != nil {
-		t.Fatalf("vacuum the events: %v", err)
-	}
-	t.Logf("recorded the topic of the session that opened each ask as the published destination of its answer (%d events)",
-		tag.RowsAffected())
-	steps = append(steps, fmt.Sprintf("derivation %v", time.Since(started).Round(time.Millisecond)))
-
-	started = time.Now()
-	fillTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.newest)))
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.search_text_versions`); err != nil {
-		t.Fatalf("vacuum the keyword table: %v", err)
-	}
-	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))
-
-	started = time.Now()
-	dropAsOfSyntheticVectorIndexes(t, database)
-	windows := corpus.loadEmbeddings(t, database)
-	steps = append(steps, fmt.Sprintf("load %v (%d windows)", time.Since(started).Round(time.Millisecond), windows))
-	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
