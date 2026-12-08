@@ -279,7 +279,7 @@ func owedColumn(row, column string) string {
 // holds this build's own mark that such a build lists (store_owed_at, blockStand.owed,
 // OwedMarkListed), and the text binds the marking rule as $1; where it is false, the text reads no
 // mark and binds nothing. Where retirements is true, a retired document is no row of it, whatever
-// its row holds (DocumentNotRetired): the block index's owed-document pass lists no retired
+// its row holds (DocumentRetired): the block index's owed-document pass lists no retired
 // document and writes nothing for it (docs' owedDocuments and indexOwedDocument), so a debt its
 // row holds is counted by no reader of the backlog. Where it is false, the database holds no
 // retired document, and the text leaves no document out. A statement that names a table or a
@@ -311,7 +311,7 @@ func OwedBlockIndexDebtsOver(markRule, retirements bool) string {
 		where ` + owed
 	if retirements {
 		debts += `
-		  and ` + DocumentNotRetired("b.artifact_id")
+		  and not ` + DocumentRetired("b.artifact_id")
 	}
 	return debts
 }
@@ -320,16 +320,6 @@ func OwedBlockIndexDebtsOver(markRule, retirements bool) string {
 // and artifact_retirements: the text the tick reads (docs.ReconcileBlockIndex), and the sizing
 // reads on such a database. It binds the marking rule as $1.
 var OwedBlockIndexDebts = OwedBlockIndexDebtsOver(true, true)
-
-// DocumentNotRetired is whether the document whose uuid the SQL expression id names is not retired
-// (artifact_retirements, docs' RetireDocument): documentRetired negated, so it stays a keyed probe
-// of artifact_retirements_pkey for each row the read takes, and a read that walks a partial index
-// in key order still walks it. The block index leaves a retired document out through it: its owed
-// listing (docs' owedDocuments), the owed count its tick logs (docs' ReconcileBlockIndex) and
-// OwedBlockIndexDebtsOver over a database that holds artifact_retirements.
-func DocumentNotRetired(id string) string {
-	return `not (` + documentRetired(id) + `)`
-}
 
 // owedBlockIndexDebtsFrom is the select every owed-debt text shares, so they all date a debt alike.
 const owedBlockIndexDebtsFrom = `

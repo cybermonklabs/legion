@@ -220,15 +220,6 @@ func documentHoldsMention(id string) string {
 	return `(select 1 from refs m where m.from_kind = 'artifact' and m.from_id = ` + id + `::text limit 1) is not null`
 }
 
-// documentRetired is whether the document whose uuid the SQL expression id names is retired
-// (artifact_retirements, docs' RetireDocument): a probe of artifact_retirements_pkey that stops at
-// its first row. It is a scalar subquery, as documentHoldsMention is, so that it stays a keyed
-// probe of each document, which a not exists can be planned out of as an anti-join that hashes
-// every row of artifact_retirements.
-func documentRetired(id string) string {
-	return `(select 1 from artifact_retirements x where x.artifact_id = ` + id + `::uuid limit 1) is not null`
-}
-
 // recordRuleWrites is the record rule's writes (RecordExcerpts), the tail of both recorders'
 // statements, which open with e, the excerpts as $3 to $6 unnest them, and document, one row
 // holding recorded (rule 1 passes: the latest version of the document $1 is not above $2) and
@@ -509,7 +500,7 @@ type ExcerptDrift struct {
 // spent on documents a batch can still record; a row naming an older version is a failure of a
 // version the document has since replaced, and holds nothing back. A retired document
 // (artifact_retirements, docs' RetireDocument) is left out of both arms too, typed or not, by a
-// probe of that table's primary key (documentRetired): a save of it can keep typing no version
+// probe of that table's primary key (DocumentRetired): a save of it can keep typing no version
 // holds in its stored state and writes no version (docs' settlement.commitVersion), so its read
 // may never again be its latest version's text (docs' recordReconciledExcerpts). Listed, a typed
 // one would be read and deferred at each of its due times for ever. The retry reads and the marking
@@ -543,7 +534,7 @@ var driftedExcerptsAtQuery = `
 			where b.artifact_id = owing.from_id::uuid and b.next_attempt_at > coalesce($2::timestamptz, now())
 			  and b.version = (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = b.artifact_id)
 		)
-		  and not ` + documentRetired("owing.from_id") + `
+		  and not ` + DocumentRetired("owing.from_id::uuid") + `
 		order by owing.from_id
 		limit $1
 	) d
@@ -627,7 +618,7 @@ func ClearExcerptBackoff(ctx context.Context, q Execer, fromID string) error {
 // documentOwes is whether the document whose uuid the SQL expression id names owes excerpts, as
 // the drift lists it (driftedExcerptsAtQuery): a mention row of it holds no excerpt version, read
 // through refs_excerpt_drift, or it is owed whole (documentOwedWhole) and holds a mention
-// (documentHoldsMention), and it is not retired (documentRetired), since the drift lists a
+// (documentHoldsMention), and it is not retired (DocumentRetired), since the drift lists a
 // retired document in neither arm. The retry reads count a backoff row by it, so the row of a
 // retired document is deleted and counts for no retry, and the reconciliation, whose record writes
 // nothing for a retired document (docs' recordReconciledExcerpts), stamps none of its rows and ends
@@ -635,7 +626,7 @@ func ClearExcerptBackoff(ctx context.Context, q Execer, fromID string) error {
 func documentOwes(id string) string {
 	return `((exists (select 1 from refs r where r.from_kind = 'artifact' and r.excerpt_version is null and r.from_id = ` + id + `::text)
 		or (` + documentOwedWhole(id) + ` and ` + documentHoldsMention(id) + `))
-		and not ` + documentRetired(id) + `)`
+		and not ` + DocumentRetired(id) + `)`
 }
 
 // settledExcerptBackoff opens both retry reads with settled, the delete of every backoff row whose
@@ -882,7 +873,7 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 // pass.
 //
 // It leaves a retired document (artifact_retirements, docs' RetireDocument) as it is, its rows,
-// its freshness and its owed row, in its walk and in its statement alike (documentRetired). A save
+// its freshness and its owed row, in its walk and in its statement alike (DocumentRetired). A save
 // of a retired document can keep typing no version holds and writes no version, so the drift and
 // the retry reads leave it out whatever it owes, typed or not (DriftedExcerptsAt), and the
 // reconciliation's record and the block index's owed-document pass write nothing for it under the
@@ -944,7 +935,7 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 // mention, that are not retired, and whose freshness and owed row are both missing or below their
 // latest version, with the issue each belongs to, null for a project document: the walk of
 // artifacts' primary key, each document's freshness, owed row and latest version read through
-// their keys, its retirement through a probe of artifact_retirements_pkey (documentRetired), and
+// their keys, its retirement through a probe of artifact_retirements_pkey (DocumentRetired), and
 // its mention through a probe of refs_pkey that stops at the first row. The probe is a lateral
 // join so that it stays a keyed probe of each document, which an exists in the predicate can be
 // planned out of as a hashed read of every row of refs.
@@ -956,7 +947,7 @@ var staleExcerptDocumentsQuery = `
 	  and greatest(coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = a.id), 0),
 	               coalesce((select o.version from reference_excerpt_owed o where o.artifact_id = a.id), 0))
 	      < (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = a.id)
-	  and not ` + documentRetired("a.id") + `
+	  and not ` + DocumentRetired("a.id") + `
 	order by a.id
 	limit $2`
 
@@ -995,7 +986,7 @@ var staleExcerptDocumentsQuery = `
 // recorded, the end the stale step avoids for a document whose owed row holds that version; the
 // recorder's rules 5 and 6 end it instead. The cost is that the marking at a later process start
 // lists the document again, until a recorder records it. A document whose latest version its
-// freshness or its owed row holds, that is retired (documentRetired, read under the owner lock the
+// freshness or its owed row holds, that is retired (DocumentRetired, read under the owner lock the
 // batch holds, as MarkStaleExcerpts says why), or that is gone, is left as it is. Each row it sets
 // null announces itself on dispatch_excerpts_owed at commit (refs_excerpts_owed_notify, migration
 // 0153).
@@ -1008,7 +999,7 @@ var markStaleDocumentStatement = `
 	stale as (
 		select latest, coalesce(owed_version, 0) > coalesce(freshness, 0) as owed_whole from document
 		where latest > greatest(coalesce(freshness, 0), coalesce(owed_version, 0))
-		  and not ` + documentRetired("$1::text") + `
+		  and not ` + DocumentRetired("$1::text::uuid") + `
 	),
 	owed as (
 		update refs r set excerpt_version = null

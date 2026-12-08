@@ -488,7 +488,7 @@ func requireDocumentOwedWindows(t *testing.T, tx pgx.Tx, artifactID string, owed
 // states and documentWindowFillers more documents whose windows stand. The listing probes each
 // marked row's retirement as it probes its blocks, at most once for each marked row
 // (requireOwedWindowsReadsThePartialIndex), and through artifact_retirements_pkey's key on
-// artifact_id, as documentRetired probes it (requireRetirementsReadThroughKey, over the same
+// artifact_id, as DocumentRetired probes it (requireRetirementsReadThroughKey, over the same
 // plan). Its control is the listing with that probe compared as text, which no index of
 // artifact_retirements keys, and the check must fail it.
 func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {

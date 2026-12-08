@@ -27,7 +27,7 @@ import (
 //     (store_owed_at, which the backfill and every debt this build owes beside the null version
 //     set) of a kind a build of this binary's marking rule lists (refs.OwedMarkListed), and no
 //     retired document, whatever its row holds, since the block index leaves it out
-//     (refs.DocumentNotRetired). The server's own tick reads and logs the same two figures from
+//     (refs.DocumentRetired). The server's own tick reads and logs the same two figures from
 //     this text (refs.OwedBlockIndexDebts, docs.ReconcileBlockIndex).
 //   - with the mark's rule and no artifact_retirements, every document that holds no indexed
 //     version or holds such a mark: the database holds no retired document.

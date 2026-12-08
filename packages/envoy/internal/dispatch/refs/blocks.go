@@ -1395,7 +1395,7 @@ func DocumentsOwedWindows(ctx context.Context, q Queryer, after string, limit in
 // `v.version is not null or exists (…)`: an EXISTS under an OR is a correlated subplan the
 // planner runs per marked row, which the plan test refuses. Each lateral join makes one keyed
 // probe for each marked row read - of document_blocks by the document's id, and of
-// artifact_retirements_pkey by the document's id, as documentRetired probes it - and its inner
+// artifact_retirements_pkey by the document's id, as DocumentRetired probes it - and its inner
 // limit stops that probe at its first row.
 const documentsOwedWindowsQuery = `
 	select v.artifact_id::text from document_block_versions v

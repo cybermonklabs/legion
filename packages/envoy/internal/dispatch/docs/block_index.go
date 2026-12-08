@@ -443,7 +443,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	// a higher rule that this build leaves to that rule's build, as a build of rule 1 does after a
 	// rollback from rule 2, is no backlog of this build's that only grows; and neither counts a
 	// retired document, which the listing leaves out with the same keyed probe of
-	// artifact_retirements (refs.DocumentNotRetired), so a debt its row holds is no backlog either.
+	// artifact_retirements (refs.DocumentRetired), so a debt its row holds is no backlog either.
 	// `envoy-dispatch census --store --sizing` reads the same two figures from the database
 	// alone (graphcensus's readBlockIndexBacklog), so an operator who cannot read the server's
 	// log can still read the backlog; both derive the debts from one function
@@ -452,10 +452,10 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	var oldestOwed *time.Time
 	if err := s.store.Pool.QueryRow(ctx, `
 		select (select count(*) from document_block_versions n
-		        where n.version is null and `+refs.DocumentNotRetired("n.artifact_id")+`) +
+		        where n.version is null and not `+refs.DocumentRetired("n.artifact_id")+`) +
 		       (select count(*) from document_block_versions b
 		        where b.version is not null and `+refs.OwedMarkListed("b", "$1::integer")+`
-		          and `+refs.DocumentNotRetired("b.artifact_id")+`),
+		          and not `+refs.DocumentRetired("b.artifact_id")+`),
 		       (select min(owed.owed_at) from (`+refs.OwedBlockIndexDebts+`
 		       ) owed),
 		       (select count(*) from block_grammar_owed),
@@ -959,7 +959,7 @@ func (liveAhead liveAheadDocuments) forgetUnlisted(after string, owed []owedDocu
 // indexed version, from its latest version, and settles the window marker of one with neither,
 // writing nothing else for it (windowDocument, refs.DocumentsOwedWindows). Each arm reads the
 // retirement as one keyed probe of artifact_retirements' primary key for each row it takes
-// (refs.DocumentNotRetired), so each still walks its partial index in key order.
+// (refs.DocumentRetired), so each still walks its partial index in key order.
 //
 // A document is owed in either of two ways, and each is read through its own partial index in key
 // order before the two are merged: its version is null (document_block_versions_owed), which every
@@ -994,13 +994,13 @@ func (s *Service) owedDocuments(ctx context.Context, after string) ([]owedDocume
 		from (
 			(select n.artifact_id from document_block_versions n
 			 where n.version is null and ($1::uuid is null or n.artifact_id > $1::uuid)
-			   and `+refs.DocumentNotRetired("n.artifact_id")+`
+			   and not `+refs.DocumentRetired("n.artifact_id")+`
 			 order by n.artifact_id limit $2)
 			union all
 			(select o.artifact_id from document_block_versions o
 			 where o.version is not null and `+refs.OwedMarkListed("o", "$3::integer")+`
 			   and ($1::uuid is null or o.artifact_id > $1::uuid)
-			   and `+refs.DocumentNotRetired("o.artifact_id")+`
+			   and not `+refs.DocumentRetired("o.artifact_id")+`
 			 order by o.artifact_id limit $2)
 		) b
 		order by b.artifact_id
