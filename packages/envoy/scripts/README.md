@@ -154,6 +154,17 @@ none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names
 A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
 `.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
 
+## dev-broker.sh
+
+`dev-broker.sh` starts the local broker stack.
+See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
+Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
+It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
+The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
+
+`dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
+CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
+
 ## dev-airlock.sh
 
 Brings up the whole local surface the airlock's checks run on, with no container
@@ -1232,7 +1243,8 @@ that key, deployment `dispatch/main.go`, and the listener runs no other image), 
 `listenerImage` when the deployment declares the VM hub, `gcp:NatsHub`, whose listener is that
 pin's only reader. It judges the Dispatch server's own `envoyImage` too, under the key
 `dispatch-server` and never in the listener's place: the server connects to the hub itself
-(`cmd/dispatch` `main.go`, its intakes and its agent conversation relay), and
+(`cmd/dispatch`: its intakes in `startup_delivery.go` and its agent conversation relay in
+`startup_message_bus.go`), and
 `legacy-subjects-gate.sh`'s fact (a3) maps each user of the hub that may publish a notification
 subject to one of these keys. The VM hub's removal deletes its pin with it, so the gate decides the
 hub from the deployment's program, never from the pin: it fetches the deployment repository as one archive at
