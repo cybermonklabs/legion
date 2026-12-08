@@ -27,10 +27,10 @@ import {
 } from "./outside-agent-fixture";
 import { closedPort } from "./outside-path-reach-fixtures";
 
-// Prefer tmpfs for both the fixture and the legs' own work. The 8 MiB budget is provisional:
-// it must cover peak file pages and entries for concurrent legs and runs sharing the host.
+// Prefer tmpfs for both the fixture and the legs' own work. The measured whole-file peak of
+// 1,150,976 allocated bytes is multiplied by eight harness workers and rounded up to 16 MiB.
 const scratch = temporaryDirectories("outside-agent-public", {
-  root: memoryRoot({ need: 8 * 2 ** 20 }),
+  root: memoryRoot({ need: 16 * 2 ** 20 }),
 });
 
 interface PublicScenario {

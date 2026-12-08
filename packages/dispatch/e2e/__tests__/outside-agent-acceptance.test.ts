@@ -96,10 +96,10 @@ const tailnetRows = [
 ];
 
 const withoutTools = skipWithout("bash", "curl");
-// Prefer tmpfs for both the fixture and the legs' own work. The 8 MiB budget is provisional:
-// it must cover peak file pages and entries for concurrent legs and runs sharing the host.
+// Prefer tmpfs for both the fixture and the legs' own work. The measured whole-file peak of
+// 3,174,400 allocated bytes is multiplied by eight harness workers and rounded up to 32 MiB.
 const scratch = temporaryDirectories("outside-agent-acceptance", {
-  root: memoryRoot({ need: 8 * 2 ** 20 }),
+  root: memoryRoot({ need: 32 * 2 ** 20 }),
 });
 
 /** A copy of `leg` that defaults to PASS: every `UNKNOWN` reads `PASS` and every `exit 2` reads
