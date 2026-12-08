@@ -847,7 +847,7 @@ After its merge, the issue stands in `verifying`, with the Dispatch status `test
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
-- each check of its Verification document passes, as Dispatch computes it at the newest merge;
+- each check of its Verification document passes at a basis that counts for the recorded merge;
 - its [production check](#the-production-check) of that merge passes, where the project runs one;
 - no issue beneath it is in the workflow, and no open child beneath it;
 - no defect waits, and no next change is open.
@@ -863,6 +863,16 @@ for it.
 Each read of the checks also reads the issue's children from Dispatch, so a child that the
 architect files holds the close as soon as Dispatch holds it.
 A role's word that the issue is done closes nothing: the close reads the checks.
+
+An `after_merge` read counts when its first matching repository and base-branch basis names the recorded merge.
+It also counts at a later merge on that same repository and base when the daemon proves that the later merge contains the recorded one.
+The proof binds both merge commits, the repository and the base branch to that read.
+A missing or failed proof leaves a different merge unread.
+Legion reads again on its existing backoff.
+Dispatch's basis and computed result stay unchanged, so a counted fail still starts the next change.
+A `before_merge` check still needs its pass at the recorded primary pull request's final head.
+A pass at an independent repair's head cannot replace it.
+The ancestry proof changes no `default_branch` rule.
 
 What the close waits for is in the issue's document `close-wait.md`, and in `legion state`'s
 `closeWait`.
@@ -918,7 +928,7 @@ Where your project asks for it, the close also waits for a production check:
 default.
 The check opens at the first read of the issue's checks after its merge that counts, where no issue
 beneath it is in the workflow.
-A read counts only where Dispatch read each check at the newest merge.
+A read counts only when each check's basis counts for the recorded merge under [the close rules](#the-close).
 It opens at no read where a check fails or a defect waits: the next change's merge opens its own.
 The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
 one.
@@ -933,10 +943,14 @@ carries the role, written when the check opened, so changing the setting leaves 
 the role it started under, and only that role may report on it.
 The look's task names each check of the issue whose `when` is `after_merge` or `default_branch`
 and that names no `ci_check`, and the checking role runs each of them at each look.
-A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the
-newest merge.
-A check whose `subject` is `production` or `graph` is recorded at the commit of the build that the
-live system runs, which holds the merge.
+The production check keeps the recorded merge's identity, even when a read counts at a later containing merge.
+Only the look's production target and its `after_merge` result basis use that accepted later merge.
+The task lists the recorded pull request and its merge separately from that production target.
+Checks owned by CI contribute to that target even though the task does not list them as work for the look.
+A read that counts at a later containing merge does not by itself open a second check beside the open one or restart that check's current look.
+A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the task's result basis.
+A check whose `subject` is `production` or `graph` is recorded at the commit of the build that the live system runs, which holds that basis.
+The task keeps the recorded merge as the result basis for `default_branch` checks.
 A pass of a check after the merge comes from CI, another program, or an agent that made no commit
 of the change, never from the implementer: the tester qualifies.
 Each look of the check reaches the deploy as your deployment instructions say (the merge commit
