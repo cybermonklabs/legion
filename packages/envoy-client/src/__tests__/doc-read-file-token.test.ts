@@ -140,7 +140,9 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
   requests.push(`${request.method} ${pathname}`);
-  if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") return Response.json(issue);
+  if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
+    return Response.json(issue);
+  }
   const file = served[pathname];
   if (request.method === "GET" && file !== undefined) {
     return new Response(file[1], { status: 200, headers: { "Content-Type": file[0] } });
@@ -148,11 +150,8 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   return Response.json({ error: "not found", code: "NOT_FOUND" }, { status: 404 });
 }) as typeof fetch;
 
-async function run(
-  argv: readonly string[]
-): Promise<{ code: number; stdout: string; stderr: string }> {
+async function run(argv: readonly string[]): Promise<{ code: number; stdout: string }> {
   let stdout = "";
-  let stderr = "";
   const code = await runDispatchCli(
     argv,
     {
@@ -167,15 +166,13 @@ async function run(
       stdout: (text) => {
         stdout += text;
       },
-      stderr: (text) => {
-        stderr += text;
-      },
+      stderr: () => {},
       readText: (path) => readFileSync(path, "utf-8"),
       cwd: stateDir,
       fetchImpl: stubDispatch,
     }
   );
-  return { code, stdout, stderr };
+  return { code, stdout };
 }
 
 /** The read's second line, where the header names the version's hash. */

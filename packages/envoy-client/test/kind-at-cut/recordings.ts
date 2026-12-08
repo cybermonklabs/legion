@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
-import { DISPATCH_AS_OF_ABSENT_HEADER } from "@legion/contracts";
+import { DISPATCH_AS_OF_ABSENT_HEADER, parseAsOfAbsent } from "@legion/contracts";
 
-export const PRODUCER_COMMIT = "0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3";
+const PRODUCER_COMMIT = "0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3";
 export const BASE_COMMIT = "ad514705991b18e8d0997ff5c80fca92e62a7c39";
+
+export const SCENARIO_NAMES = ["bytes", "picture", "typeless"] as const;
+export type ScenarioName = (typeof SCENARIO_NAMES)[number];
 
 export const READER_CASES = [
   "bytes-latest",
@@ -14,6 +17,7 @@ export const READER_CASES = [
   "project-list",
   "inbox",
 ] as const;
+export type ReaderCase = (typeof READER_CASES)[number];
 
 /** An HTTP answer, without JSON parsing or UTF-8 decoding of its body. */
 export interface Exchange {
@@ -64,7 +68,7 @@ export interface Capture {
   };
   readonly base_reader: { readonly commit: string; readonly bundle_sha256: string };
   readonly cut: string;
-  readonly scenarios: Readonly<Record<"bytes" | "picture" | "typeless", Scenario>>;
+  readonly scenarios: Readonly<Record<ScenarioName, Scenario>>;
   readonly seeds: readonly {
     readonly helper: string;
     readonly statement: string;
@@ -76,30 +80,28 @@ export interface Capture {
   readonly runs: Readonly<Record<string, ReaderRun>>;
 }
 
-export const REGENERATE =
+const REGENERATE =
   "KIND_AT_CUT_BASE_BUILD=<stamped-base-build-dir> LEGION_PROOF_DEADLINE_MS=<epoch-ms> " +
   "DISPATCH_TEST_DATABASE_URL=<test-postgres-url> bash packages/envoy-client/test/kind-at-cut/capture.sh " +
   "--server <stamped-build-dir> --out <dir>";
+
+/** An error that states `problem`, then the command that captures the answers again. */
+function regenerationError(problem: string, options?: ErrorOptions): Error {
+  return new Error(`${problem}. Regenerate with:\n${REGENERATE}`, options);
+}
 
 export function loadCaptureFile(path: string | URL): Capture {
   let capture: Capture;
   try {
     capture = JSON.parse(readFileSync(path, "utf8")) as Capture;
   } catch (cause) {
-    throw new Error(
-      `Cannot read real kind-at-cut capture ${path}. Regenerate with:\n${REGENERATE}`,
-      {
-        cause,
-      }
-    );
+    throw regenerationError(`Cannot read real kind-at-cut capture ${path}`, { cause });
   }
   if (capture.format !== 1 || capture.base_reader.commit !== BASE_COMMIT) {
-    throw new Error(
-      `Capture ${path} has another format or base reader. Regenerate with:\n${REGENERATE}`
-    );
+    throw regenerationError(`Capture ${path} has another format or base reader`);
   }
   if (capture.exchanges.some((exchange) => exchange.commit !== capture.server.commit)) {
-    throw new Error(`Capture ${path} mixes serving commits. Regenerate with:\n${REGENERATE}`);
+    throw regenerationError(`Capture ${path} mixes serving commits`);
   }
   const health = capture.exchanges[capture.server.health];
   if (
@@ -108,15 +110,11 @@ export function loadCaptureFile(path: string | URL): Capture {
     health.status !== 200 ||
     jsonBody<{ commit: string }>(health).commit !== capture.server.commit
   ) {
-    throw new Error(
-      `Capture ${path} has no matching /healthz build marker. Regenerate with:\n${REGENERATE}`
-    );
+    throw regenerationError(`Capture ${path} has no matching /healthz build marker`);
   }
   for (const name of READER_CASES) {
     if (capture.runs[name] === undefined) {
-      throw new Error(
-        `Capture ${path} has no base command ${name}. Regenerate with:\n${REGENERATE}`
-      );
+      throw regenerationError(`Capture ${path} has no base command ${name}`);
     }
   }
   return capture;
@@ -128,9 +126,7 @@ export function loadCapture(which: "producer" | "base"): Capture {
   const capture = loadCaptureFile(path);
   const wanted = which === "producer" ? PRODUCER_COMMIT : BASE_COMMIT;
   if (capture.server.commit !== wanted) {
-    throw new Error(
-      `Capture ${path} is from ${capture.server.commit}, not ${wanted}. Regenerate with:\n${REGENERATE}`
-    );
+    throw regenerationError(`Capture ${path} is from ${capture.server.commit}, not ${wanted}`);
   }
   return capture;
 }
@@ -154,14 +150,13 @@ export function headerOf(exchange: Exchange, name: string): string | undefined {
 }
 
 export function absentOf(exchange: Exchange): string[] {
-  return (headerOf(exchange, DISPATCH_AS_OF_ABSENT_HEADER) ?? "").split(",").filter(Boolean);
+  return parseAsOfAbsent(headerOf(exchange, DISPATCH_AS_OF_ABSENT_HEADER));
 }
 
 export function answer(capture: Capture, label: string): Exchange {
   const index = capture.reads[label];
   const exchange = index === undefined ? undefined : capture.exchanges[index];
-  if (exchange === undefined)
-    throw new Error(`Capture has no read ${label}. Regenerate with:\n${REGENERATE}`);
+  if (exchange === undefined) throw regenerationError(`Capture has no read ${label}`);
   return exchange;
 }
 
@@ -183,13 +178,13 @@ export function pictureLines(stdout: string): string[] {
 }
 
 /** Query order and percent-escape spelling do not change an HTTP request's parameters. */
-export function routeKey(method: string, route: string): string {
+function routeKey(method: string, route: string): string {
   const url = new URL(route, "http://dispatch.test");
   url.searchParams.sort();
   return `${method} ${url.pathname}${url.search}`;
 }
 
-export function responseOf(exchange: Exchange): Response {
+function responseOf(exchange: Exchange): Response {
   const headers = new Headers();
   for (let index = 0; index < exchange.headers.length; index += 2) {
     headers.append(exchange.headers[index] ?? "", exchange.headers[index + 1] ?? "");
@@ -214,7 +209,7 @@ export function replay(
   exchange(method: string, route: string): Exchange;
 } {
   if (runName !== undefined && capture.runs[runName] === undefined) {
-    throw new Error(`Capture has no command ${runName}. Regenerate with:\n${REGENERATE}`);
+    throw regenerationError(`Capture has no command ${runName}`);
   }
   const indexes = [
     ...(runName === undefined ? [] : (capture.runs[runName]?.exchanges ?? [])),
@@ -232,7 +227,7 @@ export function replay(
     const key = routeKey(method, route);
     const exchange = recorded.get(key);
     if (exchange === undefined) {
-      throw new Error(`No captured HTTP response for ${key}. Regenerate with:\n${REGENERATE}`);
+      throw regenerationError(`No captured HTTP response for ${key}`);
     }
     return exchange;
   };

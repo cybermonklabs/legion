@@ -41,16 +41,18 @@ const stop = (): Promise<void> =>
       rmSync(work, { recursive: true, force: true });
     }
   })());
-const terminated = () => {
+const onSignal = (signal: "SIGINT" | "SIGTERM") => {
   void stop().then(
-    () => process.exit(143),
+    () => process.exit(signal === "SIGINT" ? 130 : 143),
     (error) => {
       console.error(error);
       process.exit(1);
     }
   );
 };
-process.once("SIGINT", terminated);
+const interrupted = () => onSignal("SIGINT");
+const terminated = () => onSignal("SIGTERM");
+process.once("SIGINT", interrupted);
 process.once("SIGTERM", terminated);
 try {
   const result = await runBundle(
@@ -81,6 +83,6 @@ try {
   console.log(`Replayed ${capture.server.commit}: ${join(out, "replay.json")}`);
 } finally {
   await stop();
-  process.off("SIGINT", terminated);
+  process.off("SIGINT", interrupted);
   process.off("SIGTERM", terminated);
 }

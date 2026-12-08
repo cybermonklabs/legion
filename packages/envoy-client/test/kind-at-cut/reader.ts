@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { join } from "node:path";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
+import { dispatchCliEnvironment } from "../dispatch-child-environment";
 import { stopProcess } from "../envoy-stack";
 import { bytesOf, type Exchange, pictureLines, type ReaderRun } from "./recordings";
 
@@ -13,26 +13,24 @@ export function fileHash(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-/** The same allowlist as dispatch-cli-live.ts. No caller endpoint or credential is inherited. */
+/** The environment `dispatchCliEnvironment` gives the CLI, as dispatch-cli-live.ts runs it, in
+ *  session ses-kind-at-cut. No caller endpoint or credential is inherited. */
 export function readerEnvironment(
   home: string,
   url: string,
   token: string
-): Record<string, string> {
+): Record<string, string | undefined> {
   const { PATH = "" } = process.env;
-  return {
-    ...bunCacheOff,
-    PATH,
-    HOME: home,
-    DISPATCH_STATE_DIR: home,
-    DISPATCH_HOST: "omp",
-    DISPATCH_SESSION_ID: "ses-kind-at-cut",
-    DISPATCH_URL: url,
-    DISPATCH_TOKEN: token,
-  };
+  return dispatchCliEnvironment({
+    path: PATH,
+    state: home,
+    session: "ses-kind-at-cut",
+    url,
+    token,
+  });
 }
 
-export type ReaderTransport = (
+type ReaderTransport = (
   source: string,
   method: string,
   route: string,

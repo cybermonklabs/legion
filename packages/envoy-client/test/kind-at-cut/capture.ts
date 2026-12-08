@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
+import { dispatchServerEnvironment } from "../dispatch-child-environment";
 import { awaitReady, releaseAll, startOnHeldPort, stopProcess } from "../envoy-stack";
 import { recordHttp } from "./http";
 import { fileHash, runBundle } from "./reader";
@@ -16,7 +16,10 @@ import {
   type Capture,
   type Exchange,
   jsonBody,
+  type ReaderCase,
+  SCENARIO_NAMES,
   type Scenario,
+  type ScenarioName,
 } from "./recordings";
 
 const { values } = parseArgs({
@@ -81,20 +84,14 @@ try {
     command: [join(server, "envoy-dispatch")],
     cwd: server,
     log,
-    env: {
-      ...bunCacheOff,
-      PATH,
-      HOME: home,
-      DATABASE_URL: database.url,
-      DISPATCH_AGENT_TOKEN: token,
-      DISPATCH_IDENTITY: "header:X-Dispatch-User",
-      DISPATCH_IDENTITY_HEADER_TRUSTED: "1",
-      DISPATCH_NATS_DISABLED: "1",
-      DISPATCH_LISTEN_HOST: "127.0.0.1",
-      DISPATCH_PORT: String(port),
-      DISPATCH_SERVER_URL: `http://127.0.0.1:${port}`,
-      DISPATCH_WEB_DIST: join(server, "web"),
-    },
+    env: dispatchServerEnvironment({
+      path: PATH,
+      home,
+      databaseUrl: database.url,
+      token,
+      port,
+      webDist: join(server, "web"),
+    }),
   }));
   owned.add(started.child);
   const origin = `http://127.0.0.1:${started.port}`;
@@ -158,12 +155,14 @@ try {
   }
   await request("route-index", "GET", "/api/v1");
 
-  const scenarios = {} as Record<"bytes" | "picture" | "typeless", Scenario>;
-  for (const [name, project] of [
-    ["bytes", "KACB"],
-    ["picture", "KACP"],
-    ["typeless", "KACV"],
-  ] as const) {
+  const scenarios = {} as Record<ScenarioName, Scenario>;
+  const projects: Readonly<Record<ScenarioName, string>> = {
+    bytes: "KACB",
+    picture: "KACP",
+    typeless: "KACV",
+  };
+  for (const name of SCENARIO_NAMES) {
+    const project = projects[name];
     await write(`create-${name}-project`, "POST", "/api/v1/projects", {
       key: project,
       name: `${project} capture fixtures`,
@@ -209,11 +208,23 @@ try {
   }
 
   // These are the only application-state SQL writes. Each seed is in the capture-owned database.
-  // These helpers are absent on main. Keep their statements and parameter meanings unchanged.
+  // Keep the statements and parameter meanings of the helpers at seedSource unchanged.
   const seedSource = "d6685b59c3512fdbdcf36df84750414fb8fc7d28";
   const roleFile = "packages/envoy/internal/dispatch/api/apitest/role_file.go:26";
   const emptyVersion = "packages/envoy/internal/dispatch/api/as_of_converted_document_test.go:375";
-  for (const name of ["bytes", "picture", "typeless"] as const) {
+  const artifactSQL = `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+      select key, project_key, $2, $3, $4, '{"kind":"user","id":"alice"}' from issues where key = $1
+      returning id::text`;
+  const versionSQL = `insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+      values ($1, 1, $2, $3, $4, $5, '[{"kind":"user","id":"alice"}]')`;
+  const nothingSQL = `insert into artifact_versions (artifact_id, number, authors) values ($1, 2, '[{"kind":"user","id":"alice"}]')`;
+  // A seed's parameters as `seeds` records them: the values its statement took, each Buffer as
+  // its base64.
+  const recorded = (parameters: readonly unknown[]): unknown[] =>
+    parameters.map((value) =>
+      Buffer.isBuffer(value) ? { base64: value.toString("base64") } : value
+    );
+  for (const name of SCENARIO_NAMES) {
     const scenario = scenarios[name];
     const content =
       name === "picture"
@@ -229,25 +240,21 @@ try {
     const kind = name === "picture" ? "image" : "file";
     const mime = name === "picture" ? "image/png" : "text/plain; charset=utf-8";
     const sha256 = createHash("sha256").update(content).digest("hex");
-    const artifactSQL = `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-      select key, project_key, $2, $3, $4, '{"kind":"user","id":"alice"}' from issues where key = $1
-      returning id::text`;
-    const versionSQL = `insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-      values ($1, 1, $2, $3, $4, $5, '[{"kind":"user","id":"alice"}]')`;
-    const nothingSQL = `insert into artifact_versions (artifact_id, number, authors) values ($1, 2, '[{"kind":"user","id":"alice"}]')`;
+    const artifactParameters = [scenario.issue, scenario.slug, scenario.name, kind];
     let id = "";
+    let versionParameters: unknown[] = [];
+    let nothingParameters: unknown[] = [];
     await settled(
       `the ${name} legacy seed to commit`,
       sql.begin(async (tx) => {
-        const [row] = await tx.unsafe(artifactSQL, [
-          scenario.issue,
-          scenario.slug,
-          scenario.name,
-          kind,
-        ]);
+        const [row] = await tx.unsafe(artifactSQL, artifactParameters);
         id = row.id as string;
-        await tx.unsafe(versionSQL, [id, content, mime, content.length, sha256]);
-        if (name === "typeless") await tx.unsafe(nothingSQL, [id]);
+        versionParameters = [id, content, mime, content.length, sha256];
+        await tx.unsafe(versionSQL, versionParameters);
+        if (name === "typeless") {
+          nothingParameters = [id];
+          await tx.unsafe(nothingSQL, nothingParameters);
+        }
       })
     );
     scenarios[name] = { ...scenario, artifact: id };
@@ -257,13 +264,13 @@ try {
       rows: [
         `artifacts id=${id} issue=${scenario.issue} name=${scenario.name} (no artifact.created event)`,
       ],
-      parameters: [scenario.issue, scenario.slug, scenario.name, kind],
+      parameters: recorded(artifactParameters),
     });
     seeds.push({
       helper: `${seedSource}:${roleFile} SeedRoleDocumentAsFile`,
       statement: versionSQL,
       rows: [`artifact_versions artifact_id=${id} number=1 (inline bytes)`],
-      parameters: [id, { base64: content.toString("base64") }, mime, content.length, sha256],
+      parameters: recorded(versionParameters),
     });
     if (name === "typeless") {
       seeds.push({
@@ -272,13 +279,13 @@ try {
         rows: [
           `artifact_versions artifact_id=${id} number=2 (no markdown, content, sha256 or creation event)`,
         ],
-        parameters: [id],
+        parameters: recorded(nothingParameters),
       });
     }
   }
 
   // From this point every application-state write uses the stamped server's real routes.
-  for (const name of ["bytes", "picture", "typeless"] as const) {
+  for (const name of SCENARIO_NAMES) {
     const scenario = scenarios[name];
     const form = new FormData();
     form.set("name", "data.txt");
@@ -323,7 +330,7 @@ try {
     const [row] = await sql`select clock_timestamp() > ${cut}::timestamptz as past`;
     return row.past === true;
   });
-  for (const name of ["bytes", "picture", "typeless"] as const) {
+  for (const name of SCENARIO_NAMES) {
     const scenario = scenarios[name];
     await write(
       `convert-${name}-with-markdown`,
@@ -378,7 +385,7 @@ try {
   }
   const bytes = scenarios.bytes;
   const typeless = scenarios.typeless;
-  const commands: Record<string, readonly string[]> = {
+  const commands: Record<ReaderCase, readonly string[]> = {
     "bytes-latest": ["doc-read", "--issue", bytes.issue, "--artifact", bytes.slug, "--as-of", cut],
     "bytes-version": [
       "doc-read",

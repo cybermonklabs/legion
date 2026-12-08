@@ -2064,16 +2064,17 @@ the message at the cut. `search` sends a search at a cut to `GET /api/v1/search/
 At a cut the first line of the output is always `Left out at <cut>: …`, except with `--json`,
 where the line goes to stderr and stdout is the JSON alone (`withLeftOut`). It names each part
 that the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in
-words (`absentFieldWords`), or it says `nothing`.
-`ABSENT_FIELD_WORDS` holds words for each member that `asof.AbsentFields`
-(`packages/envoy/internal/dispatch/asof/absent.go`) names, and a test of `dispatch-as-of.test.ts`
-reads that file and fails on a member with no words and on words for no member.
+words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each
+member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
+test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
+for no member.
 It also holds words for `kind`, `role`, `approval` and `versions/*/token`, which a later server
 leaves out, so that the readers already deployed can read its answers.
 The test lists those four keys and fails once `AbsentFields` names one of them, until that key
 leaves the list.
-An answer identifies an array element by its index (`/open_asks/0/options/1/id`).
-The matcher treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
+The matcher also supports a pointer that names an array element by its index, such as
+`/open_asks/0/options/1/id`.
+It treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
 Whole-pointer entries take precedence, so `/token` means the document token, not a block token.
 Version-token pointers mean version tokens, not block tokens.
 An unknown field keeps its original JSON Pointer.
@@ -2153,7 +2154,7 @@ Install only the two `capture.json` files, without rewriting their data.
 `recordings.ts` fails with the regeneration command when an input is missing.
 It never skips a regression or substitutes a hand-authored response.
 
-The three scenarios follow `api/as_of_converted_document_test.go`: bytes-backed plan, picture-backed plan, and typeless-newest Verification document.
+The three scenarios follow `packages/envoy/internal/dispatch/api/as_of_converted_document_test.go` at `d6685b59c3512fdbdcf36df84750414fb8fc7d28`: bytes-backed plan, picture-backed plan, and typeless-newest Verification document.
 The only application-state SQL writes are the legacy seeds, before conversion.
 Their SQL comes from `apitest.SeedRoleDocumentAsFile` and `seedEmptyVersion` at `d6685b59c3512fdbdcf36df84750414fb8fc7d28`.
 Each seeded artifact and version is named with its helper, statement and parameters under `seeds`.
@@ -2169,7 +2170,7 @@ The headers include `Dispatch-As-Of` and `Dispatch-As-Of-Absent` exactly as retu
 `reads` indexes the named before-conversion, present and historical route answers.
 `runs` holds the base build's actual `dispatch.js` invocations, exit statuses, signal, both streams as base64 and HTTP exchanges.
 Its `picture_lines` are extracted from actual CLI stdout.
-The picture calls come from versioned artifact addresses in an ask's question, not from this request's picture function.
+The picture calls come from versioned artifact addresses in an ask's question, not from `readPictures`.
 The test compares every current-server command's whole stdout, stderr and exit status against these base runs.
 The raw inbox gate capture uses header identity, because the shared machine credential cannot read a person's inbox.
 The CLI's own inbox invocation retains its real refusal.
@@ -2187,7 +2188,6 @@ An uncaptured request receives no invented HTTP answer, is recorded in `failures
 For a live replay during capture, set `KIND_AT_CUT_REPLAY_BUNDLE=<retained-dispatch.js>` on the producer capture command.
 That run writes the extra bundle's real responses and outputs to `retained-reader.json` beside `capture.json`.
 Keep these replay reports and server logs in build storage rather than installing them as response fixtures.
-
 
 ### `dispatch proxy`
 

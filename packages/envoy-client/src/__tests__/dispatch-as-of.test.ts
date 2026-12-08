@@ -532,7 +532,7 @@ describe("kinds and approvals left out by the real producer at the cut", () => {
       expect(cut.line()).toContain(words);
   });
 
-  test("the issue reader words concrete version-token pointers rather than calling them block tokens", async () => {
+  test("the issue reader words version-token pointers rather than calling them block tokens", async () => {
     const result = await runCapturedCli(producer, "typeless-issue", makeDirectory());
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
     expect(result.stdout).toContain(
@@ -554,10 +554,13 @@ describe("kinds and approvals left out by the real producer at the cut", () => {
       const lines = rows.flatMap((row) => row.approval_gate);
       const criteria = lines.find((line) => line.artifact_id === scenario.artifact);
       const spec = lines.find((line) => line.artifact_id === scenario.primary);
-      expect(criteria).toBeDefined();
-      expect(spec).toBeDefined();
-      expect(criteria === undefined || Object.hasOwn(criteria, "approval")).toBe(false);
-      expect(spec !== undefined && Object.hasOwn(spec, "approval")).toBe(true);
+      if (criteria === undefined || spec === undefined) {
+        throw new Error(
+          `typeless-${shape} must list gate lines for criteria ${scenario.artifact} and spec ${scenario.primary}`
+        );
+      }
+      expect(Object.hasOwn(criteria, "approval")).toBe(false);
+      expect(Object.hasOwn(spec, "approval")).toBe(true);
       expect(
         absentOf(response).some((pointer) => /\/approval_gate\/[^/]+\/approval$/.test(pointer))
       ).toBe(true);
