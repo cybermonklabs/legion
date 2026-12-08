@@ -202,7 +202,7 @@ func TestAnAnchoredCommentOnAClosedIssueIsWrittenWhileItsRoomHoldsAnUnstoredUpda
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before the close")
-	service, held := closedIssueRoomService(t, database, artifactID)
+	service, held := closedIssueRoomServiceOnClock(t, database, artifactID, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before the close")
 	waitForLandedAppends(t, service, artifactID)
 

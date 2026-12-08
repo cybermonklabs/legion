@@ -130,9 +130,10 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 	return closedSettlementFixture{database: database, service: service, fake: fake, server: server, held: held, artifactID: artifactID}
 }
 
-// advanceArmedSettlement advances the fake one settle delay if a settlement is armed and none
-// is running. The callback takes the room's state lock, so release it before advancing.
-func (f closedSettlementFixture) advanceArmedSettlement() {
+// advanceArmedSettlement fires the armed settlement once every admitted awareness query has
+// finished and settlement is the sole due timer. Release the room's state lock before the move.
+func (f closedSettlementFixture) advanceArmedSettlement(t *testing.T) {
+	t.Helper()
 	state := f.service.lockExistingState(f.artifactID)
 	if state == nil {
 		return
@@ -140,7 +141,8 @@ func (f closedSettlementFixture) advanceArmedSettlement() {
 	ready := state.settling == 0 && f.service.isSettleTimerArmed(state.settle)
 	f.service.unlockState(f.artifactID, state)
 	if ready {
-		f.fake.Advance(f.service.settle)
+		testwait.Returns(t, "the admitted browser's awareness query to finish before settlement", f.service.awarenessRelay.sends.Wait)
+		settleOnFake(t, f.fake, "the armed settlement", f.fake.Now().Add(f.service.settle))
 	}
 }
 
@@ -154,7 +156,8 @@ func (f closedSettlementFixture) resume(t *testing.T) {
 	if !f.settlementArmed() {
 		t.Fatal("the resumption armed no settlement of the document")
 	}
-	f.fake.Advance(f.service.settle)
+	testwait.Returns(t, "the admitted browser's awareness query to finish before resumption", f.service.awarenessRelay.sends.Wait)
+	settleOnFake(t, f.fake, "the resumed settlement", f.fake.Now().Add(f.service.settle))
 }
 
 // settlementArmed is whether the document's settlement timer is armed on the service.
@@ -302,7 +305,7 @@ func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, 
 func (f closedSettlementFixture) waitForNoSettlement(t *testing.T) {
 	t.Helper()
 	f.awaitSettlementFact(t, "no settlement of the document to be armed or running", func() bool {
-		f.advanceArmedSettlement()
+		f.advanceArmedSettlement(t)
 		state := f.service.lockExistingState(f.artifactID)
 		if state == nil {
 			return true
@@ -336,7 +339,7 @@ func (f closedSettlementFixture) requireSettledFromTheStore(t *testing.T, before
 	t.Helper()
 	ctx := context.Background()
 	f.awaitSettlementFact(t, "the closed issue's document to settle and owe no settlement", func() bool {
-		f.advanceArmedSettlement()
+		f.advanceArmedSettlement(t)
 		owed, err := settlementPending(ctx, f.database.Pool, f.artifactID)
 		return err == nil && !owed
 	})

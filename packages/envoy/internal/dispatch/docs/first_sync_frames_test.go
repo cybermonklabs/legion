@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -176,7 +177,7 @@ var pastedItem = strings.Repeat("prose a browser pasted as one item of text. ", 
 // can carry whole and the cut has to cut inside (crdt.SplitUpdateV1, cuttableContent).
 func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# The room\n")
 	server := newTestServer(t, service)
@@ -268,7 +269,7 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 // a peer that kept one frame would read a part of the document and take it for the room's.
 func TestATestPeersAnswerDocHoldsTheRoomsWholeStateOfMoreThan64KiB(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	seedServiceText(t, service, artifactID, sizedMarkdown(4*stateFrameBytes))
 	server := newTestServer(t, service)
 
@@ -401,7 +402,7 @@ const chainedClientsSamples = 3
 func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *testing.T) {
 	// Not parallel: it stops the collector for the whole process (cputest.TimedWithoutCollections)
 	// and times its answers in the process's CPU, which the tests beside it would spend.
-	service, small := newTestService(t)
+	service, small := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = time.Hour
 	large := createDocument(t, service.store, "# A room people append to")
 	server := newTestServer(t, service)

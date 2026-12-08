@@ -222,7 +222,7 @@ func TestASocketNamingADocumentByAnotherSpellingOfItsIdIsRefused(t *testing.T) {
 func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	// Both of the service's socket bounds, the refused socket's close and ygo's write deadline,
 	// end where the test's waits do, so a loaded machine slow to write fails nothing.
 	giveUp := socketGiveUp(t)
@@ -275,7 +275,7 @@ func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
 func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	// The first admission of this room holds here, where it has read and rendered the document and
@@ -331,7 +331,7 @@ func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *tes
 func TestAnIssueClosedWhileASocketLoadsAdmitsItReadOnly(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	var closed atomic.Bool
@@ -413,11 +413,13 @@ func shutDownAtTheEnd(t *testing.T, service *Service) {
 // so free a place under the room cap the test reads, at a moment the test does not choose: the
 // sweep reads the wall clock inside ygo (provider/websocket/idle_sweep.go), so no clock of the
 // test's reaches it. Its window (Deps.RoomIdleTimeout) is heldRoomIdleTimeout, far above any run.
-func cappedService(t *testing.T, rooms, connections int) (*Service, *httptest.Server) {
+// Its service timers run on serviceClock; nil keeps the real clock.
+func cappedService(t *testing.T, rooms, connections int, serviceClock clock.Clock) (*Service, *httptest.Server) {
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
 		Store:                 database,
+		Clock:                 serviceClock,
 		Events:                events.NewBroker(),
 		Identity:              headerIdentity(database),
 		Origins:               testOrigins,
@@ -455,7 +457,7 @@ func TestTheConnectionAndRoomCapsCountWithoutScanning(t *testing.T) {
 		connectionCap = 10
 		handedOver    = connectionCap / 2
 	)
-	service, server := cappedService(t, roomCap, connectionCap)
+	service, server := cappedService(t, roomCap, connectionCap, clocktest.Held())
 	ids := createDocuments(t, service.store, roomCap+2)
 	resident, spare := ids[:roomCap], ids[roomCap:]
 	warmRooms(t, service, resident)
@@ -580,7 +582,7 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 	t.Run("room cap", func(t *testing.T) {
 		t.Parallel()
 		const roomCap = 2
-		service, server := cappedService(t, roomCap, 1_000)
+		service, server := cappedService(t, roomCap, 1_000, clocktest.Held())
 		ids := createDocuments(t, service.store, burst)
 		admitted, refusals := open(t, server.URL, ids)
 		if live := len(service.srv.Rooms()); live > roomCap || len(admitted) > roomCap {
@@ -593,7 +595,7 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 	t.Run("connection cap", func(t *testing.T) {
 		t.Parallel()
 		const connectionCap = 3
-		service, server := cappedService(t, 1_000, connectionCap)
+		service, server := cappedService(t, 1_000, connectionCap, clocktest.Held())
 		ids := createDocuments(t, service.store, 1)
 		admitted, refusals := open(t, server.URL, ids)
 		if len(admitted) > connectionCap {
@@ -616,7 +618,7 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoaded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	admitSocket(t, server.URL, artifactID, "the socket that loads the first room").Close()
@@ -701,6 +703,7 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	store.armed.Store(true)
 	service := New(Deps{
 		Store:                 database,
+		Clock:                 clocktest.Held(),
 		Persistence:           store,
 		Events:                events.NewBroker(),
 		Identity:              headerIdentity(database),

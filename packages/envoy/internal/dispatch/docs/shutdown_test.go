@@ -40,7 +40,7 @@ func TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt(t *testing.T) 
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := newShutdownTestService(t, database, nil)
+	service := newShutdownTestServiceOn(t, database, nil, clocktest.Held(), nil)
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -151,6 +151,7 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	shutdown := shutdownOnTheSide(ctx, service, pause.proceed)
 	budget := drainClock.Now().Add(ShutdownDrainBudget)
 	drainClock.AwaitArmedAt(t, "Shutdown's drain budget on Deps.Clock", budget)
+	testwait.Returns(t, "the admitted browser's awareness query to finish before the drain expires", service.awarenessRelay.sends.Wait)
 	drainClock.Advance(ShutdownDrainBudget)
 	testwait.Until(t, "Shutdown, its drain budget over, to be joining a room worker whose close waits behind the held settlement's repair", func() (string, bool) {
 		select {
@@ -540,6 +541,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 	// the appends go. How long the machine takes between those steps spends none of it.
 	budget := drainClock.Now().Add(ShutdownDrainBudget)
 	drainClock.AwaitArmedAt(t, "Shutdown's drain budget on Deps.Clock", budget)
+	testwait.Returns(t, "the admitted editor's awareness query to finish before the drain moves", service.awarenessRelay.sends.Wait)
 	drainClock.Advance(7 * time.Second)
 	first.let()
 	testwait.Receive(t, "the second append to reach the store once the first let go", second.entered)

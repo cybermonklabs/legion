@@ -14,6 +14,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,7 +45,7 @@ func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testi
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, held := closedIssueRoomService(t, database, artifactID)
+	service, held := closedIssueRoomServiceOnClock(t, database, artifactID, clocktest.Held())
 	server := newTestServer(t, service)
 
 	// decided closes once the room has failed (beforeFailedEviction) or begun its close for its
@@ -168,6 +169,7 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	failing := &failingParkedStore{VersionedStore: NewPgVersioned(database)}
 	service := New(Deps{
+		Clock: clocktest.Held(),
 		Store: database, Persistence: failing, Events: events.NewBroker(),
 		Identity: headerIdentity(database), Settle: time.Hour,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),

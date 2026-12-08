@@ -4253,7 +4253,7 @@ func TestAttributesTheEditorDerivesSettleWithoutAVersion(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.markdown)
 			alignLatestVersionWithUpdates(t, service, artifactID)
@@ -4343,7 +4343,7 @@ func TestAMarkInsideAWordWritesNoVersion(t *testing.T) {
 // edit, versioned and credited to the reader connected when it happened.
 func TestRenamingAHeadingIsVersionedAndCredited(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "## Database\n\nUse SQLite")
 	alignLatestVersionWithUpdates(t, service, artifactID)
@@ -4383,7 +4383,7 @@ func TestAReaderIsNoAuthorOfAnAgentsVersion(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
 			alignLatestVersionWithUpdates(t, service, artifactID)
@@ -5179,7 +5179,7 @@ func TestSettleAttributesBrowserWrittenAskBlockToTheConnectedPeer(t *testing.T) 
 // pending authors before settlement.
 func TestSettleAttributesServiceWrittenAskBlockToTheAPIActorWhilePeerConnected(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	human := model.Actor{Kind: "user", ID: "alice"}

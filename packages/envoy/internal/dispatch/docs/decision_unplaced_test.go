@@ -236,7 +236,7 @@ func TestTheConversionMakesADecisionOfEachSectionItCannotPlaceUnderOneAsk(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
-			issue := newRestoreIssue(t, spec)
+			issue := newRestoreIssue(t, nil, spec)
 			asked := test.asks(issue)
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 				"# Decisions\n\n## "+title+"\n\n"+test.section(asked))
@@ -270,7 +270,7 @@ func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *test
 	t.Parallel()
 	ctx := context.Background()
 	const pointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md."
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
 		":::decision{#p1}\nThe corpus stays on one machine.\n:::\n\n"+
 		":::ask{#q-store urgency=\"med\" multiple=\"false\"}\nWhich store holds the corpus?\n:::\n\n"+
 		":::ask{#q-format urgency=\"low\" multiple=\"false\"}\nWhich format is each line in?\n:::\n\n## Decisions\n\n"+pointer+"\n")
@@ -369,7 +369,7 @@ func TestTheConversionMovesTheAskBlockASectionStillHoldsAndConvertsTheRest(t *te
 	ctx := context.Background()
 	const shelf = ":::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\nWhich shelf holds the printed corpus?\n:::\n"
 	const title = "Which shelf holds the printed corpus"
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 	issue.document("notes-md", "notes.md", false, "", "# Notes\n\n"+shelf)
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n## "+title+"\n\n"+shelf+"\nWe lean towards the top shelf, which dispatch://DOC-1/spec#b-r1 depends on.\n")
@@ -410,7 +410,7 @@ func TestTheConversionMovesTheAskBlockASectionStillHoldsAndConvertsTheRest(t *te
 // owes nothing.
 func TestTheConversionWritesNoReadingUnderAnAskBlockThatWasItsSectionsWholeBody(t *testing.T) {
 	t.Parallel()
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n## Which line names a moved block\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n")
 	moved := issue.answer(decisions, "q-doc", "The census names each move.")
@@ -441,7 +441,7 @@ func TestTheConversionRetiresADecisionsDocumentThatHoldsNothingButItsSections(t 
 		words     = "We write no file beside the database."
 		restated  = "one line  for each MEASUREMENT."
 	)
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
 		":::ask{#q-format urgency=\"med\" multiple=\"false\"}\nHow is a reading written?\n:::\n")
 	format := issue.answer(issue.spec, "q-format", "One line for each measurement.")
 	// The document holds no block outside its sections: it opens with the first one's heading.
@@ -474,7 +474,7 @@ func TestTheConversionJoinsASectionsCopyOfAnAskTheSpecHoldsAndOpensNoSecondAsk(t
 	ctx := context.Background()
 	const shelf = ":::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\nWhich shelf holds the printed corpus?\n:::\n"
 	const title = "Which shelf holds the printed corpus"
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+shelf)
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+shelf)
 	source := blockAskOn(t, issue.service, issue.spec, "q-shelf").ID
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n## "+title+"\n\n"+shelf+"\nWe lean towards the top shelf until someone rules.\n")
@@ -549,7 +549,7 @@ func TestTheConversionLeavesASectionHoldingAnUnindexedAskBlockForTheNextPass(t *
 	ctx := context.Background()
 	const plain = "## Files stay out of the corpus\n\nWe write no file beside the database.\n"
 	const title = "Which region goes first"
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+plain)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	base := liveDocumentToken(t, issue.service, decisions)
@@ -702,7 +702,7 @@ func TestARestoreAloneLeavesASectionAboutAnAskTheSpecHoldsWithItsLinksForTheConv
 	t.Parallel()
 	const title = "The corpus lives in the database"
 	const words = "The person ruled it in"
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
 		":::ask{#q-store urgency=\"med\" multiple=\"false\"}\nWhich store holds the corpus?\n:::\n")
 	stored := issue.answer(issue.spec, "q-store", "The seeded database.")
 	paragraph := words + " dispatch://DOC-1/ask/" + stored + ", which shapes dispatch://DOC-1/spec#b-r1."
@@ -798,7 +798,7 @@ func TestAPassLeavesAnIssueADocumentOfWhichOwesItsBlockIndexForALaterPass(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
-			issue := newRestoreIssue(t, test.spec)
+			issue := newRestoreIssue(t, nil, test.spec)
 			ask, holder, owing := test.write(t, issue)
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n## "+title+"\n\n"+
 				words+" dispatch://DOC-1/ask/"+ask+", which shapes dispatch://DOC-1/spec#b-r1.\n")

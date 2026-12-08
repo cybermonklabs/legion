@@ -984,7 +984,7 @@ func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 // shared wait, whose failure names the fact it waited for.
 func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "before")
@@ -2370,7 +2370,7 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	appends, ok := service.persistence.(*PgVersioned)

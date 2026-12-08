@@ -36,7 +36,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		paragraph = "Each reading stays in the database."
 		other     = "We write no file beside the database."
 	)
-	issue := newRestoreIssue(t, seed+"\nThe first saved version keeps this sentence.\n")
+	issue := newRestoreIssue(t, nil, seed+"\nThe first saved version keeps this sentence.\n")
 	issue.replaceAsPerson(issue.spec, seed)
 	service := issue.service
 	ctx := context.Background()

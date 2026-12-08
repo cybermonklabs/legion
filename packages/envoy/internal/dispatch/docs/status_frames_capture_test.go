@@ -20,6 +20,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -253,7 +254,7 @@ func statusFrameRoom(t *testing.T) (service *Service, artifactID, serverURL stri
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID = createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsService(t, database, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	return service, artifactID, server.URL

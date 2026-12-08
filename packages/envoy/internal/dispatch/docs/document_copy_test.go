@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -175,7 +176,7 @@ const browserUpdateBlocks = 75_000
 // decode at all where one client wrote it (`refuseUpdateItemCap`, sjawhar/legion#2519).
 func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	// Settlement is not under test, and its stamp would race the reads below.
 	service.settle = time.Hour
 	ctx := context.Background()

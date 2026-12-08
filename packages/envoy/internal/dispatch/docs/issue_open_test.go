@@ -198,9 +198,10 @@ func TestClosingAnIssueOnOneProcessClosesEveryProcessesRoomsAndReopeningMakesThe
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	taskA, serverA := newTestServiceInstance(t, database)
+	serviceClock := clocktest.Held()
+	taskA, serverA := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
-	taskB, serverB := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	taskB, serverB := newTestServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, serviceClock)
 	taskB.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, taskA, artifactID, "before")
 	waitForLandedAppends(t, taskA, artifactID)
@@ -267,7 +268,8 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateA
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	taskA, appends := newGatedServiceInstance(t, database)
+	serviceClock := clocktest.Held()
+	taskA, appends := newGatedServiceInstanceOnClock(t, database, nil, serviceClock)
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
 	// Deps.CloseMargin reaches only the store New builds, and this service appends through the
 	// test's own (newGatedAppends), so the margin is set on the store that one wraps. The write
@@ -277,7 +279,7 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateA
 	// the service starts after it, once a room of the document loads or an append schedules one.
 	appends.pgVersioned().closeMargin = time.Nanosecond
 	serverA := newTestServer(t, taskA)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	taskB, _ := newTestServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, serviceClock)
 	seedServiceText(t, taskA, artifactID, "before")
 	waitForLandedAppends(t, taskA, artifactID)
 	// Each listener hub runs on a clock that nothing moves, so its idle wait and ping never end the
@@ -445,7 +447,7 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -487,10 +489,12 @@ const heldAppendsCloseMargin = 2 * time.Hour
 // room's browser appends back until it releases them (HoldRoomPersistenceUntilReleased) and have
 // the keystrokes it makes meanwhile queue into one batch, and with heldAppendsCloseMargin as the
 // close margin of its store's gate.
-func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
+// Its timers run on serviceClock; nil keeps the real clock.
+func newHeldAppendsService(t *testing.T, database *store.Store, serviceClock clock.Clock) (*Service, *httptest.Server) {
 	t.Helper()
 	service := New(Deps{
 		Store:                 database,
+		Clock:                 serviceClock,
 		Events:                events.NewBroker(),
 		Identity:              headerIdentity(database),
 		Origins:               testOrigins,
@@ -515,7 +519,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsService(t, database, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	var failed atomic.Bool
@@ -686,7 +690,7 @@ func TestAJoinedFlushTheCloseCutsFailsAndMarksNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsService(t, database, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
@@ -755,7 +759,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 	database := storetest.Open(t)
 	serveTwoBuilds(t, database)
 	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsService(t, database, clocktest.Held())
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	// Settlement indexes the ask the write withdraws below and writes its state into the block,
 	// so what the store holds from here on is what alice's browser connects on.
@@ -813,7 +817,7 @@ func TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect(t *tes
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -941,7 +945,7 @@ func TestAnIssuesCloseClosesARoomWhoseRecordAlreadyReadsItsIssueClosed(t *testin
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -993,7 +997,7 @@ func TestTheAppendGateClosesARoomWhoseRecordAlreadyReadsItsIssueClosed(t *testin
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -1074,7 +1078,7 @@ func TestTheAppendGatesCloseStandsOverASocketAdmittedWhileItRan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -1214,7 +1218,7 @@ func TestABurstOfRefusedKeystrokesClosesItsRoomOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, appends := newGatedServiceInstance(t, database)
+	service, appends := newGatedServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.hooks = newTestHooks()
 	server := newTestServer(t, service)
@@ -1290,7 +1294,7 @@ func TestACloseForARefusedAppendLeavesTheRoomThatLoadedInBetweenAlone(t *testing
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -1428,7 +1432,7 @@ func TestACloseForARefusedAppendLeavesTheRecordOfTheRoomThatLoadedInBetweenAlone
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -1792,7 +1796,8 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowASettlementTookWhile
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	taskA, serverA := newTestServiceInstance(t, database)
+	serviceClock := clocktest.Held()
+	taskA, serverA := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
 	holdSettlements := holdSettlementsOnceArmed(t, taskA)
 	seedServiceText(t, taskA, artifactID, "before")
@@ -1831,7 +1836,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowASettlementTookWhile
 		"the close parked with that row still to write")
 
 	writeIssueClosed(t, database, "DOC-1", false)
-	taskB, _ := newTestServiceInstance(t, database)
+	taskB, _ := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
 	settleTheDocumentNow(t, taskB, artifactID)
 	// The settlement on the other task left task A's record where it was: a close that reads it
 	// now reads what the parked close read, which is the whole case.
@@ -1892,7 +1897,8 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotRead
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	taskA, serverA := newTestServiceInstance(t, database)
+	serviceClock := clocktest.Held()
+	taskA, serverA := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
 	holdSettlements := holdSettlementsOnceArmed(t, taskA)
 	seedServiceText(t, taskA, artifactID, "before")
@@ -1936,7 +1942,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotRead
 	}
 
 	writeIssueClosed(t, database, "DOC-1", false)
-	taskB, _ := newTestServiceInstance(t, database)
+	taskB, _ := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
 	carolsEdit := model.Actor{Kind: "user", ID: "carol"}
 	writeThroughLedger(t, taskB, artifactID, carolsEdit, "Carol typed on the other task.\n", withoutVersion)
 	requirePendingSettlementActor(t, taskB, artifactID, carolsEdit,
@@ -2006,7 +2012,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereTheRecordsSourc
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	holdSettlements := holdSettlementsOnceArmed(t, service)
 	seedServiceText(t, service, artifactID, "before")
@@ -2267,7 +2273,8 @@ func TestTheAppendGatesCloseWritesNoPendingSettlementRowASettlementTookInsideIts
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	taskA, serverA := newTestServiceInstance(t, database)
+	serviceClock := clocktest.Held()
+	taskA, serverA := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
 	holdSettlements := holdSettlementsOnceArmed(t, taskA)
 	seedServiceText(t, taskA, artifactID, "before")
@@ -2285,7 +2292,7 @@ func TestTheAppendGatesCloseWritesNoPendingSettlementRowASettlementTookInsideIts
 	requirePendingSettlementActor(t, taskA, artifactID, alicesEdit,
 		"alice's keystroke landed on the open issue, the row the close reads at its snapshot")
 
-	taskB, _ := newTestServiceInstance(t, database)
+	taskB, _ := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
 	carolsEdit := model.Actor{Kind: "user", ID: "carol"}
 	parked, letClose := parkCloseBetweenItsSnapshotReads(t, taskA, artifactID)
 

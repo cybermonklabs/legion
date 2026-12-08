@@ -99,7 +99,7 @@ func awaitServerClose(t *testing.T, connection *gws.Conn, what string) error {
 
 func TestIssueCloseClosesOpenDocumentConnection(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -140,7 +140,7 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 		{name: "a recreated state's default open flag", recreated: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, "before")
 			httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 			testcleanup.Add(t, httpServer.Close)
@@ -295,7 +295,7 @@ func TestSchemaAdmissionAuthorizesAPagePresentingItsCreatableVersionReadWrite(t 
 
 func TestHocuspocusAuthenticationCommunicatesSchemaReadOnly(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -744,6 +744,7 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
+		Clock: clocktest.Held(),
 		Store: database, Events: events.NewBroker(),
 		Identity:              headerIdentity(database),
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
@@ -856,6 +857,7 @@ func TestAppendFailureClosesDocumentConnectionAndReloadsRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:                 database,
+		Clock:                 clocktest.Held(),
 		Persistence:           failingVersionedStore{VersionedStore: NewPgVersioned(database), appendErr: errors.New("append failed")},
 		Events:                events.NewBroker(),
 		Identity:              headerIdentity(database),
@@ -889,6 +891,7 @@ func TestFailedRoomEvictsAndReloadsOnNextAccess(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:                 database,
+		Clock:                 clocktest.Held(),
 		Persistence:           &failingOnceVersionedStore{VersionedStore: NewPgVersioned(database)},
 		Events:                events.NewBroker(),
 		Identity:              headerIdentity(database),

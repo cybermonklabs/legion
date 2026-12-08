@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,7 +33,7 @@ import (
 // update as pending, so nothing holds the room's settlement or its record (unusedLocked).
 func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	// Each write to the peers' sockets, and ygo's wait for each socket's first frame (its handshake
 	// deadline), ends at the test's give-up, not at ygo's ten and thirty seconds.
 	service.srv.PeerWriteTimeout, service.srv.HandshakeTimeout = socketGiveUp(t), socketGiveUp(t)
@@ -169,7 +170,7 @@ func TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog(t *testing.T) {
 
 func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	t.Helper()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	// The test holds the room's document from its load to its last read, so ygo's idle sweep must
 	// not retire the room under it (holdRoomsResident).
 	holdRoomsResident(t, service)
@@ -308,7 +309,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 // keeps both clients' edits.
 func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	// Each write to the peer's socket, and ygo's wait for its first frame (its handshake deadline),
 	// ends at the test's give-up, not at ygo's ten and thirty seconds.
 	service.srv.PeerWriteTimeout, service.srv.HandshakeTimeout = socketGiveUp(t), socketGiveUp(t)

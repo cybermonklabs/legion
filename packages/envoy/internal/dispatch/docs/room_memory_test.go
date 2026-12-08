@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -92,7 +93,7 @@ func TestALosingPreloadIsReleasedAtOnce(t *testing.T) {
 	// Not parallel: it forces collections of the whole process (runtime.GC) and holds the losing
 	// preload to going in them.
 	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	artifactID := createDocuments(t, database, 1)[0]
 
 	var mu sync.Mutex

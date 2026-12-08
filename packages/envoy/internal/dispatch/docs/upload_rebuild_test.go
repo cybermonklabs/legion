@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -96,7 +97,7 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 // start of its hook. Both run room sync, so each is a member that hears the other.
 func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 	t.Parallel()
-	pair := newSeededProcessPair(t, "Text.\n")
+	pair := newSeededProcessPairOnClock(t, "Text.\n", nil, clocktest.Held())
 	pair.runRoomSync(t)
 	history := historyCountOf(t, pair.taskA, pair.artifactID)
 
@@ -115,7 +116,8 @@ func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 // the wait (askMembers' timer), where a process that cannot hear refuses at once.
 func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	fake := clocktest.New(time.Unix(0, 0))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	service.settle = time.Hour
 	// Production's wait, which the silent member costs.
 	service.roomQueries.wait = roomQueryWait
@@ -124,12 +126,27 @@ func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	history := historyCountOf(t, service, artifactID)
 	silentMember(t, service)
 
-	started := time.Now()
-	err := attemptUploadRebuild(service, artifactID, func() {})
-	if waited := time.Since(started); waited < roomQueryWait {
+	type rebuildResult struct {
+		err    error
+		waited time.Duration
+	}
+	started := fake.Now()
+	result := make(chan rebuildResult, 1)
+	go func() {
+		err := attemptUploadRebuild(service, artifactID, func() {})
+		result <- rebuildResult{err: err, waited: fake.Now().Sub(started)}
+	}()
+	// The joined write asks for a flush before the rebuild asks whether a room is held.
+	// The silent member costs production's answer wait at each stage.
+	for _, kind := range []string{roomQueryFlush, roomQueryHolds} {
+		fake.AwaitArmedAt(t, "the silent member's "+kind+" answer wait", fake.Now().Add(roomQueryWait))
+		fake.Advance(roomQueryWait)
+	}
+	got := testwait.Receive(t, "the rebuild refused after its answer wait", result)
+	if waited := got.waited; waited < roomQueryWait {
 		t.Fatalf("the rebuild answered after %v, want it to wait %v for the silent member's answer", waited, roomQueryWait)
 	}
-	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, uploadAfterAnswer, history)
+	rebuildRefused(t, service, artifactID, "a member silent past the wait", got.err, roomUnanswered, uploadAfterAnswer, history)
 }
 
 // A process counts once however many listener connections Postgres lists for it. When a listener

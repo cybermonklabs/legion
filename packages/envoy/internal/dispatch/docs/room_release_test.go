@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -44,7 +45,7 @@ import (
 // when the test runs it, once the write is in (SettleNow), and not on its timer.
 func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseServiceWith(t, releaseRoomCap)
+	service, database := newRoomReleaseServiceWith(t, releaseRoomCap, clocktest.Held())
 	service.settle = time.Hour
 	const written, read, opened, perBatch = releaseRoomCap / 10, releaseRoomCap / 10, releaseRoomCap, releaseRoomCap / 2
 	ids := createDocuments(t, database, written+read+opened+1)
@@ -83,7 +84,7 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 // write owes runs when the test runs it, once the write is in (SettleNow), and not on its timer.
 func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseServiceWith(t, releaseRoomCap)
+	service, database := newRoomReleaseServiceWith(t, releaseRoomCap, clocktest.Held())
 	service.settle = time.Hour
 	ids := createDocuments(t, database, releaseRoomCap+51)
 	touched, untouched := ids[:len(ids)-1], ids[len(ids)-1]
@@ -221,7 +222,7 @@ const releaseRoomCap = 100
 // itself (sweepIdleRoomsUntil), not at ygo's wall-clock sweeper.
 func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
-	return newRoomReleaseServiceWith(t, 0)
+	return newRoomReleaseServiceWith(t, 0, nil)
 }
 
 // newRoomReleaseServiceWith is newRoomReleaseService with a room cap of roomCap (Deps.MaxLiveRooms;
@@ -230,11 +231,13 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 // short, so the drain ends where the test gives up (Deps.ShutdownDrainDeadline,
 // testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span on the wall clock that a
 // loaded machine can outlast.
-func newRoomReleaseServiceWith(t *testing.T, roomCap int) (*Service, *store.Store) {
+// Its timers run on serviceClock; nil keeps the real clock.
+func newRoomReleaseServiceWith(t *testing.T, roomCap int, serviceClock clock.Clock) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
 		Store:                 database,
+		Clock:                 serviceClock,
 		Events:                events.NewBroker(),
 		Identity:              identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Origins:               testOrigins,

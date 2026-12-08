@@ -8,6 +8,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,7 +27,7 @@ import (
 func TestThreeBrowsersAndTheAPIEditOneRoomAtOnce(t *testing.T) {
 	t.Parallel()
 	seeded := rules(2_000) + "# Heading\n\nbefore\n\nafter\n"
-	service, artifactID, serverURL := newPeeredService(t, seeded)
+	service, artifactID, serverURL := newPeeredService(t, seeded, clocktest.Held())
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	browsers := make([]crdt.ClientID, 3)
 	for index := range browsers {

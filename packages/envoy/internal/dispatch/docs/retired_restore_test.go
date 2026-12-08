@@ -24,7 +24,7 @@ func TestARetiredDocumentThatOwesItsBlockIndexHoldsNoRestoreBack(t *testing.T) {
 	ctx := context.Background()
 	const title = "The corpus lives in the database"
 	const words = "The person ruled it in"
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
 		":::ask{#q-store urgency=\"med\" multiple=\"false\"}\nWhich store holds the corpus?\n:::\n")
 	stored := issue.answer(issue.spec, "q-store", "The seeded database.")
 	notes := issue.document("notes-md", "notes.md", false, "", "# Notes\n\nThe corpus is large.\n")

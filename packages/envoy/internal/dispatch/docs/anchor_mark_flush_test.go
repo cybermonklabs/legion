@@ -194,7 +194,7 @@ func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testin
 func TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
-	pair := markedPair(t, "c1", logger, nil)
+	pair := markedPair(t, "c1", logger, clocktest.Held())
 	closeIssueAgo(t, pair.database, "DOC-1", closeMargin+30*time.Second)
 	ctx := testwait.Context(t)
 

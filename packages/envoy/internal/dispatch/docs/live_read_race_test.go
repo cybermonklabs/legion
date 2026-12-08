@@ -100,7 +100,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	for _, test := range reads {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID, serverURL := newPeeredService(t, seeded)
+			service, artifactID, serverURL := newPeeredService(t, seeded, clocktest.Held())
 			drainsToTheGiveUp(t, service)
 			markWaitOnFake(service)
 			headingID := firstBlockID(t, service, artifactID)
@@ -127,7 +127,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	// beside the first.
 	t.Run("version capture", func(t *testing.T) {
 		t.Parallel()
-		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
+		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded, clocktest.Held())
 		drainsToTheGiveUp(t, service)
 		// The hook is set before the peers type, as settlement's are.
 		var peer atomic.Value
@@ -163,7 +163,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	// keystrokes since the first sweep.
 	t.Run("unrecorded mark sweep", func(t *testing.T) {
 		t.Parallel()
-		service, artifactID, serverURL := newPeeredService(t, seeded)
+		service, artifactID, serverURL := newPeeredService(t, seeded, clocktest.Held())
 		drainsToTheGiveUp(t, service)
 		peer := startTypist(t, service, serverURL, artifactID)
 		ctx := testwait.Context(t)
@@ -186,7 +186,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	// write per read would leave too few reads beside the peer's updates to meet one.
 	t.Run("published edit", func(t *testing.T) {
 		t.Parallel()
-		service, artifactID, serverURL := newPeeredService(t, seeded)
+		service, artifactID, serverURL := newPeeredService(t, seeded, clocktest.Held())
 		drainsToTheGiveUp(t, service)
 		peer := startTypist(t, service, serverURL, artifactID)
 		ctx := context.Background()
@@ -229,7 +229,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	// read counted to stamp that is gone when it stamps.
 	t.Run("settlement", func(t *testing.T) {
 		t.Parallel()
-		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
+		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded, clocktest.Held())
 		drainsToTheGiveUp(t, service)
 		// The hooks are set before the peer types, since a settlement can run on a timer from then.
 		var peer atomic.Value
@@ -257,7 +257,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	// room has applied observedKeystrokes of each one's.
 	t.Run("update observer", func(t *testing.T) {
 		t.Parallel()
-		service, artifactID, serverURL := newPeeredService(t, seeded)
+		service, artifactID, serverURL := newPeeredService(t, seeded, clocktest.Held())
 		drainsToTheGiveUp(t, service)
 		peers := []*typingPeer{
 			startTypist(t, service, serverURL, artifactID),
@@ -428,9 +428,10 @@ func peerApplied(service *Service, artifactID string, peer crdt.ClientID) uint64
 // at ygo's ten seconds of the wall clock (srv.PeerWriteTimeout, the span New gives for
 // Deps.PeerWriteDeadline), so a peer a loaded machine is slow to write to keeps its socket; it is
 // set before the server starts, so before any socket upgrades.
-func newPeeredService(t *testing.T, markdown string) (*Service, string, string) {
+// Service timers run on serviceClock; markWaitOnFake controls only the separate mark wait.
+func newPeeredService(t *testing.T, markdown string, serviceClock clock.Clock) (*Service, string, string) {
 	t.Helper()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, serviceClock)
 	service.settle = time.Hour
 	service.srv.PeerWriteTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), peerWriteTimeout)
 	seedServiceText(t, service, artifactID, markdown)

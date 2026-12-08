@@ -11,7 +11,7 @@ import (
 
 func newRetiredDecisionsDocument(t *testing.T) (*restoreIssue, string) {
 	t.Helper()
-	issue := newRestoreIssue(t, "# Spec\n\nThe store holds the corpus.\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\nThe store holds the corpus.\n")
 	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions",
 		"# Decisions\n\n## Store the corpus in Postgres\n\nWe write the corpus in one transaction.\n")
 	if result := issue.run(true); result.Decisions != 1 || !result.Retired {

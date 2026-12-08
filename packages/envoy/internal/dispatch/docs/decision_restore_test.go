@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -78,8 +80,8 @@ type restoreIssue struct {
 }
 
 // newRestoreIssue creates project DOC, issue DOC-1 and its spec holding markdown, settled, so each
-// ask block of it holds its ask.
-func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
+// ask block of it holds its ask. Its service runs on serviceClock; nil keeps the real clock.
+func newRestoreIssue(t *testing.T, serviceClock clock.Clock, markdown string) *restoreIssue {
 	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -89,7 +91,7 @@ func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
 	`); err != nil {
 		t.Fatalf("create the issue: %v", err)
 	}
-	service := newTestServiceOn(t, database)
+	service := newTestServiceOnDatabaseOnClock(t, database, nil, serviceClock)
 	service.settle = time.Hour
 	issue := &restoreIssue{t: t, database: database, service: service, key: "DOC-1"}
 	issue.spec = issue.document("spec", "spec.md", true, "", markdown)
@@ -304,7 +306,7 @@ func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 	const asked = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n" +
 		":::ask{#q-store urgency=\"high\" multiple=\"false\"}\nWhere do the readings come from?\n:::\n\n" +
 		":::ask{#q-format urgency=\"med\" multiple=\"false\"}\nHow is a reading written?\n:::\n\n## Decisions\n\n" + pointer + "\n"
-	issue := newRestoreIssue(t, asked)
+	issue := newRestoreIssue(t, nil, asked)
 	store := issue.answer(issue.spec, "q-store", "Read the seeded test database.")
 	format := issue.answer(issue.spec, "q-format", "One line for each measurement.")
 	issue.replace(issue.spec, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n## Decisions\n\n"+pointer+"\n")
@@ -413,7 +415,7 @@ func (issue *restoreIssue) writeDuringRollback(document, markdown string, versio
 func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	issue := newRestoreIssue(t, "# Spec\n\nThe store holds the corpus.\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\nThe store holds the corpus.\n")
 	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions",
 		"# Decisions\n\n## Keep the corpus in Postgres\n\nWe write the corpus in one transaction.\n")
 	if result := issue.run(true); result.Decisions != 1 || !result.Retired {
@@ -472,7 +474,7 @@ func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testin
 func TestTheConversionKeepsTheRetirementWhenALaterSectionIsLeft(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	issue := newRestoreIssue(t, "# Spec\n\nThe store holds the corpus.\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\nThe store holds the corpus.\n")
 	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions",
 		"# Decisions\n\n## Start with one region\n\nWe start in the east.\n")
 	if result := issue.run(true); result.Decisions != 1 || !result.Retired {
@@ -579,7 +581,7 @@ func TestTheConversionMakesASectionUnderReplacedADecisionWhicheverAskItIsAbout(t
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
-			issue := newRestoreIssue(t, asked)
+			issue := newRestoreIssue(t, nil, asked)
 			decisions, ask := test.prepare(issue)
 			heading := issue.headingID(decisions, title)
 
@@ -659,7 +661,7 @@ func TestTheConversionMakesASectionUnderReplacedADecisionWhicheverAskItIsAbout(t
 func TestTheConversionWritesAKeepAsTheActorItsEventRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+
 		"## Files stay out of the corpus\n\nWe write no file beside the database.\n\n"+
 		"## The census runs first\n\nThe census reads the corpus before any view of it.\n")
@@ -753,7 +755,7 @@ func TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
-			issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+			issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 				"# Decisions\n\n## The corpus lists three sources\n\nThe sources are these:\n\n"+looseList)
 			sections := decisionSectionsOf(liveTree(t, issue.service, decisions))
@@ -821,7 +823,7 @@ func TestTheRestoreGivesACollidingAskAFreshBlockIDInEachShape(t *testing.T) {
 	t.Parallel()
 	const callouts = ":::callout{#q-left kind=\"note\" title=\"\"}\nThe readings name their database.\n:::\n\n" +
 		":::callout{#q-doc kind=\"note\" title=\"\"}\nA moved block keeps a line.\n:::\n"
-	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-left urgency=\"high\" multiple=\"false\"}\nWhere do the readings come from?\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::ask{#q-left urgency=\"high\" multiple=\"false\"}\nWhere do the readings come from?\n:::\n")
 	left := issue.answer(issue.spec, "q-left", "The test database.")
 	issue.replace(issue.spec, "# Spec\n\n"+callouts)
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
@@ -872,7 +874,7 @@ func TestTheCensusReadsAReadingInACopyUnderTheCopyOnceTheRestoreRenamedItsSource
 	t.Parallel()
 	ctx := context.Background()
 	const shelf = "Which shelf holds the printed corpus?"
-	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\n"+shelf+"\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\n"+shelf+"\n:::\n")
 	source := issue.answer(issue.spec, "q-shelf", "The top shelf.")
 	notes := issue.document("notes-md", "notes.md", false, "", "# Notes\n\n::::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\n"+shelf+"\n\n"+
 		":::reading{#g-shelf}\nThe agent reads the top shelf as the one by the door.\n:::\n::::\n")
@@ -897,7 +899,7 @@ func TestTheCensusReadsAReadingInACopyUnderTheCopyOnceTheRestoreRenamedItsSource
 // heading, at the end of the spec, and the restored ask block under it.
 func TestTheRestoreAddsADecisionsPartToASpecThatHoldsNone(t *testing.T) {
 	t.Parallel()
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n\n:::ask{#q-b urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n\n:::ask{#q-b urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	issue.answer(issue.spec, "q-b", "The base release.")
 	issue.replace(issue.spec, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
 	result := issue.run(false)
@@ -916,7 +918,7 @@ func TestTheRestoreAddsADecisionsPartToASpecThatHoldsNone(t *testing.T) {
 // owner-verified mark, and the issue stays closed.
 func TestTheRestoreWritesAClosedIssuesSpec(t *testing.T) {
 	t.Parallel()
-	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-c urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::ask{#q-c urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	issue.answer(issue.spec, "q-c", "The base release.")
 	issue.replace(issue.spec, "# Spec\n\nThe corpus.\n")
 	writeIssueClosed(t, issue.database, "DOC-1", true)
@@ -978,7 +980,7 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 	// with alice's browser connected to the spec's room.
 	droppedSpec := func(t *testing.T) (*restoreIssue, *docstest.Peer) {
 		t.Helper()
-		issue := newRestoreIssue(t, head+"\n:::ask{#q-left urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
+		issue := newRestoreIssue(t, clocktest.Held(), head+"\n:::ask{#q-left urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 		issue.answer(issue.spec, "q-left", "The base release.")
 		issue.replace(issue.spec, head)
 		return issue, connectBrowser(t, newTestServer(t, issue.service).URL, issue.spec, "alice")
@@ -1012,7 +1014,7 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 		}},
 		{"left in the decisions document, resolved by the close's sweep while the release before served", func(t *testing.T) (*restoreIssue, string) {
 			const section = "\n## Which line names a moved block\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n"
-			issue := newRestoreIssue(t, head)
+			issue := newRestoreIssue(t, clocktest.Held(), head)
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n"+section)
 			issue.answer(decisions, "q-doc", "The census names each move.")
 			browser := connectBrowser(t, newTestServer(t, issue.service).URL, decisions, "alice")
@@ -1164,7 +1166,7 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n"
 	const rowless = "q-closed"
 	const retitled = "Spec, retitled once the fleet is one build"
-	issue := newRestoreIssue(t, head)
+	issue := newRestoreIssue(t, clocktest.Held(), head)
 	alice := connectBrowser(t, newTestServer(t, issue.service).URL, issue.spec, "alice")
 	if _, err := issue.database.Pool.Exec(ctx, `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close DOC-1 in the database alone: %v", err)
@@ -1305,7 +1307,7 @@ func TestEveryAskBlockOfADecisionsDocumentMovesAndTheSectionThatHeldItConverts(t
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
-			issue := newRestoreIssue(t, spec)
+			issue := newRestoreIssue(t, nil, spec)
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", test.markdown)
 			held := blockAskOn(t, issue.service, decisions, test.block).ID
 			test.settle(issue, decisions, held)
@@ -1367,7 +1369,7 @@ func TestTheConversionWritesAReadingIntoAPresentAskBlockThatIsNotTheSpecsFirst(t
 	t.Parallel()
 	ctx := context.Background()
 	const pointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md."
-	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-first urgency=\"low\" multiple=\"false\"}\nWhich build seeds the corpus?\n:::\n\n"+
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::ask{#q-first urgency=\"low\" multiple=\"false\"}\nWhich build seeds the corpus?\n:::\n\n"+
 		":::ask{#q-left urgency=\"high\" multiple=\"false\"}\nWhere do the readings come from?\n:::\n\n## Decisions\n\n"+pointer+"\n")
 	issue.answer(issue.spec, "q-first", "The base release.")
 	left := issue.answer(issue.spec, "q-left", "Read the seeded test database.")
@@ -1458,7 +1460,7 @@ func TestTheRestoreKeepsAParagraphCitingASectionOfTheDecisionsDocument(t *testin
 	const cite = "We chose the base release because its corpus is the one we measured (dispatch://DOC-1/artifact/decisions-md#b-h1)."
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
 	const tail = "## Decisions\n\n" + pointer + "\n\n" + cite + "\n"
-	issue := newRestoreIssue(t, head+":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n\n"+tail)
+	issue := newRestoreIssue(t, nil, head+":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n\n"+tail)
 	issue.answer(issue.spec, "q1", "The base release.")
 	var approved int
 	if err := issue.database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1`, issue.spec).Scan(&approved); err != nil {
@@ -1492,7 +1494,7 @@ func TestTheRestoreKeepsAParagraphCitingASectionOfTheDecisionsDocument(t *testin
 func TestTheRestoreLeavesAReturningAskWhoseBlockItsSpecHoldsAgain(t *testing.T) {
 	t.Parallel()
 	const block = ":::ask{#q-back urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
-	issue := newRestoreIssue(t, "# Spec\n\n"+block)
+	issue := newRestoreIssue(t, nil, "# Spec\n\n"+block)
 	ask := issue.answer(issue.spec, "q-back", "The base release.")
 	issue.replace(issue.spec, "# Spec\n\nThe corpus.\n")
 	work, err := graphcensus.ReadRestoreWork(context.Background(), issue.database.Pool)
@@ -1521,7 +1523,7 @@ func TestTheRestoreLeavesAReturningAskWhoseBlockItsSpecHoldsAgain(t *testing.T) 
 // relations, which name the spec. A person's deletion of the block is no such drop: the next test.
 func TestTheRestoreMovesAnAskWhoseBlockLeftTheDecisionsDocumentSinceItWasRead(t *testing.T) {
 	t.Parallel()
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n## Which line names a moved block\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n")
 	moved := issue.answer(decisions, "q-doc", "The census names each move.")
@@ -1565,7 +1567,7 @@ func TestTheRestoreMovesAnAskWhoseBlockLeftTheDecisionsDocumentSinceItWasRead(t 
 // of it, reports alice and that version, and leaves the one removal her settlement stated.
 func TestTheRestoreDeclinesAnAnsweredAskAPersonDeletedFromTheDecisionsDocumentSinceItWasRead(t *testing.T) {
 	t.Parallel()
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n## Which line names a moved block\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n")
 	deleted := issue.answer(decisions, "q-doc", "The census names each move.")
@@ -1618,7 +1620,7 @@ func TestTheRestoreDeclinesAnAnsweredAskAPersonDeletedFromTheDecisionsDocumentSi
 // her deletion would reach no store at all.
 func TestTheRestoreWritesBackNoAnsweredAskAPersonsBrowserDeletedFromTheDecisionsDocumentBeforeItSettled(t *testing.T) {
 	t.Parallel()
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n## Which line names a moved block\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n")
 	deleted := issue.answer(decisions, "q-doc", "The census names each move.")
@@ -1655,7 +1657,7 @@ func TestTheRestoreWritesBackNoAnsweredAskAPersonsBrowserDeletedFromTheDecisions
 func TestAConversionThatRetiresTheDecisionsDocumentFirstVersionsAPersonsUnsettledDeletionOfItsLastAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n")
 	deleted := issue.answer(decisions, "q-doc", "The census names each move.")
@@ -1750,7 +1752,7 @@ func TestTheRestoreWritesBackTheBytesOfTheAskBlockAPersonApproved(t *testing.T) 
 		{"a block whose link an agent changed since the approval", "https://example.com/elsewhere", "superseded"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			issue := newRestoreIssue(t, head+block(approvedLink))
+			issue := newRestoreIssue(t, nil, head+block(approvedLink))
 			ask := blockAskOn(t, issue.service, issue.spec, "q-bytes")
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			at := time.Now().UTC()
@@ -1821,7 +1823,7 @@ func TestTheRestoreSupersedesAnApprovalOverAShapedPointerAnAgentGaveTheBlock(t *
 		{"a pointer the step's own write gives the block from the section that restates its ask", "", "", true, "carried"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			issue := newRestoreIssue(t, head+block(test.approved))
+			issue := newRestoreIssue(t, nil, head+block(test.approved))
 			ask := issue.answer(issue.spec, "q-tie", "The database we run.")
 			approved := issue.approveLatest(issue.spec)
 			if test.given != test.approved {
@@ -1861,7 +1863,7 @@ func TestTheRestoreSupersedesAnApprovalOverAShapedPointerAnAgentGaveTheBlock(t *
 func TestAnAskBlockMovedOutOfTheDecisionsDocumentKeepsItsShapedTies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+
 		"## Which store holds the corpus\n\n:::ask{#q-a urgency=\"med\" multiple=\"false\" "+
 		"shaped=\"dispatch://DOC-1/spec#b-r1 dispatch://DOC-1/artifact/decisions-md#b-q-b\"}\nWhich store holds the corpus?\n:::\n\n"+
@@ -1906,7 +1908,7 @@ func TestAnAskBlockMovedOutOfTheDecisionsDocumentKeepsItsShapedTies(t *testing.T
 func TestAnAskBlockNoRowNamesThatIsACopyMovesIntoTheSpecKeepingWhatAVersionKeepsOfItsSource(t *testing.T) {
 	t.Parallel()
 	const shelf = ":::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\nWhich shelf holds the printed corpus?\n:::\n"
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 	notes := issue.document("notes-md", "notes.md", false, "", "# Notes\n\n"+shelf)
 	source := issue.answer(notes, "q-shelf", "The top shelf.")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
@@ -1949,7 +1951,7 @@ func TestAnAskBlockNoRowNamesThatIsACopyMovesIntoTheSpecKeepingWhatAVersionKeeps
 func TestAMovedCopyTakesItsSourcesStateWhereTheCopysOwnSettlementHasNotRun(t *testing.T) {
 	t.Parallel()
 	const shelf = ":::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\nWhich shelf holds the printed corpus?\n:::\n"
-	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 	notes := issue.document("notes-md", "notes.md", false, "", "# Notes\n\n"+shelf)
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n## Which shelf holds the printed corpus\n\n"+shelf+"\nWe lean towards the top shelf until someone rules.\n")
@@ -2025,7 +2027,7 @@ func TestTheRestoreKeepsAPersonsParagraphCitingTheDecisionsDocumentAmongOtherWor
 		{"naming the decisions with words of its own before `are in`, with no pointer line", qualified, qualified + "\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			issue := newRestoreIssue(t, head+block+"## Decisions\n\n"+test.part)
+			issue := newRestoreIssue(t, nil, head+block+"## Decisions\n\n"+test.part)
 			issue.answer(issue.spec, "q1", "The base release.")
 			approved := issue.approveLatest(issue.spec)
 			issue.replace(issue.spec, head+"## Decisions\n\n"+test.part)
@@ -2059,7 +2061,7 @@ func TestTheStepCarriesAnApprovalAcrossOnlyTheDecisionsHeadingItMade(t *testing.
 	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n\n"
 	const block = ":::ask{#q-h urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
 	t.Run("a spec approved with no Decisions part, its ask returned under the heading the restore adds", func(t *testing.T) {
-		issue := newRestoreIssue(t, head+block)
+		issue := newRestoreIssue(t, nil, head+block)
 		issue.answer(issue.spec, "q-h", "The base release.")
 		approved := issue.approveLatest(issue.spec)
 		issue.replace(issue.spec, head)
@@ -2078,7 +2080,7 @@ func TestTheStepCarriesAnApprovalAcrossOnlyTheDecisionsHeadingItMade(t *testing.
 		{"a spec approved with an empty Decisions heading an agent deleted, which the conversion's version lacks", head + block, "superseded"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			issue := newRestoreIssue(t, head+block+"\n## Decisions\n")
+			issue := newRestoreIssue(t, nil, head+block+"\n## Decisions\n")
 			ask := issue.answer(issue.spec, "q-h", "The base release.")
 			approved := issue.approveLatest(issue.spec)
 			if test.written != head+block+"\n## Decisions\n" {

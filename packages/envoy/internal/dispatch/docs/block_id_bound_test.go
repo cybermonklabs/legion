@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -159,7 +160,7 @@ func TestADocumentAlreadyHoldingABlockIDPastTheBoundIsIndexedAndLeavesOwed(t *te
 func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
-	service, original := newTestServiceTo(t, logger)
+	service, original := newTestServiceOnClock(t, logger, clocktest.Held())
 	service.settle = time.Hour
 	seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 	long := randomHexID(t, 3200)

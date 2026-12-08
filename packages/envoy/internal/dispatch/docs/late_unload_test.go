@@ -28,7 +28,7 @@ import (
 
 // A room of a document can report its unload after a later room of the same document has loaded,
 // and a browser's departure can run the settlement it owes after its room's close has returned.
-// The tests here hold those orders on one fixture (unloadAcrossAReload) and pin what each leaves:
+// The tests here hold those orders on one fixture (unloadAcrossAReloadOnClock) and pin what each leaves:
 // the loads and resident bytes the service counts, and the room a late departure's settlement
 // loads, which is retired as that settlement ends unless a browser, a writer or another settlement
 // has taken it up (retireSettlementRoom).
@@ -41,7 +41,7 @@ import (
 // by the whole of the resident room's history, for as long as that room lives.
 func TestAnEarlierRoomsLateUnloadLeavesTheResidentRoomsBytesResident(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	r := unloadAcrossAReloadOnClock(t, clocktest.Held())
 	r.releaseFirstRoom()
 	// What is left is the second room's load and its write.
 	if got := r.service.residentBytes.Load(); got != r.second {
@@ -66,7 +66,7 @@ func TestAnEarlierRoomsLateUnloadLeavesTheResidentRoomsBytesResident(t *testing.
 // room idles out as any room a browser left.
 func TestARoomALateSettlementLoadedStaysForABrowserThatJoinedIt(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	r := unloadAcrossAReloadOnClock(t, clocktest.Held())
 	settlementRoom, letSettle := r.holdLateSettlementInItsRoom()
 	browser := admitSocket(t, r.url, r.room, "the browser that opens the document while the settlement runs")
 	letSettle()
@@ -127,6 +127,7 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	// The write's own settlement is armed once the write has ended; firing it now leaves nothing
 	// holding the room's record by the time the test retires the room.
 	fake.AwaitArmedAt(t, "the write's own settlement", fake.Now().Add(r.service.settle))
+	testwait.Returns(t, "the admitted browsers' awareness queries to finish", r.service.awarenessRelay.sends.Wait)
 	fake.Advance(r.service.settle)
 	testwait.Until(t, "the write and every settlement of the document to end", func() (string, bool) {
 		owed, err := settlementPending(t.Context(), r.service.store.Pool, r.room)
@@ -298,6 +299,7 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 	// The write's own settlement is armed once the write has ended; firing it now leaves nothing
 	// holding the room's record by the time the test retires the room.
 	fake.AwaitArmedAt(t, "the write's own settlement", fake.Now().Add(r.service.settle))
+	testwait.Returns(t, "the admitted browsers' awareness queries to finish", r.service.awarenessRelay.sends.Wait)
 	fake.Advance(r.service.settle)
 	testwait.Until(t, "the write and every settlement of the document to end, and nothing else to hold the room's record", func() (string, bool) {
 		owed, err := settlementPending(t.Context(), r.service.store.Pool, r.room)
@@ -342,7 +344,7 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 // it retires one that finished loading first.
 func TestAnEarlierRoomsUnloadLeavesTheMarkOfASettlementRoomStillLoading(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	r := unloadAcrossAReloadOnClock(t, clocktest.Held())
 	// The second room leaves while the first room's unload is held. The first close holds the
 	// service's close gate for the room (roomServer.CloseRoom) until its unload returns, so the
 	// second room is closed by ygo's own CloseRoom, as in
@@ -371,7 +373,7 @@ func TestAnEarlierRoomsUnloadLeavesTheMarkOfASettlementRoomStillLoading(t *testi
 // departing browser's socket ends.
 func TestARetirementLeavesTheMarkOfASettlementRoomStillLoading(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	r := unloadAcrossAReloadOnClock(t, clocktest.Held())
 	r.releaseFirstRoom()
 	letDeparture := r.closeUnderHeldDeparture()
 
@@ -394,7 +396,7 @@ func TestARetirementLeavesTheMarkOfASettlementRoomStillLoading(t *testing.T) {
 // left the room, ends it only once the second has met it or returned (afterRetireLeft).
 func TestTwoRetirementsInsideASettlementRoomAtOnceRetireIt(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	r := unloadAcrossAReloadOnClock(t, clocktest.Held())
 	r.releaseFirstRoom()
 	waits := testwait.Context(t)
 
@@ -473,7 +475,7 @@ func TestTwoRetirementsInsideASettlementRoomAtOnceRetireIt(t *testing.T) {
 // room another load put back under the name is no room the write forked from.
 func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	r := unloadAcrossAReloadOnClock(t, clocktest.Held())
 	r.releaseFirstRoom()
 	waits := testwait.Context(t)
 
@@ -571,7 +573,7 @@ func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t 
 // settleRoomWithin does, holds the room's record while it runs.
 func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	r := unloadAcrossAReloadOnClock(t, clocktest.Held())
 	r.releaseFirstRoom()
 	waits := testwait.Context(t)
 
@@ -680,6 +682,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 
 		// The retry is armed a settle delay after the late settlement stops short.
 		fake.AwaitArmedAt(t, "the late settlement's retry", fake.Now().Add(r.service.settle))
+		testwait.Returns(t, "the admitted browsers' awareness queries to finish", r.service.awarenessRelay.sends.Wait)
 		fake.Advance(r.service.settle)
 		r.awaitUnload("the room the late settlement loaded, which the timer's retry of that settlement retires as it ends,")
 		if got := versionWrites.Load(); got != 2 {
@@ -722,6 +725,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 
 		retryAt := fake.Now().Add(r.service.settle)
 		fake.AwaitArmedAt(t, "the late settlement's retry", retryAt)
+		testwait.Returns(t, "the admitted browsers' awareness queries to finish before the held retry", r.service.awarenessRelay.sends.Wait)
 		join := fake.StartMove("the move that fires the late settlement's retry", retryAt)
 		testcleanup.Add(t, func() { letRetry(); join(t) })
 		testwait.Receive(t, "the retry to reach its version write", retryEntered)
@@ -749,7 +753,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 // fixture's settle delay of an hour keeps it armed until the synchronous settlement takes it.
 func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesItsRetryOverEnds(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	r := unloadAcrossAReloadOnClock(t, clocktest.Held())
 	r.releaseFirstRoom()
 
 	var versionWrites atomic.Int32
@@ -804,7 +808,7 @@ var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time
 // so once both have run no bytes of either are counted and the name counts no load.
 func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	r := unloadAcrossAReloadOnClock(t, clocktest.Held())
 	// The first room's unload goes on past what releaseUnloadedRoom reads, then waits before it
 	// ends a load (beforeUnloadEndsLoad); only that unload waits, and a sync.Once would make the
 	// second wait for the first as well.
@@ -881,15 +885,8 @@ type departureHold struct {
 	held, release chan struct{}
 }
 
-// unloadAcrossAReload loads a document's room, closes it, holds ygo's call of the room's unload,
-// and loads and writes to the room again while that unload is held.
-func unloadAcrossAReload(t *testing.T) *reloadedRoom {
-	t.Helper()
-	return unloadAcrossAReloadOnClock(t, nil)
-}
-
-// unloadAcrossAReloadOnClock is unloadAcrossAReload on a service whose clock is serviceClock (the
-// real clock when nil), for a test that fires the service's settlement timers by moving a fake.
+// unloadAcrossAReloadOnClock loads a document's room, closes it, holds ygo's call of the room's
+// unload, and loads and writes to the room again while that unload is held, on serviceClock.
 func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloadedRoom {
 	t.Helper()
 	database := storetest.Open(t)

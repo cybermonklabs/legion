@@ -8,6 +8,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -124,7 +125,7 @@ func TestASettlementsSecondRepairDoesNotWaitOnAWorkerWaitingOnItsStamp(t *testin
 func TestABrowsersEditWaitsWhileTheRoomsUpdatesQueuePastItsBuffer(t *testing.T) {
 	// Not parallel: it reads every goroutine's stack in the process to find the browser's read loop
 	// waiting in ygo.
-	service, room := newTestService(t)
+	service, room := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = time.Hour
 	seedServiceText(t, service, room, "before")
 	browser := connectBrowser(t, newTestServer(t, service).URL, room, "carol")

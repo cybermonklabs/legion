@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -70,7 +71,7 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 			testwait.Returns(t, "every connection of the child's database pool to come back, so the pool closes", database.Pool.Close)
 		})
 		artifactID := createDocument(t, database, "# First")
-		service := newTestServiceOn(t, database)
+		service := newTestServiceOnDatabaseOnClock(t, database, nil, clocktest.Held())
 		service.srv.PeerWriteTimeout = socketGiveUp(t)
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, "before")

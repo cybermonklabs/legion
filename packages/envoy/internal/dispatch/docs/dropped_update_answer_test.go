@@ -9,6 +9,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -135,7 +136,7 @@ func newDroppedAnswerRoom(t *testing.T) *droppedAnswerRoom {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsService(t, database, clocktest.Held())
 	// These rows exercise the production close margin; the shared fixture gives the staged
 	// straddling tests a longer one. Set it before the first append.
 	service.persistence.pgVersioned().closeMargin = closeMargin

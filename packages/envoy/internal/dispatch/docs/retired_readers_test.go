@@ -166,7 +166,7 @@ func TestTheRestoresFinderListsNoWorkOfARetiredSpec(t *testing.T) {
 		return "# Spec\n\n:::ask{#" + block + " urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
 	}
 	blocks := []string{"q-owed", "q-marked", "q-live"}
-	first := newRestoreIssue(t, spec(blocks[0]))
+	first := newRestoreIssue(t, nil, spec(blocks[0]))
 	issues := []*restoreIssue{first, first.another(2, spec(blocks[1])), first.another(3, spec(blocks[2]))}
 	var listed []string
 	for index, issue := range issues {

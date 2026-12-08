@@ -243,7 +243,7 @@ func specVersions(t *testing.T, database *store.Store, document string) int {
 func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-tick urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::ask{#q-tick urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	issue.answer(issue.spec, "q-tick", "The base release.")
 	issue.replace(issue.spec, "# Spec\n\nThe corpus.\n")
 	caught, other := seedCatchUpAsk(t, issue.database, "CATCH")
@@ -295,7 +295,7 @@ func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
 func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-boot urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\n:::ask{#q-boot urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	issue.answer(issue.spec, "q-boot", "The base release.")
 	issue.replace(issue.spec, "# Spec\n\nThe corpus.\n")
 	if _, err := graphcensus.BackfillAsks(ctx, issue.database); err != nil {
@@ -504,7 +504,7 @@ func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t 
 	t.Parallel()
 	ctx := context.Background()
 	const section = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
-	first := newRestoreIssue(t, "# Spec\n\nThe corpus.\n")
+	first := newRestoreIssue(t, nil, "# Spec\n\nThe corpus.\n")
 	firstDecisions := first.document("decisions-md", "decisions.md", false, "decisions", section)
 	second := first.another(2, "# Spec\n\nThe corpus.\n")
 	secondDecisions := second.document("decisions-md", "decisions.md", false, "decisions", section)
@@ -579,7 +579,7 @@ func TestTheReleaseBeforesAnswerReachesTheNodeAfterARollBackAndAnotherRollForwar
 	t.Parallel()
 	ctx := context.Background()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n"
-	issue := newRestoreIssue(t, head+"\n:::ask{#q-roll urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
+	issue := newRestoreIssue(t, nil, head+"\n:::ask{#q-roll urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	database := issue.database
 	ask := blockAskOn(t, issue.service, issue.spec, "q-roll").ID
 	if !askMarked(t, database, ask) {

@@ -11,6 +11,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,7 +21,7 @@ import (
 // retirement.
 func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	server := newTestServer(t, service)
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID
 	header := http.Header{"X-Dispatch-User": []string{"alice"}}

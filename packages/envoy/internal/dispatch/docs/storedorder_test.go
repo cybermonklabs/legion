@@ -1025,6 +1025,7 @@ func TestStoredOrderSoak(t *testing.T) {
 			soakTyping(t, service, server.URL, document.id, 10*time.Millisecond, gate)
 		}
 	}
+	testwait.Returns(t, "all four admitted peers' awareness queries to finish before settlement moves", service.awarenessRelay.sends.Wait)
 
 	// write runs round's agent write on document, whose number is index+1. It runs beside the
 	// other document's, so it reports its error rather than failing the test.

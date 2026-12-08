@@ -174,7 +174,7 @@ func TestAnAgentsRepairIsRefusedOnlyForTheAnsweredAsksTheDocumentStillHeld(t *te
 	t.Parallel()
 	const head = "# Spec\n\nThe corpus is written once.\n\n"
 	kept := removedRestoreAsk("q-kept", "Which build writes the corpus?")
-	issue := newRestoreIssue(t, head+removedRestoreAsk("q-gone", "Which store holds the corpus?")+kept)
+	issue := newRestoreIssue(t, nil, head+removedRestoreAsk("q-gone", "Which store holds the corpus?")+kept)
 	issue.answer(issue.spec, "q-gone", "The database we run.")
 	issue.answer(issue.spec, "q-kept", "The base release.")
 	issue.replaceAsPerson(issue.spec, head+kept)

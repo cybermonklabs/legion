@@ -22,6 +22,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -52,7 +53,7 @@ import (
 // (watchRoomLoads), and the document the store holds at the end is the last one written.
 func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = stagedAhead
 	loads := watchRoomLoads(service)
 	seedServiceText(t, service, artifactID, "before")
@@ -252,7 +253,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 // leaves and a read loads the room again (roomIdleTimeout).
 func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -791,11 +792,13 @@ See [link](https://example.com/) for details.
 // newRetiringRoomService is newTestService on its own database, with a Shutdown cleanup bounded by
 // the shared wait (testwait.Context): a publish wedged on its own room would hold an unbounded
 // cleanup, and the test binary with it, for good.
-func newRetiringRoomService(t *testing.T) (*Service, *store.Store) {
+// Its timers run on serviceClock; nil keeps the real clock.
+func newRetiringRoomService(t *testing.T, serviceClock clock.Clock) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
 		Store:                 database,
+		Clock:                 serviceClock,
 		Events:                events.NewBroker(),
 		Identity:              headerIdentity(database),
 		Origins:               testOrigins,
@@ -856,7 +859,11 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			service, database := newRetiringRoomService(t)
+			var serviceClock clock.Clock
+			if test.peer {
+				serviceClock = clocktest.Held()
+			}
+			service, database := newRetiringRoomService(t, serviceClock)
 			artifactID := createDocument(t, database, "# First")
 			// Pause the publish's commit in the room's update observers: after the service's own,
 			// which OnLoadDocument registers, and before ygo's persistence observer, registered after.
@@ -1039,7 +1046,7 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 				wedgeEnds = make(chan struct{})
 				testcleanup.Add(t, func() { close(wedgeEnds) })
 			}
-			service, database := newRetiringRoomService(t)
+			service, database := newRetiringRoomService(t, nil)
 			ctx := context.Background()
 			const trials = 40
 			// Each trial is a subtest of its own, so what it defers goes back where it came from

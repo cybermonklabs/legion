@@ -98,7 +98,7 @@ func requireRoomCounters(t *testing.T, service *Service, artifactID string) Room
 // ygo fires a room's observers before RemoveExpired returns, so the count is read after it.
 func TestRoomCountersCountTheAwarenessAnotherProcessesNotificationsMakeTheRoomTake(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	pair.taskA.hooks = newTestHooks()
 	pair.taskB.hooks = newTestHooks()
 	runAwareness(t, pair.taskA)
@@ -149,7 +149,7 @@ func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testin
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.hooks = newTestHooks()
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
