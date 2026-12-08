@@ -3195,8 +3195,8 @@ def browser_gate(filter, job):
         ], workflow=BROWSER_SITE),
         # The ask-card job builds it once for the same reason, and names its step for its own
         # lane as the embedder job does.
-        pinned_step(BROWSER_ASK_CARD, BROWSER_ASK_CARD_BUILD, ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [
-            (ENVOY, ["./cmd/dispatch"], "go build -o ./dispatch-e2e ./cmd/dispatch", {"mode": "build"}),
+        pinned_step(BROWSER_ASK_CARD, BROWSER_ASK_CARD_BUILD, ENVOY, "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", [
+            (ENVOY, ["./cmd/dispatch"], "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", {"mode": "build", "tags": "testhooks"}),
         ], workflow=BROWSER_SITE),
     ], reads=reads(
         ("packages/dispatch/**", f"{BROWSER_SUITE_STEPS} run the suite, "
