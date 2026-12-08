@@ -80,15 +80,20 @@ case "\$*" in
   *"repos/o/r/actions/runs/41 --jq .created_at"*)
     # A created-held file names the one attempt of this read that GitHub holds open, counted in
     # the calls file, which remote empties: an attempt before it is refused as a 502, and that
-    # attempt writes its own pid, then answers nothing for 90 s, past run_hold's 60-second guard.
+    # attempt records its PID first, then its start time, before sleeping past the 60-second guard.
     # An attempt after it reads the created file, as every attempt does with no created-held.
     if [ -e "$work/created-held" ]; then
       attempt=\$(grep -c -- 'repos/o/r/actions/runs/41 --jq .created_at' "$work/calls")
       held=\$(cat "$work/created-held")
       if [ "\$attempt" -lt "\$held" ]; then echo "HTTP 502" >&2; exit 1; fi
       if [ "\$attempt" -eq "\$held" ]; then
-        echo "\$\$" > "$work/created-held.pid"
-        exec sleep 90
+        exec bash -euc '
+          echo \$\$ > "\$1"
+          read -r line < "/proc/\$\$/stat"
+          read -ra fields <<< "\${line##*) }"
+          echo "\${fields[19]}" > "\$2"
+          exec sleep 90
+        ' held-creation "$work/created-held.pid" "$work/created-held.start"
       fi
     fi
     if [ ! -e "$work/created" ]; then echo "HTTP 502" >&2; exit 1; fi
@@ -774,19 +779,27 @@ echo "case: a held creation request is cut inside its retry ladder"
 # gh-read.sh's ladder of three attempts, and each attempt is bounded as each git read is, so a
 # held attempt costs the hold that one attempt: the next attempt runs, and the hold goes on to
 # read the refs and end at the front. In each row the creation attempts before the held one are
-# refused as a 502, the held one writes its pid and answers nothing past run_hold's 60-second
-# guard, the attempts after it answer the run's creation, and the queue's branch is at the
+# refused as a 502. The held one records its PID and start time before sleeping past the
+# 60-second guard. Later attempts answer the run's creation, and the queue's branch is at the
 # group's base. A read with no bound of its own leaves the hold to that guard, which kills it
 # before it reads the refs, and a bound around the whole ladder leaves no attempt after the held
 # one. When the held attempt is the ladder's last, the hold counts from its own start, as on any
 # refused creation. Only the creation reads are counted: after each 502, gh-read.sh also asks
 # the rate_limit route, which the stand-in refuses.
 #
-# held_runs <pid>: whether the held attempt's sleep still runs at that pid, read off
-# /proc/<pid>/cmdline (docs/testing/a-test-that-looks-for-a-process-it-started.md). A process
-# that has ended, a zombie its parent has not reaped among them, has an empty command line or
-# none, and a pid another process took since names another command.
-held_runs() { [[ $(tr '\0' ' ' 2> /dev/null < "/proc/$1/cmdline") == 'sleep '* ]]; }
+# held_runs <pid> <start time>: 0 means the original process exists, in any state, including zombie.
+# Return 1 only for an absent /proc entry or a different start time, and 2 for an unknown identity.
+# Read field 22 after the last ')' as gh-read.sh does, because comm can contain spaces and parentheses.
+held_runs() {
+  local line
+  local -a fields
+  [[ $1 =~ ^[1-9][0-9]*$ && $2 =~ ^(0|[1-9][0-9]*)$ ]] || return 2
+  if [ ! -e "/proc/$1" ]; then return 1; fi
+  read -r line 2> /dev/null < "/proc/$1/stat" || return 2
+  read -ra fields <<< "${line##*) }"
+  [[ ${fields[19]:-} =~ ^(0|[1-9][0-9]*)$ ]] || return 2
+  [ "${fields[19]}" = "$2" ]
+}
 # Each row: the attempt GitHub holds open, the creation reads the hold makes, and what the hold
 # counts the group's age from.
 for row in 1:2:creation 2:3:creation 3:3:start; do
@@ -796,14 +809,25 @@ for row in 1:2:creation 2:3:creation 3:3:start; do
   echo "$attempt" > "$work/created-held"
   run_hold
   pid=$(cat "$work/created-held.pid" 2> /dev/null) || pid=''
-  [[ $pid =~ ^[0-9]+$ ]] || pid=''
-  # A guard that kills the hold can end it before the held process's parent reaps that process:
-  # up to 5 s for it to end.
+  start_time=$(cat "$work/created-held.start" 2> /dev/null) || start_time=''
+  echo "  held attempt $attempt: recorded request PID ${pid:-missing}, start time ${start_time:-missing}"
+  # Allow up to 5 s for the original identity to disappear, including time for its parent to reap it.
+  # An unreadable identity proves nothing. The original start time in any state is still present.
   waits=0
-  while [ -n "$pid" ] && held_runs "$pid" && [ "$waits" -lt 50 ]; do
+  while :; do
+    if held_runs "$pid" "$start_time"; then
+      identity=present
+    else
+      case $? in
+        1) identity=gone; break ;;
+        *) identity=unknown ;;
+      esac
+    fi
+    [ "$waits" -lt 50 ] || break
     sleep 0.1
     waits=$((waits + 1))
   done
+  echo "  held attempt $attempt: original identity $identity after $waits waits of 0.1 s"
   check "held attempt $attempt: exits 0" "$(is "$status" 0)"
   check "held attempt $attempt: reads the run's creation $creations times" \
     "$(is "$(calls 'repos/o/r/actions/runs/41 --jq .created_at')" "$creations")"
@@ -816,18 +840,21 @@ for row in 1:2:creation 2:3:creation 3:3:start; do
   fi
   check "held attempt $attempt: says the group is the front" "$(contains "$out" "$front_line")"
   check "held attempt $attempt: reads the refs once" "$(is "$(reads)" 1)"
-  gone=false
-  if [ -n "$pid" ] && ! held_runs "$pid"; then gone=true; fi
-  check "held attempt $attempt: the held request has ended, at the pid it wrote" "$gone"
-  # Only the process this row recorded, and only while it still runs the held sleep.
-  if [ -n "$pid" ] && held_runs "$pid"; then kill -s KILL "$pid" 2> /dev/null || true; fi
+  check "held attempt $attempt: the recorded request PID/start-time identity is gone" "$(is "$identity" gone)"
+  # Recheck ownership after the assertion. A reused PID or an unreadable identity permits no signal.
+  if held_runs "$pid" "$start_time"; then
+    echo "  held attempt $attempt: cleanup signals owned PID $pid with start time $start_time"
+    kill -s KILL "$pid" 2> /dev/null || true
+  else
+    echo "  held attempt $attempt: cleanup ownership is not confirmed, so no signal"
+  fi
   if [ "$FAIL" -gt "$failed" ]; then
     echo "  held attempt $attempt: the hold exited $status after these calls:"
     sed 's/^/    | /' "$work/calls" 2> /dev/null || true
     echo "  and printed:"
     sed 's/^/    | /' <<<"$out"
   fi
-  rm -f "$work/created-held" "$work/created-held.pid"
+  rm -f "$work/created-held" "$work/created-held.pid" "$work/created-held.start"
 done
 
 echo "case: one entry that breaks every group built on it builds no group more"
