@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,10 +14,10 @@ import (
 const jobsFinalProofVersion = 20261208012656
 
 // runJobsFinalProofDownByStatement runs 20261208012656_delivery_runs_jobs_final_attempt.down.sql on
-// store's database as psql runs a file with autocommit: each statement on its own, each its own
-// transaction, stopping at the first that fails. It answers that statement's error. Sending the
-// whole file in one Exec would run it as one implicit transaction, which an operator's psql run
-// does not.
+// store's database as `psql -v ON_ERROR_STOP=1 -f` runs a file with autocommit: each statement on
+// its own, each its own transaction, stopping at the first that fails. It answers that statement's
+// error. Sending the whole file in one Exec would run it as one implicit transaction, which an
+// operator's psql run does not.
 func runJobsFinalProofDownByStatement(t *testing.T, store *Store) error {
 	t.Helper()
 	down, err := migrationFiles.ReadFile("migrations/20261208012656_delivery_runs_jobs_final_attempt.down.sql")
@@ -69,14 +70,14 @@ func TestAJobsFinalProofDownMigrationWhoseVersionDeleteFailsChangesNothing(t *te
 		end $$`); err != nil {
 		t.Fatalf("create the refusing trigger's function: %v", err)
 	}
-	if _, err := store.Pool.Exec(ctx, `
+	if _, err := store.Pool.Exec(ctx, fmt.Sprintf(`
 		create trigger refuse_jobs_final_proof_version_delete before delete on schema_migrations
-		for each row when (old.version = 20261208012656)
-		execute function refuse_jobs_final_proof_version_delete()`); err != nil {
+		for each row when (old.version = %d)
+		execute function refuse_jobs_final_proof_version_delete()`, jobsFinalProofVersion)); err != nil {
 		t.Fatalf("create the trigger that refuses the version row's delete: %v", err)
 	}
 	err := runJobsFinalProofDownByStatement(t, store)
-	if err == nil || !strings.Contains(err.Error(), "refused the delete of version 20261208012656") {
+	if refusal := fmt.Sprintf("refused the delete of version %d", jobsFinalProofVersion); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Fatalf("run the down migration with its version delete refused = %v, want that refusal", err)
 	}
 	if columns := jobsFinalProofColumns(t, store); columns != 2 {

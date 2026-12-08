@@ -13,10 +13,11 @@ body: |-
   digest of the run's stored jobs as that listing left them. It reads once more a run only the
   previous release marked complete (`jobs_complete`), a run whose jobs the job intake listed while
   it ran, a re-run once its new attempt ends, and a run whose stored jobs a later write changed.
-  The manual rollback removes both proof columns and the migration version atomically under psql
-  autocommit.
   It logs
   `msg="dispatch delivery: reconcile workflow run jobs"` with `jobs_read` and `jobs_skipped`.
+  The by-hand script `20261208012656_delivery_runs_jobs_final_attempt.down.sql` drops both proof
+  columns and deletes its version row in one statement. A failed version delete under psql
+  autocommit preserves both columns and the version row.
   Every GET of the GitHub App client that GitHub answered `200` with an `ETag` is kept in one
   cache in the process, bounded at 64 MiB, and the next GET of the same URL, `Accept` header and
   scope sends `If-None-Match`, so an unchanged head, branch or check-run list is a `304`, which
