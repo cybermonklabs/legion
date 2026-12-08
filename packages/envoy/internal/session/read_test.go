@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // gate holds one hook of a read until the test opens it. reached closes once the hook is held;
@@ -119,7 +120,7 @@ func holdingRegistry(t *testing.T, client *bus.Client, options ...SessionRegistr
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	waitFollowing(t, r)
 	// The bucket is empty, so once the first read has completed nothing more reaches the cache
 	// through the watcher replaced here.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -129,7 +130,7 @@ func holdingRegistry(t *testing.T, client *bus.Client, options ...SessionRegistr
 	r.watcher = kvwatch.New("session registry", r.watcher.KV(), held)
 	t.Cleanup(r.StopWatch)
 	r.watcher.Start()
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	waitFollowing(t, r)
 	return r, held
 }
 
@@ -597,7 +598,7 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 	if err := r.Rewatch(context.Background(), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
-	waitClosed(t, completion.reached, "the read to deliver every record")
+	testwait.Receive(t, "the read to deliver every record", completion.reached)
 	now.advance(2 * time.Minute)
 	unresponsive := func(when string) {
 		t.Helper()
@@ -624,8 +625,11 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 	unresponsive("during the read")
 
 	completion.open()
-	waitClosed(t, completion.done, "the read's sweep")
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	testwait.Receive(t, "the read's sweep", completion.done)
+	testwait.Until(t, "the age test's read to follow its bucket after the sweep", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
 	unresponsive("after the read")
 }
 

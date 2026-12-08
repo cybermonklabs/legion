@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A store captures its handle and epoch before it writes (Watcher.Handle; the session registry's
@@ -240,6 +241,97 @@ func TestAReadStopsWaitingAtTheBarrierWhateverItsPendingCount(t *testing.T) {
 	if into.has("held-by-the-copy") {
 		t.Fatalf("the read completed with the copy holding %v, want the row the leader holds no record of removed", into.keyList())
 	}
+}
+
+// A barrier can reach consume before its publication's acknowledgement returns. Nothing after
+// that barrier is forwarded here, so only the late acknowledgement can complete the read.
+func TestAReadCompletesWhenItsBarrierAcknowledgementFollowsItsDelivery(t *testing.T) {
+	_, kv := bucket(t, testnats.URL(t))
+	published := make(chan uint64, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	let := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	delivered := make(chan uint64, 1)
+	var withheld atomic.Int64
+	main := scripted(kv, func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx)
+		if err != nil {
+			return nil, err
+		}
+		updates := make(chan jetstream.KeyValueEntry)
+		go func() {
+			defer close(updates)
+			pastBarrier := false
+			for entry := range watcher.Updates() {
+				if pastBarrier {
+					withheld.Add(1)
+					continue
+				}
+				select {
+				case updates <- entry:
+				case <-ctx.Done():
+					return
+				}
+				if entry != nil && entry.Key() == bus.BarrierKey {
+					pastBarrier = true
+					// The unbuffered handoff reached consume. It must finish this delivery,
+					// including deliverSettle, before selecting the acknowledgement.
+					delivered <- entry.Revision()
+				}
+			}
+		}()
+		return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
+	})
+	into := newSeen()
+	into.hold("held-by-the-copy")
+	timers := &pending{}
+	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), main, heldBarrierAcknowledgement{
+		JetStream: kv.Streams(), published: published, release: release,
+	}), into, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithScanIdleTimeout(7*time.Hour))
+	t.Cleanup(w.Stop)
+	w.Start()
+
+	barrier := testwait.Receive(t, "the stored barrier whose acknowledgement is held", published)
+	if got := testwait.Receive(t, "consume to take the barrier before its acknowledgement", delivered); got != barrier {
+		t.Fatalf("consume took barrier %d, want the acknowledged publication at %d", got, barrier)
+	}
+	if done := len(into.completions()); done != 0 || w.Following() {
+		t.Fatalf("before the barrier acknowledgement: %d completions, Following %v; want none and false", done, w.Following())
+	}
+	let()
+	eventually(t, "the late acknowledgement to complete the read or arm its wait", func() bool {
+		return w.Following() || len(timers.armed(7*time.Hour)) == 2
+	})
+	if done := len(into.completions()); done != 1 {
+		t.Fatalf("the late barrier acknowledgement completed %d reads without another delivery, want exactly one", done)
+	}
+	if waits := len(timers.armed(7 * time.Hour)); waits != 1 {
+		t.Fatalf("the late acknowledgement armed %d idle waits, want only the scan's", waits)
+	}
+	if count := withheld.Load(); count != 0 {
+		t.Fatalf("the watcher received %d deliveries after its barrier, want none", count)
+	}
+	if into.has("held-by-the-copy") {
+		t.Fatalf("the completed read kept %v, want the row the leader holds no record of swept", into.keyList())
+	}
+}
+
+// heldBarrierAcknowledgement publishes a real barrier, then holds its answer until release.
+type heldBarrierAcknowledgement struct {
+	jetstream.JetStream
+	published chan<- uint64
+	release   <-chan struct{}
+}
+
+func (s heldBarrierAcknowledgement) PublishMsg(ctx context.Context, msg *natsgo.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	ack, err := s.JetStream.PublishMsg(ctx, msg, opts...)
+	if err == nil && strings.HasSuffix(msg.Subject, "."+bus.BarrierKey) {
+		s.published <- ack.Sequence
+		<-s.release
+	}
+	return ack, err
 }
 
 // A read's wait past its barrier is bounded: a consumer that never reaches the barrier fails the
