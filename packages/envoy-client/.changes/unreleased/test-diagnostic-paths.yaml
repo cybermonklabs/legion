@@ -1,0 +1,4 @@
+kind: Fixed
+body: Configuration-diagnostic tests accept temporary paths with spaces and retain their fixed diagnostic checks.
+custom:
+    Issue: test-diagnostic-paths

@@ -790,8 +790,9 @@ describe("which inbound a session takes", () => {
 
   test("envoy.inbound listener in the file does too, and ENVOY_INBOUND=nats overrides it", async () => {
     const fromFile = (await settings(pod(), { envoy: { inbound: "listener" } })).inbound;
+    // The path is the test's own temporary directory's, which may hold a space.
     expect("relaySetting" in fromFile && fromFile.relaySetting).toMatch(
-      /^envoy\.inbound in \/\S+\/envoy\.json$/
+      /^envoy\.inbound in \/.+\/envoy\.json$/
     );
     expect(
       (await settings({ ...pod(), ENVOY_INBOUND: "nats" }, { envoy: { inbound: "listener" } }))
@@ -816,7 +817,7 @@ describe("which inbound a session takes", () => {
       })
     ).inbound;
     expect("off" in fromFile && fromFile.off).toMatch(
-      /^envoy\.inbound in (\/\S+\/envoy\.json) is listener, and envoy\.natsUrls in \1 names NATS servers: set one of the two$/
+      /^envoy\.inbound in (\/.+\/envoy\.json) is listener, and envoy\.natsUrls in \1 names NATS servers: set one of the two$/
     );
   });
 
@@ -908,8 +909,8 @@ describe("which inbound a session takes", () => {
       session: "ses_a",
     });
     expect(fromFile.enabled).toBe(false);
-    expect("error" in fromFile ? fromFile.error : undefined).toMatch(
-      /^envoy\.inbound in \S+ is listener, and envoy\.natsUrls in \S+ names NATS servers: set one of the two\. And the listener's address is plain http to envoy\.example/
+    expect("error" in fromFile ? fromFile.error : undefined).toStartWith(
+      `envoy.inbound in ${config.path} is listener, and envoy.natsUrls in ${config.path} names NATS servers: set one of the two. And the listener's address is plain http to envoy.example`
     );
     expect(existsSync(runs)).toBe(false);
   });
