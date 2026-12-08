@@ -46,14 +46,18 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	// Seed only the configured person's grant, before any request can resolve a cookie.
 	// No migration or shared browser credential grants force-start.
-	if err := database.SeedForceStartOwner(ctx, boot.ForceStartOwner); err != nil {
+	seedOutcome, err := database.SeedForceStartOwner(ctx, boot.ForceStartOwner)
+	if err != nil {
 		slog.Error("dispatch: seed the deployment owner's force-start grant", "error", err)
 		os.Exit(1)
 	}
-	if boot.ForceStartOwner == "" {
-		slog.Info("dispatch: DISPATCH_FORCE_START_OWNER is unset, no force-start grant seeded")
-	} else {
-		slog.Info("dispatch: configured force-start owner grant is present")
+	switch seedOutcome {
+	case store.ForceStartSeedUnset:
+		slog.Info("dispatch: DISPATCH_FORCE_START_OWNER is unset, no force-start grant seeded", "seed_outcome", seedOutcome)
+	case store.ForceStartSeedWritten:
+		slog.Info("dispatch: configured force-start owner grant written", "seed_outcome", seedOutcome)
+	case store.ForceStartSeedPresent:
+		slog.Info("dispatch: configured force-start owner grant already present", "seed_outcome", seedOutcome)
 	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.

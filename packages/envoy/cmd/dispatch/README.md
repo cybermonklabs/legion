@@ -45,6 +45,8 @@ Each item below names a variable, then its purpose.
   Before serving, each boot seeds that person's explicit `force-start` grant if absent.
   The grant records `deployment-configuration` as its giver, and the person need not have signed in yet.
   Unset, no grant is seeded.
+  Each boot logs one seed outcome: `written`, `already_present`, or `unset`.
+  The insertion's affected-row count distinguishes a new grant from one already present.
   Changing or unsetting this value does not revoke a stored grant.
   Every cookie request resolves the person's current stored grant.
   Other browser users, ordinary broker tokens and new personal tokens gain no `force-start` by default.
@@ -451,7 +453,7 @@ No other broker-issued token, and no shared token or service-account token, hold
 
 The OAuth scope `force-start` is the independent capacity-override permission for one eligible run.
 It requires neither `person` nor `p0`, and a token may hold it alone.
-The scope alone adds no start operation.
+Dispatch records the authorized request, and the project's daemon decides whether the run may start.
 It has no generic browser, broker or personal-token default.
 The configured owner seed above gives one person an explicit grant.
 Person and token grants live in `explicit_scope_grants`, outside the ordinary scope arrays.
@@ -459,7 +461,9 @@ An older build's rewrite of those arrays neither drops nor grants `force-start`.
 Current credential scopes include the grant, but historical `act.scopes` never records `force-start`.
 Minting, widening a token's scopes and Dispatch sign-in consent require the current resolved credential to hold the scope.
 Browser kind alone grants no authority.
-Settings and consent offer its checkbox only when `GET /api/v1/whoami` names it for the caller.
+Settings and consent offer its checkbox only while a successful `GET /api/v1/whoami` read names it for the caller.
+A failed refresh removes the offer even when the query cache retains an earlier successful answer.
+The mint and consent send filters omit a previously ticked Force start choice after that failure.
 The new-token and consent boxes start unticked, and clearing Act as you leaves Force start unchanged.
 On the new-token form, Read only clears Force start, and Force start clears Read only.
 
@@ -7314,6 +7318,69 @@ It makes the merge itself, so do not merge first: it refuses a tree that is mid-
 Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 It reads both sides and the merge base before it merges, writes the branch's route changes into route files, takes `routes_table.go`, `routes_shapes.go` and `read_classes.go` from main, and lists what is left for the person; its package comment (`cmd/dispatch-route-adopt/main.go`) gives every step.
 The route list further below (each path with its method, identity and purpose) is a summary; `GET /api/v1` lists every `/api/v1` route in full, and `GET /api/v2` every `/api/v2` route.
+
+**Force start server transport.**
+`POST /api/v2/issues/{key}/force-start-requests` creates a request in the collection.
+It requires only the `force-start` operation scope, with ordinary authentication, project access and read-only protections.
+It accepts an optional body actor for attribution, never for authority.
+An unconfigured project is `404 LEGION_NOT_CONFIGURED` before any request or event is created.
+A configured daemon that cannot be reached produces no fabricated refusal.
+
+The request and `issue.force_start_requested` commit together.
+The authorization record contains `request_id`, `project`, `issue`, `last_seq`, raw `labels`, `actor`, `credential_kind`, resolved `scopes`, `created_at` and `deadline`.
+`last_seq` is the sequence of that exact request event.
+`credential_kind` is `cookie`, `personal_token` or `broker_token`.
+A cookie records its owner and no act.
+A personal token records its owner, token id and token name.
+A broker token records its owner and credential-proven session.
+A session named only by a query or body remains unproven in `actor.act`, and enters no proven-session field.
+No credential secret or hash enters the record.
+
+The request window is 60 seconds, from `FORCE_START_REQUEST_WINDOW_MS` in `packages/contracts`, generated into Go as `contracts.ForceStartRequestWindow`.
+The POST waits for the stored daemon decision through the cross-process database event relay, subscribing before its final read.
+A wake supplies no decision of its own.
+The create returns HTTP 201 with `{request_id, issue, state, generation?}`.
+The state is `started`, `refused` or `pending`.
+Refused also carries `code` and `message` naming the prerequisite.
+No observed decision within the window returns the created request in `pending`, with its id and no outcome or invented prerequisite refusal.
+A disconnected caller receives no terminal outcome.
+
+`GET /api/v2/issues/{key}/force-start-requests/{request_id}` requires the issue's ordinary read access, not Force start permission.
+It returns `{request, result}`, with `result: null` while pending, even after the deadline.
+A terminal result contains `request_id`, `issue`, `state` and any known `generation`, with `code` and `message` for refused.
+This read creates no operation and writes nothing.
+The POST's `Idempotency-Key` binds that same request id through `request_keys` in the authorization transaction.
+A repeated keyed action recovers its current state even when the first answer was pending or lost after commit.
+A stored 201 pending answer never freezes the later state.
+
+`PUT /api/v2/issues/{key}/force-start-requests/{request_id}/state` publishes the daemon's durable decision.
+Its body is a union keyed by `state`: `started` or `refused`, with optional `generation`.
+Refused requires the prerequisite `code` and `message`.
+Pending is not a daemon decision and is `400 STATE_INVALID` on this transition.
+Only the broker-proven `legion-daemon:<PROJECT>` session for the issue's own project, holding `legion-status`, can write it.
+Compatibility settings and phase-worker or operator grants do not widen that rule.
+The first decision and `issue.force_start_decided` commit together.
+The same decision returns unchanged, and a conflicting replacement is `409 FORCE_START_DECISION_CONFLICT`.
+An already committed daemon decision is accepted after the request deadline.
+Dispatch never rejudges eligibility or generation, so a stored started decision remains started across restarts and later generations.
+Both transport events are quiet, with no routed-agent wake, and remain available to durable daemon intake and the event feed.
+
+`GET /api/v2/force-start-grants` is an audit read of every actual `explicit_scope_grants` row.
+Any authenticated credential may read it, including read-only, results-only, approve-only and credentials without Force start.
+It uses the ordinary bounded `{items, total, limit, offset}` collection envelope.
+The existing collection default and maximum limits apply, and pages enumerate every stored grant.
+Each item has exactly `holder`, `granted_by` and `granted_at`.
+The holder is `{person}` or `{token: {owner, id}}`.
+No secret, hash, synthetic default or log-derived grant is returned.
+Other methods, query values and request bodies cannot create or change a grant.
+This exception admits no other read or write to a limited credential.
+
+The request and decision tables are additive.
+An image rollback leaves them and their stored decisions in place, although an older server has no recovery endpoint.
+A pre-feature daemon may ignore the additive request event, but Dispatch never reports that acknowledgement as a start.
+Successful starts require a daemon that implements the durable decision protocol.
+This server transport adds no daemon admission implementation, command or browser Force start action.
+Clients of this protocol must treat pending and refused as non-success, and retain a pending request's id for recovery.
 
 **Stopping an agent turn.**
 `POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` use the caller rules of the corresponding send route.

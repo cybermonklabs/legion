@@ -248,8 +248,9 @@ export function AgentTokensSection(): ReactNode {
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
-  const mintScopes = scopesCallerMayGive(MINT_SCOPES, callerScopes.data);
-  const writingScopes = scopesCallerMayGive(WRITING_SCOPES, callerScopes.data);
+  const currentScopes = callerScopes.isSuccess ? callerScopes.data : undefined;
+  const mintScopes = scopesCallerMayGive(MINT_SCOPES, currentScopes);
+  const writingScopes = scopesCallerMayGive(WRITING_SCOPES, currentScopes);
   // The form shows a refused mint beside the name it was refused over.
   const createToken = useKeyedWrite({
     inline: true,

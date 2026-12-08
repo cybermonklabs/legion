@@ -51,3 +51,7 @@ The server serves two versions of the API from the route table the handlers decl
 With `DISPATCH_TEST_HOOKS=1`, the setting `DISPATCH_TEST_CREATE_STAGED=1` makes a test process create each element that its manifest stages for the next version (`bootConfig.CreateStaged`, `pmdoc.CreateStagedForTest`). Without `DISPATCH_TEST_HOOKS=1`, the process refuses that setting and does not start. `TestEverySettingReachesItsReader` holds the setting to its reader: a process with the setting takes a plan that holds a `plan_role` block and a document that holds a `check` block carrying `ci_repo`, both of which version 15 stages, and a process started the same way without it refuses each of them with the refusal that names its element. Both processes take a document that holds a `decision` block, which version 12 reads and version 15 creates, and a plan whose task names `merges`, which version 11 reads and version 12 creates.
 
 The README lists the two delivery-rank routes: `POST /api/v1|v2/projects/{key}/delivery-rank`, the read-only decision for an exact set of a project's returned and starting issues, and `GET /api/v2/legion/admission-blocks`, each configured project's newest stored admission block with the time Dispatch stored it, which `legion rank-readers` reads.
+
+Before serving, each boot calls `SeedForceStartOwner` for `DISPATCH_FORCE_START_OWNER`.
+It logs one outcome from that insertion: `unset`, `written` or `already_present`.
+An unset variable seeds nobody, a repeat preserves the original giver and time, and a new configured owner removes no earlier grant.

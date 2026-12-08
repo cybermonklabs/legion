@@ -9222,6 +9222,111 @@
         }
       }
     },
+    "/api/v2/force-start-grants": {
+      "get": {
+        "description": "List every stored explicit Force start grant. Any authenticated credential may read, including read-only credentials and credentials without force-start. Each entry carries only holder, granted_by and granted_at. holder is a person, or a token identified by owner and id. No token secret or hash is returned. The usual collection limit and offset bounds apply, and every stored row can be enumerated through the pages. This reads explicit_scope_grants and neither creates nor changes a grant. Other methods, query parameters and request bodies grant nothing.",
+        "operationId": "getApiV2ForceStartGrants",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageOfForceStartGrant"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-list": {
+          "default_limit": 50,
+          "max_limit": 200,
+          "min_limit": 1
+        },
+        "x-refusal-codes": {
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_LIMIT": 400,
+          "INVALID_OFFSET": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
     "/api/v2/going-actions": {
       "get": {
         "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_settle, dispatch_state, dispatch_premortem_convert, dispatch_project_update, dispatch_spec_source, dispatch_architecture_source and dispatch_api, and not dispatch_lens, dispatch_finding, dispatch_risk, dispatch_constraint and dispatch_pointer, whose /api/v1 routes have no /api/v2 route yet, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call, dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final, dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), dispatch_architecture_source names which repositories' architecture model a project holds (its architecture sources), dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them, and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
@@ -12421,6 +12526,399 @@
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
+      }
+    },
+    "/api/v2/issues/{key}/force-start-requests": {
+      "post": {
+        "description": "Create a Force start request using the force-start scope alone. Dispatch records authorization and an issue.force_start_requested event together. Only the configured project daemon decides whether the run may start. No configured daemon is 404 LEGION_NOT_CONFIGURED and creates no request. A cookie records its person, a personal token its owner and token attribution, and a broker token its owner and proven session. A session named only by the request remains unproven. The request expires at its stored deadline. Waits up to the shared request window for a stored decision. Answers 201 with request_id, issue and state: started, refused or pending. A known generation is included. Refused includes a prerequisite code and message. Pending reports no outcome and retains request_id for recovery. A repeat under the same Idempotency-Key recovers the same request and its current state, even after a stored pending answer or a lost first answer.",
+        "operationId": "postApiV2IssuesByKeyForceStartRequests",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForceStartInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForceStartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "force-start"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "ISSUE_NOT_FOUND": 404,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LEGION_NOT_CONFIGURED": 404,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/issues/{key}/force-start-requests/{request_id}": {
+      "get": {
+        "description": "Read the original authorized Force start request and its durable daemon result under this issue's read access. result is null while pending, including after the deadline when no decision has been published. An existing result is returned unchanged after the deadline and in later generations. This read creates no operation and writes nothing. A missing request, or one belonging to another issue, is 404 FORCE_START_REQUEST_NOT_FOUND.",
+        "operationId": "getApiV2IssuesByKeyForceStartRequestsByRequestId",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForceStartRequestState"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "FORCE_START_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "ISSUE_NOT_FOUND": 404,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/issues/{key}/force-start-requests/{request_id}/state": {
+      "put": {
+        "description": "Publish the daemon's committed Force start decision, with a body selected by state: started or refused. Requires the broker-proven legion-daemon:\u003cPROJECT\u003e session for this issue's own project, callerProject equal to that project, and legion-status, regardless of compatibility settings. Refused requires a prerequisite code and message. The same decision returns unchanged, and a different decision is 409 FORCE_START_DECISION_CONFLICT. Delayed publication is accepted after the request deadline. A new decision and issue.force_start_decided commit together. Publication occurs only after commit. Pending is not a daemon decision and is 400 STATE_INVALID.",
+        "operationId": "putApiV2IssuesByKeyForceStartRequestsByRequestIdState",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "refused": "#/components/schemas/ForceStartRefusedInput",
+                    "started": "#/components/schemas/ForceStartStartedInput"
+                  },
+                  "propertyName": "state"
+                },
+                "oneOf": [
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/ForceStartRefusedInput"
+                      },
+                      {
+                        "properties": {
+                          "state": {
+                            "enum": [
+                              "refused"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "state"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/ForceStartStartedInput"
+                      },
+                      {
+                        "properties": {
+                          "state": {
+                            "enum": [
+                              "started"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "state"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForceStartResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "FORCE_START_DECISION_CONFLICT": 409,
+          "FORCE_START_DECISION_INPUT": 400,
+          "FORCE_START_REQUEST_NOT_FOUND": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "ISSUE_NOT_FOUND": 404,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "ROLE_HOLDER_FORBIDDEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "STATE_INVALID": 400,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
       }
     },
     "/api/v2/issues/{key}/handoffs": {
@@ -34267,6 +34765,287 @@
         ],
         "type": "object"
       },
+      "ForceStartGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "granted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "granted_by": {
+            "type": "string"
+          },
+          "holder": {
+            "$ref": "#/components/schemas/ForceStartGrantHolder"
+          }
+        },
+        "required": [
+          "holder",
+          "granted_by",
+          "granted_at"
+        ],
+        "type": "object"
+      },
+      "ForceStartGrantHolder": {
+        "additionalProperties": false,
+        "properties": {
+          "person": {
+            "type": "string"
+          },
+          "token": {
+            "$ref": "#/components/schemas/ForceStartGrantToken"
+          }
+        },
+        "type": "object"
+      },
+      "ForceStartGrantToken": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "id"
+        ],
+        "type": "object"
+      },
+      "ForceStartInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ForceStartRefusedInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ForceStartRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "credential_kind": {
+            "enum": [
+              "cookie",
+              "personal_token",
+              "broker_token"
+            ],
+            "type": "string"
+          },
+          "deadline": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "last_seq": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "project",
+          "issue",
+          "last_seq",
+          "labels",
+          "actor",
+          "credential_kind",
+          "scopes",
+          "created_at",
+          "deadline"
+        ],
+        "type": "object"
+      },
+      "ForceStartRequestState": {
+        "additionalProperties": false,
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/ForceStartRequest"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForceStartResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request",
+          "result"
+        ],
+        "type": "object"
+      },
+      "ForceStartResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "started",
+              "refused",
+              "pending"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "issue",
+          "state"
+        ],
+        "type": "object"
+      },
+      "ForceStartResult": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "started",
+              "refused"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "issue",
+          "state"
+        ],
+        "type": "object"
+      },
+      "ForceStartStartedInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "ForeignChildOpen": {
         "additionalProperties": false,
         "properties": {
@@ -40330,6 +41109,36 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/FinishedIssue"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "PageOfForceStartGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ForceStartGrant"
             },
             "type": [
               "array",
@@ -46483,6 +47292,9 @@
       "FOLLOWER_FORBIDDEN": 403,
       "FOLLOWER_INPUT": 400,
       "FOLLOWER_NOT_FOUND": 404,
+      "FORCE_START_DECISION_CONFLICT": 409,
+      "FORCE_START_DECISION_INPUT": 400,
+      "FORCE_START_REQUEST_NOT_FOUND": 404,
       "FOREIGN_CHILD_OPEN": 409,
       "FORWARDED_FOR_INVALID": 400,
       "FRAME_INPUT": 400,

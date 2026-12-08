@@ -33,6 +33,10 @@ import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
 
+/** The authorized Force start request's lifetime and maximum result wait. The Go
+ * server reads this as contracts.ForceStartRequestWindow. */
+export const FORCE_START_REQUEST_WINDOW_MS = 60_000;
+
 /** The supported OAuth vocabulary for Dispatch's person and personal-token credentials.
  *  Go's `model.Scopes` names the same words. This is not a default grant set.
  *  `person` acts as the credential's own person on every route a person reaches through the

@@ -250,7 +250,7 @@ func TestV2RouteTour(t *testing.T) {
 				var before map[string]string
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					before = databaseFingerprint(t, tour.database)
+					before = withoutProofSpend(request, databaseFingerprint(t, tour.database))
 				}
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				response := tour.send(t, route, request, "")
@@ -261,7 +261,7 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
+					assertUnchanged(t, step.name()+" with an undeclared key", before, withoutProofSpend(request, databaseFingerprint(t, tour.database)))
 				}
 			})
 		}
@@ -413,6 +413,19 @@ func TestV2RouteTour(t *testing.T) {
 			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
 	})
+}
+
+// withoutProofSpend is fingerprint without dpop_proofs where request presents a broker token. The
+// identity layer spends a broker token's proof when it reads the credential, before any route
+// refuses the request, so that insert is the one write a refused request makes (read_classes.go
+// lists it among the writes a read may make). Every other table stays in the comparison.
+func withoutProofSpend(request tourRequest, fingerprint map[string]string) map[string]string {
+	if request.As.Broker == nil {
+		return fingerprint
+	}
+	trimmed := maps.Clone(fingerprint)
+	delete(trimmed, "dpop_proofs")
+	return trimmed
 }
 
 // stepRoute is the mounted route step calls, looked up as the tests of the tour look one up

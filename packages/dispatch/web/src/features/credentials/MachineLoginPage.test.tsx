@@ -616,6 +616,51 @@ test("a force-start consent choice no longer offered after a scope refresh is no
   }
 });
 
+test("a failed current-scope refresh hides cached Force start consent and omits its previous tick", async () => {
+  const user = userEvent.setup();
+  const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(
+    machineRecord({ dispatch_scopes: ["person", "force-start", "triage"] })
+  );
+  const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const whoami = spyOn(api, "whoAmIScopes").mockResolvedValue(["force-start"]);
+  const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
+    credential_id: "cred-9",
+    state: "approved",
+  });
+  const client = renderPage();
+  try {
+    await user.type(screen.getByLabelText("Code shown on the machine"), "abcd1234");
+    await user.click(screen.getByRole("button", { name: "Look up" }));
+    await user.click(await screen.findByRole("checkbox", { name: "Force start" }));
+    await user.click(screen.getByRole("checkbox", { name: "triage" }));
+    whoami.mockRejectedValue(new Error("scope refresh failed"));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["whoami-scopes"] });
+    });
+    expect(client.getQueryState(["whoami-scopes"])?.status).toBe("error");
+    expect(client.getQueryData<readonly string[]>(["whoami-scopes"])).toContain("force-start");
+    await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Force start" })).toBeNull());
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Act as you" }).checked).toBe(
+      true
+    );
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "triage" }).checked).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Approve" })).toBeNull());
+    expect(approve).toHaveBeenCalledWith(
+      "req-2",
+      { code: "ABCD-1234", scopes: ["person", "triage"] },
+      keyedAttempt
+    );
+  } finally {
+    cleanup();
+    client.clear();
+    lookup.mockRestore();
+    logins.mockRestore();
+    whoami.mockRestore();
+    approve.mockRestore();
+  }
+});
+
 // A sign-in that asked for no scope says so, in place of an empty set of boxes, and says only what
 // an approval lets it do: it writes and works on Envoy as its own session. With no box to tick, it
 // says nothing of what is ticked and nothing of Act as you; the sign-in that asks for person

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Add the scoped Force start request collection: a create returns HTTP 201 in state started,
+  refused or pending, with its correlated request id. Add transactional authorization and quiet
+  issue events, keyed crash recovery, cross-process decision waits, and read-only request
+  recovery. Only the issue project's broker-proven Legion daemon may publish a write-once
+  decision. Delayed publication preserves committed decisions after the deadline. Add an
+  authenticated inventory of every explicit Force start grant, including reads by limited
+  credentials. Boot distinguishes an unset owner, a written seed and an already present seed
+  without changing an earlier grant. This adds no daemon admission implementation or Force
+  start command or browser action. Token and consent forms stop offering or delegating Force
+  start after a failed scope refresh, even when the query cache retains an earlier grant.
+time: 2026-12-08T11:03:00Z

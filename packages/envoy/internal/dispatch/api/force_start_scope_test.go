@@ -81,7 +81,7 @@ func TestForceStartIsGrantedOnlyExplicitly(t *testing.T) {
 	})
 	// Seed the configured identity, not a shared browser credential. A second boot preserves the
 	// same row, including its original source and timestamp. No people row is needed to seed it.
-	if err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+	if _, err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
 		t.Fatal(err)
 	}
 	t.Run("credentialSignIn configured owner usable grant", func(t *testing.T) {
@@ -91,7 +91,7 @@ func TestForceStartIsGrantedOnlyExplicitly(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(ctx, `select granted_at::text from explicit_scope_grants where person = $1`, forceStartOwner).Scan(&firstGrant); err != nil {
 		t.Fatalf("configured owner seed is absent: %v", err)
 	}
-	if err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+	if _, err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
 		t.Fatal(err)
 	}
 	var source, secondGrant string
@@ -250,7 +250,7 @@ func TestTokenScopeEditsPreserveExistingForceStartGrants(t *testing.T) {
 			t.Run(version+" "+credential, func(t *testing.T) {
 				rig := newBrokerTokenRig(t)
 				ctx := t.Context()
-				if err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+				if _, err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
 					t.Fatal(err)
 				}
 				withGrant := []string{model.ScopePerson, model.ScopeApprove, model.ScopeForceStart}
@@ -337,7 +337,7 @@ func TestAConcurrentForceStartRevocationCannotBeUndoneByScopePreservation(t *tes
 			t.Run(version+" "+name, func(t *testing.T) {
 				rig := newBrokerTokenRig(t)
 				ctx := t.Context()
-				if err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+				if _, err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
 					t.Fatal(err)
 				}
 				target := mintPersonalToken(t, rig.handler, forceStartOwner, "concurrent revoke",
@@ -448,7 +448,7 @@ func TestAForceStartScopeSurvivesAMixedBuild(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	if err := database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+	if _, err := database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
 		t.Fatal(err)
 	}
 	minted := dispatchRequest(t, handler, http.MethodPost, agentTokensPath,

@@ -466,6 +466,10 @@ type routeRow struct {
 	// /delivery/pipeline and /delivery/timeline write theirs as a readEntry literal, a read that
 	// writes state with its note; every other row takes readNoHistory or readNoHistoryNoted.
 	Read readEntry
+	// AllCredentialsRead admits every authenticated credential to an audit read,
+	// including results-only, approve-only and credentials carrying a historical
+	// cut. It has no effect on a write or a read that writes state.
+	AllCredentialsRead bool
 
 	// BodyLimit is the largest body the route reads, where its Body is a JSON body larger than a
 	// JSON body's own bound; zero takes the bound of its Body (routeRow.bodyLimit). On an

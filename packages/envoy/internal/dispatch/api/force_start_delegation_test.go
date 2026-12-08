@@ -15,7 +15,7 @@ func TestForceStartDelegationAndRevocation(t *testing.T) {
 	relay := newFakeBrokerRig(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentSecretsURL: relay.server.URL})
 	ctx := t.Context()
-	if err := database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+	if _, err := database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
 		t.Fatal(err)
 	}
 	withGrant := []string{model.ScopePerson, model.ScopeApprove, model.ScopeForceStart}

@@ -24,6 +24,16 @@ The public subpath `@legion/contracts/dispatch-api-constants` exports `DISPATCH_
 The web client uses `isEventType` to narrow a frame's `type` (`packages/dispatch/web/src/api/event-feed.ts`).
 `bun run gen:go` writes the list into the Go package as `contracts.DispatchEventTypes`, which the keyword fill's rules are held to: each type has a rule or a reason it changes no searchable text (`textversions`, `TestEveryEventTypeIsSortedForTheKeywordFill`).
 
+`dispatch-api-force-start.ts` defines the additive authorization, terminal result, pending recovery and grant-audit shapes.
+`issue.force_start_requested` carries the authorization record, and `issue.force_start_decided` carries the terminal result.
+The request's `last_seq` is its own event sequence.
+`FORCE_START_REQUEST_WINDOW_MS` supplies the shared deadline and result wait, generated into Go as `ForceStartRequestWindow`.
+Historical `ActorActSchema` scopes still exclude force-start.
+The collection create returns HTTP 201 with request_id, issue and state, started, refused or pending.
+The daemon transition is a union keyed by state, started or refused.
+A pending response carries its request id for recovery and no outcome.
+The grant inventory uses the ordinary bounded list envelope, with pages covering every actual grant.
+
 `src/dispatch-api-issues.ts` holds an issue's fields once, in `issueFields`, which `IssueSchema` and `WrittenIssueEventPayloadSchema` spread, among them `due_date`: the day the issue is due, a string `YYYY-MM-DD`, or null when none is set.
 It is optional there, because a Dispatch older than due dates sends no `due_date`, while the OpenAPI documents require it, null included, on `Issue` and `IssueSummary`, because the server always writes it.
 The `changed` list of an `issue.*` event names `due_date` when a write moves it, and the bus's reading of such an event, `IssueEventPayloadSchema`, does not read the field.

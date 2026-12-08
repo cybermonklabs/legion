@@ -230,7 +230,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	switch {
 	case read.Writes != readWritesNothing:
 		return contracts.DispatchReadOnlyToken
-	case token.cut != "" && read.AsOf != asOfAnswers && name != asOfCallerRow && name != asOfCallerV2Row:
+	case token.cut != "" && read.AsOf != asOfAnswers && name != asOfCallerRow && name != asOfCallerV2Row && name != "GET /api/v2/force-start-grants":
 		return contracts.DispatchAsOfTokenNotServed
 	case read.RefuseReadOnly:
 		return contracts.DispatchReadOnlyToken

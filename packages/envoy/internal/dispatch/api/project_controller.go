@@ -111,9 +111,7 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := r.PathValue("key")
-	daemon := writer.actor.Proven && credentialProvesSession(writer.actor) &&
-		writer.actor.ID == legionDaemonSessionPrefix+key && writer.callerProject == key &&
-		writer.credential.Holds(model.ScopeLegionStatus)
+	daemon := ownProjectDaemon(writer, key)
 	if session != nil && !daemon {
 		writeError(w, r, apicode.RoleHolderForbidden,
 			"only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status")
@@ -137,6 +135,14 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, stored)
+}
+
+// ownProjectDaemon is the controller publisher's exact own-project rule.
+// Compatibility settings and role-holder grants cannot widen this authority.
+func ownProjectDaemon(writer issueWriter, project string) bool {
+	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
+		writer.actor.ID == legionDaemonSessionPrefix+project && writer.callerProject == project &&
+		writer.credential.Holds(model.ScopeLegionStatus)
 }
 
 func (s *server) storeProjectController(ctx context.Context, key string, writer issueWriter, session *string, revision *int64) (projectControllerRecord, error) {

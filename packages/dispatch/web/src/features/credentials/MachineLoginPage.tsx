@@ -190,7 +190,7 @@ export function MachineLoginPage(): ReactNode {
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
-  const offersForceStart = callerScopes.data?.includes(FORCE_START.id) === true;
+  const offersForceStart = callerScopes.isSuccess && callerScopes.data.includes(FORCE_START.id);
   const approval = {
     error: approve.error,
     isError: approve.isError,

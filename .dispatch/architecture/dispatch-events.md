@@ -12,6 +12,10 @@ An `ask.opened` payload records its own event id through the events id sequence'
 So nothing is read back in Go between the statements, and the whole append goes to Postgres with the rest of the write phase in one round trip;
 the appended event (id, sequence, time, project) reaches the caller through a callback once the batch has run.
 `Broker.Append` is the same statements sent at once as a batch of their own.
+`issue.force_start_requested` uses `WithOwnerLastSeq` to record its actual appended sequence in its authorization payload.
+The authorization row records the returned event sequence in the same transaction.
+It and `issue.force_start_decided` are quiet transport facts, with no routed-agent wake.
+They still pass through the durable outbox and the cross-process event relay.
 `LockOwners` takes the locks of several owners up front, sorted and deduplicated by lock key (`store.LockOwners`), so two transactions never take shared owners in opposite orders.
 
 `message.withdrawn` is a receipt with no message body.

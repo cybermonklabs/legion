@@ -828,6 +828,62 @@ for (const [state, answer, held] of [
   });
 }
 
+test("a failed current-scope refresh hides cached Force start offers and omits a ticked mint choice", async () => {
+  const user = userEvent.setup();
+  const whoami = spyOn(api, "whoAmIScopes").mockResolvedValue(["person", "approve", "force-start"]);
+  const granted = {
+    ...token,
+    id: "44444444-4444-4444-4444-444444444444",
+    name: "holder",
+    scopes: ["person", "approve", "force-start"],
+  };
+  const list = spyOn(api, "listAgentTokens").mockResolvedValue([token, granted]);
+  const create = answerMints();
+  const setScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(async (id, scopes) => ({
+    ...(id === granted.id ? granted : token),
+    scopes,
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <AgentTokensSection />
+      </QueryClientProvider>
+    );
+    await user.click(await screen.findByRole("checkbox", { name: "Force start (new token)" }));
+    expect(box("Force start", "architect").checked).toBe(false);
+    expect(box("Force start", "holder").checked).toBe(true);
+    whoami.mockRejectedValue(new Error("scope refresh failed"));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["whoami-scopes"] });
+    });
+    expect(client.getQueryState(["whoami-scopes"])?.status).toBe("error");
+    expect(client.getQueryData<readonly string[]>(["whoami-scopes"])).toContain("force-start");
+    await waitFor(() =>
+      expect(screen.queryByRole("checkbox", { name: /^Force start/ })).toBeNull()
+    );
+    expect(box("Act as you", "new token").checked).toBe(true);
+    expect(box("Approve and control credentials", "new token").checked).toBe(true);
+    await user.click(box("Approve and control credentials", "holder"));
+    await waitFor(() =>
+      expect(setScopes).toHaveBeenCalledWith(granted.id, ["person", "force-start"], keyedAttempt)
+    );
+    await pressNewToken(user, "after failed refresh");
+    await screen.findByRole("cell", { name: "after failed refresh" });
+    expect(create).toHaveBeenCalledWith(
+      { name: "after failed refresh", scopes: ["person", "approve"] },
+      keyedAttempt
+    );
+  } finally {
+    cleanup();
+    client.clear();
+    whoami.mockRestore();
+    list.mockRestore();
+    create.mockRestore();
+    setScopes.mockRestore();
+  }
+});
+
 test("once whoami names p0, the mint form draws Set P0, clear, with the line saying what it allows", async () => {
   answerWhoami(NAMES_P0);
   const restore = renderMintForm();

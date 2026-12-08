@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Define Force start authorization records, terminal daemon results, pending recovery and
+  explicit-grant audit shapes. Register issue.force_start_requested and issue.force_start_decided
+  as additive event types. Share the request lifetime and maximum result wait through one
+  generated Go and TypeScript constant. Historical recorded-act scopes still exclude force-start.
+time: 2026-12-08T11:03:00Z

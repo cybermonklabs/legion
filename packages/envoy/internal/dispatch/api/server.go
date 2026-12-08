@@ -1942,6 +1942,11 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (resultsOnlyRefusal, and server.approveRefusal, which names both versions' routes).
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
+	if route.AllCredentialsRead && route.Method == http.MethodGet && read {
+		// The route still authenticates in its handler. Only the explicit audit
+		// inventory opts in; every other route keeps its credential-class limits.
+		return next
+	}
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
 	name := liveSocketRoute
 	if route.Pattern != "" {
@@ -2259,8 +2264,12 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 		return model.Actor{}, false
 	}
-	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
-	// all.
+	return credentialPerson(w, r, actor)
+}
+
+// credentialPerson records a resolved credential's person and act without choosing
+// the operation's scope. Each route's gate chooses that scope.
+func credentialPerson(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
 	credential := actor.Credential
 	person := actor.ID
 	if actor.Owner != nil {

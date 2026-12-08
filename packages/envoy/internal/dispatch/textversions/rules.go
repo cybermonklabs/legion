@@ -97,6 +97,8 @@ var versionRules = map[string]rule{
 
 // unchangingTypes names each event type that changes no searchable text, with the reason.
 var unchangingTypes = map[string]string{
+	"issue.force_start_requested":               "a start request changes no searchable text",
+	"issue.force_start_decided":                 "a daemon decision changes no searchable text",
 	"issue.claimed":                             "an issue's claim is its state, not its text",
 	"issue.released":                            "an issue's claim is its state, not its text",
 	"issue.deployed":                            "an issue's deploy is its state, not its text",
