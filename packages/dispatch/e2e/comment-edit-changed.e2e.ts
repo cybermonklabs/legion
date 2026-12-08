@@ -19,12 +19,12 @@ import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, test } from "./test";
 
 // The editor reads the comment's body as it opens (GET /api/v2/comments/{id}/body), its blocks and
-// their ids in the same snapshot, under the comment's revision as the answer's ETag, and saves
+// their ids in the same snapshot, under an ETag of the comment's revision and a SHA-256 of the
+// whole answer (its id, whether it is indexed, its body, and each block's id and span), and saves
 // with PUT to the same route, holding the save to that ETag in If-Match and carrying the id of each
 // block it followed through the edit. Dispatch refuses a save whose ETag the comment has left; the
-// editor then reads the comment again and shows the newer body read only, with the edit kept
-// beside it until the reader presses Use my edit or Discard my edit, and nothing is saved
-// meanwhile.
+// editor then reads the comment again and shows the newer body read only, with the edit kept beside
+// it until the reader presses Use my edit or Discard my edit, and nothing is saved meanwhile.
 
 const FIRST = "The plan as alice first wrote it.";
 const OTHER = "The plan as alice changed it from another session.";
