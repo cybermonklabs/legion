@@ -60,16 +60,17 @@
 -- on graph_tuples: the census reads each as touching its table with more than bounded writes, and
 -- reads a table's keys, rules and triggers as they stand before any pending migration applies, so
 -- while either is pending the census admits no later migration for bounded writes of its table.
--- And it sorts above five that create functions and triggers:
+-- And it sorts above six that create functions and triggers:
+-- 20261130181700_artifact_reviews_carries_version,
 -- 20261203165026_question_revisions_project_access_triggers,
 -- 20261203165027_question_revisions_projects_triggers,
 -- 20261203183106_issue_role_holders_by_session, 20261203200310_pull_request_attribution_tried and
 -- 20261204124951_events_issue_sessions. The census reads no function's or trigger's body, so while
--- any of those five is pending it refuses this migration's insert into graph_tuples beside its
--- question triggers. Over a store where one of these nine is pending, the census therefore refuses
+-- any of those six is pending it refuses this migration's insert into graph_tuples beside its
+-- question triggers. Over a store where one of these ten is pending, the census therefore refuses
 -- this migration where graph_nodes or graph_tuples is above its limit.
 --
--- The release to apply first. This migration's release note requires legion-envoy-v35.142.0 to be
+-- The release to apply first. This migration's release note requires legion-envoy-v35.148.0 to be
 -- applied before it. Each "first in" below is the lowest-numbered legion-envoy tag whose
 -- `git ls-tree --name-only refs/tags/<tag> -- packages/envoy/internal/dispatch/store/migrations/`
 -- lists the migration's file:
@@ -82,20 +83,28 @@
 --   20261203165024, 20261203165025, 20261203165026 and 20261203165027 are first in
 --   legion-envoy-v35.138.2;
 --   20261203111020_graph_supertags_ask_waits_on_person, which this migration requires (above), is
---   first in legion-envoy-v35.142.0.
--- So legion-envoy-v35.142.0 is the first release that holds all eleven. The migrations below this
--- one that legion-envoy-v35.142.0 lacks are the lines that
+--   first in legion-envoy-v35.142.0;
+--   20261203222217 and 20261203222218 are first in legion-envoy-v35.145.2;
+--   20261119050001, 20261119050002, 20261119050003 and 20261119050006 are first in
+--   legion-envoy-v35.147.0;
+--   20261130181700 and 20261130181734 are first in legion-envoy-v35.148.0.
+-- So legion-envoy-v35.148.0 is the first release that holds all nineteen. The migrations below
+-- this one that legion-envoy-v35.148.0 lacks are the lines that
 --   M=packages/envoy/internal/dispatch/store/migrations
 --   comm -23 <(git ls-tree --name-only HEAD -- $M/ | sed 's#.*/##' | grep 'up.sql$' | \
 --     awk -F_ '$1 < 20261205050631' | sort) <(git ls-tree --name-only \
---     refs/tags/legion-envoy-v35.142.0 -- $M/ | sed 's#.*/##' | grep 'up.sql$' | sort)
+--     refs/tags/legion-envoy-v35.148.0 -- $M/ | sed 's#.*/##' | grep 'up.sql$' | sort)
 -- prints: none, at the head that last changed this list.
 -- A deployment from that release meets each such migration pending beside this one.
 -- A change that adds one names a later prerequisite release that holds it, or has deploySteps in
 -- cmd/dispatch/supertag_nodes_test.go leave it pending in this migration's census step.
--- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema takes the census with every
--- migration through 20261204124951 applied, 20261203111020 among them, over every migration pending
--- after 20261204124951 together with this one, and fails where the census refuses one.
+-- Such a deployment has also applied each migration numbered above this one that the release
+-- holds. At that head none of them creates a trigger or a rule on graph_nodes or graph_tuples, or
+-- alters either table, so the census reads both tables there as it does in
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema. That test takes the census
+-- with every migration through 20261204124951 applied, 20261203111020 among them, over every
+-- migration pending after 20261204124951 together with this one, and fails where the census
+-- refuses one.
 --
 -- Over a store where 20261203165025 is applied, the census also
 -- reads the three triggers it creates on graph_tuples (graph_tuples_question_revisions_inserted,
