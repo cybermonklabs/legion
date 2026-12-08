@@ -106,6 +106,9 @@ bun run typecheck   # renders the Dispatch API types from the documents first, t
 bunx biome check extensions/ src/ preload/
 ```
 
+`daemon-pane.test.ts` runs the rig's Go overlay inside the daemon module.
+The overlay helper creates any missing parent directories for its temporary package because Bazel copies only declared files.
+
 The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi
 binary and `LEGION_TEST_NATS_URL` a NATS server, except on GitHub Actions, where they never skip:
 

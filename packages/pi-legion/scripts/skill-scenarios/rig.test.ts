@@ -3477,7 +3477,7 @@ describe("worker_routes", () => {
     (command, subcommand) => {
       expect(gh(command, subcommand)).toEqual({
         code: 0,
-        stdout: '{"login":"legion-reviewer[bot]"}\n',
+        stdout: `${JSON.stringify({ login: RIG_WORLD.botLogin })}\n`,
         stderr: "",
       });
     }
@@ -3613,7 +3613,7 @@ describe("worker_routes", () => {
     const checkRuns = `repos/example/widgets/commits/${pr.headRefOid}/check-runs`;
     const checks =
       '{"total_count":2,"check_runs":[{"name":"test","status":"completed","conclusion":"success"},{"name":"lint","status":"completed","conclusion":"success"}]}\n';
-    const login = '{"login":"rig[bot]"}\n';
+    const login = `${JSON.stringify({ login: RIG_WORLD.botLogin })}\n`;
     const reads: [string[], string][] = [
       [["api", pull], `${JSON.stringify(pr)}\n`],
       [["api", checkRuns], checks],
@@ -9167,7 +9167,9 @@ describe("scored-job.sh", () => {
     writeFileSync(
       path.join(here, "rig.sh"),
       String.raw`#!/usr/bin/env bash
+${defs("map_run", "run_logs_dir", "scored_case_variable")}
 work=$SKILL_SCENARIOS_WORK
+maps=$work/maps
 printf '%s\n' "$*" >>"$work/rig-calls"
 if [ "$2" = controller-p0 ]; then
   case $1 in
@@ -9182,13 +9184,13 @@ batch-scored)
     "$LEGION_E2E_MODEL_ROUTE" "$LEGION_E2E_MODEL_PROVIDER" "$SKILL_SCENARIOS_POSTGRES_URL" "$SKILL_SCENARIOS_NATS_URL" "$SKILL_SCENARIOS_OMP" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"
   [ -z "$SKILL_SCENARIOS_SEPARATE_POD_KIND" ] || printf '%s %s\n' "$SKILL_SCENARIOS_SEPARATE_POD_KIND" "$4" >>"$work/rig-kinds"
   printf 'provider_model=%s provider_file=%s\n' "$LEGION_E2E_MODEL_PROVIDER_MODEL" "$LEGION_E2E_MODEL_PROVIDER_FILE" >>"$work/rig-env"
-  runs=$work/maps/runs
-  id=0123456789abcdef
-  log_dir=$work/run-logs/$id/logs
-  mkdir -p "$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-1" "$work/runs/$id" "$log_dir"
-  ln -s "../../runs/$id" "$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2"
-  echo '{"outcome":"scored"}' >"$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-1/row.json"
-  echo '{"outcome":"rig-error"}' >"$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/row.json"
+  name=$2-$(printenv "$(scored_case_variable "$2")")-$4
+  scored=$(map_run "$name-1")
+  failed=$(map_run "$name-2")
+  log_dir=$(run_logs_dir "$failed")/logs
+  mkdir -p "$log_dir"
+  echo '{"outcome":"scored"}' >"$scored/row.json"
+  echo '{"outcome":"rig-error"}' >"$failed/row.json"
   echo 'the planted daemon line' >"$log_dir/daemon.log"
   ;;
 label-tree) mkdir -p "$work/label-trees/$2/tree" ;;
@@ -9343,8 +9345,14 @@ esac
     expect(lines).toContain(
       "reach owner-walk-root-B-claude-head-1: bash names storage.googleapis.com (session s, message 1)"
     );
+    const runDir = realpathSync(
+      path.join(work, "maps/runs/owner-walk-root-B-claude-head-2")
+    );
+    const id = path.basename(runDir);
+    expect(runDir).toBe(path.join(realpathSync(work), "runs", id));
+    expect(id).toMatch(/^[0-9a-f]{16}$/);
     const tail = lines.indexOf(
-      "scored-job: rig error owner-walk-root-B-claude-head-2: the last lines of run-logs/0123456789abcdef/logs/daemon.log"
+      `scored-job: rig error owner-walk-root-B-claude-head-2: the last lines of run-logs/${id}/logs/daemon.log`
     );
     expect(lines[tail + 1]).toBe("  the planted daemon line");
     expect(lines.at(-1)).toBe(
