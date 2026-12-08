@@ -91,6 +91,9 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//packages/contracts:reads_pi_legion",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",
+    # src/sameoutput/clean-detail.test.ts reads the old redaction fixture the daemon's sameoutput
+    # test keeps (KEPT_FIXTURE).
+    "//packages/daemon/internal/capabilities/sameoutput:testdata/capability-redaction.json",
     "//packages/envoy:.gitignore",
     # The phase-stall rows run the Dispatch CLI (bin/dispatch.ts), and rig.sh's pack of
     # pi-envoy bundles it.
@@ -203,6 +206,18 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "src/sameoutput/clean-detail-answers.json",
+        "src/sameoutput/clean-detail-inputs.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/capabilities/sameoutput:__pkg__",
     ],
 )
 

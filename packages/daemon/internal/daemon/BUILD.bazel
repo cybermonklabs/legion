@@ -834,8 +834,8 @@ go_test(
         "//packages/contracts:files_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-        "//packages/contracts:fixtures/capability-redaction.json",  # keep
         "//packages/daemon/internal/api:state_golden_test.go",  # keep
+        "//packages/daemon/internal/capabilities:testdata/cases/capability-redaction-branches.json",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
         "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
