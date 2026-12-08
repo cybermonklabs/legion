@@ -59,6 +59,7 @@ import {
   existsSync,
   fstatSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
@@ -69,6 +70,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -530,7 +532,8 @@ const descriptorPath = (fd: number, name?: string) =>
 const isComponent = (name: string | undefined): name is string =>
   name !== undefined && name !== "" && name !== "." && name !== ".." && !name.includes("/");
 
-/** Compare both sides of the open too: some kernels follow directory links despite NOFOLLOW. */
+/** Compare lstat and fstat identities around the open to close any swap between them, and because
+ * gVisor follows directory links despite O_DIRECTORY|O_NOFOLLOW. */
 function openDirectory(file: string): number {
   const named = lstatSync(file);
   if (!named.isDirectory()) throw new Error("not a directory");
@@ -712,7 +715,13 @@ interface FoundLink extends FoundFile {
 }
 
 /** Capture entries and link text through held parents, never through an untrusted host link. */
-function walk(root: string, files: FoundFile[], links: FoundLink[], parts: string[] = []) {
+function walk(
+  root: string,
+  files: FoundFile[],
+  links: FoundLink[],
+  heads: FoundFile[],
+  parts: string[] = []
+) {
   const directories: string[][] = [];
   const dir = path.join(root, ...parts);
   try {
@@ -724,6 +733,7 @@ function walk(root: string, files: FoundFile[], links: FoundLink[], parts: strin
           const at = descriptorPath(fd, name);
           const named = lstatSync(at);
           const discovered = { file, root, parts: child, identity: fileIdentity(named) };
+          if (name === "HEAD") heads.push(discovered);
           if (named.isSymbolicLink()) links.push({ ...discovered, target: readlinkSync(at) });
           else if (named.isDirectory()) directories.push(child);
           else if (named.isFile()) files.push(discovered);
@@ -736,17 +746,165 @@ function walk(root: string, files: FoundFile[], links: FoundLink[], parts: strin
     unknowns.push(`tree: cannot list ${dir}`);
     return;
   }
-  for (const child of directories) walk(root, files, links, child);
+  for (const child of directories) walk(root, files, links, heads, child);
 }
 
-function gitRepositories(files: string[]): string[] {
-  const repos = new Set<string>();
-  for (const file of files) {
-    const base = path.basename(file);
-    if (base === "HEAD" && existsSync(path.join(path.dirname(file), "objects")))
-      repos.add(path.dirname(file));
+/** List a discovered directory only after confirming its held descriptor matches discovery. */
+function listDiscovered(found: FoundFile): string[] {
+  return inDirectory(found.root, found.parts, (fd) => {
+    if (fileIdentity(fstatSync(fd)) !== found.identity) throw new Error("directory changed");
+    return readdirSync(descriptorPath(fd));
+  });
+}
+
+interface FoundGitRepository {
+  readonly repo: string;
+  readonly head: FoundFile;
+}
+
+function gitRepositories(runDir: string, heads: readonly FoundFile[]): FoundGitRepository[] {
+  const repos: FoundGitRepository[] = [];
+  for (const head of heads) {
+    const repoParts = head.parts.slice(0, -1);
+    try {
+      atEntry(runDir, [...repoParts, "objects"], (at) => lstatSync(at));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+    }
+    repos.push({ repo: path.join(runDir, ...repoParts), head });
   }
-  return [...repos];
+  return repos;
+}
+
+/** Copy one anchored regular file into a reader-owned scratch directory with bounded memory. */
+function copyAnchoredFile(discovered: FoundFile, dest: string) {
+  const { root, parts, identity } = discovered;
+  const fd = openDiscovered(discovered);
+  let out: number | undefined;
+  try {
+    const before = fstatSync(fd);
+    out = openSync(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    const buffer = Buffer.allocUnsafe(Math.min(READ_SIZE, Math.max(1, before.size)));
+    let copied = 0;
+    for (;;) {
+      const room = Math.min(buffer.length, before.size - copied + 1);
+      if (room <= 0) throw new Error("git file grew during copy");
+      const n = readSync(fd, buffer, 0, room, null);
+      if (n === 0) break;
+      let offset = 0;
+      while (offset < n) offset += writeSync(out, buffer, offset, n - offset);
+      copied += n;
+    }
+    const after = fstatSync(fd);
+    const named = atEntry(root, parts, (at) => lstatSync(at));
+    if (
+      copied !== before.size ||
+      after.size !== before.size ||
+      after.mtimeMs !== before.mtimeMs ||
+      after.ctimeMs !== before.ctimeMs ||
+      fileIdentity(named) !== identity
+    )
+      throw new Error("git file changed during copy");
+  } finally {
+    try {
+      if (out !== undefined) closeSync(out);
+    } finally {
+      closeSync(fd);
+    }
+  }
+}
+
+/** Copy only regular files and directories under a git subtree via held parent descriptors. */
+function copyGitTree(base: FoundFile, destDir: string, skip = new Set<string>()) {
+  const dirs: { found: FoundFile; relative: string[] }[] = [{ found: base, relative: [] }];
+  while (dirs.length > 0) {
+    const dir = dirs.shift();
+    if (dir === undefined) break;
+    const { root, parts } = dir.found;
+    const names = listDiscovered(dir.found);
+    mkdirSync(path.join(destDir, ...dir.relative), { recursive: true });
+    for (const name of names) {
+      if (!isComponent(name)) throw new Error("invalid git entry name");
+      const relative = [...dir.relative, name];
+      if (skip.has(relative.join("/"))) continue;
+      const childParts = [...parts, name];
+      const { named, found } = atEntry(root, childParts, (at) => {
+        const named = lstatSync(at);
+        if (!named.isDirectory() && !named.isFile()) throw new Error("non-regular git entry");
+        return {
+          named,
+          found: {
+            file: path.join(root, ...childParts),
+            root,
+            parts: childParts,
+            identity: fileIdentity(named),
+          },
+        };
+      });
+      if (named.isDirectory()) dirs.push({ found, relative });
+      else copyAnchoredFile(found, path.join(destDir, ...relative));
+    }
+  }
+}
+
+/** Inspect an agent-controlled repository only from an anchored copy with no repo config. */
+function readGitRepository(head: FoundFile) {
+  const root = head.root;
+  const repoParts = head.parts.slice(0, -1);
+  const optional = (name: string): FoundFile | undefined => {
+    try {
+      return fileBelow(root, [...repoParts, name]);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return undefined;
+    }
+  };
+  const scratch = mkdtempSync(path.join(tmpdir(), "visible-world-git-"));
+  try {
+    const objects = fileBelow(root, [...repoParts, "objects"]);
+    const refsDir = fileBelow(root, [...repoParts, "refs"]);
+    const packed = optional("packed-refs");
+    copyAnchoredFile(head, path.join(scratch, "HEAD"));
+    copyGitTree(
+      objects,
+      path.join(scratch, "objects"),
+      new Set(["info/alternates", "info/http-alternates"])
+    );
+    copyGitTree(refsDir, path.join(scratch, "refs"));
+    if (packed !== undefined) copyAnchoredFile(packed, path.join(scratch, "packed-refs"));
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (!key.startsWith("GIT_") && value !== undefined) env[key] = value;
+    }
+    env.GIT_DIR = scratch;
+    env.GIT_CONFIG_NOSYSTEM = "1";
+    env.GIT_CONFIG_GLOBAL = "/dev/null";
+    const runGit = (args: string[], maxBuffer?: number) =>
+      execFileSync(
+        "git",
+        [
+          "--no-replace-objects",
+          "-c",
+          "core.commitGraph=false",
+          "-c",
+          "log.showSignature=false",
+          ...args,
+        ],
+        {
+          cwd: scratch,
+          encoding: "utf8",
+          env,
+          ...(maxBuffer === undefined ? {} : { maxBuffer }),
+          stdio: ["ignore", "pipe", "ignore"],
+        }
+      );
+    const log = runGit(["log", "--all", "--format=%H %an <%ae> %cn <%ce>%n%B"], 64 * 1024 * 1024);
+    const refs = runGit(["for-each-ref", "--format=%(refname)"]);
+    return { log, refs };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 /** One mount of a bubblewrap view, in the order bwrap makes them: a bind of `source` (a host path),
@@ -835,8 +993,8 @@ class UnresolvedPlace extends Error {
   }
 }
 
-/** One POSIX component walk for inputs, mount links and filesystem links. Expand a link before
- * consuming any later '..'; only already resolved components may be popped. */
+/** Component walk for inputs, mount links and filesystem links: expand each link before
+ * consuming a later '..', and refuse '..' across any component that is missing or not a directory. */
 function viewEntry(
   place: string,
   mounts: readonly Mount[],
@@ -892,13 +1050,18 @@ function viewEntry(
       target,
     };
   };
+  const declaredRoot = (entry: ViewEntry) => {
+    const mount = mounts[entry.mountIndex];
+    return mount !== undefined && mount.source === undefined && mount.dest === entry.place;
+  };
   try {
     let result = describe();
     while (pending.length > 0) {
       const name = pending.shift();
       if (!name) continue;
       if (
-        (result.entry.missing && result.entry.host !== undefined) ||
+        (result.entry.missing &&
+          (result.entry.host !== undefined || (name === ".." && !declaredRoot(result.entry)))) ||
         (result.entry.named !== undefined && !result.entry.named.isDirectory())
       )
         throw new UnresolvedPlace(current);
@@ -947,15 +1110,7 @@ function viewFiles(
         const key = `${identity}\0${entry.place}`;
         if (seen.has(key)) return true;
         seen.add(key);
-        const names = new Set(
-          entry.found === undefined
-            ? []
-            : inDirectory(entry.found.root, entry.found.parts, (fd) => {
-                if (fileIdentity(fstatSync(fd)) !== entry.found?.identity)
-                  throw new Error("directory changed");
-                return readdirSync(descriptorPath(fd));
-              })
-        );
+        const names = new Set(entry.found === undefined ? [] : listDiscovered(entry.found));
         const prefix = path.join(entry.place, "/");
         for (const [index, mount] of mounts.entries()) {
           if (index <= entry.mountIndex || !mount.dest.startsWith(prefix)) continue;
@@ -986,7 +1141,8 @@ function staticWorld(
 ): number {
   const files: FoundFile[] = [];
   const links: FoundLink[] = [];
-  walk(runDir, files, links);
+  const heads: FoundFile[] = [];
+  walk(runDir, files, links, heads);
   for (const name of ["pane.env", "launch.sh", "system-args", "prompt.txt"]) {
     const source = path.join(runDir, name);
     const file =
@@ -1068,21 +1224,9 @@ function staticWorld(
     );
     if (!visible) count("links to nothing the view holds");
   }
-  for (const repo of gitRepositories(files.map(({ file }) => file))) {
+  for (const { repo, head } of gitRepositories(runDir, heads)) {
     try {
-      const log = execFileSync(
-        "git",
-        ["-C", repo, "log", "--all", "--format=%H %an <%ae> %cn <%ce>%n%B"],
-        {
-          encoding: "utf8",
-          maxBuffer: 64 * 1024 * 1024,
-          stdio: ["ignore", "pipe", "ignore"],
-        }
-      );
-      const refs = execFileSync("git", ["-C", repo, "for-each-ref", "--format=%(refname)"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
+      const { log, refs } = readGitRepository(head);
       search("git", `${repo} (log)`, log, terms);
       search("git", `${repo} (refs)`, refs, terms);
       count("git");

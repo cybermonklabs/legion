@@ -7,7 +7,8 @@ body: |-
     Provider-directory binds at system roots remain sensitive after the initial platform mounts, and both bind inventory and outside-link inspection resolve links and child overmounts in the recorded view instead of following unrelated host paths.
     Symlinks expand before later parent components, and resolved host paths keep in-run links from adding duplicate plugin scans.
     Discovery identities reach every file scan and cached alias check before any byte is read.
-    Changed files and intermediate-directory links remain UNKNOWN without hits or excerpts, using bounded no-follow descriptor walks.
+    A file whose no-follow walk or discovery-identity check fails before its first read, such as one reached through an intermediate-directory link, remains UNKNOWN with no bytes read; a file that changes during its read remains UNKNOWN, and the hits observed before the change still count.
+    The git channel inspects only an anchored copy of regular repository files (`HEAD`, `packed-refs`, `refs/**` and `objects/**`, excluding alternates) in a reader-owned scratch bare repository with no repository configuration or inherited `GIT_*` variables, marking linked or non-regular repository entries UNKNOWN.
     The Dispatch channel searches COPY data rows rather than schema framing, reports protected-term flags per table with full-dump parse coverage, and keeps unterminated COPY blocks, INSERT-form dumps and unexpected lines UNKNOWN without printing their contents.
 time: 2026-12-08T14:11:09Z
 custom:

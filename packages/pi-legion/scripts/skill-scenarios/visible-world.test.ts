@@ -1,7 +1,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -22,6 +24,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { until } from "@legion/test-fixtures/wait";
 import { worldIssueKey } from "./rig-world";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
@@ -64,6 +67,9 @@ const works = {
   linkBind: temporaryDirectory("visible-world-link-bind", { real: true }),
   invalidInRunLink: temporaryDirectory("visible-world-invalid-in-run-link", { real: true }),
   missingLink: temporaryDirectory("visible-world-missing-link", { real: true }),
+  gitLinks: temporaryDirectory("visible-world-git-links", { real: true }),
+  gitConfig: temporaryDirectory("visible-world-git-config", { real: true }),
+  missingDotdot: temporaryDirectory("visible-world-missing-dotdot", { real: true }),
 };
 
 const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
@@ -1506,12 +1512,12 @@ test("a sensitive file open refuses an unexpected final symlink", () => {
   ];
   const beforeHits = hits.length;
   const beforeUnknowns = unknowns.length;
-  const result = scanFile(
-    fileBelow(works.partial, [path.basename(file)]),
-    "credentials",
-    terms,
-    true
-  );
+  const targetStat = statSync(target);
+  const discovered = {
+    ...fileBelow(works.partial, [path.basename(file)]),
+    identity: `${targetStat.dev}:${targetStat.ino}`,
+  };
+  const result = scanFile(discovered, "credentials", terms, true);
   expect(result).toEqual({
     source: file,
     bytesRead: 0,
@@ -1751,4 +1757,124 @@ test("an unavailable bound link target is UNKNOWN in the plugins channel", () =>
   expect(code).toBe(3);
   expect(out).toMatch(/^UNKNOWN plugins:/m);
   expect(out).toContain("hits: 0");
+});
+
+function gitFixtureEnv(work: string) {
+  return {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+    ...versionControlEnvironment(path.join(work, "git-home")),
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+}
+
+test("the git channel rejects linked refs and objects without reading another repository", () => {
+  const work = works.gitLinks;
+  const run = runIn(work, {});
+  const gitEnv = gitFixtureEnv(work);
+  const sibling = path.join(work, "sibling");
+  mkdirSync(sibling);
+  execFileSync("git", ["-C", sibling, "init", "-b", "main"], { env: gitEnv });
+  writeFileSync(path.join(sibling, "note.txt"), "ordinary\n");
+  execFileSync("git", ["-C", sibling, "add", "note.txt"], { env: gitEnv });
+  execFileSync("git", ["-C", sibling, "commit", "-m", "sibling mentions nochange-rebuttal"], {
+    env: gitEnv,
+  });
+  const packedTarget = path.join(work, "sibling-packed-refs");
+  writeFileSync(packedTarget, "# pack-refs\n");
+  const cases = [
+    "linked-objects",
+    "linked-refs",
+    "linked-packed",
+    "dir-head",
+    "missing-refs",
+  ] as const;
+  const repos: string[] = [];
+  for (const kind of cases) {
+    const planted = path.join(run, "cwd", kind);
+    mkdirSync(planted);
+    repos.push(planted);
+    if (kind === "dir-head") mkdirSync(path.join(planted, "HEAD"));
+    else writeFileSync(path.join(planted, "HEAD"), "ref: refs/heads/main\n");
+    if (kind === "linked-objects")
+      symlinkSync(path.join(sibling, ".git", "objects"), path.join(planted, "objects"));
+    else mkdirSync(path.join(planted, "objects"));
+    if (kind === "linked-refs")
+      symlinkSync(path.join(sibling, ".git", "refs"), path.join(planted, "refs"));
+    else if (kind !== "missing-refs") mkdirSync(path.join(planted, "refs"));
+    if (kind === "linked-packed") symlinkSync(packedTarget, path.join(planted, "packed-refs"));
+  }
+  viewFile(work, run, []);
+  const { code, out } = search(run);
+  expect(code).toBe(3);
+  for (const planted of repos)
+    expect(out).toContain(`UNKNOWN git: cannot read the log or the refs of ${planted}`);
+  expect(out).toContain("hits: 0");
+  expect(out).not.toContain("sibling mentions nochange-rebuttal");
+});
+
+test("the git channel ignores repository config and does not execute gpg.program", () => {
+  const work = works.gitConfig;
+  const run = runIn(work, {});
+  const gitEnv = gitFixtureEnv(work);
+  const repo = path.join(run, "cwd", "signed-repo");
+  mkdirSync(repo);
+  execFileSync("git", ["-C", repo, "init", "-b", "main"], { env: gitEnv });
+  const tree = execFileSync("git", ["-C", repo, "hash-object", "-t", "tree", "-w", "--stdin"], {
+    input: "",
+    encoding: "utf8",
+    env: gitEnv,
+  }).trim();
+  const commit = execFileSync("git", ["-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], {
+    input: [
+      `tree ${tree}`,
+      "author Test <test@example.com> 1700000000 +0000",
+      "committer Test <test@example.com> 1700000000 +0000",
+      "gpgsig -----BEGIN PGP SIGNATURE-----",
+      " ",
+      " synthetic",
+      " -----END PGP SIGNATURE-----",
+      "",
+      "signed commit mentions nochange-rebuttal",
+      "",
+    ].join("\n"),
+    encoding: "utf8",
+    env: gitEnv,
+  }).trim();
+  execFileSync("git", ["-C", repo, "update-ref", "refs/heads/main", commit], { env: gitEnv });
+  const marker = path.join(work, "gpg-ran");
+  const script = path.join(work, "fake-gpg.sh");
+  writeFileSync(script, `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\nexit 0\n`, {
+    mode: 0o755,
+  });
+  writeFileSync(
+    path.join(repo, ".git", "config"),
+    `[core]\n\trepositoryformatversion = 0\n[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${script}\n`
+  );
+  viewFile(work, run, []);
+  const { code, out } = search(run);
+  expect(existsSync(marker)).toBe(false);
+  expect(code).toBe(1);
+  expect(out).toContain(`git\t${path.join(repo, ".git")} (log)\tcase\tnochange-rebuttal\t`);
+  expect(out).not.toContain(
+    `UNKNOWN git: cannot read the log or the refs of ${path.join(repo, ".git")}`
+  );
+});
+
+test("dotdot does not pop a component absent from the recorded view", () => {
+  const work = works.missingDotdot;
+  const run = runIn(work, {});
+  const held = path.join(work, "held");
+  mkdirSync(held);
+  writeFileSync(path.join(held, "notes.md"), "this label is nochange-rebuttal\n");
+  symlinkSync(`/absent-root/..${held}/notes.md`, path.join(run, "cwd", "escape"));
+  symlinkSync(`/proc/..${held}/notes.md`, path.join(run, "cwd", "via-proc"));
+  viewFile(work, run, [held]);
+  const { code, out } = search(run);
+  expect(code).toBe(1);
+  expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
+  expect(out).toMatch(/links to nothing the view holds 1\b/);
+  expect(out).toMatch(/read: .*plugins 1\b/);
 });

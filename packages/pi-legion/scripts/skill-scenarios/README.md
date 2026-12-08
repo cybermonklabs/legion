@@ -27,13 +27,14 @@ An observed literal or digit match still rejects an incomplete read; a trailing 
 The reader inventories external binds beyond the initial platform mounts, including every file exposed by provider-key directories and individual key-command files outside the profile and services trees.
 A later provider-directory bind at a system root is inspected too, even when the platform exposed that root through a symlink.
 Overmounted sources and symlink targets absent from the recorded view are not inspected.
-Bind inventory and outside-link inspection share a POSIX component resolver: a symlink is expanded before a later `..`, absolute link text restarts at the view root, and later mounts and child overmounts retain their visibility.
+Bind inventory and outside-link inspection share a component-wise view resolver: a symlink is expanded before a later `..`, `..` across any missing or non-directory component is refused, absolute link text restarts at the view root, and later mounts and child overmounts retain their visibility.
 The reader canonicalizes trusted bind sources once when it interprets the recorded mounts.
 Discovery, directory listings, link reads and file opens then reach host entries through held parent directory descriptors without following intermediate or final links.
 Each file scan compares the opened descriptor's device and inode with its discovery snapshot before reading bytes; replacements remain `UNKNOWN` with zero bytes and no hit or excerpt.
 Cached scans retain that snapshot and verify each alias before reuse.
 Descriptors close on return or failure, with a constant bound independent of tree depth and file count; unavailable anchored operations remain `UNKNOWN` without a plain-path fallback.
 Resolved host paths, not view path text, decide whether a link stays inside the run, so an in-run relative link does not add a plugins coverage row or hit.
+The git channel copies only regular files from `HEAD`, `packed-refs`, `refs/**` and `objects/**` (excluding `objects/info/alternates` and `objects/info/http-alternates`) through the anchored walk into a reader-owned scratch bare repository and runs `git` with no repository configuration or inherited `GIT_*` variables; symlinks or non-regular entries in those paths make the repository `UNKNOWN`.
 Plugin, native-module and tool binds use the same conservative safe-output mode as credentials.
 The reader inventories file identities before reading bytes, so duplicate binds, symbolic-link aliases and hard-link aliases in the run cannot enable excerpts.
 Only exact real directories at the run's `cwd`, `home`, `tmp` and `sessions` paths use ordinary tree inspection without sensitive inventory.
