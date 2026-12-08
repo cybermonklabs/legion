@@ -1213,6 +1213,60 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	}
 }
 
+// A pull times its stall on the clock its connection's WithPullClock gave it: on a fake that
+// nothing moves, a pull whose server stops answering never calls itself stalled, however long the
+// machine waits. The control, a pull on the real clock behind the same frozen server, calls itself
+// stalled once two of its heartbeats are missed, which is the marker that the held pull's
+// heartbeats were missed on the machine's clock too. The held pull's stall is seen armed on the
+// fake first, so the row shows where the pull times it, and its Next answers only the cancel.
+func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, owner) })
+	held := clocktest.New(time.Now())
+	connect := func(options ...ConnectOption) *SessionConsumers {
+		t.Helper()
+		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, options...)
+		if err != nil {
+			t.Fatalf("connect session consumers: %v", err)
+		}
+		t.Cleanup(consumers.Close)
+		consumers.pullHeartbeat = 200 * time.Millisecond
+		return consumers
+	}
+	onHeld, onReal := connect(WithPullClock(held)), connect()
+	ctx := context.Background()
+	const heldSession, realSession = "ses_pull_on_held_clock", "ses_pull_on_real_clock"
+	if _, err := onHeld.Ensure(ctx, heldSession, []string{contracts.LegacyAgentSubject(heldSession)}, 0); err != nil {
+		t.Fatalf("ensure %s: %v", heldSession, err)
+	}
+	if _, err := onReal.Ensure(ctx, realSession, []string{contracts.LegacyAgentSubject(realSession)}, 0); err != nil {
+		t.Fatalf("ensure %s: %v", realSession, err)
+	}
+	heldPull, realPull := pullSession(t, onHeld, heldSession), pullSession(t, onReal, realSession)
+	_, handed := nextUntilCancelled(t, heldPull, func(answered <-chan nextAnswer) {
+		t.Helper()
+		held.AwaitArmedAt(t, "the held pull's stall, twice its heartbeat on its pull clock", held.Now().Add(2*onHeld.pullHeartbeat))
+		thaw := server.Freeze(t)
+		defer thaw()
+		if _, err := realPull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionPullStalled) {
+			t.Fatalf("control: the pull on the real clock behind the frozen server answered %v, want ErrSessionPullStalled", err)
+		}
+		select {
+		case got := <-answered:
+			t.Fatalf("the pull on the held clock answered %+v once the control called itself stalled, want nothing", got)
+		default:
+		}
+	})
+	if handed {
+		t.Fatalf("the pull on the held clock was handed a message, want nothing until its Next was cancelled")
+	}
+}
+
 // A pull whose connection reconnected ends at once: the server drops a pull request with the
 // connection it was sent on and delivers nothing for it, so a pull that waited for it would hand
 // its caller nothing until twice the idle heartbeat of silence ended it (ErrSessionPullStalled),
@@ -1248,9 +1302,15 @@ func TestAPullEndsAtOnceWhenItsConnectionReconnects(t *testing.T) {
 		t.Fatalf("Next after a reconnect = %v, want %v", err, ErrSessionPullReconnected)
 	}
 	pull.Stop()
+	// The old request can still take a message while its inbox has interest (nextWaiting,
+	// nats-server v2.15.1 server/consumer.go:4520). Stop removes the new connection's interest,
+	// but the old socket's stays until the server reads its close. No client reads that delivery,
+	// and the helpers' ack wait keeps it from the next pull past the test binary's deadline.
+	// Wait for the server to hold no subscription on the old inbox before publishing.
+	testnats.AwaitNoSubscription(t, pull.watch.conn, pull.inbox)
 
 	// The caller pulls again, on the connection that came back, and takes what was published
-	// while no pull request stood.
+	// once the old request had no subscriber left.
 	after := publishStored(t, owner, agent, "after the reconnect")
 	if msg := next(t, pullSession(t, consumers, session)); msg.StreamSeq != after {
 		t.Fatalf("after the reconnect got %d, want %d", msg.StreamSeq, after)

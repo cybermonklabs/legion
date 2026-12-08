@@ -123,6 +123,9 @@ and with `--json` alike).
 
 ## A run Dispatch reads
 
+This reader remains for repositories that use the older artifact-reporting workflow pair.
+This repository no longer holds that pair: its Go test jobs report through `.github/actions/dispatch-results` instead.
+
 Dispatch reads a CI-results run itself, with its own GitHub App, once the run completes: a push
 run of `.github/workflows/ci-results-push.yaml`, whose one job calls main's
 `.github/workflows/ci-results.yaml`, or a scheduled run of `.github/workflows/ci-results.yaml` at

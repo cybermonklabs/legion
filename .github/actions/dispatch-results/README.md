@@ -77,7 +77,9 @@ The action takes `report` or `outcomes`, exactly one.
 
 ## How a job calls it
 
-The step runs after the job's `Upload the go test events` step, as the step just before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step:
+The step runs after the job's test steps, as the step just before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step.
+`.github/actions/bazel-test` converts each Go test target's `test.log` to `go test -json` events in `$RUNNER_TEMP/go-test-events/` on every leg that runs tests, whether or not the job keeps a CPU record.
+Where the job uploads those files, the results step runs after the upload:
 
 ```yaml
       - name: Report the results of this job's spec checks
