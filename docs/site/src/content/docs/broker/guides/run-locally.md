@@ -5,9 +5,9 @@ sidebar:
   order: 13
 ---
 
-`packages/envoy/scripts/dev-broker.sh` creates a Postgres database of its own, builds the broker,
-its clients, `dev-oidc-issuer` and `dev-airlock-stands`, and writes a memory secrets file and a
-profiles file with the `github` kind, the `demo` namespace and the stack's declared profiles.
+`packages/envoy/scripts/dev-broker.sh` creates a Postgres database of its own.
+It builds the broker, its clients, `cipher-judge`, `dev-oidc-issuer` and `dev-airlock-stands`.
+It writes a memory secrets file and a profiles file with the `github` kind, the `demo` namespace and the stack's declared profiles.
 It starts `dev-airlock-stands` to serve GitHub locally for installation-token mints and proxied calls.
 It starts `dev-oidc-issuer` as the cluster's ServiceAccount token issuer and the broker's sign-in provider.
 The broker runs on a free port, trusts that issuer for both uses, and serves its proxy behind a TCP
@@ -39,14 +39,16 @@ One of the two alone is refused (exit 2).
 
 ## Start the stack
 
-With Docker the command is the script alone; this run used a Postgres server of its own:
+With Docker the command is the script alone.
+The output below records an earlier build of the script and broker, using a Postgres server of its own.
+Current differences are described after this historical record:
 
 ```console
 $ DEV_BROKER_POSTGRES_URL='postgres://<user>@<host>:<port>/<database>' bash packages/envoy/scripts/dev-broker.sh
 dev-broker: workdir /tmp/agent-secrets-dev.nkqDjj
 dev-broker: created isolated database dev_broker_nkqdjj
-dev-broker: building broker, cipher-judge, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper and agent-secrets-devrelay...
-dev-broker: built all seven into /tmp/agent-secrets-dev.nkqDjj/bin
+dev-broker: building broker, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper and agent-secrets-devrelay...
+dev-broker: built all six into /tmp/agent-secrets-dev.nkqDjj/bin
 dev-broker: starting dev-airlock-stands (its GitHub stand mints the github-app secrets)...
 dev-airlock-stands: stands listening records=http://127.0.0.1:42953
 dev-broker: starting dev-oidc-issuer...
@@ -70,7 +72,7 @@ dev-broker: starting broker...
 {"time":"2026-11-22T18:14:08.846128621Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:37577"}
 {"time":"2026-11-22T18:14:08.846143554Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:40407"}
 {"time":"2026-11-22T18:14:08.846152116Z","severity":"INFO","message":"broker metrics listening","addr":"127.0.0.1:42175"}
-{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"BROKER_API_ACCOUNTS names no caller judge, so every human-tier request waits for the person who decides it today"}
+{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE is set, so every human-tier request waits for the person who decides it today"}
 {"time":"2026-11-22T18:14:08.848199915Z","severity":"INFO","message":"project access check","state":"off","detail":"BROKER_PROJECT_ACCESS_URL is unset, so a token or a session naming no project is minted and enrolled as before, a restricted member's machine login as its person and held to no one project, a person's trade or session naming one is refused, a secret tagged with a project is refused project-unchecked, and no enrollment or secret request asks what kind of member its person is"}
 {"time":"2026-11-22T18:14:08.848220488Z","severity":"INFO","message":"hold of refused people","state":"off","reason":"BROKER_PROJECT_ACCESS_URL is not set"}
 {"time":"2026-11-22T18:14:08.848227791Z","severity":"INFO","message":"token exchange","state":"on","kubernetes":true,"github":false,"accounts":1,"read_accounts":1,"workflows":0,"machines":0}
@@ -117,6 +119,10 @@ dev-broker: ready.
   export PATH=/tmp/agent-secrets-dev.nkqDjj/bin:$PATH
 ...
 ```
+
+The current script builds seven binaries, including `cipher-judge`, but starts no judge.
+The current broker refuses model settings because `cipher-judge` reads them instead.
+Its `model judge` line reports `state: off` because `BROKER_API_ACCOUNTS` names no caller `judge` in this stack.
 
 The JSON lines are the broker's own log, which the script also keeps in
 `$DEV_BROKER_DIR/broker.log` ([Read the log and the metrics](#read-the-log-and-the-metrics)). The

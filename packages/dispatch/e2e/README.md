@@ -86,6 +86,13 @@ deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts`
 switch). It also starts
 `e2e/plain-http-proxy.ts` for the plain-HTTP project.
 
+The `e2e/broker-approval.e2e.ts` rows also use a real broker and its dev OIDC issuer, started by `e2e/run-broker.sh`.
+The broker uses a fresh database of its own, not the Dispatch database.
+Before serving, the script runs the compiled broker's full `migrate` operation.
+A serving boot alone stops before the first pending nontransactional migration and leaves later files pending, including `request_secrets.target_locations`.
+The separate `TestTwoBrokers/3_TwoProcessesMigratingAtOnce` test in `packages/envoy/cmd/cipherd/multiprocess_test.go` intentionally starts with an unmigrated database.
+It checks concurrent serving boots and their complete migration prefix, not the full migration operation.
+
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
 it was asked for, so a row reads back how many embeddings a stretch of typing cost. The rows of

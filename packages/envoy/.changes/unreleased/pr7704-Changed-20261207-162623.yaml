@@ -9,9 +9,10 @@ body: |-
   check, `bound`, names the bound (`keys`, `queue`, `requester-queue` or `hold`). A process starts
   one run for a record while its hold lasts. Each key's model call answers one of three words:
   `grant`, `deny`, which refuses the request for good, or `person`, which leaves it to its person.
-  A request is granted only when every key's call grants, and a call that answers `person`, gives
-  no verdict, or grants with a reason that names no issue of the request's hands the whole request
-  to its person; the row's `calls` record such a call as `person`. The model is asked one question:
+  A request is granted only when every key's call grants.
+  A call that answers `person`, gives no verdict, or grants with a reason naming no request issue hands the whole request to its person.
+  The row's `calls` records a `person` answer as `person` and a call giving no valid verdict as `failed`.
+  The model is asked one question:
   is the act the request states, on its target, within reasonable scope for an engineer doing the
   named issue's work, as that issue's spec, plan and recorded approvals show, and within the key's
   guidance? The judge reads a spec's Summary and Requirements where CommonMark's fences put them, as

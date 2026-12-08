@@ -15,12 +15,13 @@ body: |-
   `--target-kind` that is no kind and a write that would leave a judged key with none.
   A request for a key that declares a kind takes a target of that kind alone (`400 TARGET_REFUSED`),
   and the judge's new check `target` hands a request that names none, or GitHub's account form, to
-  its person with no model call. The airlock holds each call of a grant the judge decided to its
-  request's target: it carries a call only where its path names that one resource, on a route whose
-  path fixes every resource it affects (any call under the repository but a fork, a transfer, a
-  generate and a dispatch; reads of the group, the project or the device; a device's `DELETE`; and
-  Azure's token exchange), and refuses the rest `403 TARGET_NO_RESOURCE`, `TARGET_MISMATCH` or
-  `ROUTE_NOT_CONFINED`. Migration `20261207193644_request_secrets_target_locations` adds
+  its person with no model call.
+  The airlock holds each call under a judged grant to the request's target.
+  It carries only confined routes whose paths fix the affected resource, plus Azure's resource-free token exchange.
+  These include repository calls except forks, transfers, template generation and dispatches, group and project reads, and device reads and deletion.
+  Azure's token exchange uses the name's tenant and application and returns a placeholder.
+  Other calls are refused with `403 TARGET_NO_RESOURCE`, `TARGET_MISMATCH` or `ROUTE_NOT_CONFINED`.
+  Migration `20261207193644_request_secrets_target_locations` adds
   `request_secrets.target_locations`, which records a target of the three new kinds for a release
   and a reuse; it rewrites no row, and the release before it inserts as it did.
 time: 2026-12-07T16:26:24Z

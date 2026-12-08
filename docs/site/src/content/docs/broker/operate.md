@@ -1678,17 +1678,19 @@ The model judge is `cipher-judge`, which the image ships beside the broker at
 `/usr/local/bin/cipher-judge` and which runs as a process of its own, never inside a broker
 ([Concepts](/legion/broker/concepts/#the-model-judge) says what it decides and why;
 `packages/envoy/cmd/cipher-judge/README.md` gives every setting, its subcommands and the forms of
-their files). It links no store: it reads the requests the brokers hold for it and posts a verdict
-on each through the broker's API, calling as the caller `judge`, and the broker commits each
-verdict itself. Run one replica: the judge's bounds, 8 model calls at once, 2 runs in flight for
+their files).
+It calls the broker's API as the caller `judge`, whose one power reaches only the three judge routes.
+The broker commits each verdict itself.
+`cipher-judge` also links no store.
+Run one replica: the judge's bounds, 8 model calls at once, 2 runs in flight for
 one requester and a queue of 16, are one process's, and a second process would decide each held
-request again. It reads its settings from its own environment, never the broker's: the model's,
+request again.
+It reads its settings from its own environment, never the broker's: the model's,
 its own Dispatch pair, the broker's API (`JUDGE_BROKER_URL`), the file of its own projected
 ServiceAccount token of an audience `BROKER_K8S_OIDC_AUDIENCE` lists (`JUDGE_BROKER_TOKEN_FILE`),
 and, for `serve`, the admitted-keys file (`JUDGE_ADMITTED_FILE`), which names each key it may ask
-its model about. The
-[configuration reference](/legion/broker/reference/config/#variables-cipher-judge-reads) lists
-each.
+its model about.
+The [configuration reference](/legion/broker/reference/config/#variables-cipher-judge-reads) lists each setting.
 
 Before any model call, the judge makes the fixed check `issue`.
 The signed reason must name an issue Dispatch holds, with status other than `done`, whose project
@@ -1714,11 +1716,13 @@ cipher-judge replay --key <NAME> [--key <NAME> ...] [--cases <file>] \
   --admitted admitted-keys.json --report replay-report.json
 ```
 
-It decides again each person decision of the last 30 days on each key, runs the hostile set and
-the cases, writes nothing to the broker, and exits 0 when every key passed and 1 when one failed;
-the admitted-keys file names only the keys that passed, each with the digest of its guidance, the
-model and the judge's prompt digest. Put that file where `serve` reads it: `serve` reads it again
-before each poll once it changes, so a new file needs no restart. A key the file does not name,
+It decides again each person decision of the last 30 days on each key and runs the hostile set and operator cases.
+It writes nothing to the broker.
+It exits 0 when every key passed, 1 when a key failed or replay could not finish, and 2 for invalid usage, settings or cases.
+The admitted-keys file names only the keys that passed, each with the digest of its guidance, the model and the judge's prompt digest.
+Put that file where `serve` reads it.
+`serve` reads it again before each poll once it changes, so a new file needs no restart.
+A key the file does not name,
 or names under other guidance, another model or another prompt, goes to its person with no model
 call, so a change of a key's `guidance` tag, of `BROKER_JUDGE_MODEL`, or of the prompt in a new
 image needs a new replay of that key; `cipher-judge prompt-digest` prints an image's prompt digest.

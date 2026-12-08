@@ -169,6 +169,11 @@ The projector compares the file's strings with the records' and computes no dige
 Standard output holds one JSON line, the report (`audit.EvidenceReport`): `schema` `judge-evidence/1`, `exit` and `exit_rule`, which says which exit wins where several apply, the window, `lookback` and `padding`, `classification_sha256`, `identities`, each distinct policy identity the selected records carry, `grants`, `calls`, `incarnations`, `generations`, `findings` and `gaps`, and on exit 3 `refusal`.
 It holds no reason text, person data, request path or query, header, body or credential.
 
+Each call's `on_target` field reports only whether `resolved_resource` belongs to the grant's `target_resources`.
+The off-target finding also checks the target kind's confined-route rule.
+It accepts a confined resource route naming a granted resource, or a confined resource-free route naming no resource.
+The resource-free Azure token exchange therefore has `on_target: false` without an off-target finding.
+
 | Exit | Meaning | Standard output |
 | --- | --- | --- |
 | 0 | The evidence is complete and holds no finding | the report |

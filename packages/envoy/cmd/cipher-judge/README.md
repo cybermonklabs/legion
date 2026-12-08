@@ -2,7 +2,12 @@
 
 The secrets broker's model judge, as a program of its own.
 It decides the requests `cipherd` holds for it, those whose every key that needs a decision is a key the judge decides, and posts one verdict on each; `cipherd` grants, refuses or hands the request to its person in the decision's own transaction, and stays the only writer of grants.
-It links no package of the broker's store or secret store and no Postgres driver, so it can read no secret value and write no row.
+It calls `cipherd`'s API as the caller `judge`.
+That caller's one power, `judgesRequests`, reaches only the three judge routes (`internal/cipher/api/routes_table.go`).
+Those routes return held requests and key facts without secret values, and accept verdicts that `cipherd` commits.
+The `judge` token reads no grant log and relays no person's decision.
+`replay` reads the grant log with the separate token of the caller `access-review`.
+The program also links no broker store, secret store or Postgres driver.
 The broker's side of it (the caller `judge`, the three routes, the settings the broker refuses) is in `cmd/cipherd/README.md`, "The model judge", and the docs site's broker pages describe what the judge decides and why ("Concepts", "The model judge").
 
 ## Build
@@ -20,7 +25,8 @@ usage: cipher-judge serve
        cipher-judge prompt-digest
 ```
 
-`--help` prints that and exits 0; any other command line prints it and exits 2.
+`-h`, `-help`, `--help` and `help` as the first argument print this usage on standard output and exit 0.
+Invalid command lines print an error or usage on standard error and exit 2.
 
 ## Settings
 
@@ -80,7 +86,8 @@ The run posts its verdict to `POST /v1/judge/verdicts`, with the scope digest an
 A run that passes its 35 seconds posts nothing, and the request reaches its person when its hold ends.
 It logs `broker judge: wrote a verdict` for each verdict `cipherd` committed, with what became of the request, each key's call and, where a check stopped the run, `failed_check` and `failed_detail`; a verdict on which `cipherd` took no decision (`SCOPE_CHANGED`, `VERDICT_ISSUE_MISMATCH`), one for a request it no longer holds (`JUDGE_NOT_HOLDING`), and a post it never answered each log a line of their own instead.
 
-With `BROKER_JUDGE_TEST_SKIP_CHECKS=true` it still makes and records each check before the model, and none of them holds a request back.
+With `BROKER_JUDGE_TEST_SKIP_CHECKS=true`, the request checks remain recorded but do not prevent model calls.
+The `admitted` check remains mandatory, even with this setting.
 It is the negative control of those checks on the broker's local stack: `serve` exits 1, having started no run of that poll, once a held answer says `cipherd`'s secret store is no development store (`test_store: false`).
 
 ## replay

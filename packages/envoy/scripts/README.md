@@ -145,6 +145,10 @@ A profiles file names a generation only where the release's own `profiles check`
 A judged request names a target only where the release's `agent-secrets request` lists `--target`.
 The judge runs as the release's boot line names it: `cipher-judge` beside the broker as the caller `judge`, or the broker's own judge on the same model and Dispatch settings in the broker's process, whose rows no posted verdict wrote and so claim no `CommitVerdict` variant.
 A capture holds each judge run to ending and leaves how it ended to the rows it wrote; only the head's run is held to the head judge's own end and to its posting nothing for a cancelled request.
+Capture mode changes neither the ordered row comparison nor its row counts.
+An extra release row, including `request.judged` after cancellation, remains part of that comparison.
+A complete comparison needs the real integration-base and pinned previous-release captures.
+Using the base capture in both slots is only a diagnostic, not complete compatibility proof.
 
 `judged` uses the real CLI and broker judge with a deterministic model endpoint.
 It observes absent, false, true and `"unknown"` applied values through SQL and the unchanged `lib/judged.sh` readers.
@@ -697,10 +701,15 @@ The evidence scenario uses `dev-airlock.sh --audit-export` and the shared `inter
 It waits two export rounds after the call window and retains the exporter's horizon lines with the broker's call and process lines.
 It copies the immutable objects with their `listing.txt`, classifies the policy identity and fingerprints printed by the broker commands, and compares projected forwarded calls with independent upstream receipts.
 The missing-last-index control removes the last listed index needed by the report's upper fence, not a later index beyond the window.
-The projector's off-target finding checks the target kind's confined route as well as the resource, so the resource-free Azure token exchange is no finding; the report's `on_target` still says only whether `resolved_resource` is one of the grant's `target_resources`.
+The projector's off-target finding checks the target kind's confined route as well as its resource.
+The resource-free Azure token exchange causes no off-target finding when its route is confined and it names no resource.
+The report's `on_target` field still records only whether `resolved_resource` is in the grant's `target_resources`.
 Builds are serial and each keeps its peak RSS: `/usr/bin/time -v` when that binary is installed, else `.github/scripts/go-cpu-exec.py`'s wait4 `ru_maxrss` in KiB, which is the same kind of peak, the largest single process of the build and not the sum of its processes.
-The script never claims a complete `c-runtime` pass while the narrowed-profile scenario and reserved-route matrix are held.
-The reachable scenario list is `1 2 3 5 6 7`; scenario 4 and candidate-profile replay wait for the separate narrowed-profile work.
+A passing selector run proves only the reachable scenarios `1 2 3 5 6 7` and their causal controls.
+It prints a reachable-only summary, not a complete `c-runtime` pass.
+Scenario 4, its four reserved rows and candidate-profile replay remain held on the separate narrowed-profile work.
+The `reserved-dispatch-decision` baseline and refusal still need the real answer path and Dispatch client wire.
+A full `c-runtime` pass requires all seven scenarios, all four reserved rows and their completeness gate.
 
 Run the harness in its own process group so its stack cleanup cannot signal sibling checks:
 

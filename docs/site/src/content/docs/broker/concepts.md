@@ -2549,8 +2549,10 @@ list Dispatch's own account and nothing else.
 
 The **model judge** runs as `cipher-judge`, a program of its own beside the broker
 (`packages/envoy/cmd/cipher-judge`, with `internal/cipher/judge`).
-It reads the requests the broker holds for it and posts a verdict on each through the broker's
-API, as the caller `judge`; it links no store, reads no secret value and writes no row.
+It calls the broker's API as the caller `judge`.
+That caller can only list held requests, read key facts without secret values, and post verdicts.
+The `judge` token reads no grant log and relays no person's decision.
+The program also links no store.
 The broker commits the verdict and remains the only writer of grants.
 [Operating the broker](/legion/broker/operate/#running-the-model-judge) says how to run it.
 

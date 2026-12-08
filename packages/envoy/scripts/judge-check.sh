@@ -271,7 +271,7 @@ report() {
 	fi
 	if [ "$PASSED" -eq "$TOTAL" ]; then
 		if [ "$CHECK_ID" = runtime ]; then
-			echo "check runtime: reachable scenarios passed; c-runtime held on INFRA-7994"
+			echo "check runtime: reachable scenarios passed; c-runtime remains held"
 		else
 			echo "check $CHECK_ID: passed"
 		fi
@@ -2249,7 +2249,7 @@ runtime_scenario1() {
 			"exit=$RUNTIME_REPLAY_EXIT; expected replay failure"
 	done
 	runtime_source_profile_replay
-	observe "HELD on INFRA-7994: scenario 1 candidate-profile replay before admission; no substitute judge-tier profile is built"
+	observe "HELD: scenario 1 candidate-profile replay before admission; no substitute judge-tier profile is built"
 	resume_judge
 	RUNTIME_RAN+=" 1"
 }
@@ -3060,7 +3060,7 @@ GO
 
 check_runtime() {
 	expect "compiled processes pass reachable runtime scenarios 1, 2, 3, 5, 6 and 7 and their causal controls"
-	expect "scenario 4 and its reserved rows, and candidate-profile replay, remain held on INFRA-7994; this run is not a complete c-runtime pass"
+	expect "scenario 4 and its reserved rows, and candidate-profile replay, remain held on narrowed-profile work; this run is not a complete c-runtime pass"
 	export GOFLAGS=-p=1 GOMAXPROCS=1 GOMEMLIMIT=900MiB
 	export RUNTIME_REAL_GO="$(command -v go)" RUNTIME_BUILD_DIR="$WORK_DIR/build-rss"
 	export RUNTIME_GO_CPU_EXEC="$ENVOY_DIR/../../.github/scripts/go-cpu-exec.py"
@@ -3083,7 +3083,7 @@ check_runtime() {
 	runtime_binary_controls
 	assert "$(runtime_complete "$RUNTIME_SCENARIOS" "$RUNTIME_RAN" && echo 0 || echo 1)" \
 		"every reachable runtime scenario ran" "required=$RUNTIME_SCENARIOS ran=$RUNTIME_RAN"
-	observe "HELD on INFRA-7994: scenario 4 and RESERVED_ROWS=$RESERVED_ROWS; c-runtime is not recorded as passed"
+	observe "HELD: scenario 4 and RESERVED_ROWS=$RESERVED_ROWS; c-runtime is not recorded as passed"
 	stop_stack
 }
 

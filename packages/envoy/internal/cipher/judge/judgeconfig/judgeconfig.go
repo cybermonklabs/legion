@@ -60,10 +60,10 @@ const (
 	// once what it last read is 30 seconds old, so a rotation needs no restart. serve and replay
 	// both require it.
 	DispatchTokenFileSetting = "BROKER_JUDGE_DISPATCH_TOKEN_FILE"
-	// BROKER_JUDGE_TEST_SKIP_CHECKS: true or false, false when unset, and read by serve alone. With
-	// it true the judge still makes and records each of its checks before the model, and none of
-	// them holds a request back: the negative control of those checks, for the broker's local stack
-	// alone. serve exits 1 once a held answer says cipherd's secret store is no development store.
+	// BROKER_JUDGE_TEST_SKIP_CHECKS: true or false, false when unset, and read by serve alone.
+	// With it true, request checks remain recorded but do not prevent model calls.
+	// The admitted check remains mandatory. This is the negative control for the local stack.
+	// serve exits 1 once a held answer says cipherd's secret store is no development store.
 	SkipChecksSetting = "BROKER_JUDGE_TEST_SKIP_CHECKS"
 	// JUDGE_BROKER_URL: the base URL of cipherd's API, an absolute http(s) URL: serve's GET
 	// /v1/judge/held and POST /v1/judge/verdicts and replay's GET /v1/judge/scopes, called as the
@@ -117,10 +117,10 @@ type Serve struct {
 	// AdmittedFile is the admitted-keys file (R8) that names each key serve may ask the model
 	// about, which replay writes.
 	AdmittedFile string
-	// SkipChecks is BROKER_JUDGE_TEST_SKIP_CHECKS: the judge's checks before the model are made
-	// and recorded, and none of them holds a request back. It is the negative control of those
-	// checks, for the broker's local stack alone: serve refuses it beside a cipherd whose secret
-	// store is no development store (judge.ErrSkipChecksOnAProductionStore).
+	// SkipChecks is BROKER_JUDGE_TEST_SKIP_CHECKS: request checks remain recorded but do not
+	// prevent model calls. The admitted check remains mandatory.
+	// This is the negative control for the local stack: serve refuses it beside a cipherd whose
+	// secret store is no development store (judge.ErrSkipChecksOnAProductionStore).
 	SkipChecks bool
 }
 

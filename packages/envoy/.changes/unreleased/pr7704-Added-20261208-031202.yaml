@@ -4,8 +4,10 @@ body: |-
   `envoy-broker audit-evidence project` checks offline. A judged grant's `request.granted` row
   records `judge_evidence`: the grant and its request, the policy head's identity in force, the
   scope digest, the issue key of the verdict reason the broker committed, the model, the prompt
-  digest, and for each name who decided it, its delivery, its profile fingerprint and its target's
-  `target_resources`. A `grant.used` row records the store version of each released value
+  digest, and for each name who decided it (`judge` or `automatic`), its delivery, its profile
+  fingerprint and its target's `target_resources`.
+  Per-name person decisions and mixed person/judge grants have no producer.
+  A `grant.used` row records the store version of each released value
   (`values`) and, for an airlock release, the process's `incarnation`. The airlock's call and
   refusal lines under such a grant carry `judge_evidence`: the call's sequence number, its policy
   identity, the `allow` row that admitted it, the resource its path names, its confined route and
