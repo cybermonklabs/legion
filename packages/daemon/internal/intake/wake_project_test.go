@@ -13,7 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 // wakeDelivery is one delivery of the wake durable, standing in for JetStream's message:

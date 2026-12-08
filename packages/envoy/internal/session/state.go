@@ -3,8 +3,8 @@ package session
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // The windows every reader of the session registry judges a record's age against. They are

@@ -29,7 +29,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // lists is the go command's answer for each pattern asked of it in this process, each asked on

@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // TestARefusedTagValueOrNameIsNotPrinted: each tag flag's rule, and the NAME a form takes, refuses

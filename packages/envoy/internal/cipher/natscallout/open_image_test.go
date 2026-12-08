@@ -5,7 +5,7 @@ package natscallout
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // TestAnEmptyAllowListIsRefused on testnats.HubImage, nats-server 2.15.3, the clustered hub's: the

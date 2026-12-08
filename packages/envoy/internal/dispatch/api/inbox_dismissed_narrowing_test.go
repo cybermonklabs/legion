@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 )
 
 // The plan TestScanRowsReadsEveryScanNodeOfAPlan reads (testdata/explain-scan-kinds.json) was
