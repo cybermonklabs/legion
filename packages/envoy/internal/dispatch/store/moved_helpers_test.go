@@ -6,7 +6,6 @@ package store
 // VersionTable.
 
 import (
-	"bytes"
 	"context"
 	"io/fs"
 	"log/slog"
@@ -18,9 +17,9 @@ import (
 )
 
 // captureLogs sends slog's default logger to a buffer until t ends.
-func captureLogs(t *testing.T) *bytes.Buffer {
+func captureLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 	return &logs
 }

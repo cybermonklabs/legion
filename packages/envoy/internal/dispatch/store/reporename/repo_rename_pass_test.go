@@ -1,7 +1,6 @@
 package reporename
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -189,11 +188,13 @@ type passLog map[string]any
 // of the records logged so far.
 func capturePassLogs(t *testing.T) func() []passLog {
 	t.Helper()
-	var buffer bytes.Buffer
+	var buffer logtest.Buffer
+	read := 0
 	logtest.SetDefault(t, slog.NewJSONHandler(&buffer, nil))
 	return func() []passLog {
+		snapshot := buffer.String()
 		var records []passLog
-		for line := range strings.SplitSeq(strings.TrimSpace(buffer.String()), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(snapshot[read:]), "\n") {
 			if line == "" {
 				continue
 			}
@@ -203,7 +204,7 @@ func capturePassLogs(t *testing.T) func() []passLog {
 			}
 			records = append(records, record)
 		}
-		buffer.Reset()
+		read = len(snapshot)
 		return records
 	}
 }
@@ -804,7 +805,7 @@ func TestARenamePassWhoseCountFailsSaysTheRowsLeftAreUnknown(t *testing.T) {
 	if pass.Failures != 2 || pass.Left != (RepoRenamesLeft{}) || pass.Err() == nil {
 		t.Fatalf("the pass = %+v (%v), want the line of the dropped table and the count failed, and the rows left unknown", pass, pass.Err())
 	}
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	slog.New(slog.NewTextHandler(&logs, nil)).Info("summary", pass.LogArgs()...)
 	if !strings.Contains(logs.String(), "failures=2 left=unknown") {
 		t.Errorf("the summary's counts = %s, want failures=2 left=unknown", logs.String())
