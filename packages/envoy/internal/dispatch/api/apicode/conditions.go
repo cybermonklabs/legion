@@ -85,6 +85,14 @@ var (
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
+// The conditions of an earlier page of an agent's conversation.
+var (
+	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
+	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
+	HistoryUnanswered     = Condition{"session did not answer with a valid history page"}
+	HistoryUnavailable    = Condition{"agent history relay unavailable"}
+)
+
 // The conditions of what the object a request's path names is, where the route serves another.
 var (
 	// DocumentOfIssue is an issue's document on a route of a project document's comments, asks,
@@ -448,6 +456,15 @@ var (
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
 	StatusCascadeNeedsBrowser  = Condition{"closing descendants requires a signed-in browser"}
+	// StatusWriteInputInvalid is a marked status write's body (POST
+	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
+	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
+	// three.
+	StatusWriteInputInvalid = Condition{"marked status write without status, expected sequence or a uuid write id"}
+	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
+	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
+	// refuses it, so the transaction writes no event.
+	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
 	RankInvalid           = Condition{"rank invalid"}
@@ -713,6 +730,11 @@ var (
 	// of: GET /api/v2/artifacts/{id}/changes's version_from and version_to, each answered as GET
 	// /api/v1/artifacts/{id}/changes answers its from and to, since the path names no version.
 	QueryVersionMissing = Condition{"query version missing"}
+	// QueryVersionStoresFile is a version a request's query names that stores a file's bytes and
+	// no Markdown, one a document holds from before a Markdown upload made the file or the image
+	// it was that document: GET /api/v2/artifacts/{id}/changes's version_from and version_to,
+	// which compare two versions' Markdown.
+	QueryVersionStoresFile = Condition{"query version stores a file"}
 	// ArtifactNotDocument is an artifact a route reads as a document that is a file or an image.
 	ArtifactNotDocument = Condition{"artifact not a document"}
 	// QueryProjectMalformed is a project a request's query names that is no project key: the
@@ -747,6 +769,18 @@ var (
 	// /api/v2/search-records/{id}/opened-hits): the record's caller kind and id, as the search's
 	// access-log line named them, are not those of the caller that reports the hit.
 	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
+)
+
+// The conditions of who may see a node a write makes.
+var (
+	// VisibilityNotAdmittedForKind is a write that names a visibility the kind of node it writes
+	// does not take: `author` on a comment (POST /api/v2/issues/{key}/comments and
+	// /api/v2/artifacts/{id}/comments), since not every read of a comment binds the visibility
+	// predicate.
+	VisibilityNotAdmittedForKind = Condition{"visibility not admitted for the kind"}
+	// AuthorProvedByNobody is a write that keeps a node for its author, from a credential that
+	// proves no author: the deployment's shared agent bearer.
+	AuthorProvedByNobody = Condition{"author proved by nobody"}
 )
 
 // The conditions of what a deployment configures.

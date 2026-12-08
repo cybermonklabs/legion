@@ -326,10 +326,11 @@ func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
 // than any it replaces; where it is true the row's identity passes, but the text the row says the
 // runner applied is neither the file's own nor one it replaces. Its message names the version,
 // what the row records, the file and the remedies: a database that ran another branch's or an
-// earlier commit's migration, or an edited schema migration, is reset, and an intended edit that
-// changes no schema (a comment, say) declares what the row records in a replaces line, offered only
-// where the row records something a replaces line can name (replacesLineFor), since Load refuses
-// any other line. A replaces line accepts the database as it is, so on an edit that changes the
+// earlier commit's migration, or an edited schema migration, is reset, and an intended edit
+// declares what the row records in a replaces line, offered only where the row records something a
+// replaces line can name (replacesLineFor), since Load refuses any other line. A replaces line
+// accepts the database as it is, so it fits an edit that changes no schema (a comment, say), or one
+// where every later release supports both schema histories; on any other edit that changes the
 // schema it would leave that database without the edit's tables or columns.
 type Refusal struct {
 	Recorded Recorded
@@ -350,7 +351,7 @@ func (r *Refusal) Error() string {
 	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it)"
 	// replacesSafe is the caution every offered replaces line carries: the line accepts the
 	// database as it is.
-	const replacesSafe = "a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say); a database that ran an edited schema migration is reset instead"
+	const replacesSafe = "a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead"
 	if r.Text {
 		line, ok := replacesLineFor(Identity{Name: file.Name, Checksum: r.Recorded.Applied}, version)
 		head := fmt.Sprintf("version %d is recorded as %s, which this build's file of version %d, %s%s, accepts, but the text applied under it has sha256 %s, which neither that file nor its replaces lines name: %s, which is also the remedy where a later release created this database from empty",
