@@ -120,8 +120,9 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 }
 
 // inboxAtTheCut names what the inbox at a cut leaves out of each of rows (decision 10): the
-// caller's snooze, which keeps no history, and what askRowsAtTheCut names of each row and of its
-// thread, each row at its index in the answer. trees is whether the rows carry display trees.
+// caller's snooze, which keeps no history, what approvalGateAtTheCut names of each row's approval
+// gate, and what askRowsAtTheCut names of each row and of its thread, each row at its index in the
+// answer. trees is whether the rows carry display trees.
 func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil

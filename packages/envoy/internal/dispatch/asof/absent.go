@@ -202,7 +202,7 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/search/results": searchFields("/results/*"),
 
 	// GET /api/v1/issues/{key}, with the reach of the issue's route and its claim's liveness under
-	// reach (include=reach). GET /api/v2/issues/{key} answers no pull request.
+	// reach (include=reach). GET /api/v2/issues/{key} answers no pull request and no approval gate.
 	"GET /api/v2/issues/{key}": slices.Concat(routeReachFields("/reach"), []AbsentField{
 		{"/reach/holder_state", reasonLiveness},
 		{"/reach/last_seen", reasonLiveness},
@@ -248,7 +248,8 @@ var AbsentFields = map[string][]AbsentField{
 		{"/anchor_block", reasonAnchorBlock},
 	}),
 	// GET /api/v1/asks/open and GET /api/v1/inbox, each ask's thread with include=thread. The
-	// inbox's snooze is the caller's mark, include=mark, which a cut refuses.
+	// inbox's snooze is the caller's mark, include=mark, which a cut refuses, and GET /api/v2/asks
+	// answers no approval gate.
 	"GET /api/v2/asks":                        slices.Concat(askFields("/items/*"), routeReachFields("/items/*/thread"), commentFields("/items/*/thread/replies/*")),
 	"GET /api/v2/agents/{session_id}/answers": sessionAnswerFields(),
 

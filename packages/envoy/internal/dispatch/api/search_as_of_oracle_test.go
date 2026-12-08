@@ -1056,7 +1056,7 @@ func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page model.Se
 	ctx := context.WithValue(asof.WithCut(t.Context(), cut), pastAnswerKey{}, answer)
 	leaveOut(ctx, "/query/broadened")
 	if len(page.Results) > 0 {
-		if err := served.searchAsksAtTheCut(ctx, page.Results, false); err != nil {
+		if err := served.searchAsksAtTheCut(ctx, page.Results, "/results", false); err != nil {
 			t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
 		}
 	}
