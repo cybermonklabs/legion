@@ -56,15 +56,17 @@ name: CI job daemon-go
 #     job keeps a setup-go of its own — its held-port, CI-filter and build-tag-lister steps still
 #     run go — but no restore: the entry holds what compiling packages/daemon leaves behind, and
 #     those steps compile a scratch module and the envoy listener instead.
-# No Bun and no install: the tests of this module that needed the workspace built, or the
-# repository's skills, are internal/daemon's three that load a plugin on the real Oh My Pi — the
-# `bun pm pack` of the two plugins and the two prompt probes, one of which stages each plugin's
-# partition of skills/ with scripts/pi-plugin-prepack.sh — which are
+# The Go tests need no Bun install: the tests of this module that needed the workspace built,
+# or the repository's skills, are internal/daemon's three that load a plugin on the real Oh My Pi
+# — the `bun pm pack` of the two plugins and the two prompt probes, one of which stages each
+# plugin's partition of skills/ with scripts/pi-plugin-prepack.sh — which are
 # .github/workflows/ci-job-plugin-pack.yaml's now, and the race step below skips all three by
 # name. What is left here that names bun runs no pack: handoff_records_live_test.go's is behind
-# `//go:build e2e`, which no step here compiles. So this job's filter names no lockfile, no
-# workspace manifest and no skill, and a change to bun.lock or to one skill runs the plugin-pack
-# tests and no test of this job (dispatch://INFRA-1413, A4).
+# `//go:build e2e`, which no step here compiles. Those Go test targets read no lockfile,
+# workspace manifest or skill. The results step (.github/actions/dispatch-results) installs Bun
+# and the workspace only when a check names the job, and the job's filter reads for it only the
+# action's own directory (ci_job_reads.py's dispatch_results), not the lockfile or the
+# workspace's install inputs.
 #
 # Each job's last step reports ci-ok for the caller: when that job's own result decides a
 # merge-group run at the front of the queue, it posts the failing ci-ok at once

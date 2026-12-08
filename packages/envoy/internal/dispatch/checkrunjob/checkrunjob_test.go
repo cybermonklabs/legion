@@ -3,13 +3,11 @@ package checkrunjob
 //ci:reads .github/workflows/ci-job-envoy-go.yaml envoyGoJobs reads it under ../../../../.., the workflow file of the rows of TestJobOfReadsTheEnvoyGoFile and TestAStripOfEveryNameFailsTheAloneRow
 //ci:reads .github/workflows/large-pr-lanes.yaml repositoryFile reads it under ../../../../.., the caller file of TestJobOfCalledReadsLargePRLanes
 //ci:reads .github/workflows/ci.yaml repositoryFile reads it under ../../../../.., the workflow file of TestJobOfReadsCIYamlBesideItsJobsNamedByAnExpression
-//ci:builds packages/envoy/internal/dispatch/checkrunjob . TestCheckrunjobReachesNoStore go list -deps .
 
 import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -796,33 +794,6 @@ func TestMatchesExpressions(t *testing.T) {
 	} {
 		if got := matchesExpressions(c.pattern, c.name); got != c.want {
 			t.Errorf("matchesExpressions(%q, %q) = %v, want %v", c.pattern, c.name, got, c.want)
-		}
-	}
-}
-
-// checkrunjob reaches no database, no GitHub client and no model of Dispatch's, so spec-check and
-// the reporter, which pick a check run's checks by it, build with no more than the spec rules
-// they read. go list lists the package's whole import graph, its tests' imports aside.
-func TestCheckrunjobReachesNoStore(t *testing.T) {
-	t.Parallel()
-	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".").CombinedOutput()
-	if err != nil {
-		t.Fatalf("go list -deps: %v\n%s", err, out)
-	}
-	deps := strings.Fields(string(out))
-	if !slices.Contains(deps, "github.com/sjawhar/envoy/internal/dispatch/checkrunjob") {
-		t.Fatalf("go list -deps listed %d packages and not checkrunjob itself: %q", len(deps), deps)
-	}
-	for _, dep := range deps {
-		for _, banned := range []string{
-			"github.com/jackc/pgx",
-			"github.com/sjawhar/envoy/internal/dispatch/githubapp",
-			"github.com/sjawhar/envoy/internal/dispatch/model",
-			"github.com/sjawhar/envoy/internal/dispatch/store",
-		} {
-			if dep == banned || strings.HasPrefix(dep, banned+"/") {
-				t.Errorf("checkrunjob imports %s", dep)
-			}
 		}
 	}
 }

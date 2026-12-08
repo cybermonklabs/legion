@@ -326,11 +326,12 @@ stats, and the examples and docs its tests hold to the code
 It also names the forced-order steps' script, packages/envoy/scripts/forced-order.sh,
 and the hooks under packages/envoy/internal/testnats/testdata/hooked that the script
 patches nats-server with.
-No bun_install and no skills/** - this job reads no page of skills/: the tests of this
-suite that packed the two plugins - and so
-resolved the root manifest, the lockfile and the patches - or staged each plugin's
-partition of skills/ with the prepack script are the plugin-pack job's now, and
-this job installs nothing (dispatch://INFRA-1413, A4).
+The Go test targets read no skills/** and need no bun_install: the tests that packed the two
+plugins, resolved the root manifest, lockfile and patches, or staged each plugin's partition of
+skills/ with the prepack script are the plugin-pack job's now.
+The results step, .github/actions/dispatch-results, installs Bun and the workspace only when a
+check names the job, and the filter reads for it only the action's own directory
+(ci_job_reads.py's dispatch_results), not the lockfile or the workspace's install inputs.
 
 The list is the one the test job's filter used to name through this anchor while
 it gated nothing of its own; it is now the daemon-go job's own filter, so a change
@@ -1910,19 +1911,22 @@ GitHub Pages.
 
 ## Why each Go test job ends by reporting the results of its spec checks
 
-Each job that uploads go test events (.github/actions/go-test-events-upload) runs
-.github/actions/dispatch-results after the upload, as the step just before its ci-ok report,
-which rule 7 of check-ci-filters.sh holds last. The step writes to Dispatch the result of each
-check of .dispatch/spec whose test part names the job its check run maps to, from the job's go
-test -json files, with the job's own GitHub Actions token: a job reports what it ran itself, and
-Dispatch takes such a result only for the job the token's check run maps to and the commit that
-check run names, its head_sha. Its `if:` is `!cancelled()`, so a job whose tests failed still
-writes its failures and its passes.
-formal-models-legs has no such step, since `models run --report` writes no go test report.
+Each job that uploads go test events (.github/actions/go-test-events-upload), but
+formal-models-legs, runs .github/actions/dispatch-results after the upload, as the step just
+before its ci-ok report, which rule 7 of check-ci-filters.sh holds last. The step writes to
+Dispatch the result of each check of .dispatch/spec whose test part names the job its check run
+maps to, from the job's go test -json files, with the job's own GitHub Actions token: a job
+reports what it ran itself, and Dispatch takes such a result only for the job the token's check
+run maps to and the commit that check run names, its head_sha. Its `if:` is `!cancelled()`, so
+a job whose tests failed still writes its failures and its passes.
+formal-models-legs (ci-job-formal-models.yaml) has no results step, though its
+`models run --report` file holds Go test events that the reporter can read for checks whose
+runner is `models`.
 
-It is `continue-on-error: true`: a write Dispatch refuses, a tailnet that does not answer or a
-secret that is not set shows as a red step on the run, and never fails the job or blocks a
-merge, since the job's verdict is its tests'. The calling jobs of ci.yaml grant `id-token: write`
+It is `continue-on-error: true`: a write Dispatch refuses or a secret that is not set shows as a
+red step on the run, and never fails the job or blocks a merge, since the job's verdict is its
+tests'. The Tailscale join is best effort: if it fails, the action prints a notice and still
+reports to the configured URL. The calling jobs of ci.yaml grant `id-token: write`
 for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
 inherit`. Their scopes and the secret are one YAML anchor each, `go_test_permissions` and
 `dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 17

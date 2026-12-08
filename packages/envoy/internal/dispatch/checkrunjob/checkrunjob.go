@@ -245,7 +245,7 @@ func (job fileJob) makes(name string) bool {
 	case job.matrix:
 		return job.jobName != "" && matchesExpressions(job.name, name)
 	default:
-		return strings.Join(expressionLiterals(job.name), "") != "" && matchesExpressions(job.name, name)
+		return slices.ContainsFunc(expressionLiterals(job.name), func(literal string) bool { return literal != "" }) && matchesExpressions(job.name, name)
 	}
 }
 

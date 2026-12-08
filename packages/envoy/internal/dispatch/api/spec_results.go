@@ -34,7 +34,8 @@ import (
 // specCheckResultInput is the body POST /api/v1/projects/{key}/results takes: what the job ran
 // and what it observed, and nothing about who the job is. Every other member is refused by name.
 type specCheckResultInput struct {
-	// Commit is the commit the job tested, 40 lowercase hex characters; it must be the run's.
+	// Commit is 40 lowercase hex characters: the run's commit for a broker results token,
+	// or the job's check-run head_sha for its own GitHub Actions token.
 	Commit string `json:"commit" required:"true"`
 	// Check is the id of a check of the spec files at that commit.
 	Check string `json:"check" required:"true"`
@@ -212,9 +213,10 @@ const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
 //     the run's check runs name the newer one;
 //   - the graph logic takes the files at that commit, and they hold the check;
 //   - the check run's name maps to a job of the file the job ran, read at the token's
-//     job_workflow_sha (checkrunjob.JobOf; on pull_request_review checkrunjob.JobOfCalled, after
-//     the name of large-pr-lanes.yaml's job that calls ci.yaml, read at the token's workflow_sha,
-//     409 WORKFLOW_NOT_SHOWN or 503 WORKFLOW_UNREADABLE for either file's read): 409
+//     job_workflow_sha (checkrunjob.JobOf; on pull_request_review JobOf maps the name
+//     checkrunjob.CalledName gives, the name after the name of large-pr-lanes.yaml's job that
+//     calls ci.yaml, read at the token's workflow_sha, which checkrunjob.LegOf reads the leg from
+//     too; 409 WORKFLOW_NOT_SHOWN or 503 WORKFLOW_UNREADABLE for either file's read): 409
 //     CHECK_RUN_TWO_JOBS where the name reads two ways, two of its candidates giving two outcomes,
 //     else the one outcome that every candidate a job can make gives, by the rule for one
 //     candidate: 409 CHECK_RUN_JOB_NAME_SHARED where the job name it would map to is the job name
@@ -327,10 +329,9 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 				apicode.WorkflowNotShown, apicode.WorkflowUnreadable))
 			return
 		}
-		job, err = checkrunjob.JobOfCalled(checkRun.Name, calling, jobs)
+		named, err = checkrunjob.CalledName(checkRun.Name, calling)
 		if err == nil {
-			// JobOfCalled took this name from CalledName, so CalledName refuses nothing here.
-			named, _ = checkrunjob.CalledName(checkRun.Name, calling)
+			job, err = checkrunjob.JobOf(named, jobs)
 		}
 	} else {
 		job, err = checkrunjob.JobOf(checkRun.Name, jobs)

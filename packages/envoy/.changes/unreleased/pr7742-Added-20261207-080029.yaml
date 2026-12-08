@@ -1,11 +1,11 @@
 kind: Added
 body: |-
   Dispatch's results route, `POST /api/v1/projects/{key}/results`, takes a CI job's own GitHub
-  Actions OIDC token as its credential, for the audience the job asks GitHub for: the new setting
-  `DISPATCH_RESULTS_OIDC_AUDIENCE`, or, where it is unset or blank, Dispatch's own URL as
-  `DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl` holds it, so a deployment that names
-  its URL needs no new setting; with neither, no such token is taken. Dispatch checks GitHub's
-  issuer and keys, that audience and the token's expiry, and holds the result to a
+  Actions OIDC token as its credential, for Dispatch's resolved canonical URL
+  (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or any `DISPATCH_SERVED_ORIGINS`
+  entry, never a `DISPATCH_FORMER_ORIGINS` entry. With no canonical URL or served origin,
+  no such token is taken. Dispatch checks GitHub's issuer and keys, one of these audiences and
+  the token's expiry, and holds the result to a
   `pull_request`, `merge_group` or `schedule` run of `.github/workflows/ci.yaml`, or a
   `pull_request_review` run of `.github/workflows/large-pr-lanes.yaml`, which runs a large pull
   request's slow jobs of `ci.yaml` at its approval, of the project's default repository; a pull
@@ -16,8 +16,8 @@ body: |-
   commit the `head_sha` of the job's check run (for a pull request, the pull request's head), and
   its check to the job `checkrunjob.JobOf` reads from the check run's name, so a job of a called
   workflow, a leg of a matrix job among them, writes too. On `pull_request_review`,
-  `checkrunjob.JobOfCalled` reads the name after the name of the job of `large-pr-lanes.yaml` that
-  calls `ci.yaml`, read at the token's `workflow_sha`: `approval / envoy-go / envoy-go (leg 3)`
+  `checkrunjob.CalledName` reads the name after the name of the job of `large-pr-lanes.yaml` that
+  calls `ci.yaml`, read at the token's `workflow_sha`, and `JobOf` maps it: `approval / envoy-go / envoy-go (leg 3)`
   maps to `envoy-go / envoy-go`. A name maps to a job only where exactly one job of the file can
   make it and no other job of the file has that job's job name. Its refusals are
   `ACTIONS_TOKEN_AUDIENCE`, `ACTIONS_TOKEN_EXPIRED`, `ACTIONS_TOKEN_INVALID`,
@@ -46,11 +46,13 @@ body: |-
   `pull_request_review` run entered through, whose job that calls `ci.yaml` starts the check
   run's name.
   The composite action `.github/actions/dispatch-results` now reports a job's results with the
-  job's own GitHub Actions token, at its check run's `head_sha`, and installs Bun and joins the
-  tailnet only for a job some check names; it no longer runs `agent-secrets result-grant`, and its
+  job's own GitHub Actions token, at its check run's `head_sha`, and installs Bun and tries to join
+  the tailnet only for a job some check names. A failed Tailscale join prints a notice and still
+  runs the reporter against the configured URL; it no longer runs `agent-secrets result-grant`, and its
   `job` input is gone: the job is the one its check run's name maps to. Its settings are one input,
-  `config`, a JSON object from the secret `DISPATCH_RESULTS` whose every string it masks, and its
-  `report` takes paths or glob patterns, one a line. It writes nothing, and asks GitHub for no
+  `config`, a JSON object from the secret `DISPATCH_RESULTS` whose every string it masks.
+  It also masks the URL with every trailing slash removed, since a failed write can print that
+  form. Its `report` takes paths or glob patterns, one a line. It writes nothing, and asks GitHub for no
   token, for a pull request into another branch than the repository's default branch, the base
   the event's payload names on `pull_request` and `pull_request_review`. On
   `pull_request_review` it picks the config's `tailnet.pull_request_review` and hands

@@ -34,9 +34,8 @@ What asking again can do depends on the status (`gatewayAdvice`).
 A status that cannot clear gets the same answer until someone fixes the Dispatch URL, or whatever answers in its place.
 A 5xx, a 408 or a 429 can clear.
 A `GET` that a gateway answered so may succeed when the client asks it again.
-So may a write that a gateway answered 408 or 429.
-A gateway sends its own timeout or rate limit before it forwards anything (`mayHaveReachedDispatch` is false).
-A write that a gateway answered 5xx may or may not have reached Dispatch.
+So may a write that a gateway answered 429, its own rate limit sent before forwarding (`mayHaveReachedDispatch` is false).
+A write that a gateway answered 408 or 5xx may or may not have reached Dispatch: a gateway can time out after forwarding the request.
 The advice is then to check whether it took effect before you send it again.
 A caller that knows more about its own request can give its own advice from the error's `answer`, `advice`, `transient` and `mayHaveReachedDispatch`.
 The close path of `dispatch issue-update` does so.

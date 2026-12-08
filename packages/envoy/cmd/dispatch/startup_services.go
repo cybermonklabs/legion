@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -93,6 +94,16 @@ func (startup *startupState) configureRuntime() {
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow := startup.mergeWindow
+	// No audience means no Actions verifier, so other JWT routing remains unchanged.
+	actionsTokens, err := actionsTokenVerifier(boot, serverURL)
+	if err != nil {
+		slog.Error("dispatch: build the GitHub Actions token verifier", "error", err)
+		os.Exit(1)
+	}
+	if actionsTokens != nil {
+		slog.Info("dispatch: taking CI jobs' own GitHub Actions tokens on the results route", "issuer", oidc.GitHubActionsIssuer, "audience", serverURL, "served_origins", boot.ServedOrigins)
+	}
+
 	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,
 	// the default place, finds no AWS region/credentials at boot - a CI job or a devbox with no
 	// AWS_REGION set - which newEmbedder logs as a warning rather than a reason to refuse to boot.
@@ -176,6 +187,7 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
+	built.ActionsTokens = actionsTokens
 	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
 	// the probe answers from the moment the server does, and a process with no bus simply leaves
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind

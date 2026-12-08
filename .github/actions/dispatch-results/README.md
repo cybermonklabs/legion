@@ -1,8 +1,10 @@
 # Dispatch results
 
 This composite action writes a CI job's results of the checks of `.dispatch/spec` to Dispatch.
-It is the one action that does so, and each Go test job of this repository runs it near its end.
+It is the one action that does so.
 It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
+Each job of this repository that uploads go test events (`.github/actions/go-test-events-upload`) runs it near its end.
+The one exception is `formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`): it uploads the Go test events of its model report and has no results step.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
@@ -11,9 +13,11 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 
 ## What it does
 
-The action asks GitHub for the job's token, reads the job's check run, its workflow file and the spec files at the check run's `head_sha`, and lists the checks of the job with `packages/envoy/cmd/spec-check`.
+The action asks GitHub for the job's token and reads the job's check run.
+It reads the workflow file at the token's `job_workflow_sha` and the spec files at the check run's `head_sha`, then lists the checks of the job with `packages/envoy/cmd/spec-check`.
 On `pull_request_review`, it reads the workflow file the run entered through too, `large-pr-lanes.yaml`, at the token's `workflow_sha`, and hands it to `spec-check` and `ci-report` as `--caller-workflow`, since that run's check runs are named `approval / <ci.yaml's job> / <called file's job>`.
-Then it installs Bun and the workspace, joins the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
+Then it installs Bun and the workspace, tries to join the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
+If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
 It prints one JSON line for each check, and an error annotation for each write that Dispatch refused or that failed.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
 
@@ -62,9 +66,11 @@ A missing or empty field of `config` fails the step with an error that names the
 
   Each value is private, and the repository is public.
   So the action masks every string value of the object before it prints anything, part by part, since the runner masks only the secret as a whole.
+  It also masks `url` with every trailing slash removed, since the dispatch client's failed-write error can print that form.
   Then it checks each field that the run's event needs, by name, and an error names the field and never its value.
   The action picks the entry of `tailnet` by the run's event name, `tailnet.pull_request_review` on a pull request review's run.
-  `audience` is the one Dispatch's results route takes: its `DISPATCH_RESULTS_OIDC_AUDIENCE`, else Dispatch's own URL.
+  `audience` is Dispatch's resolved canonical URL (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or one of its `DISPATCH_SERVED_ORIGINS`.
+  `DISPATCH_FORMER_ORIGINS` never admits a token.
 
 - `report`: the job's `go test -json` files, one or more paths or glob patterns, one a line.
   The action expands each pattern with bash's `nullglob`, in sorted order, and passes each regular file that a pattern matches to `ci-report` as its own `--report`.
