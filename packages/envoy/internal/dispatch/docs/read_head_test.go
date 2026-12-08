@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A read is never older than the stored head, nor than the room (plan D8): a resident room whose
@@ -78,11 +79,7 @@ func (g *catchUpGate) open() {
 // awaitHeld waits until a catch-up of the gate's room has read the store and is held.
 func (g *catchUpGate) awaitHeld(t *testing.T, what string) {
 	t.Helper()
-	select {
-	case <-g.entered:
-	case <-time.After(roomWait(t)):
-		t.Fatalf("no catch-up of the reader's room read the store after %s within %v", what, roomWait(t))
-	}
+	testwait.Receive(t, "no catch-up of the reader's room read the store after "+what, g.entered)
 }
 
 // readPair is one document served by two processes: writer, which holds no room for it to begin
@@ -357,6 +354,13 @@ func TestVerifyMarkOnTheOtherProcessSeesAMarkTheWriterStored(t *testing.T) {
 		return !roomBehind(t, pair.reader, pair.artifactID)
 	})
 	warmed := make(chan struct{}, 1)
+	// This part tests the room update's wake, not MarkWait's expiry. A late warm hook must not
+	// spend that product timer before the test can write the browser's mark.
+	markExpiry := make(chan time.Time)
+	pair.reader.markTimer = func(time.Duration) (<-chan time.Time, func() bool) {
+		return markExpiry, func() bool { return true }
+	}
+	testcleanup.Add(t, func() { close(markExpiry) })
 	pair.reader.afterReadWarm = func(string) {
 		select {
 		case warmed <- struct{}{}:
@@ -372,11 +376,7 @@ func TestVerifyMarkOnTheOtherProcessSeesAMarkTheWriterStored(t *testing.T) {
 		anchored, err := pair.reader.VerifyMark(context.Background(), pair.artifactID, MarkComment, "late-mark")
 		result <- verified{anchored, err}
 	}()
-	select {
-	case <-warmed:
-	case <-time.After(roomWait(t)):
-		t.Fatal("VerifyMark never subscribed to the reader's room")
-	}
+	testwait.Receive(t, "VerifyMark never subscribed to the reader's room", warmed)
 	browserMark(t, pair.writer, pair.artifactID, "proofComment", "late-mark", "fox")
 	waitForLandedAppends(t, pair.writer, pair.artifactID)
 	got := <-result

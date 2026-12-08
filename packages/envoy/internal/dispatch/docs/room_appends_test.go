@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A browser's keystrokes reach the store through the room's persistence, one call per update
@@ -559,11 +560,7 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 			if err := adapter.StoreUpdateContext(ctx, artifactID, updates[1]); err != nil {
 				t.Errorf("the second queued update's call on the failed room = %v, want it dropped", err)
 			}
-			select {
-			case <-evicting:
-			case <-time.After(roomWait(t)):
-				t.Fatal("the failed room's eviction never started")
-			}
+			testwait.Receive(t, "the failed room's eviction never started", evicting)
 			release()
 			if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
 				t.Fatalf("wait for the failed room's eviction: %v", err)
@@ -652,11 +649,7 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 		appends.mu.Unlock()
 
 		first := typeInRoom(t, service, artifactID, 1, alice, step("Alice", 2*round))
-		select {
-		case <-gate.entered:
-		case <-time.After(roomWait(t)):
-			t.Fatalf("round %d: the first peer's append never reached the store", round)
-		}
+		testwait.Receive(t, fmt.Sprintf("round %d: the first peer's append never reached the store", round), gate.entered)
 		second := typeInRoom(t, service, artifactID, 2, bob, step("Bob", round))
 		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 			{Op: "replace", Find: fmt.Sprintf("Agent %d.", round), With: fmt.Sprintf("Agent %d.", round+1)},
@@ -893,8 +886,8 @@ func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 				case <-gate.entered:
 				case err := <-returned[index]:
 					t.Fatalf("%s returned (%v) before it reached the store", what, err)
-				case <-time.After(roomWait(t)):
-					t.Fatalf("%s never reached the store", what)
+				case <-testwait.Context(t).Done():
+					t.Fatalf("%s never reached the store, 30s before the test binary's deadline", what)
 				}
 			}
 			if test.loneFirst {
@@ -910,13 +903,8 @@ func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 			}
 			for _, held := range test.let {
 				gates[held].let()
-				select {
-				case err := <-returned[arrived[held]]:
-					if err != nil {
-						t.Fatalf("the call for update %d: %v", arrived[held], err)
-					}
-				case <-time.After(roomWait(t)):
-					t.Fatalf("the call for update %d never returned once its append was let go", arrived[held])
+				if err := testwait.Receive(t, fmt.Sprintf("the call for update %d never returned once its append was let go", arrived[held]), returned[arrived[held]]); err != nil {
+					t.Fatalf("the call for update %d: %v", arrived[held], err)
 				}
 			}
 
@@ -1256,17 +1244,35 @@ func (p *blockingProxy) forward(dst, src net.Conn, blocked <-chan struct{}) {
 	}
 }
 
-// leaseCallBound is how long duty.LeaseCall gives one statement on a session lock's own
-// connection, read from a call of its own rather than written down twice.
-func leaseCallBound(t *testing.T) time.Duration {
-	t.Helper()
-	ctx, cancel := duty.LeaseCall()
-	defer cancel()
-	deadline, bounded := ctx.Deadline()
-	if !bounded {
-		t.Fatal("duty.LeaseCall gives its statement no deadline")
+// rollbackWitness records the actual rollback batch's context and its end, not the time the
+// append's result took to reach the test. Only the proxied pool uses this tracer.
+type rollbackWitness struct {
+	statementTracer
+	ended chan rollbackEnd
+}
+
+type rollbackEnd struct {
+	bounded bool
+	budget  time.Duration
+	cause   error
+	err     error
+}
+
+type rollbackContextKey struct{}
+
+func (w *rollbackWitness) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if len(data.Batch.QueuedQueries) == 1 && data.Batch.QueuedQueries[0].SQL == "rollback" {
+		deadline, bounded := ctx.Deadline()
+		return context.WithValue(ctx, rollbackContextKey{}, rollbackEnd{bounded: bounded, budget: time.Until(deadline)})
 	}
-	return time.Until(deadline)
+	return ctx
+}
+
+func (w *rollbackWitness) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if end, ok := ctx.Value(rollbackContextKey{}).(rollbackEnd); ok {
+		end.cause, end.err = ctx.Err(), data.Err
+		w.ended <- end
+	}
 }
 
 // A room's append that returns before its commit rolls its transaction back on its own connection
@@ -1280,9 +1286,9 @@ func leaseCallBound(t *testing.T) time.Duration {
 // Here the gate refuses a browser's update on an issue closed longer ago than closeMargin
 // (ErrIssueClosed), and the link under the append's connection stops forwarding just before the
 // rollback (beforeAppendRollback), so the rollback meets a connection whose sends draw neither an
-// answer nor an error. The call must end at about the bound, its connection must leave the
-// room-appends pool rather than go back into it, and the room's next writer must get past
-// holdRoom - the room's in-process lock, then a connection of that pool - within the same bound.
+// answer nor an error. The tracer proves the rollback gets the product's bounded context and
+// ends through its deadline while the proxy remains blocked. Result delivery and the next
+// writer's progress wait only on their facts, not a second wall-clock measurement of that bound.
 func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1305,6 +1311,8 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	}
 	config.ConnConfig.Host, config.ConnConfig.Port = host, uint16(number)
 	config.ConnConfig.TLSConfig, config.ConnConfig.Fallbacks = nil, nil
+	rollback := &rollbackWitness{ended: make(chan rollbackEnd, 1)}
+	config.ConnConfig.Tracer = rollback
 	opened, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatalf("open a pool through the proxy: %v", err)
@@ -1335,7 +1343,6 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	update := newProofHistory(t, 405).write("one\n")
 	gated := withRoomCursor(ctx, &roomCursor{through: storedHead(t, database, artifactID)})
 	refused := make(chan error, 1)
-	start := time.Now()
 	go func() {
 		_, err := versioned.AppendUpdatesWithCredit(gated, artifactID,
 			[]BrowserUpdate{{Update: update, ContentChanged: true, Observed: time.Now()}})
@@ -1345,6 +1352,8 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	// its connection of the room-appends pool only once the test has read that pool. It starts
 	// once that call is rolling back, so the lock it waits on is that call's.
 	lockTaken, reading, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	letReading := sync.OnceFunc(func() { close(reading) })
+	defer letReading()
 	go func() {
 		<-rollingBack
 		_, _, release, err := versioned.holdRoom(context.Background(), artifactID, true, func(ctx context.Context) (*pgxpool.Conn, error) {
@@ -1360,36 +1369,33 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 		held <- nil
 	}()
 
-	bound := leaseCallBound(t)
-	select {
-	case err := <-refused:
-		if !errors.Is(err, ErrIssueClosed) {
-			t.Fatalf("the append of an update the gate refuses = %v, want ErrIssueClosed", err)
-		}
-	case <-time.After(3 * bound):
-		t.Fatalf("the append had not returned %v after it began, three times the rollback's %v bound: it is waiting on a half-open connection, holding the room's lock, its connection and the session lock",
-			time.Since(start), bound)
+	probeStart := time.Now()
+	probe, cancelProbe := duty.LeaseCall()
+	probeDeadline, bounded := probe.Deadline()
+	cancelProbe()
+	if !bounded {
+		t.Fatal("duty.LeaseCall gives its statement no deadline")
+	}
+	bound := probeDeadline.Sub(probeStart)
+	end := testwait.Receive(t, "the actual rollback batch to end on the half-open connection", rollback.ended)
+	if !end.bounded || end.budget > bound || !errors.Is(end.cause, context.DeadlineExceeded) || end.err == nil {
+		t.Fatalf("the rollback's bounded context = %t, budget %v (want at most %v), context end %v, batch error %v; want its deadline on the half-open connection",
+			end.bounded, end.budget, bound, end.cause, end.err)
+	}
+	if err := testwait.Receive(t, "the append had not returned: it is waiting on a half-open connection, holding the room's lock, its connection and the session lock", refused); !errors.Is(err, ErrIssueClosed) {
+		t.Fatalf("the append of an update the gate refuses = %v, want ErrIssueClosed", err)
 	}
 	if !stopped.Load() {
 		t.Fatal("the append returned without rolling a transaction back, so nothing here met the half-open connection")
 	}
-	select {
-	case <-lockTaken:
-	case <-time.After(3 * bound):
-		t.Fatalf("the room's next writer was still waiting at holdRoom %v after the append began, three times the rollback's %v bound", time.Since(start), bound)
-	}
+	testwait.Receive(t, "the room's next writer was still waiting at holdRoom after the append", lockTaken)
 	// The connection the rollback's bound closed is destroyed rather than returned, which puddle
 	// does on a goroutine of its own, so the pool empties a moment after the call returns.
 	waitFor(t, roomWait(t), "the stuck connection to leave the room-appends pool", func() bool {
 		return appends.Stat().TotalConns() == 0
 	})
-	close(reading)
-	select {
-	case err := <-held:
-		if err != nil {
-			t.Fatalf("the room's next writer takes a connection of the room-appends pool: %v", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's next writer never took a connection of the room-appends pool")
+	letReading()
+	if err := testwait.Receive(t, "the room's next writer never took a connection of the room-appends pool", held); err != nil {
+		t.Fatalf("the room's next writer takes a connection of the room-appends pool: %v", err)
 	}
 }

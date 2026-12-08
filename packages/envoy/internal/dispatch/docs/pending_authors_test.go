@@ -516,13 +516,12 @@ func TestALoadNeverWaitsForTheDocumentLock(t *testing.T) {
 	if err := browser.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document: %v", err)
 	}
-	const limit = 10 * time.Second
 	select {
 	case <-browser.Answers:
 	case <-browser.Ended:
 		t.Fatal("the socket closed before the room sent its document")
-	case <-time.After(limit):
-		t.Fatalf("the cold room did not load within %s while another transaction held the document lock", limit)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the cold room did not load while another transaction held the document lock, 30s before the test binary's deadline")
 	}
 }
 
@@ -1132,13 +1131,8 @@ func TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce(t *testing.T) {
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
-	select {
-	case err := <-evicted:
-		if err != nil {
-			t.Fatalf("evict the room: %v", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("the eviction did not finish")
+	if err := testwait.Receive(t, "the eviction did not finish", evicted); err != nil {
+		t.Fatalf("evict the room: %v", err)
 	}
 	waitFor(t, 30*time.Second, "alice's append to land", func() bool {
 		return !service.hasDurableAppend(artifactID) && !service.hasPendingUpdates(artifactID)
@@ -1186,11 +1180,7 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 	second := model.Actor{Kind: "session", ID: "second-versioner"}
 
 	editAsConnectedPeer(t, service, artifactID, 1, bob, appendBlocks(t, "Bob's paragraph.\n"))
-	select {
-	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("bob's append never reached the store")
-	}
+	testwait.Receive(t, "bob's append never reached the store", entered)
 	v1 := commitNamedVersion(t, service, artifactID, first)
 	v2 := commitNamedVersion(t, service, artifactID, second)
 	if persistence.released.CompareAndSwap(false, true) {

@@ -74,6 +74,10 @@ type PgVersioned struct {
 	// read transaction has committed when it read them into memory, inside that transaction when
 	// it streams them. Nil outside tests; tests use it to see which connection a fold holds.
 	beforeFold func(room string)
+	// foldSlotWaiting reports that this call found every buffered fold slot occupied, just
+	// before it blocks acquiring one in foldRead. Nil outside tests; tests identify the waiting
+	// call by its context while they keep the slot holder from releasing.
+	foldSlotWaiting func(ctx context.Context, room string)
 	// foldBufferLimit is the most stored update bytes a fold reads into memory (foldBuffer), zero
 	// for foldBufferBytes. Zero outside tests; tests lower it to fold a small log while it streams.
 	foldBufferLimit int64

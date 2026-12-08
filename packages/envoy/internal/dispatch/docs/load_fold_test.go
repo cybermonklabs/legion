@@ -12,9 +12,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A load of a log within foldBufferBytes reads its rows, ends its transaction and folds them
@@ -150,54 +150,59 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
+	type slotCall struct{}
+	slotWaits := map[string]chan struct{}{"second": make(chan struct{}), "third": make(chan struct{})}
+	versioned.foldSlotWaiting = func(ctx context.Context, _ string) {
+		if call, ok := ctx.Value(slotCall{}).(string); ok {
+			close(slotWaits[call])
+		}
+	}
 
 	first := make(chan error, 1)
 	go func() {
 		_, err := versioned.Load(ctx, holding)
 		first <- err
 	}()
-	select {
-	case <-held:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the first load never reached its fold")
-	}
+	testwait.Receive(t, "the first load never reached its fold", held)
 	type coldRead struct {
 		loaded LoadedDocument
 		err    error
 	}
 	second := make(chan coldRead, 1)
 	go func() {
-		loaded, err := versioned.LoadDocument(ctx, waiting)
+		loaded, err := versioned.LoadDocument(context.WithValue(ctx, slotCall{}, "second"), waiting)
 		second <- coldRead{loaded, err}
 	}()
 	cancelled, cancel := context.WithCancel(ctx)
 	defer cancel()
 	third := make(chan error, 1)
 	go func() {
-		_, err := versioned.Load(cancelled, waiting)
+		_, err := versioned.Load(context.WithValue(cancelled, slotCall{}, "third"), waiting)
 		third <- err
 	}()
-	// The holder committed its read before its fold, so the two transactions left open are the
-	// waiters', each past its read of the stored log and waiting for the slot.
-	waitFor(t, 30*time.Second, "both later loads to wait for the slot inside their read transactions", func() bool {
-		return idleInTransaction(t, database) == 2
-	})
-	select {
-	case read := <-second:
-		t.Fatalf("the second load returned (%v) while the only slot was held", read.err)
-	case err := <-third:
-		t.Fatalf("the third load returned (%v) while the only slot was held and its context was live", err)
-	case <-time.After(200 * time.Millisecond):
+	// Each receipt identifies the call whose full-slot acquisition reached the wait. The holder
+	// cannot release its token until both receipts arrive; an early result remains a failure.
+	for _, call := range []string{"second", "third"} {
+		testwait.Until(t, call+" load to wait for the held fold slot", func() (bool, bool) {
+			select {
+			case read := <-second:
+				t.Fatalf("the second load returned (%v) while the only slot was held", read.err)
+			case err := <-third:
+				t.Fatalf("the third load returned (%v) while the only slot was held and its context was live", err)
+			default:
+			}
+			select {
+			case <-slotWaits[call]:
+				return true, true
+			default:
+				return false, false
+			}
+		})
 	}
 
 	cancel()
-	select {
-	case err := <-third:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("the waiter whose context ended returned %v, want %v", err, context.Canceled)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the waiter whose context ended is still waiting for the slot")
+	if err := testwait.Receive(t, "the waiter whose context ended is still waiting for the slot", third); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the waiter whose context ended returned %v, want %v", err, context.Canceled)
 	}
 	select {
 	case read := <-second:
@@ -209,42 +214,19 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	}
 
 	release()
-	select {
-	case err := <-first:
-		if err != nil {
-			t.Fatalf("the first load: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the first load did not return once released")
+	if err := testwait.Receive(t, "the first load did not return once released", first); err != nil {
+		t.Fatalf("the first load: %v", err)
 	}
-	select {
-	case read := <-second:
-		if read.err != nil {
-			t.Fatalf("the second load: %v", read.err)
-		}
-		if got := docMarkdown(read.loaded.Doc); got != "First.\n\nSecond.\n" {
-			t.Fatalf("the second load reads %q, want the stored document", got)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the second load did not proceed once the slot was given back")
+	read := testwait.Receive(t, "the second load did not proceed once the slot was given back", second)
+	if read.err != nil {
+		t.Fatalf("the second load: %v", read.err)
+	}
+	if got := docMarkdown(read.loaded.Doc); got != "First.\n\nSecond.\n" {
+		t.Fatalf("the second load reads %q, want the stored document", got)
 	}
 	if folds := waitedFolds.Load(); folds != 1 {
 		t.Fatalf("the waiting document folded %d times, want the second load's one fold", folds)
 	}
-}
-
-// idleInTransaction counts the sessions of the test's database that hold a transaction open
-// without running a statement in it.
-func idleInTransaction(t *testing.T, database *store.Store) int {
-	t.Helper()
-	var sessions int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from pg_stat_activity
-		where datname = current_database() and state = 'idle in transaction'
-	`).Scan(&sessions); err != nil {
-		t.Fatalf("count the sessions idle in a transaction: %v", err)
-	}
-	return sessions
 }
 
 // A fold of rows read into memory ends with its context, as a fold that streams them does: a load
@@ -471,13 +453,8 @@ func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) 
 				if !wrapsDecodeError(err, want) {
 					t.Fatalf("access %d: the room's load = %v, want the decode's error %q", access, err, want)
 				}
-				select {
-				case room := <-evicting:
-					if room != artifactID {
-						t.Fatalf("access %d: failed room %s, want %s", access, room, artifactID)
-					}
-				case <-time.After(recoveryBound):
-					t.Fatalf("access %d: the room that cannot load never failed", access)
+				if room := testwait.Receive(t, "the room that cannot load never failed", evicting); room != artifactID {
+					t.Fatalf("access %d: failed room %s, want %s", access, room, artifactID)
 				}
 				// The eviction waits here, so the failure is the one this access recorded.
 				state := service.lockExistingState(artifactID)

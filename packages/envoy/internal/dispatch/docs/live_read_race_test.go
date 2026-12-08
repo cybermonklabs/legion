@@ -488,11 +488,7 @@ func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID stri
 			t.Errorf("wait for the peer's updates to become durable: %v", err)
 		}
 	})
-	select {
-	case <-first:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the peer sent no update")
-	}
+	testwait.Receive(t, "the peer sent no update", first)
 	waitFor(t, 10*time.Second, "the room to load", func() bool {
 		return service.srv.GetDoc(artifactID) != nil
 	})

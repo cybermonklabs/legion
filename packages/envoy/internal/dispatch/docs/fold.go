@@ -170,6 +170,15 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 	case p.foldSlots <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
+	default:
+		if p.foldSlotWaiting != nil {
+			p.foldSlotWaiting(ctx, room)
+		}
+		select {
+		case p.foldSlots <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	defer func() { <-p.foldSlots }()
 	updates := make([][]byte, 0, rows)
