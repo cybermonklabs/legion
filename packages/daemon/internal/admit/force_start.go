@@ -118,7 +118,7 @@ func (a *Admission) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 	if heldBeforeStart && target.Hold.Reason == record.HoldTaskStopped {
 		return refuse("FORCE_START_TASK_STOPPED", "the task is stopped before its first step")
 	}
-	if record.Continues(*target) || target.CarriesRun() && !heldBeforeStart || target.Awaiting != nil || target.ReleasedForWaitAt != nil || target.HandedOverFrom != "" || len(target.Running) > 0 {
+	if record.Continues(*target) || target.CarriesRun() && !heldBeforeStart || target.Awaiting != nil || target.ReleasedForWaitAt != nil || target.HandedOverFrom != "" {
 		return refuse("FORCE_START_ALREADY_STARTED", "this run already has permission or started work; Force start is not a resume")
 	}
 	read, err := a.readPass(ctx, tx)
