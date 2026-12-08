@@ -408,8 +408,15 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // word added, which are #4173's branch's with the word,
 // c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, with the supertag read added,
 // and nothing else.
+//
+// Rule 1's digest was re-recorded from
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 when LatestEventID
+// qualified currval and pg_get_serial_sequence with pg_catalog. The expression reads the same
+// event row without drawing another id under both plan-cache modes
+// (store.TestTheQualifiedLatestEventIDReadsTheSameRowWithoutDrawing), so no row moves in or out
+// of what a pass owes and the marking rule stays 1.
 var markingStatementDigests = map[int]string{
-	1: "2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700",
+	1: "b1344ce89efb65bd9d50e4187bd108945ed586c200e1c414e7353df8aa1a732e",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

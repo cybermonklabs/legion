@@ -91,8 +91,8 @@ const (
 	// long a wait in the test's own process goes before its first read of the holder. Three times
 	// the worst of U and W is 1.38 s, but the floor is the soonest a held horizon can have said
 	// so: its stallAfter (StallWarning) plus its warnEvery (StallWarning) plus
-	// horizonDiagnosisTimeout (2 s), the bound on the pg_stat_activity diagnosis warnStall runs
-	// before it logs, which is 2.5 s. Rounded up to a whole second.
+	// horizonDiagnosisTimeout (2 s), the bound on the event-writer diagnosis warnStall runs
+	// before it logs (events.StallHolderSQL), which is 2.5 s. Rounded up to a whole second.
 	Base = 3 * time.Second
 	// Extension is how long a wait on a Dispatch process gives a horizon that has said it is held,
 	// since its newest warning, and how long any wait goes from a holder it read itself to its
@@ -101,7 +101,7 @@ const (
 	// after its diagnosis, on a goroutine of its own (the go h.warnStall(...) call in horizon.go's
 	// observation loop), and that diagnosis is bounded by horizonDiagnosisTimeout (2 s), so two
 	// logged warnings can stand warnEvery (StallWarning) plus horizonBackoffMax (250 ms) plus
-	// horizonDiagnosisTimeout apart - 2.5 s - on a server whose pg_stat_activity is slow, which
+	// horizonDiagnosisTimeout apart - 2.5 s - on a server whose lock table is slow to read, which
 	// is the server a test meets in CI. Rounded up to a whole second.
 	Extension = 3 * time.Second
 	// Poll is how often Wait reads the warnings, and the most often a wait in the test's own

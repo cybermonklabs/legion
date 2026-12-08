@@ -14,8 +14,8 @@
 // A (which persisting H stamps it with), and X, the observer's own transaction id, which
 // pg_current_xact_id assigns while the statement runs, after S was taken. The second
 // (oldestEventWriterSQL), which runs after S, reads the oldest transaction id held by an event
-// writer: a transaction of this database that holds a lock on events of a mode an insert takes,
-// or a prepared transaction of this database. It finds none when no such transaction is open.
+// writer: a transaction of this database that holds RowExclusiveLock on events, including a
+// prepared transaction with that lock. It finds none when no such transaction is open.
 //
 // A is final once no event writer holds a transaction id below X. Take any transaction T that
 // owns an id g <= A and had not committed when S was taken. T held its transaction id before
@@ -28,6 +28,22 @@
 // after its commit is visible to every later snapshot, or after it has rolled back. So a read of
 // the event writers, run after S, that finds none below X shows T had ended: its row is visible
 // to every later statement, or it rolled back and g is a gap for good.
+//
+// Every event id is drawn by that insert's column default. The migrated catalog has no other
+// dependency on events_id_seq, no child or partition of events, and no replacement of Postgres's
+// sequence functions (store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence). Migration SQL is
+// parsed for draws, sequence/default changes, event inserts with an explicit id or no column
+// list, tables derived from events and unreadable dynamic SQL
+// (store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault). Go statements are held by review:
+// no draw outside the insert, no explicit event id and no table derived from events. The offline
+// seed resets the sequence only while no server serves its database. LatestEventID reads the
+// insert's currval through pg_catalog's own functions and draws nothing.
+//
+// Every insert holds RowExclusiveLock even if its transaction also holds a stronger lock; a
+// maintenance lock of another mode alone holds no event id. A lock whose transaction id is not
+// listed proves nothing when the lock table is read, so that read keeps it as an undated writer
+// and answers 0. The fast path below can still pass it: by the writer invariant, a transaction
+// with no id has drawn no event id, so one it draws later is above A.
 //
 // The proof comes from such a read: the observation's own second statement, or a later
 // observation's. An observation whose own read finds no event writer below its X proves itself,
@@ -126,7 +142,7 @@ const (
 	// entry is 48 bytes, so the list stays under 48 KiB. Writes that overlap without a break keep
 	// every observation unproven for D, the length of the open transactions they overlap. While
 	// fewer than horizonPendingLimit observations come in D, every one is kept, and H reaches each
-	// as soon as a later snapshot proves it. Past that, thinPending spreads the kept observations
+	// as soon as a later observation proves it. Past that, thinPending spreads the kept observations
 	// evenly over D rather than starve the newest, so H trails by at most about
 	// 4D/horizonPendingLimit more.
 	horizonPendingLimit = 1024
@@ -151,8 +167,8 @@ const (
 	// matches it to tell "the server is waiting on a transaction" from "the server is wedged",
 	// so rewording it is a contract change, which that test catches.
 	StallWarning = "dispatch: event horizon held back by an open transaction; live event readers wait for it"
-	// horizonDiagnosisTimeout bounds the stall warning's query of pg_stat_activity, which runs
-	// after the observation and must never hold up a reader for long.
+	// horizonDiagnosisTimeout bounds the stall warning's read of the event writers
+	// (StallHolderSQL), which runs after the observation and must never hold up a reader for long.
 	horizonDiagnosisTimeout = 2 * time.Second
 	// horizonPersistEvery bounds how often a Horizon that persists (PersistProven) tries to write
 	// its H to event_horizon: at most once a second, by the observation that finds H above what it
@@ -183,46 +199,24 @@ const persistedHorizonSQL = `
 		where h.id = 1), 0)
 `
 
-// eventWritersSQL lists the backends of this database that hold a lock on events of a mode an
-// insert takes (RowExclusiveLock or stronger), each with a transaction id it holds, read from its
-// granted ExclusiveLock on that id: one row for each id, so a backend whose insert ran in a
-// savepoint is listed with its top-level id and the savepoint's. The backend reading it is left
-// out. It reads pg_locks once, so both locks of a backend come from one copy of the lock table:
-// that copy reads each backend's fast-path locks before the main table, and a fast-path lock only
-// ever moves into the main table, so a lock held throughout is never missed. pg_locks shows every
-// backend's locks to every role.
-const eventWritersSQL = `
-	select pid, transactionid from (
-		select pid, locktype, transactionid, bool_or(locktype = 'relation') over (partition by pid) as writes
-		from pg_locks
-		where granted and pid <> pg_backend_pid() and (
-			locktype = 'transactionid' and mode = 'ExclusiveLock'
-			or locktype = 'relation' and database = (select oid from pg_database where datname = current_database())
-				and relation = 'public.events'::regclass
-				and mode in ('RowExclusiveLock', 'ShareUpdateExclusiveLock', 'ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock'))
-	) l
-	where writes and locktype = 'transactionid'
-`
-
 // StallHolderSQL names the oldest event writer of this database, a backend's or a prepared
 // transaction's, by the transaction id it holds: the transactions oldestEventWriterSQL reads, so
 // the oldest is the one whose end a pending observation waits for. warnStall reads it, and a
 // test's wait on the horizon reads it too (internal/dispatch/horizontest), when the warning is
 // late.
-const StallHolderSQL = `
+var StallHolderSQL = "with" + eventWritersFrom("pg_locks", "pg_snapshot_xmax(pg_current_snapshot())") + `
 	select kind, pid, started, state, application_name, database, query from (
 		select 'backend' as kind, a.pid, a.xact_start as started, coalesce(a.state, '') as state,
 			coalesce(a.application_name, '') as application_name, coalesce(a.datname::text, '') as database,
-			left(coalesce(a.query, ''), 90) as query, age(writer.transactionid) as age
-		from (` + eventWritersSQL + `) writer
-		join pg_stat_activity a on a.pid = writer.pid
+			left(coalesce(a.query, ''), 90) as query, w.xid
+		from writers w join pg_stat_activity a on a.pid = w.pid
 		union all
-		select 'prepared', 0, prepared, 'prepared', '', database::text,
-			left('prepared transaction ' || gid || ' owned by ' || owner::text, 90), age(transaction)
-		from pg_prepared_xacts
-		where database = current_database()
+		select 'prepared', 0, p.prepared, 'prepared', '', p.database::text,
+			left('prepared transaction ' || p.gid || ' owned by ' || p.owner::text, 90), w.xid
+		from writers w join pg_prepared_xacts p on p.transaction::text::numeric = mod(w.xid, 4294967296)
+		where w.pid is null and p.database = current_database()
 	) holder
-	order by age desc
+	order by xid nulls first
 	limit 1
 `
 
@@ -293,7 +287,7 @@ type Horizon struct {
 	// observation was.
 	warnedAt     time.Time
 	failWarnedAt time.Time
-	// diagnosing is whether a warnStall is in flight. Its pg_stat_activity scan runs on h.db,
+	// diagnosing is whether a warnStall is in flight. Its read of the event writers runs on h.db,
 	// which for a server is the horizon pool (horizonPoolSize, store/pool.go): the two
 	// connections the horizon's own observations use. One diagnosis is bounded by
 	// horizonDiagnosisTimeout and cannot overlap the next at the production warnEvery, but a
@@ -648,10 +642,9 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 	return mark, nil
 }
 
-// oldestEventWriterSQL answers the oldest transaction id held in this database by a transaction
-// that can hold an event id not yet final: a backend that holds a lock on events of a mode an
-// insert takes (eventWritersSQL), or a prepared transaction of this database; null when there is
-// none. It is widened to the 64-bit id marks and observations carry.
+// oldestEventWriterSQL answers the oldest transaction id held by an event writer of this
+// database (eventWritersFrom), widened to the 64-bit id marks and observations carry; 0 when
+// the lock table lists an undated writer, and null when there is none.
 //
 // An insert into events locks the table, RowExclusiveLock, before it draws the row's id from
 // events_id_seq, and keeps that lock until its transaction ends, and Broker.Append takes its
@@ -668,23 +661,19 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 // can read, and any prepared transaction of this database. Every event writer holds an id at or
 // above it, so when it is above $1 it answers that: every comparison the caller makes with it then
 // comes out as it would with the oldest event writer's own id. Only otherwise does it read the
-// event writers (eventWritersSQL), and pg_locks with them, the one part of the read whose cost
-// grows with the locks held on the whole instance, and then the prepared transactions again. Each
-// step reads the backends before the prepared transactions (a union all reads its branches in
-// order): a transaction that prepares is listed in pg_prepared_xacts before it leaves its backend,
-// since Postgres marks the prepared transaction valid before it moves the transaction's locks to
-// it (pg_locks shows those with no pid, so eventWritersSQL leaves them out) and clears its
-// transaction id from the backend. An event writer that prepares while a step runs is therefore
-// in that step's read of the backends or in its read of the prepared transactions after it. The
-// second step reads them afresh rather than reuse the first step's copy: an event writer that
-// prepared after that copy was read and before pg_locks was is in neither of those two reads.
+// event writers (eventWritersFrom), and pg_locks with them, the one part of the read whose cost
+// grows with the locks held on the whole instance. The first step reads backends before prepared
+// transactions: a writer that prepares is listed in pg_prepared_xacts before its backend clears
+// its id, so it is listed by one of those reads. The second step takes a fresh copy of pg_locks,
+// where the preparing backend's and the prepared transaction's locks have the same
+// virtualtransaction throughout their transfer. Thus a writer that prepares between the two
+// steps is still dated, without counting a prepared transaction that holds no event id.
 // pg_stat_activity is read fresh here: a transaction caches its first read of it, and neither
-// caller reads it earlier in the transaction. A backend that has taken its transaction id has
-// stored it where pg_stat_activity reads it before any later transaction id is handed out, so an
-// event writer whose id is below the observer's is listed. Ids are 32-bit in every view; each is
-// widened against the snapshot's xmax, which no running id is more than 2^31 from.
-const oldestEventWriterSQL = `
-	with next as (
+// caller reads it earlier in the transaction. A backend stores its transaction id before a later
+// id is handed out. Ids are widened before the least is taken, including subtransaction ids
+// across an epoch boundary (eventWritersFrom).
+var oldestEventWriterSQL = `
+	with snapshot_bounds as materialized (
 		select pg_snapshot_xmax(pg_current_snapshot())::text::numeric as nx
 	), prepared as (
 		select transaction::text::numeric as x from pg_prepared_xacts where database = current_database()
@@ -696,14 +685,10 @@ const oldestEventWriterSQL = `
 				and pid <> pg_backend_pid() and backend_xid is not null
 			union all
 			select x from prepared
-		) held, next
+		) held, snapshot_bounds
 	), writer as (
-		select min(` + xidWidenedSQL + `) as oldest
-		from (
-			select w.transactionid::text::numeric as x from (` + eventWritersSQL + `) w
-			union all
-			select transaction::text::numeric from pg_prepared_xacts where database = current_database()
-		) held, next
+		with` + eventWritersFrom("pg_locks", "(select nx::text::xid8 from snapshot_bounds)") + `
+		select ` + oldestWriter + ` as oldest from writers
 	)
 	select (case
 		when holder.oldest is null
@@ -991,7 +976,7 @@ func (h *Horizon) record(observation horizonObservation, oldest uint64) {
 }
 
 // thinPending makes room in the full pending list. Any later observation can prove any earlier
-// one, so dropping one costs only latency: when a snapshot proves a dropped observation, H stops
+// one, so dropping one costs only latency: when a later observation proves a dropped one, H stops
 // at the A of the kept one before it. The kept observations are therefore spread evenly in time,
 // not by position. Walking from the oldest, which it keeps (the stall warning reports its age),
 // it keeps an observation only when the next one was recorded more than step after the last one
