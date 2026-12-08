@@ -167,78 +167,22 @@ require (
 // The fork of ygo keeps the upstream module path. Consume its published tag through a remote
 // versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
 // release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, and never on a
-// personal account. RELEASE_NOTES.md in the tagged fork lists every member and what each release
-// adds.
+// personal account. RELEASE_NOTES.md in the tagged fork lists the current members and describes
+// their features.
 //
-// v1.55.1-legion.17 is commit b8cad49a, cut release/v1.55.1/2026-12-08.5. It holds every member
-// of v1.55.1-legion.8 (cut release/v1.55.1/2026-12-02) and adds the changes listed below.
+// This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
+// for GO-2026-6278), so this module requires it too. A later gorilla version causes ygo's closing
+// handshake to end on a reset (see the fork's RELEASE_NOTES.md).
 //
-// Carried from v1.55.1-legion.8 (including v1.55.1-legion.7, cut release/v1.55.1/2026-11-29.2,
-// and v1.55.1-legion.6):
-// - From v1.55.1-legion.6: ApplyBudget and ApplyReport.StateBytes, Doc.SetApplyCheck with
-//   ApplyView, Doc.SetParkedOutOfState, Server.OnStateAnswer, Server.AnswerOnceStored,
-//   PersistenceAdapterLoadContext, and Server.SweepIdleRooms.
-// - fix/persist-observer-never-waits-sami.11 (at sjawhar/ygo v1.55.1-sami.14 whole): a commit
-//   never waits on the room's persistence worker while that worker runs (a retiring worker can
-//   hold it, persistStranded). An update that cannot pass to the worker at once queues for a
-//   feeder (persistUpdate), and a wait on that queue covers only what was queued before it
-//   (awaitPersistence, awaitOverflow).
-// - rel/v1.55.1-gorilla-websocket-mask-key: requires
-//   github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix for GO-2026-6278),
-//   so this module requires it too. A later gorilla version causes ygo's closing handshake to end
-//   on a reset (see the fork's RELEASE_NOTES.md).
-// - rel/v1.55.1-xml-child-markers: an XML type's indexed calls start from its search markers, so
-//   pmdoc.Update replaces scattered blocks in work proportional to the blocks. It also adds
-//   YXmlFragment.EachChild and YXmlElement.EachChild.
-// - rel/v1.55.1-live-document (on rel/v1.55.1-apply-check): adds Doc.View (a read under the
-//   document's read lock, with Clone and encoded state available inside it), WithCommitNote and
-//   SetCommitNote (a note of each commit under the write lock, on LoggedUpdate.Note), which a
-//   resident room uses to key its read entry on its fragment's generation
-//   (internal/dispatch/docs/resident_read.go), and Doc.Speculate.
-//
-// Added in v1.55.1-legion.17 over v1.55.1-legion.8 (opt-in APIs not used by this module):
-// - rel/v1.55.1-transaction-reads (stacked on rel/v1.55.1-live-document and
-//   rel/v1.55.1-apply-check): lock-free reads inside a transaction (Transaction.MapGet,
-//   Transaction.MapEntries, Transaction.StateVector, Transaction.PendingDeleteRanges,
-//   Transaction.EncodePendingAsUpdateV1, and Transaction.EachXMLAttribute), YText.EachContentKind,
-//   WithEncodeStructCount for Doc.Speculate (composing with SetParkedOutOfState, while
-//   Transaction.EncodePendingAsUpdateV1 also encodes parked work under SetParkedOutOfState), and
-//   ApplyUpdateV1With with WithoutFormatCleanup and WithoutPendingRetry. Nothing in this module
-//   calls them.
-// - YText.EachTextItem and TextItem: walks a text's items in document order, tombstones and
-//   format markers included, without taking a lock. Nothing in this module calls it.
-// - Server.OnPeerJoin and Server.OnPeerLeave (rel/v1.55.1-peer-hooks at 8dc6e1d0): per-peer
-//   hooks, nil by default. OnPeerJoin runs on its own goroutine with a cancellable context
-//   derived from the request context (keeping its values and deadline) that the disconnect path
-//   cancels before waiting for the hook to return. OnPeerLeave runs with the request context
-//   after peer removal. This module sets neither.
-// - Server.ManualIdleSweep (rel/v1.55.1-idle-sweep-pass): false by default. When true, no
-//   background idle sweeper starts and only SweepIdleRooms sweeps. This module leaves it false.
-//
-// Added in v1.55.1-legion.17 over v1.55.1-legion.8 (always-on behavior):
-// - rel/v1.55.1-read-after-failed-write (on rel/v1.55.1-close-handshake): if a queued-frame write
-//   fails while the server still accepts peer input, the server stops writing to that peer and
-//   drops its queued frames. It keeps reading and applying what the peer sent until the peer's
-//   close frame, the end of the stream, or at most 5 s after the failure (failedWriteReadWait).
-//   The room can thus apply a page's already-sent last edit even when a write to the page fails
-//   first. A socket that stays connected after a queued-frame write passes peerWriteTimeout
-//   (internal/dispatch/docs/write_queue.go) while input is still accepted leaves its room up to
-//   5 s later. A failed close-frame write still closes the connection immediately. ErrCloseSent
-//   preserves an already-sent close's handshake. Other write failures after the server stops
-//   accepting input still close the connection immediately.
-// - Text-attribute positions (fix/xml-text-keyed-positions): a text attribute, a map entry of a
-//   YText or YXmlText such as one a Yjs peer sets with setAttribute, is no longer a text
-//   position. Len, inserts, deletes, formatting, ApplyDelta, observer deltas, relative positions,
-//   the rollback of a refused update, undo and redo, and format cleanup skip it as Yjs does
-//   (countsInLength, nextSequenceItem).
-// - Observer-delta retain fix: an observer delta's retain ends at an unchanged format marker that
-//   closes a change, so the change keeps its attributes as in Yjs.
-//
-// Runtime details relied on by Dispatch:
-// A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
-// (stateFrameBytes), which the document sockets' bounds weigh
-// (internal/dispatch/docs/write_queue.go) and the test peer passes frame by frame (docstest's
-// Peer.Answers, from which AnswerDoc builds the state). After ygo successfully writes a close
-// frame for a cancel cause, it waits for the WebSocket closing handshake, up to 5 s, before the
-// connection closes (closeHandshakeTimeout).
+// Runtime constraints relied on by Dispatch:
+// - A commit never waits on a room's persistence worker while that worker runs; an update that
+//   cannot pass at once queues for a feeder, and a wait on that queue covers only earlier work.
+// - A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
+//   (stateFrameBytes), which the document sockets' bounds weigh
+//   (internal/dispatch/docs/write_queue.go) and the test peer passes frame by frame (docstest's
+//   Peer.Answers, from which AnswerDoc builds the state).
+// - After ygo writes a close frame for a cancel cause, it waits up to 5 s for the WebSocket
+//   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
+//   write fails while input is still accepted, ygo stops writing and keeps reading for at most
+//   5 s (failedWriteReadWait); failed close-frame writes close the connection immediately.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
