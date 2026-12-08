@@ -122,7 +122,7 @@ export function AskAsker({
       }
       onOpenChange={onOpenChange}
       open={open}
-      panelClassName={`z-50 flex w-80 flex-col gap-3 rounded-lg border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      panelClassName={`z-50 flex w-80 flex-col gap-3 rounded-lg border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       // Inside `NoTooltips` the popover is named by the asker's name as the body draws it, so a
       // session nothing names is An agent there too; its id is the copy's own name.
       panelLabel={tooltips ? askerTitle : agentText.author(ask.author)}

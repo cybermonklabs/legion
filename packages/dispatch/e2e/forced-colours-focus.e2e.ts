@@ -4,7 +4,7 @@
 import { CONTROL, type ControlName } from "../web/src/components/control-names";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { pane as agentPane, expectPane, liveAddress, seedWorkspaceAgents } from "./agent-workspace";
-import { createIssue } from "./api";
+import { createAsk, createIssue, createProject } from "./api";
 import { pressMenuItem } from "./ask-card";
 import {
   control,
@@ -44,6 +44,7 @@ const INNER_RING = "an inner ring: the rewrite badge's pill inside its button";
 const BORDER_FIELD = "a field marked by its border colour";
 const ROW = "a row marked by its background";
 const CLIPPED_FILL = "an element that fills a container that clips it";
+const EMPTY_FRAME = "a popup frame reached by keyboard when it is empty";
 type Kind =
   | typeof SHARED
   | typeof BADGE_SELECT
@@ -51,7 +52,8 @@ type Kind =
   | typeof INNER_RING
   | typeof BORDER_FIELD
   | typeof ROW
-  | typeof CLIPPED_FILL;
+  | typeof CLIPPED_FILL
+  | typeof EMPTY_FRAME;
 const OTHER_KINDS: readonly Kind[] = [
   BADGE_SELECT,
   NATIVE_OVERLAY,
@@ -59,6 +61,7 @@ const OTHER_KINDS: readonly Kind[] = [
   BORDER_FIELD,
   ROW,
   CLIPPED_FILL,
+  EMPTY_FRAME,
 ];
 
 /** What a part list holds of the elements a key reaches: every element a press or a key can
@@ -549,6 +552,64 @@ test("c-forced-colours-focus: under forced colours each shared control, each par
       what: "a row of the issue's outline",
     },
   ]);
+
+  // A user-authored ask in a clean project has no session handles or recipients. Enter on its
+  // asker opens a genuinely empty panel, so AnchoredPanel focuses the frame, not a child. Seed
+  // it after the Inbox and List readings so their parts still come from the original seed alone.
+  await createProject({ default_assignee: "alice", key: "FRAME", name: "Frame focus" });
+  const frameIssue = await createIssue({
+    assignee: "alice",
+    project: "FRAME",
+    title: "Empty recipients",
+  });
+  const frameAsk = await createAsk(
+    frameIssue.key,
+    { question: "Who receives an answer when no session follows this question?" },
+    { actor: { id: "alice", kind: "user" }, as: "user" }
+  );
+  // The row's default context is signed in as alice, who owns this issue and authored its ask.
+  await page.goto(`/?item=${frameAsk.id}`);
+  await expectForcedColours(page, "the user-authored ask");
+  const emptyCard = page.getByTestId("inbox-pane").locator(`[data-ask-card="${frameAsk.id}"]`);
+  await expect(emptyCard, "the user-authored ask drew no card").toBeVisible();
+  const emptyOpener = control(emptyCard.locator("[data-ask-card-row]"), CONTROL.panelTrigger);
+  await expect(emptyOpener, "the user-authored ask has no single asker trigger").toHaveCount(1);
+  const emptyFrame = page.getByRole("dialog");
+  const openEmptyFrame = async () => {
+    await emptyOpener.focus();
+    await expect(emptyOpener).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(emptyFrame, "the asker trigger opened no single panel").toHaveCount(1);
+    await expect(emptyFrame).toBeVisible();
+    await expect(emptyFrame).toHaveAttribute("tabindex", "-1");
+    await expect(emptyFrame, "the empty asker panel drew content").toHaveText("");
+    await expect(
+      emptyFrame.locator(FOCUSABLE),
+      "the empty asker panel holds a focusable child"
+    ).toHaveCount(0);
+    await expect(emptyFrame.getByRole("region", { name: "Recipients" })).toHaveCount(0);
+  };
+  await openEmptyFrame();
+  await walk([
+    {
+      ...own(
+        CONTROL.panelTrigger,
+        "the user-authored ask's empty asker panel, reached by Enter on its trigger",
+        emptyFrame
+      ),
+      kind: EMPTY_FRAME,
+      // The frame is no Tab stop. Reopen it from its real trigger on each reading; Escape
+      // starts from that trigger too, since readPart blurs the panel for its at-rest shot.
+      reach: async () => {
+        await emptyOpener.focus();
+        await page.keyboard.press("Escape");
+        await expect(emptyFrame, "Escape left the empty asker panel open").toHaveCount(0);
+        await openEmptyFrame();
+      },
+    },
+  ]);
+  await page.keyboard.press("Escape");
+  await expect(emptyFrame, "Escape left the empty asker panel open").toHaveCount(0);
 
   // An agent's live view: its left pane fills the area the panes share, and that area clips
   // whatever is drawn past its edges, so a ring or an outline drawn outside the pane's box is not
