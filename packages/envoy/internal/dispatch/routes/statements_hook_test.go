@@ -414,6 +414,40 @@ func TestTheStatementsHookRecordsLiveSocketReplay(t *testing.T) {
 	})
 }
 
+// A delivery view's subscription reads its snapshot, the body GET /api/v1/issues/{key}/legion
+// reads for a legion_issue view. The hook answers the socket's replay of that subscription with
+// every relation the route's own replay reads, or refuses the replay, as it refuses a view whose
+// first answer it cannot mark: a 101 with no refusal that leaves the snapshot's relations out
+// would let the browser suite's list of the tables every page reads miss them.
+func TestTheStatementsHookAnswersNoDeliveryViewWithoutItsReads(t *testing.T) {
+	t.Parallel()
+	rig := newStatementsRig(t, nil)
+	rig.created(t, "/api/v1/projects", map[string]string{"key": "CAP", "name": "Cap"})
+	rig.created(t, "/api/v1/issues", map[string]string{"project": "CAP", "title": "A delivery view's reads"})
+	route := rig.replay(t, replayOf("/api/v1/issues/CAP-1/legion"), nil)
+	requireRelations(t, "GET /api/v1/issues/CAP-1/legion", route, "issues", "legion_settings")
+
+	frame := `{"type":"subscribe","sub":"issue","view":{"kind":"legion_issue","issue":"CAP-1"}}`
+	input := map[string]any{"method": http.MethodGet, "path": "/ws/live", "frames": []string{frame}}
+	response := rig.serve(testwait.Context(t), http.MethodPost, statementsHookPath, input, nil)
+	if response.Code == http.StatusBadRequest {
+		return
+	}
+	answer := statementsAnswerOf(t, input, response)
+	if answer.Status != http.StatusSwitchingProtocols {
+		t.Fatalf("the legion_issue view's replay answered %d %q, want 101 or a refusal of the replay", answer.Status, answer.ErrorCode)
+	}
+	if answer.ErrorCode != "" {
+		return
+	}
+	for _, relation := range route.Relations {
+		if !slices.Contains(answer.Relations, relation) {
+			t.Errorf("the legion_issue view's replay answered 101 with no refusal and reads %v, which leaves out %s, a relation of the snapshot's body that GET /api/v1/issues/CAP-1/legion reads (%v); its statements:\n%s",
+				answer.Relations, relation, route.Relations, strings.Join(answer.Statements, "\n"))
+		}
+	}
+}
+
 // A request's work that runs on past its answer on a context the request handed it keeps the
 // request's recorder, and the hook waits for it before it answers: a priorities list with
 // Dispatch-Trees reads a description whose display tree no row and no cache holds, reads it for
