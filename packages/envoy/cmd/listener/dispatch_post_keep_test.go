@@ -525,7 +525,13 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 			if tc.forward {
 				rig.writeForwardClaim(role, held.sequence)
 			}
-			seam := failingOnce(role, nil)
+			// The first publish of the notice fails, which earns the second listener's handover - its
+			// pass's for a copy whose hour ends, the claim's for a copy the holder refuses - its retry
+			// pause (roleKeepDrainRetryPause) on the fake clock that listener's bounds and pauses run
+			// on (driveClock), which the row moves.
+			clk := rig.listeners[1].driveClock(t)
+			failed := make(chan struct{})
+			seam := failingOnce(role, func() { close(failed) })
 			seam.installExpiryNotices(t, rig)
 			// Holding the clock at the copy's stored time plus 30 minutes, or plus an hour and a
 			// minute, makes every claim read older than bus.KeptRoleClaimWindow to the listeners the
@@ -540,13 +546,18 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 			defer release()
 			if tc.refused {
 				rig.holdClock(held.stored.Add(30 * time.Minute))
-			} else {
-				rig.holdClock(held.stored.Add(time.Hour + time.Minute))
-			}
-			rig.sweep()
-			if tc.refused {
+				rig.sweep()
 				rig.claim(rig.listeners[1], holder, role,
 					session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
+				testwait.Receive(t, "the first publish of the notice, which fails", failed)
+				passHandoverPause(t, clk, roleKeepDrainRetryPause)
+				awaitKeptHandoversIdle(t, &rig.listeners[1].cfg, role)
+			} else {
+				rig.holdClock(held.stored.Add(time.Hour + time.Minute))
+				pass := rig.startPass(1)
+				testwait.Receive(t, "the first publish of the notice, which fails", failed)
+				passHandoverPause(t, clk, roleKeepDrainRetryPause)
+				testwait.Receive(t, "the second listener's pass, whose handover walks the lane again after its pause", pass)
 			}
 			rig.waitPassed(role, held.sequence)
 			rig.waitReported(role, expiryNoticeLine, 1)
