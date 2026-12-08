@@ -71,6 +71,7 @@ func (b *lockedBuffer) count(msg string, attrs ...string) int {
 type harness struct {
 	t        *testing.T
 	webhook  *githubapptest.Webhook
+	pemText  string
 	client   *githubapp.Client
 	state    bus.KeyValue
 	database *store.Store
@@ -81,6 +82,19 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	h := newHarnessWithoutClient(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
+		githubapp.WithLimits(h.limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+	if err != nil {
+		t.Fatalf("App client: %v", err)
+	}
+	h.client = client
+	return h
+}
+
+// newHarnessWithoutClient leaves client construction to its caller.
+func newHarnessWithoutClient(t *testing.T) *harness {
+	t.Helper()
 	database := storetest.Open(t)
 	state := openState(t)
 	key, pemText := githubapptest.Key(t)
@@ -88,12 +102,7 @@ func newHarness(t *testing.T) *harness {
 	fake := clocktest.New(time.Now().UTC().Truncate(time.Second))
 	webhook.SetClock(fake.Now)
 	limits := ratelimit.New(database.Pool)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: pemText}, webhook.URL(),
-		githubapp.WithLimits(limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), fake.Now)))
-	if err != nil {
-		t.Fatalf("App client: %v", err)
-	}
-	return &harness{t: t, webhook: webhook, client: client, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
+	return &harness{t: t, webhook: webhook, pemText: pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
 }
 
 // openState opens the sweep's state bucket on the package's shared NATS server, in a JetStream

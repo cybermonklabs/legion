@@ -59,6 +59,12 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Commit` adds a commit on a branch, `Head` reads one, and `Dir` is the repository a test clones or fetches as its origin.
   `internal/githubtest/testdata/captured` holds GitHub's own answers to the create and read of a branch, to merges and to compares, and `TestTheFakeAnswersEachShapeAsGitHubAnswered` holds the fake to them.
 
+- Redelivery response-bound tests use one authenticated `githubapptest.Webhook` per harness.
+  `newHarness` builds the ordinary client.
+  Rows that put an HTTP server in front use `newHarnessWithoutClient` and build their client through `inFrontOfGitHub`.
+  That client signs with the existing fake's key, so no key, fake or client is constructed only to be discarded.
+  Each response row owns its database, NATS account, fake and logs, so these independent rows run in parallel.
+
 - A test of the leak guard, or of code that runs it, names the fixture rule file of `packages/daemon/internal/leakguard/leakguardtest`.
   `WriteRules` writes the file into a directory of the test's and returns its path, which the test gives `LEGION_PRIVATE_NAME_RULES_FILE`, and `Rules` is the file's text, which a test compiles with `leakguard.LoadRules` where it runs a compiled set itself (`RuleSet.Check`) or hands one to the daemon's branch create.
   Every name in it is an invented word, and its constants (`RulesHost`, `PairName` and `PairWord`, `Word`, and each rule's class) are what a test puts in the write it checks and looks for in the report, so a Go test of the guard assembles no name of any deployment's rules.
