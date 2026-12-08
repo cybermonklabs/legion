@@ -395,8 +395,11 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 // guard for an election that run did not cause (atReconnect): those hooks rewatch the program's
 // state, and a run that ended at the ensure would leave every cache it rewatches stale. It once
 // waited the 36 s guard, failed the run with "the stream had no leader when the wait ended", and
-// ran no hook after the ensure. Here two of the stream's three members are stopped, so the one the
-// client is connected to answers the stream's read with no leader for as long as the row runs.
+// ran no hook after the ensure. Here two of the stream's three members are stopped until the
+// row's cleanup, so the one the client is connected to answers the stream's read with no leader
+// for as long as the row runs, and no election can end while it does: a run that waited for one
+// ends at its hang guard with that error, or, waiting with no guard, does not end before the row's
+// deadline, where the wait for the run gives up (testwait.Receive).
 func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -419,14 +422,11 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 		return fmt.Sprintf("read error %v, no leader %t", err, none), none
 	})
 
-	started := time.Now()
-	err = client.runReconnectHooks(client.Conn)
-	took := time.Since(started)
+	conn := client.Conn
+	ran := make(chan error, 1)
+	go func() { ran <- client.runReconnectHooks(conn) }()
+	err = testwait.Receive(t, "the run of the reconnect hooks to end: a run that waits for an election it did not cause does not, since none can end while two of the stream's three members are stopped", ran)
 	if err != nil || !after.Load() {
-		t.Fatalf("a run that found the stream with no leader = %v after %s, the hook after the ensure ran: %t; want nil and the hook run",
-			err, took.Round(time.Millisecond), after.Load())
-	}
-	if took > 10*time.Second {
-		t.Fatalf("the run took %s, want it to wait for no election it did not cause", took.Round(time.Millisecond))
+		t.Fatalf("a run that found the stream with no leader = %v, the hook after the ensure ran: %t; want nil and the hook run", err, after.Load())
 	}
 }
