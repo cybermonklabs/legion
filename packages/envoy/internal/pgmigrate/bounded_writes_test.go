@@ -855,3 +855,24 @@ func TestCensusRefusesAnUpdateAndADeleteOfGraphTuplesBesideTheQuestionTriggers(t
 		})
 	}
 }
+
+// A safe insert does not prove that another insert using a different spelling of the same table
+// cannot fire the question trigger. Every statement that writes graph_tuples must be read.
+func TestCensusRefusesAFiringTupleInAQualifiedInsertBesideASafeInsert(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := productionCatalog(t, ctx)
+	for _, name := range []string{"public . graph_tuples", `public."graph_tuples"`} {
+		t.Run(name, func(t *testing.T) {
+			insert := strings.Replace(graphTupleInsert, "graph_tuples", name, 1)
+			migration := caseMigration("graph_tuples_qualified_firing_insert", safeTupleInsert+";\n"+insert+copiedFromAskRow+";")
+			report := store.census(t, ctx, migration)
+			_, table := pendingTuples(t, report)
+			if !report.Refused() || table.BoundedWrites != 0 {
+				var out strings.Builder
+				report.Write(&out)
+				t.Fatalf("a copied_from tuple to an ask in an insert into %s was admitted beside a safe insert:\n%s", name, out.String())
+			}
+		})
+	}
+}
