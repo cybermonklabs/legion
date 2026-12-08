@@ -2,10 +2,13 @@ kind: Fixed
 body: |-
     A gated `dispatch` call that names a file by an Oh My Pi internal URL, `local://q.md` or the
     session's own `artifact://1`, is now reviewed: AskGate reads the file the command reads, and
-    its dry run and marker use the same path, so the call posts in block mode. Uploads whose name
-    leaves the type to the path are classified against that mapped path, including URLs with an
-    encoded extension or a non-Markdown alias to a Markdown file. Any other internal URL is refused
-    as unreadable. Where the bash tool maps the URL and AskGate cannot (another
+    its dry run and marker use the same path, so the call posts in block mode. A `--path` upload's
+    type uses the mapped name's extension when present and the mapped path otherwise, including URLs
+    with an encoded extension or a non-Markdown alias to a Markdown file. Only the upload source
+    supplies the reviewed bytes and file digest, not a name URL's target. An unavailable mapping of
+    an upload's `--name` URL follows the unreadable policy even for inline content. A file operand
+    using any other internal URL is refused as unreadable. Where the bash tool maps the URL and
+    AskGate cannot (another
     file-backed scheme, a session context with no `local://` mapping, or a path with an empty, `.`
     or `..` segment), the note says to send the call again with the path that `realpath <URL>`
     prints; a URL the bash tool leaves as written gets a reason of its own.

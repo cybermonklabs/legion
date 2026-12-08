@@ -9,6 +9,7 @@ import {
   call,
   deliveryFor,
   messageStream,
+  newestMessage,
   ompRoot,
   type Request,
   serveStandin,
@@ -633,6 +634,54 @@ test.skipIf(omp === undefined && !onActions)(
     expect(lastTurn(requests)).not.toContain("was not called");
     expect(await capturedMarkerFiles(capture)).toEqual([
       { flag: "--path", operand: located, sha256: await fileSha256(located) },
+    ]);
+  }
+);
+
+test.skipIf(omp === undefined && !onActions)(
+  "the real CLI: --name local://brief%2Emd with --path ../bytes.txt reviews and posts the source bytes, and its marker binds only the source",
+  async () => {
+    const brief = "# Brief\n\nShip the actual upload source today.\n";
+    const decoy = "The name target is not the upload source.";
+    const fake = uploadFake();
+    const capture = markerCaptures();
+    let named = "";
+    let source = "";
+    const { requests, sessions } = await runSession({
+      cli: "real",
+      mode: "block",
+      captureMarkers: capture,
+      gateAnswer: '{"decision":"allow"}',
+      dispatchUrl: fake.url,
+      files: { "bytes.txt": brief },
+      firstTurn: () => call("write", { path: "local://brief.md", content: decoy }),
+      laterTurns: [
+        () => call("bash", { command: "realpath local://brief%2Emd" }),
+        (dispatch, request) => {
+          named = previousResult(request).trim();
+          source = path.join(path.dirname(path.dirname(dispatch)), "bytes.txt");
+          return call("bash", {
+            command: `${dispatch} artifact --issue DSP-1 --name local://brief%2Emd --path ../bytes.txt`,
+          });
+        },
+      ],
+    });
+    expect(await gateEntries(sessions)).toMatchObject([
+      { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+    ]);
+    const reviews = requests.filter(isGateRequest);
+    expect(reviews).toHaveLength(1);
+    const reviewed = newestMessage(reviews[0]?.body ?? {})
+      .split("### Gate request")
+      .at(-1);
+    expect(reviewed).toContain(JSON.stringify(`"content": ${JSON.stringify(brief)}`).slice(1, -1));
+    expect(reviewed).not.toContain(decoy);
+    expect(await readFile(named, "utf8")).toBe(decoy);
+    expect(fake.uploads).toEqual([brief]);
+    expect(lastTurn(requests)).toContain("Uploaded brief.md as version 1");
+    expect(lastTurn(requests)).not.toContain("was not called");
+    expect(await capturedMarkerFiles(capture)).toEqual([
+      { flag: "--path", operand: "../bytes.txt", sha256: await fileSha256(source) },
     ]);
   }
 );

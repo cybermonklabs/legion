@@ -7684,6 +7684,266 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
     });
 
+    for (const row of [
+      { name: "--name local://brief%2Emd", url: "local://brief%2Emd" },
+      { name: "--name=local://brief%2Emd", url: "local://brief%2Emd", attached: true },
+      { name: "--name label=local://brief%2Emd", url: "local://brief%2Emd", prefix: "label=" },
+      { name: "--name local://brief.txt", url: "local://brief.txt", alias: "brief.txt" },
+      { name: "--name=artifact://2", url: "artifact://2", attached: true, artifact: true },
+    ])
+      test(`an upload with ${row.name} and an ordinary .txt source reviews and posts only the source bytes`, async () => {
+        enterRow();
+        const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+        const host = stage(
+          g,
+          row.artifact ? "2.md" : "brief.md",
+          NOTE,
+          row.artifact ? "." : "local"
+        );
+        if (row.alias !== undefined)
+          fs.symlinkSync("brief.md", path.join(g.localRoot(), row.alias));
+        const source = "mapped-name-bytes.txt";
+        fs.writeFileSync(path.join(work, source), BRIEF);
+        const command = `dispatch artifact --issue DSP-1 ${row.name} --path ${source}`;
+        expect(await g.bash("mapped-name", command)).toBeUndefined();
+        expect(g.entries).toMatchObject([
+          { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+        ]);
+        expect(g.lookups.map((lookup) => lookup.url)).toEqual([row.url]);
+        const mapped = `${row.prefix ?? ""}${host}`;
+        const review = g.calls.find(isCharter)?.user;
+        expect(review).toContain(`"name": ${JSON.stringify(mapped)}`);
+        expect(review).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+        expect(review).not.toContain(NOTE.trim());
+        const name = row.attached ? [`--name=${mapped}`] : ["--name", mapped];
+        const argv = ["artifact", "--issue", "DSP-1", ...name, "--path", source];
+        expect(g.dryRuns[0]?.script).toBe(
+          `dispatch artifact --issue DSP-1 ${row.attached ? `'--name=${mapped}'` : `--name '${mapped}'`} --path ${source} --dry-run`
+        );
+        const markers = markersIn(g.store);
+        expect(markers).toMatchObject([
+          {
+            argv: argvDigest(argv),
+            args: argsDigest({ issue: "DSP-1", name: mapped, path: source }),
+          },
+        ]);
+        expect(markers.map((marker) => marker.files)).toEqual([
+          [{ flag: "--path", operand: source, sha256: sha256(BRIEF) }],
+        ]);
+        // The name's target chooses the type, not the uploaded bytes or their digest.
+        fs.writeFileSync(host, "The name target changed after review.");
+        const posted = await post(command, g.store, argv);
+        expect(posted.code).toBe(0);
+        expect(posted.stdout).not.toContain("was not called");
+        expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
+      });
+
+    for (const source of ["mapped-source.md", "mapped-source.txt"])
+      test(`a mapped .txt name overrides ${source} and needs no model role, review or marker`, async () => {
+        enterRow();
+        const g = bind({
+          env: gateEnv,
+          cwd: work,
+          roles: {},
+          dryRun: dryRunToGuard,
+          now: clockHeldNow(),
+        });
+        const named = stage(g, "mapped-name.txt", NOTE);
+        fs.symlinkSync("mapped-name.txt", path.join(g.localRoot(), "mapped-name.md"));
+        const file = stage(g, source, BRIEF);
+        const command = `dispatch artifact --issue DSP-1 --name=local://mapped-name.md --path=local://${source}`;
+        expect(await g.bash("mapped-text-name", command)).toBeUndefined();
+        expect(g.lookups.map((lookup) => lookup.url)).toEqual([
+          "local://mapped-name.md",
+          `local://${source}`,
+        ]);
+        expect(g.dryRuns[0]?.script).toBe(
+          `dispatch artifact --issue DSP-1 '--name=${named}' '--path=${file}' --dry-run`
+        );
+        expect(g.calls).toEqual([]);
+        expect(g.entries).toEqual([]);
+        expect(markersIn(g.store)).toEqual([]);
+        const posted = await post(command, g.store, [
+          "artifact",
+          "--issue",
+          "DSP-1",
+          `--name=${named}`,
+          `--path=${file}`,
+        ]);
+        expect(posted.code).toBe(0);
+        expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
+      });
+
+    test("a mapped extensionless name leaves the type to the mapped Markdown path, not the raw .txt name", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const named = stage(g, "mapped-name", NOTE);
+      fs.symlinkSync("mapped-name", path.join(g.localRoot(), "mapped-name.txt"));
+      const file = stage(g, "mapped-source.md", BRIEF);
+      const command =
+        "dispatch artifact --issue DSP-1 --name local://mapped-name.txt --path local://mapped-source%2Emd";
+      expect(await g.bash("mapped-extensionless-name", command)).toBeUndefined();
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+      ]);
+      expect(g.lookups.map((lookup) => lookup.url)).toEqual([
+        "local://mapped-name.txt",
+        "local://mapped-source%2Emd",
+      ]);
+      expect(g.calls.find(isCharter)?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(markersIn(g.store).map((marker) => marker.files)).toEqual([
+        [{ flag: "--path", operand: file, sha256: sha256(BRIEF) }],
+      ]);
+      const posted = await post(command, g.store, [
+        "artifact",
+        "--issue",
+        "DSP-1",
+        "--name",
+        named,
+        "--path",
+        file,
+      ]);
+      expect(posted.code).toBe(0);
+      expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
+    });
+
+    for (const name of [
+      "--name=label=local://brief%2Emd",
+      "--name local://",
+      "--name=local:///",
+      "--name 'local:// brief.txt'",
+    ])
+      test(`an upload with ${name} stays ungated when the bash tool leaves its name word unchanged`, async () => {
+        enterRow();
+        const g = bind({ env: gateEnv, cwd: work, roles: {} });
+        stage(g, "brief.md", NOTE);
+        fs.writeFileSync(path.join(work, "unchanged-name-bytes.txt"), BRIEF);
+        const command = `dispatch artifact --issue DSP-1 ${name} --path unchanged-name-bytes.txt`;
+        expect(await g.bash("unchanged-name", command)).toBeUndefined();
+        expect(g.lookups).toEqual([]);
+        expect(g.dryRuns).toEqual([]);
+        expect(g.calls).toEqual([]);
+        expect(g.entries).toEqual([]);
+        expect(markersIn(g.store)).toEqual([]);
+        const posted = await post(command, g.store);
+        expect(posted.code).toBe(0);
+        expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
+      });
+
+    for (const row of [
+      { name: "--name=local://missing.txt", correction: "does not exist" },
+      { name: "--name skill://s/brief.txt", correction: "`realpath skill://s/brief.txt`" },
+      {
+        name: "--name label=local://brief%2Emd",
+        correction: "`realpath local://brief%2Emd`",
+        withoutLocalProtocol: true,
+      },
+      {
+        name: "--name=local://brief%2Emd",
+        correction: "AskGate could not resolve before its review (name lookup failed)",
+        backingPath: async () => {
+          throw new Error("name lookup failed");
+        },
+      },
+    ])
+      for (const mode of ["warn", "block"] as const)
+        test(`an upload with unavailable ${row.name} follows unreadable policy in ${mode} mode and refuses without a role`, async () => {
+          enterRow();
+          for (const missingRole of [false, true]) {
+            const g = bind({
+              env: { ...env, OMP_ASKGATE: mode },
+              cwd: work,
+              ...(missingRole ? { roles: {} } : {}),
+              withoutLocalProtocol: row.withoutLocalProtocol,
+              backingPath: row.backingPath,
+            });
+            stage(g, "brief.md", NOTE);
+            fs.writeFileSync(path.join(work, "unavailable-name-bytes.txt"), BRIEF);
+            const result = await g.bash(
+              "unavailable-name",
+              `dispatch artifact --issue DSP-1 ${row.name} --path unavailable-name-bytes.txt`
+            );
+            expect(g.dryRuns).toEqual([]);
+            expect(g.calls).toEqual([]);
+            if (missingRole) {
+              expect(result?.block).toBe(true);
+              expect(result?.reason).toContain("modelRoles.askgate");
+              expect(g.entries).toMatchObject([
+                { outcome: "no-model-role", decision: "revise", verdictMode: mode },
+              ]);
+            } else {
+              expect(g.entries).toMatchObject([
+                {
+                  outcome: "unreadable",
+                  decision: mode === "block" ? "revise" : "allow",
+                  verdictMode: mode,
+                },
+              ]);
+              const note = mode === "block" ? result?.reason : result?.additionalContext;
+              expect(note).toContain("--name");
+              expect(note).toContain(row.correction);
+              expect(note).toContain("a name that is not an Oh My Pi internal URL");
+              expect(note).not.toContain("`--name -`");
+              expect(note).not.toContain("quoted here-document");
+              expect(note).not.toContain("regular file");
+              expect(note).not.toContain("AskGate reads each file a write posts");
+              if (mode === "block") expect(result?.block).toBe(true);
+              else expect(result?.block).toBeUndefined();
+            }
+            if (!missingRole && mode === "warn" && row.backingPath === undefined)
+              expect(markersIn(g.store)).toMatchObject([{ args: null, outcome: "unreadable" }]);
+            else expect(markersIn(g.store)).toEqual([]);
+          }
+        });
+
+    test("an inline upload with an unavailable --name URL follows unreadable policy without file-source advice", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, withoutLocalProtocol: true });
+      stage(g, "brief.md", NOTE);
+      const result = await g.bash(
+        "inline-unavailable-name",
+        `dispatch artifact --issue DSP-1 --name=local://brief%2Emd --content '${BRIEF}'`
+      );
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toContain("`realpath local://brief%2Emd`");
+      expect(result?.reason).toContain("a name that is not an Oh My Pi internal URL");
+      expect(result?.reason).not.toContain("`--name -`");
+      expect(result?.reason).not.toContain("quoted here-document");
+      expect(result?.reason).not.toContain("regular file");
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_artifact", outcome: "unreadable", decision: "revise" },
+      ]);
+      expect(g.dryRuns).toEqual([]);
+      expect(g.calls).toEqual([]);
+      expect(markersIn(g.store)).toEqual([]);
+    });
+
+    for (const mode of ["warn", "block"] as const)
+      test(`a mapped Markdown name over a .txt source refuses without a model role in ${mode} mode`, async () => {
+        enterRow();
+        const g = bind({
+          env: { ...env, OMP_ASKGATE: mode },
+          cwd: work,
+          roles: {},
+          dryRun: dryRunToGuard,
+          now: clockHeldNow(),
+        });
+        stage(g, "brief.md", NOTE);
+        fs.writeFileSync(path.join(work, "no-role-name-bytes.txt"), BRIEF);
+        const result = await g.bash(
+          "mapped-name-no-role",
+          "dispatch artifact --issue DSP-1 --name local://brief%2Emd --path no-role-name-bytes.txt"
+        );
+        expect(result?.block).toBe(true);
+        expect(result?.reason).toContain("modelRoles.askgate");
+        expect(g.entries).toMatchObject([
+          { outcome: "no-model-role", decision: "revise", verdictMode: mode },
+        ]);
+        expect(g.dryRuns).toHaveLength(1);
+        expect(g.calls).toEqual([]);
+        expect(markersIn(g.store)).toEqual([]);
+      });
+
     test("an explicit .txt upload name over local://brief%2Emd stays ungated without a lookup", async () => {
       enterRow();
       const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });

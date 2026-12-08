@@ -100,9 +100,11 @@
 //     as written (a scheme the session does not serve, `https://`) names no file of the session
 //     and is refused too, and so is one whose lookup failed: the host refused it, or it gave no
 //     answer within the lookups' one budget, 20 s or what is left of the reads' half when that is
-//     less, which the gate's own timer keeps, since the host's handlers read no signal. A failed
-//     lookup on any other word mints no marker, since the gate cannot tell the word the CLI
-//     receives.
+//     less, which the gate's own timer keeps, since the host's handlers read no signal. An upload's
+//     `--name` URL whose mapping is missing, unavailable or failed takes the same unreadable
+//     policy, even for inline content, but its note suggests a resolved name or a name that is not
+//     an internal URL, not a file source. A failed lookup on any remaining word mints no marker,
+//     since the gate cannot tell the word the CLI receives.
 //     The gate reads a regular file alone: a missing file, a directory, a device, a FIFO and
 //     `/dev/stdin` are refused as `unreadable` before any read, with the advice to send the
 //     call again in a later message when an earlier call of the same message writes the file.
@@ -325,6 +327,7 @@ import {
   type GivenWords,
   isUrlPath,
   type UrlCaller,
+  urlArgument,
 } from "./url-inputs";
 
 const SCOPED_DEVICES = [
@@ -1422,17 +1425,40 @@ function reviewedWrite(name: string, flags: readonly Word[]): boolean {
 
 const flagName = (flag: Word) => flag.value.split("=", 1)[0];
 
+/** A flag's operand and the whole argv word the bash tool maps, attached with `=` or separate. */
+function flagValue(
+  flags: readonly Word[],
+  name: string
+): { value: string; literal: boolean; word: string } | undefined {
+  const at = flags.findIndex((flag) => flagName(flag) === name);
+  if (at === -1) return undefined;
+  const flag = flags[at];
+  const eq = flag.raw.indexOf("=");
+  const word =
+    eq === -1
+      ? flags[at + 1]
+      : { raw: flag.raw.slice(eq + 1), value: flag.value.slice(flag.value.indexOf("=") + 1) };
+  if (word === undefined) return undefined;
+  return {
+    value: word.value,
+    literal: scanWord(word.raw, 0).unread.length === 0,
+    word: eq === -1 ? word.value : flag.value,
+  };
+}
+
 /**
  * Whether an upload's words leave it possibly a markdown document: inline text, a name or path read
  * from a file, or a name or path that is not literal (an expansion, a glob), or a literal name and
  * path that make one by the CLI's own predicate (`uploadIsDocument`, which reads the name as
  * `uploadTypeFrom` does, trimmed as Dispatch trims it with Go's `strings.TrimSpace`,
- * `goTrimSpace`, and the path as the CLI resolves it). A path-dependent name over a URL stays
- * possible until `readArgs` classifies the mapped path; the URL's spelling cannot decide its type.
- * Otherwise only literal words that predicate answers no to are not one: a name with an extension
- * other than .md or .markdown, whatever the path (`--name cases.txt --path cases.md`), or a name
- * with no extension and a path that, resolved, does not end in .md or .markdown (`notes.md/`
- * resolves to notes.md, and is one). An upload with
+ * `goTrimSpace`, and the path as the CLI resolves it). A URL-shaped name, or a path-dependent name
+ * over a URL, stays possible until `readArgs` classifies both mapped values: the URL's spelling
+ * cannot decide its type. The URL is recognised in the whole argv word (`urlArgument`), since the
+ * bash tool maps an attached flag's value differently from a separate word. Otherwise only literal
+ * words that predicate answers no to are not one: an unmapped name with an extension other than
+ * .md or .markdown, whatever the path (`--name cases.txt --path cases.md`), or a name with no
+ * extension and a path that, resolved, does not end in .md or .markdown (`notes.md/` resolves to
+ * notes.md, and is one). An upload with
  * no `--name` is one the CLI refuses before it sends, and one with a name but no `--path` and no
  * inline text makes an empty document, which writes no text and which the CLI's predicate does
  * not gate either.
@@ -1449,23 +1475,15 @@ const flagName = (flag: Word) => flag.value.split("=", 1)[0];
 export function uploadMayBeDocument(flags: readonly Word[]): boolean {
   if (flags.some((flag) => [...INLINE_FLAGS, ...INDIRECT_FLAGS].includes(flagName(flag))))
     return true;
-  const flagValue = (name: string): { value: string; literal: boolean } | undefined => {
-    const at = flags.findIndex((flag) => flagName(flag) === name);
-    if (at === -1) return undefined;
-    const flag = flags[at];
-    const eq = flag.raw.indexOf("=");
-    const word =
-      eq === -1
-        ? flags[at + 1]
-        : { raw: flag.raw.slice(eq + 1), value: flag.value.slice(flag.value.indexOf("=") + 1) };
-    if (word === undefined) return undefined;
-    return { value: word.value, literal: scanWord(word.raw, 0).unread.length === 0 };
-  };
-  const named = flagValue("--name");
-  const file = flagValue("--path");
+  const named = flagValue(flags, "--name");
+  const file = flagValue(flags, "--path");
   if (named === undefined || file === undefined) return false;
   if (!named.literal || !file.literal) return true;
-  if (uploadTypeFrom(named.value) === "path" && isUrlPath(file.value)) return true;
+  if (
+    urlArgument(named.word) !== undefined ||
+    (uploadTypeFrom(named.value) === "path" && urlArgument(file.word) !== undefined)
+  )
+    return true;
   if (!path.isAbsolute(file.value) && path.resolve("/", file.value) === "/") return true;
   return uploadIsDocument({ name: named.value, path: file.value }, "/");
 }
@@ -1501,6 +1519,8 @@ export interface ScopedCommand {
   unsafeFile?: UnsafeFile;
   /** A `dispatch artifact` upload of a markdown document, reviewed against failure 10 alone. */
   upload?: true;
+  /** The name's value and actual argv word: mapping it may decide the type, but posts no bytes. */
+  uploadName?: { value: string; word: string };
   /** A leading `cd` changes where relative file operands resolve. */
   changesDirectory?: true;
   /**
@@ -1631,6 +1651,7 @@ export function scopedCommand(command: unknown): ScopedCommand | undefined {
   }
   const commandHead = words.map((word) => word.raw).join(" ");
   const upload = name.value === UPLOAD_COMMAND;
+  const uploadName = upload ? flagValue(kept, "--name") : undefined;
   const files = fileInputs(positioned.slice(lead + 1), upload);
   const unsafeFile =
     files.unsafeFile ??
@@ -1674,6 +1695,7 @@ export function scopedCommand(command: unknown): ScopedCommand | undefined {
     ...(files.stdinFileFlag === undefined ? {} : { stdinFileFlag: files.stdinFileFlag }),
     ...(unsafeFile === undefined ? {} : { unsafeFile }),
     ...(upload ? { upload: true as const } : {}),
+    ...(uploadName === undefined ? {} : { uploadName }),
     ...(cdEnd === undefined ? {} : { changesDirectory: true as const }),
     ...(leadingCd !== undefined && /^\/+$/.test(leadingCd)
       ? { cdToSessionDirectory: true as const }
@@ -2411,16 +2433,15 @@ function resendFlags(flag: string): { stdin: string; regular: string } {
   return { stdin: flag, regular: `\`${flag}\`` };
 }
 /**
- * What a literal `dispatch` write whose file the gate cannot read tells the agent. In `block`
- * mode the write was not sent, and this is the call's refusal. In `warn` mode the call ran with no
- * review, and this is its note. A file missing or not safe to read when the gate ran
- * (`inMessage`) can be one a call earlier in the same message writes: Oh My Pi runs the gate for
- * every call of a message before any of them runs, so the text says to send the call again in a
- * later message.
+ * What a literal `dispatch` write whose file or upload name the gate cannot resolve tells the
+ * agent. In `block` mode the write was not sent, and this is the call's refusal. In `warn` mode the
+ * call ran with no review, and this is its note. A file missing or not safe to read when the gate
+ * ran (`inMessage`) can be one a call earlier in the same message writes: Oh My Pi runs the gate
+ * for every call of a message before any of them runs, so the text says to send the call again in
+ * a later message. An upload's `--name` is not a file source, so its advice names no source flag.
  */
 function renderUnreadable({ file }: UnreadableCommand, mode: Mode): string {
   const ran = mode === "warn";
-  const { stdin, regular } = resendFlags(file.flag);
   // The file refusals come after AskGate read the call: to find where a relative operand resolves
   // it ran the command's own `cd` and `pwd -P`, and for some calls the command with `--dry-run`.
   // Neither sends anything, and nothing else in the call ran, so the claim here says that and not
@@ -2428,10 +2449,17 @@ function renderUnreadable({ file }: UnreadableCommand, mode: Mode): string {
   const read = ran
     ? "The call ran unreviewed."
     : "The write was not sent. To read the call AskGate ran at most the command's own `cd` and `pwd -P`, and the command with `--dry-run`, which send nothing; nothing else in the call ran.";
-  const later = file.inMessage
-    ? " AskGate reads each file a write posts before any call of the same message runs. If a call earlier in this message writes or changes the file, send this call again in a later message. Else send"
-    : " AskGate reads and posts only a regular file. Send";
-  const body = `AskGate ${ran ? "did not review" : "did not send"} this call: \`${file.flag}\` names ${JSON.stringify(file.path)}, which ${file.reason}.${later} the text with \`${stdin} -\` and a quoted here-document (\`<<'EOF'\`), or name a regular file with ${regular}. ${read}`;
+  let advice: string;
+  if (file.flag === "--name")
+    advice = " Send this call again with a name that is not an Oh My Pi internal URL.";
+  else {
+    const { stdin, regular } = resendFlags(file.flag);
+    const later = file.inMessage
+      ? " AskGate reads each file a write posts before any call of the same message runs. If a call earlier in this message writes or changes the file, send this call again in a later message. Else send"
+      : " AskGate reads and posts only a regular file. Send";
+    advice = `${later} the text with \`${stdin} -\` and a quoted here-document (\`<<'EOF'\`), or name a regular file with ${regular}.`;
+  }
+  const body = `AskGate ${ran ? "did not review" : "did not send"} this call: \`${file.flag}\` names ${JSON.stringify(file.path)}, which ${file.reason}.${advice} ${read}`;
   return ran
     ? `<advisor-gate advisor="AskGate" outcome="unreadable">\n${body}\n</advisor-gate>`
     : body;
@@ -2909,10 +2937,10 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       effect: "none",
     };
     /**
-     * A literal call whose file the gate cannot read: a judgment on one call's file, not a gate
-     * that failed. `block` mode refuses it before it sends, so the agent sends the text in a form
-     * AskGate reads; `warn` mode runs it and hands the same explanation back as context, with the
-     * entry recording `unreadable` and `allow`. Neither counts toward the halt.
+     * A literal call whose file or upload-name mapping the gate cannot read: a judgment on that
+     * input, not a gate that failed. `block` mode refuses it before it sends, so the agent sends
+     * the input in a form AskGate reads; `warn` mode runs it and hands the same explanation back
+     * as context, with the entry recording `unreadable` and `allow`. Neither counts toward the halt.
      */
     const unreadableCall = (found: UnreadableCommand, mode: Mode): Decision =>
       mode === "block"
@@ -3457,13 +3485,12 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // written, index by index, since the bash tool renames no flag: a refusal names the operand
       // as written, and the path the bash tool gives where that differs.
       const inputs = fileOperands(scoped.argv.map((word) => given.words.get(word) ?? word));
-      const refuseFile = (
-        index: number,
+      const refuseInput = (
+        { flag, operand }: { flag: string; operand: string },
         reason: string,
-        inMessage = false
+        inMessage = false,
+        gives = operand
       ): { unreadable: UnreadableCommand } => {
-        const { flag, operand } = scoped.fileInputs[index];
-        const gives = inputs[index].operand;
         return {
           unreadable: {
             tool: scoped.tool,
@@ -3480,29 +3507,45 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
           },
         };
       };
-      // The word that holds each operand is the operand, or its flag, `=` and the operand. A lookup
-      // of it that failed (`failed`): the gate cannot tell the file the command reads. A URL no
+      const refuseFile = (index: number, reason: string, inMessage = false) =>
+        refuseInput(scoped.fileInputs[index], reason, inMessage, inputs[index].operand);
+      // A lookup that failed (`failed`): the gate cannot tell the value the command receives. A URL no
       // file backs (`missing`): it does not exist, which a call earlier in the message can change,
       // or it is a link whose target is another scheme's URL, which the handler does not follow
       // and the path `realpath` prints for the URL names. A URL the bash tool maps and the gate
       // cannot (`unresolved`): the gate reads nothing for it, and the agent can name the file by
       // the path `realpath` prints for the URL in a bash call.
-      for (const [index, { flag, operand }] of scoped.fileInputs.entries()) {
-        const message = given.failed.get(operand) ?? given.failed.get(`${flag}=${operand}`);
+      const refuseMapping = (word: string, file: { flag: string; operand: string }) => {
+        const message = given.failed.get(word);
         if (message !== undefined)
-          return refuseFile(index, `AskGate could not resolve before its review (${message})`);
-        if (given.missing.has(operand) || given.missing.has(`${flag}=${operand}`))
-          return refuseFile(
-            index,
-            `does not exist. If it is a link to another Oh My Pi URL, send the call again with the path that \`realpath ${operand}\` prints in a bash call`,
+          return refuseInput(file, `AskGate could not resolve before its review (${message})`);
+        const url = urlArgument(word)?.url ?? file.operand;
+        if (given.missing.has(word))
+          return refuseInput(
+            file,
+            `does not exist. If it is a link to another Oh My Pi URL, send the call again with the path that \`realpath ${url}\` prints in a bash call`,
             true
           );
-        const scheme = given.unresolved.get(operand) ?? given.unresolved.get(`${flag}=${operand}`);
+        const scheme = given.unresolved.get(word);
         if (scheme !== undefined)
-          return refuseFile(
-            index,
-            `is an Oh My Pi \`${scheme}://\` URL, whose file AskGate cannot find as the bash tool does. Send the call again with the file's path, which \`realpath ${operand}\` prints in a bash call`
+          return refuseInput(
+            file,
+            `is an Oh My Pi \`${scheme}://\` URL, whose file AskGate cannot find as the bash tool does. Send the call again with the file's path, which \`realpath ${url}\` prints in a bash call`
           );
+        return undefined;
+      };
+      // The mapped name can change the upload's type even when its raw extension says otherwise.
+      // It must be known before the dry run decides, but its target's bytes are no upload source.
+      if (scoped.uploadName !== undefined) {
+        const { word, value } = scoped.uploadName;
+        const refused = refuseMapping(word, { flag: "--name", operand: value });
+        if (refused !== undefined) return refused;
+      }
+      // The word that holds each file operand is the operand, or its flag, `=` and the operand.
+      for (const file of scoped.fileInputs) {
+        const refused =
+          refuseMapping(file.operand, file) ?? refuseMapping(`${file.flag}=${file.operand}`, file);
+        if (refused !== undefined) return refused;
       }
       // A URL the bash tool gives the command as written: a scheme that backs no file, or a root
       // that names nothing. The CLI would read it as a relative path, no file of the session.
