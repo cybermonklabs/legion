@@ -6,4 +6,4 @@ body: |-
   ungrouped creation pages use the creation-time index.
 time: 2026-12-06T13:59:35Z
 custom:
-    Issue: INFRA-8202
+    Issue: pr7559

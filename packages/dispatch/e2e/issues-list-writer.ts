@@ -1,11 +1,11 @@
 /** The live events check c-fast's loads and presses run under (`e2e/issues-list-speed.e2e.ts`):
- *  ten times today's rate, 9.2 events a second (INFRA-7106's R2, dispatch://INFRA-7106/spec@v6:
+ *  ten times today's rate, 9.2 events a second (the R2 load contract, spec v6:
  *  79,142 events a day, times ten), spread over the seeded shape's issues, asks and agents in
  *  proportion to the counts the shape holds of each, as R2 asks ("The events are spread over the
  *  shape's issues, asks and agents, with a share about the page's own issue in proportion to its
  *  size"; /issues has no issue of its own, so the shown rows take the share their count gives).
  *
- *  INFRA-7106's own event writer has not merged here, so this one writes through the server's own
+ *  The event writer that R2 names has not merged here, so this one writes through the server's own
  *  routes, as the plan's "Events in the measure" says, each write appending a live event:
  *
  *  - an issue's title, label, status (backlog and todo, which every issue may take) or rank (between

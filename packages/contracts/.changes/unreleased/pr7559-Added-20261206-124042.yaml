@@ -5,4 +5,4 @@ body: |-
   visibility write, available only with test hooks enabled.
 time: 2026-12-06T12:40:42Z
 custom:
-    Issue: INFRA-8202
+    Issue: pr7559

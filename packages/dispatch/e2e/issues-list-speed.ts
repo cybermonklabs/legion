@@ -1,5 +1,5 @@
-/** What check c-fast of dispatch://INFRA-8202 measures with, beside its spec
- *  (`e2e/issues-list-speed.e2e.ts`): the run's inputs, INFRA-7106's R2 machine and network, the
+/** What check c-fast of the Issues list contract measures with, beside its spec
+ *  (`e2e/issues-list-speed.e2e.ts`): the run's inputs, the R2 machine and network contract, the
  *  16 lists of the view all, one timed read of one page of one of them, the readings' files and
  *  the percentiles the bounds are read at.
  *
@@ -134,7 +134,7 @@ export function hasInput(variable: string): boolean {
   return directoryOf(variable) !== undefined;
 }
 
-/** INFRA-7106's R2 network: 150 ms of latency and 9,216 kbit/s each way on every request. The
+/** The R2 network contract: 150 ms of latency and 9,216 kbit/s each way on every request. The
  *  rate is converted as Lighthouse converts its own (`throughputKbps * 1024 / 8` bytes a second),
  *  since 9,216 is Lighthouse's desktop 10,240 kbit/s times its DevTools factor of 0.9. */
 const R2 = {

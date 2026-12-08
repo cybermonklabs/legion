@@ -1,7 +1,7 @@
 /** The seed, the page hooks and the reference order the browser rows of the Issues list
  *  (`/issues`) share: c-list (`issues-list.e2e.ts`), c-controls (`issues-list-controls.e2e.ts`),
  *  c-quiet (`issues-list-events.e2e.ts`), c-move (`issues-list-move.e2e.ts`) and c-server
- *  (`issues-list-server.e2e.ts`) of dispatch://INFRA-8202's Verification document. This module
+ *  (`issues-list-server.e2e.ts`) of the Issues list's Verification document. This module
  *  holds no row.
  *
  *  **The seed** is the Verification document's: projects A and B, public, and C, made private
@@ -12,7 +12,7 @@
  *  priority with b1 directly before b2 in the one board order, and session claims on shown issues,
  *  so the holder column draws a session. C holds issues of each kind R must not be shown: assigned
  *  to bob, pinned by bob before C went private, labelled L, in triage and not. Every write goes
- *  through the server's own routes (INFRA-6727's R7), at most `WRITES_IN_FLIGHT` at once.
+ *  through the server's own routes (the server-route write requirement R7), at most `WRITES_IN_FLIGHT` at once.
  *
  *  **The page hooks** are the contract the list is built to (plan v15, "Decisions of this plan";
  *  the control labels are `web/src/features/issues-list/list-declaration.ts`'s):

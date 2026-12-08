@@ -1,4 +1,4 @@
-/** Check c-controls of dispatch://INFRA-8202 ("the Issues list across projects at /issues"): the
+/** Check c-controls of the Issues list across projects at /issues: the
  *  sidebar's Issues row opens `/issues`; each view, each filter, each grouping and each order is
  *  set with the page's own control, which writes it into the address and sends it to the server,
  *  and the rows are what the server answers for it; each such address opened directly as a new

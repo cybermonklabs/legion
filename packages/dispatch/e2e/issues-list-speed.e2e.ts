@@ -1,11 +1,11 @@
 /**
- * Check c-fast of dispatch://INFRA-8202, built to verification.md v12: the Issues list at
+ * Check c-fast of the Issues list contract, built to verification.md v12: the Issues list at
  * /issues at ten times today's issues (R5, "Fast at ten times today's issues").
  *
  * Every row skips unless the run names the shape it seeded (`DISPATCH_E2E_SPEED_SHAPE`), so the
  * browser lane in CI lists the rows and runs none: the readings take a seed of 221,230 issues in
  * 24 projects, which dispatch-seed writes in a Job of the deployment's build cluster, and the
- * machine and network of INFRA-7106's R2. `e2e/README.md`, "The Issues list's speed check",
+ * R2 machine and network contract. `e2e/README.md`, "The Issues list's speed check",
  * gives the commands that Job runs; `e2e/issues-list-speed.ts` names every input.
  *
  * The rows read the seed the Job wrote and write nothing but what they measure, so this file

@@ -4,4 +4,4 @@ body: |-
   sorts, and none, project, status and priority groupings on both list routes.
 time: 2026-12-06T13:59:35Z
 custom:
-    Issue: INFRA-8202
+    Issue: pr7559

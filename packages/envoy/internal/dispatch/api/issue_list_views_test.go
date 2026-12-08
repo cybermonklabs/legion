@@ -556,7 +556,7 @@ func (node creationPlanNode) provablyEmpty() bool {
 	return true
 }
 
-// requireCreationPageWalk holds the plan of a creation page to dispatch://INFRA-8202/comment/74e209c1-2fb3-4674-a4d1-1c598b704aba:
+// requireCreationPageWalk holds the plan of a creation page to the creation-order paging contract:
 // page selection, the `page` term and every term it reads, reads issues_created_order and holds no
 // Sort. A Sort after page selection is allowed only where its input comes from the selected page:
 // it reads the page or a term that does (the page's rows or rows attached to them), or the planner

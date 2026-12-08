@@ -1,4 +1,4 @@
-/** Check c-move of dispatch://INFRA-8202 ("the Issues list across projects at /issues"): in the
+/** Check c-move of the Issues list across projects at /issues: in the
  *  view all, in the one board order with no grouping, R moves a1 of A between b1 and b2 of B by
  *  Shift+J and Shift+K and by drag, sees it there while the PATCH is held 2 s, and finds it there
  *  in the server's list with each board keeping its own project's order; a drag onto neighbours

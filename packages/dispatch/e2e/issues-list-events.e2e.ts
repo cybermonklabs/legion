@@ -1,4 +1,4 @@
-/** Check c-quiet of dispatch://INFRA-8202 (verification.md v14, plan v22): `/issues`, open in the
+/** Check c-quiet of the Issues list contract (verification.md v14, plan v22): `/issues`, open in the
  *  view all in the one board order as R and scrolled until three pages are loaded, reads the list
  *  only for what an event can change: none in five minutes with no write; the changed page once
  *  for a retitle; none for an event of C, also one that would move an issue into the view triage;

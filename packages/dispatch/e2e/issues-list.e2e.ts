@@ -1,4 +1,4 @@
-/** Check c-list of dispatch://INFRA-8202 ("the Issues list across projects at /issues"): R reads
+/** Check c-list of the Issues list across projects at /issues: R reads
  *  each view of `/issues` to its end a page at a time, then the view all without L, grouped by
  *  project in the one board order, through a reload and back and forward; and the list's empty,
  *  loading and error states with the retry. The rows, the seed and the reference order are

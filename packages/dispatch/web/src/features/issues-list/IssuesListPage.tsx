@@ -8,7 +8,7 @@ import { IssuesListControls } from "./IssuesListControls";
 import { useListAddress } from "./list-address";
 
 /**
- * `/issues`: the Issues list across every project the reader may see (dispatch://INFRA-8202).
+ * `/issues`: the Issues list across every project the reader may see.
  * Its groups, in this order, each on a line of its own: Heading (the page's name), then the
  * Issues table's listing across projects (`IssuesTable`'s `{ across }`), whose own groups are
  * Controls (`IssuesListControls`: the view chips, the filters, the grouping and the order),

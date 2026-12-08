@@ -474,9 +474,9 @@ server for every row of its stack, so the project sets `default: false`, `worker
 
 ## The Issues list's speed check
 
-`e2e/issues-list-speed.e2e.ts` is check c-fast of the Issues list at `/issues`
-(dispatch://INFRA-8202): the page reads at depth, the loads and presses, and the tab's work at
-today's size and at ten times, each under INFRA-7106's R2 machine and network (Chromium slowed 2
+`e2e/issues-list-speed.e2e.ts` is check c-fast of the Issues list at `/issues`:
+the page reads at depth, the loads and presses, and the tab's work at
+today's size and at ten times, each under the R2 machine and network contract (Chromium slowed 2
 times at 1440x900 and 4 times at 390x844, 150 ms of latency and 9,216 kbit/s each way).
 Every row skips unless `DISPATCH_E2E_SPEED_SHAPE` names the shape a run seeded, so the browser
 lane lists them and runs none. Its readings need ten times today's issues, which no issue pod

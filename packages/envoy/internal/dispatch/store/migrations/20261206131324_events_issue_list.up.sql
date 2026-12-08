@@ -1,6 +1,6 @@
 -- 20261206131324_events_issue_list.up.sql
 --
--- dispatch://INFRA-8202: the list fields of the issue an event belongs to, as the event's write
+-- Event-time issue-list contract: the list fields of the issue an event belongs to, as the event's write
 -- left them.
 --
 --   issue_list   on an event an issue owns (issue_key set), the object

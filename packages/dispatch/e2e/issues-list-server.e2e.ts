@@ -1,4 +1,4 @@
-/** Check c-server of dispatch://INFRA-8202 ("the Issues list across projects at /issues"): R
+/** Check c-server of the Issues list across projects at /issues: R
  *  reads `GET /api/v2/issues`, the route the list reads, through R's own signed-in browser context
  *  (`context.request`, which carries that context's session), with the assignee filter `me`, the
  *  label exclusion of L, and each order with and without each grouping, each to its last page;
