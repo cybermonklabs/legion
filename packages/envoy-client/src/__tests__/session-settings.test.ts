@@ -90,7 +90,7 @@ describe("sessionConfigFile", () => {
 
 describe("sessionSettings", () => {
   // Each section's command waits for the other's to have started: read one after the other, the
-  // first would run out its 10 s and fail, which is what a session start waited for in turn.
+  // first would run out its 10 s and fail.
   test("reads Dispatch and Envoy at once, each section's `!` command running beside the other's", async () => {
     const home = tempDir();
     const dispatchStarted = path.join(home, "dispatch-started");
