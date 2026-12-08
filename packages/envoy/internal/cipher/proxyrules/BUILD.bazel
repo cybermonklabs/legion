@@ -3,7 +3,12 @@ load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 go_library(
     name = "proxyrules",
-    srcs = ["airlock.go"],
+    srcs = [
+        "airlock.go",
+        "scope.go",
+        "target.go",
+        "target_spelling.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/fold"],
@@ -14,6 +19,9 @@ go_test(
     srcs = [
         "airlock_fuzz_test.go",
         "airlock_test.go",
+        "scope_test.go",
+        "target_spelling_test.go",
+        "target_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":proxyrules"],

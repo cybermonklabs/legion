@@ -9,6 +9,9 @@ go_library(
 
 go_test(
     name = "serverwait_test",
-    srcs = ["serverwait_test.go"],
+    srcs = [
+        "serverwait_test.go",
+        "waitable_test.go",
+    ],
     embed = [":serverwait"],
 )
