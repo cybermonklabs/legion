@@ -1272,6 +1272,45 @@ func TestCensusAdmitsTheMeaningArmIndexesAtAnyTableSize(t *testing.T) {
 	}
 }
 
+// The census a deploy takes before the two migrations of a project's delivery-rank setting admits
+// both and finds neither touching projects, whose reads production's serving release holds almost
+// always, so a migration that locks projects above a reader's ACCESS SHARE waits behind them
+// (TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects). Over production's
+// database (openBeforeTheRankOrderSetting, first false), holding projects, the census of the whole
+// embedded set, under the options store.Census gives (pgmigrate.CensusOptions{}), holds exactly
+// those two pending, neither refused, and no table any pending entry touches is projects. The
+// first text of 20261201141645, an ALTER TABLE of projects, touches it.
+func TestCensusAdmitsTheProjectRankOrderMigrationsTouchingNoProjects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openBeforeTheRankOrderSetting(t, false)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice'), ('WEB', 'Web', 'bob')
+	`); err != nil {
+		t.Fatalf("create the projects: %v", err)
+	}
+	report, err := census(ctx, store.Pool.Config().ConnString(), migrationFiles, pgmigrate.CensusOptions{})
+	if err != nil {
+		t.Fatalf("census: %v", err)
+	}
+	text := reportText(report)
+	var pending []int
+	for _, entry := range report.Pending {
+		pending = append(pending, entry.Migration.Version)
+		if len(entry.Refusals) != 0 {
+			t.Errorf("the census refuses %s: %q; report:\n%s", entry.Migration.Name, entry.Refusals, text)
+		}
+		for _, table := range entry.Tables {
+			if table.Name == "projects" {
+				t.Errorf("%s touches projects (%+v), want no lock on it above ACCESS SHARE; report:\n%s", entry.Migration.Name, table, text)
+			}
+		}
+	}
+	if want := []int{rankOrderVersion, rankOrderCarryVersion}; !slices.Equal(pending, want) {
+		t.Fatalf("the census holds %v pending, want exactly %v; report:\n%s", pending, want, text)
+	}
+}
+
 // The carry of the old column's request keys, 20261206082611, leaves a later pending migration of
 // its release the exemptions of the census. A statement that names a relation of pg_catalog takes
 // every table-size exemption, a concurrent index build's among them, from each pending migration

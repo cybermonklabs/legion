@@ -35,6 +35,12 @@
     "approval_artifact": {
       "$ref": "#/components/schemas/AskAnchorArtifact"
     },
+    "approval_gate": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalGateLine"
+      },
+      "type": "array"
+    },
     "artifact_id": {
       "type": [
         "null",

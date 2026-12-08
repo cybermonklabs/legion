@@ -3086,7 +3086,7 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 // The lines the keyword fill (textversions.Run) logs as it takes its hold and as it stands by for
 // the hold of another process, and the line a process logs at boot when DISPATCH_SEARCH_FILL=off
 // keeps it from starting the fill. This file and the multiprocess rows (multiprocess_test.go) read
-// them. The deferral is written out here rather than taken from main.go's searchFillDeferredLine,
+// them. The deferral is written out here rather than taken from startup_database.go's searchFillDeferredLine,
 // so the test holds the text an operator reads in the boot log.
 const (
 	keywordFillTookLine     = `msg="dispatch: the keyword fill took its hold; this process fills the keyword table"`
@@ -3096,7 +3096,7 @@ const (
 
 // quickProcessHeartbeat is the registry pace (DISPATCH_TEST_PROCESS_HEARTBEAT) of a test process
 // that waits for the registry to admit or refuse it, in place of production's five seconds: the
-// live window stays three beats of it (cmd/dispatch/main.go), so a refused process waits four
+// live window stays three beats of it (cmd/dispatch/startup_preflight.go), so a refused process waits four
 // seconds for its refuser to lapse where a deployment's waits twenty, and a killed process's row
 // lapses three seconds after its last beat where a deployment's lapses fifteen. A test at this
 // pace waits no production period out, and the order of the registry's steps is the same at

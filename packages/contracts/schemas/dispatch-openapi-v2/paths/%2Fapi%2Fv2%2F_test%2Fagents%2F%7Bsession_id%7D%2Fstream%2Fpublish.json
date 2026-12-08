@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Test hook: publish one frame to a session's conversation viewers on every process.",
+    "description": "Test hook: publish one frame or seed an earlier page on every process's in-memory agent relay.",
     "operationId": "postApiV2TestAgentsBySessionIdStreamPublish",
     "parameters": [
       {
@@ -19,6 +19,13 @@
         }
       },
       {
+        "name": "before",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
         "name": "session",
         "in": "query",
         "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -28,7 +35,7 @@
       }
     ],
     "requestBody": {
-      "description": "the frame to publish, read whole and published unparsed; under ?as=responder it is read as {\"responding\": bool} instead",
+      "description": "the frame or history page, read whole without parsing; under ?as=responder it is read as {\"responding\": bool} instead",
       "content": {
         "application/json": {
           "schema": {

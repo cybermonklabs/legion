@@ -4,6 +4,12 @@
     "anchor": {
       "$ref": "#/components/schemas/Anchor"
     },
+    "approval_gate": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalGateLine"
+      },
+      "type": "array"
+    },
     "deleted_at": {
       "format": "date-time",
       "type": "string"

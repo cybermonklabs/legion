@@ -13,6 +13,12 @@
       "format": "int64",
       "type": "integer"
     },
+    "approval_gate": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalGateLine"
+      },
+      "type": "array"
+    },
     "artifacts": {
       "items": {
         "$ref": "#/components/schemas/ArtifactWithTrees"
