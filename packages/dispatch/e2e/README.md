@@ -391,24 +391,6 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
-`e2e/tools/forced-bounded-diagnostic.sh` forces the timeout diagnostics of two bounded rows: the generic bounded child and the public leg's T5 relay hold.
-Each row then names its own forced timeout, so its result does not rely on machine load.
-Run it from the repository root: `bash packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh`.
-At the head, it runs the checked-in tests of the two diagnostics, in `e2e/__tests__/bounded-subprocess.test.ts` and `e2e/__tests__/outside-agent-public.test.ts`, with `bun run test:harness`.
-At the merge base, set `BASE_DIR` to the directory you run it from, and set `FORCED_HEAD_DIR` to the root of a checkout of the head.
-Before it runs the tests, the script copies three files from the head into the base: the two test files and `e2e/__tests__/outside-agent-fixture.ts`.
-The public test imports that fixture.
-The script copies no `e2e/__tests__/bounded-subprocess.ts`.
-The fixture runs no leg and imports no `bounded-subprocess.ts`.
-So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
-It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
-
-The held-relay diagnostic in `e2e/__tests__/outside-agent-public.test.ts` keeps `publicRun`'s 240 s guard over startup and the whole child run.
-Its 5 s `publicT5Diagnostic` guard starts when stderr first contains `outside-agent-public: T5: window open for up to`; the earlier deadline stops the child.
-If that text never arrives, `publicRun` still stops the child and reports the timeout.
-At a base whose `runBounded` has no `after` option, which starts that 5 s guard, `e2e/tools/forced-bounded-diagnostic.sh` can give no verdict.
-There `publicRun` stops the copied public row's leg, and the row fails on the guard its timeout names, so where the generic row passes, the script exits 2.
-
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
