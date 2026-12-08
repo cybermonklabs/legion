@@ -54,6 +54,7 @@ go_test(
         "project_standing_test.go",
         "signin_status_test.go",
         "store_test.go",
+        "supersede_test.go",
     ],
     embed = [":store"],
     deps = [

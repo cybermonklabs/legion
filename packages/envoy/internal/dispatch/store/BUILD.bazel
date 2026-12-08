@@ -73,6 +73,7 @@ go_test(
     srcs = [
         "agent_artifacts_migration_test.go",
         "agent_token_scopes_p0_migration_test.go",
+        "apply_order_history_test.go",
         "apply_order_test.go",
         "approval_hand_back_migrations_test.go",
         "architecture_sources_per_repo_migration_test.go",
@@ -209,6 +210,8 @@ go_test(
         "statement_timeout_test.go",
         "store_clock_test.go",
         "store_test.go",
+        "supersede_every_database_test.go",
+        "supersede_test.go",
         "template_ladder_test.go",
         "text_versions_plan_test.go",
         "text_versions_test.go",
