@@ -508,8 +508,26 @@ echo "dev-oidc-issuer: issuer listening url=http://127.0.0.1:$$" >&2
 ISSUER
       ;;
     cipherd)
-      cat >"$target" <<'BROKER'
-#!/usr/bin/env bash
+      printf '#!/usr/bin/env bash\nmigrate_status=%q\n' "${DEV_STACK_TEST_MIGRATE_STATUS:-0}" >"$target"
+      cat >>"$target" <<'BROKER'
+database="${BROKER_DATABASE_URL:?}"
+database="${database%%\?*}"
+database="${database##*/}"
+calls="${0%/*}/.broker-calls"
+marker="${0}.migrated-${database}"
+if [[ $# -eq 1 && "$1" == migrate ]]; then
+  printf 'migrate %s\n' "$database" >>"$calls"
+  [[ "$migrate_status" -eq 0 ]] || exit "$migrate_status"
+  printf '%s' "$BROKER_DATABASE_URL" >"$marker"
+  printf 'migrated %s\n' "$database" >>"$calls"
+  exit 0
+fi
+[[ $# -eq 0 ]] || exit 2
+printf 'serve %s\n' "$database" >>"$calls"
+if [[ ! -f "$marker" || "$(<"$marker")" != "$BROKER_DATABASE_URL" ]]; then
+  echo "fake broker: serving before this binary migrated this database URL" >&2
+  exit 1
+fi
 echo "fake broker: database=${BROKER_DATABASE_URL:-} issuer=${BROKER_K8S_OIDC_ISSUER:-} callers=${BROKER_API_ACCOUNTS:-}" >&2
 echo "fake broker: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake broker: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
@@ -752,6 +770,7 @@ prepare_instance() {
     PATH="${DEV_STACK_TEST_PATH:-${fake_bin_dir}:${PATH}}" TMPDIR="$temporary_dir"
     DEV_STACK_TEST_PSQL_CALL_FILE="$psql_call_file" DEV_STACK_TEST_CURL_CALL_FILE="$curl_call_file"
     DEV_STACK_TEST_BROKER_FAILS="${DEV_STACK_TEST_BROKER_FAILS:-}"
+    DEV_STACK_TEST_MIGRATE_STATUS="${DEV_STACK_TEST_MIGRATE_STATUS:-0}"
     DEV_STACK_TEST_UNANSWERED="${DEV_STACK_TEST_UNANSWERED:-}"
     DEV_STACK_TEST_IGNORES_TERM="${DEV_STACK_TEST_IGNORES_TERM:-}"
     DEV_STACK_TEST_UNSERVED_FILE="$unserved_file"
@@ -1060,6 +1079,14 @@ assert_instance_ready() {
   grep -qF "fake issuer: code-flow dev-stack-broker:600:http://127.0.0.1/signin/callback " "${work_dir}/logs/dev-oidc-issuer.log" ||
     fail "$label did not serve the broker's code-flow client with its loopback callback: $(grep 'fake issuer: code-flow' "${work_dir}/logs/dev-oidc-issuer.log")"
   assert_pod_registrars "$label" "${work_dir}/logs/broker.log"
+  local expected_migration replicas=1
+  [[ ! -f "${work_dir}/logs/broker-2.log" ]] || replicas=2
+  printf -v expected_migration 'migrate %s\nmigrated %s\nserve %s' \
+    "dev_stack_broker_${run_suffix}" "dev_stack_broker_${run_suffix}" "dev_stack_broker_${run_suffix}"
+  [[ "$replicas" -eq 1 ]] || expected_migration+=$'\n'"serve dev_stack_broker_${run_suffix}"
+  [[ "$(<"${work_dir}/bin/.broker-calls")" == "$expected_migration" ]] ||
+    fail "dev-stack migrate-before-serve ($label): want one migration success before all serving calls: $(cat "${work_dir}/bin/.broker-calls")"
+  printf 'PASS: dev-stack migrate-before-serve (%s): one successful migration precedes all %s serving processes\n' "$label" "$replicas"
 }
 
 # Every process of the run is gone, by the PID each reported as its port, the keeper with them,
@@ -1363,6 +1390,35 @@ collect_started() {
   [[ ! -s "${dir}/listener-port" ]] || server_pid[listener-keeper]="$(cat "${dir}/listener-port")"
   kept_port="$(cat "${dir}/dispatch-port" 2>/dev/null || true)"
 }
+
+# A failed migration starts no serving broker, including either --callout replica. The
+# issuer, bus and keeper are still stopped, and both databases are dropped.
+for mode in plain callout selected-binary; do
+  migration_args=()
+  migration_status=19
+  [[ "$mode" != callout ]] || migration_args=(--callout)
+  if [[ "$mode" == selected-binary ]]; then
+    # The normal build's migration succeeds; only the --broker-bin override refuses.
+    override_dir="${temporary_dir}/migration-override"
+    DEV_STACK_TEST_MIGRATE_STATUS=19 "${fake_bin_dir}/go" build -o "$override_dir/" ./cmd/cipherd
+    migration_args=(--broker-bin "$override_dir/cipherd")
+    migration_status=0
+  fi
+  DEV_STACK_TEST_MIGRATE_STATUS="$migration_status" run_instance 1 "$log1" "$psql_calls1" "$curl_calls1" "${migration_args[@]}"
+  wait_for_exit 1 15 "the $mode run whose migration failed"
+  [[ "$exited_status" -ne 0 ]] || fail "dev-stack migration-failure-starts-none ($mode): reported success"
+  failed_work_dir="$(work_dir_of "$log1")"
+  [[ -n "$failed_work_dir" ]] || fail "the migration failure run named no work directory"
+  failed_database="dev_stack_broker_$(suffix_of "$failed_work_dir")"
+  [[ "$(<"${failed_work_dir}/bin/.broker-calls")" == "migrate $failed_database" ]] ||
+    fail "dev-stack migration-failure-starts-none ($mode): a broker served or migration ran twice"
+  [[ ! -s "${failed_work_dir}/logs/broker.log" && ! -s "${failed_work_dir}/logs/broker-2.log" && ! -s "$curl_calls1" ]] ||
+    fail "dev-stack migration-failure-starts-none ($mode): started a serving broker or sent a health check"
+  collect_started "$failed_work_dir"
+  assert_everything_stopped "the $mode migration failure"
+  assert_databases_dropped "the $mode migration failure" "$psql_calls1" "$(suffix_of "$failed_work_dir")"
+  printf 'PASS: dev-stack migration-failure-starts-none (%s): neither broker starts, dependencies stop and both databases are dropped\n' "$mode"
+done
 
 # (e7) A process that fails after it reported its port, while its keeper still holds that port: the
 # listener, then Dispatch, reports its address and exits 1, as a listener refused its notification

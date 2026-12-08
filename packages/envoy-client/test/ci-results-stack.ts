@@ -317,7 +317,7 @@ export function useCIResultsStackDirectory(): string {
   return temporaryDirectory("ci-results-stack", { removeInBackground: true });
 }
 
-// The broker migrates a database of its own as it boots, after a cold build of four commands.
+// Each broker checks the explicitly migrated database before it binds its ports.
 const BROKER_READY: ReadyBudget = { timeoutMs: 120_000, tailLines: 20 };
 // dev-proxy-stands binds its sockets and writes its report before anything else.
 const FRONT_READY: ReadyBudget = { timeoutMs: 30_000, tailLines: 20 };
@@ -446,6 +446,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
   databaseUrl.pathname = `/${database}`;
   let brokerDatabase: SQL | undefined;
   let issuer: Subprocess | undefined;
+  let migration: Subprocess | undefined;
   const fronts: Subprocess[] = [];
   const brokers: Subprocess[] = [];
   let dispatch: DispatchStack | undefined;
@@ -455,6 +456,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     // stand-in.
     await dispatch?.stop();
     for (const broker of brokers) await stopProcess(broker, "SIGTERM");
+    if (migration !== undefined) await stopProcess(migration, "SIGTERM");
     for (const front of fronts) await stopProcess(front, "SIGTERM");
     if (issuer !== undefined) await stopProcess(issuer, "SIGTERM");
     await github.stop();
@@ -630,6 +632,18 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         ? {}
         : { BROKER_RESULT_GRANT_TEST_SECONDS: String(options.grantSeconds) }),
     };
+    migration = spawnLogged(
+      [path.join(bin, "cipherd"), "migrate"],
+      brokerEnv,
+      path.join(work, "migrate.log")
+    );
+    const migrationExit = await migration.exited;
+    if (migrationExit !== 0) {
+      // Database diagnostics can quote credentials. Keep them in the log, not in the error.
+      throw new Error(
+        `CI results broker migration exited ${migrationExit}; no broker started (see migrate.log)`
+      );
+    }
     const brokerLogs: string[] = [];
     for (let n = 1; n <= BROKER_COUNT; n++) {
       const log = path.join(work, `broker${n}.log`);

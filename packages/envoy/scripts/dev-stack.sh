@@ -945,7 +945,18 @@ start_with_only() {
 }
 # start_broker starts one broker logging to $1 and sets started_pid: every broker of a run, as
 # every replica of one deployment, is the same binary and settings on the same database.
+BROKER_DATABASE_MIGRATED=false
 start_broker() {
+  # --broker-bin has already selected this executable. Migrate once with the same pool-limited
+  # URL every replica serves, without putting its password in any process's arguments.
+  if [ "$BROKER_DATABASE_MIGRATED" != true ]; then
+    if ! (exec_with_env PATH="$PATH" BROKER_DATABASE_URL="$BROKER_POOL_DATABASE_URL" \
+      -- "$BIN_DIR/broker" migrate) >"$LOG_DIR/broker-migrate.log" 2>&1; then
+      echo "dev-stack: migration failed; no broker started (see $LOG_DIR/broker-migrate.log)" >&2
+      return 1
+    fi
+    BROKER_DATABASE_MIGRATED=true
+  fi
   : >"$1"
   start_with_only "$1" PATH="$PATH" \
     BROKER_DATABASE_URL="$BROKER_POOL_DATABASE_URL" \

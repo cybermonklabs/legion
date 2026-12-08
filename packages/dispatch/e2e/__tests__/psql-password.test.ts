@@ -227,20 +227,33 @@ test.each(corpus.refused)("the shared corpus: refuses $url, naming $fault", ({ u
   );
 });
 
-test.skipIf(process.platform !== "linux")(
-  "run-broker.sh execs its broker with the database URL in its environment and in no process's arguments",
-  () => {
+for (const migration of [
+  {
+    name: "run-broker.sh migrates before serving with the database URL in its environment and in no process's arguments",
+    exit: 0,
+    calls: ["migrate", "serve"],
+  },
+  {
+    name: "run-broker.sh starts no serving process when migration fails and keeps the database URL out of arguments",
+    exit: 19,
+    calls: ["migrate"],
+  },
+]) {
+  test.skipIf(process.platform !== "linux")(migration.name, () => {
     const e2e = join(import.meta.dir, "..");
-    const work = join(standIn, "broker-work");
+    const work = join(standIn, `broker-work-${migration.exit}`);
     mkdirSync(join(work, "bin"), { recursive: true });
-    // A stand-in broker that writes its own arguments and the database URL it was given, and an
-    // env first on PATH that records its arguments before it runs, as env would carry settings.
+    // Each invocation records its arguments and environment. The migrator exits with this
+    // row's status; only a successful one may be followed by the serving exec.
     writeFileSync(
       join(work, "broker"),
       [
         "#!/bin/sh",
-        `tr '\\0' ' ' </proc/$$/cmdline >'${work}/cmdline'`,
-        `printf '%s' "$BROKER_DATABASE_URL" >'${work}/database-url'`,
+        `tr '\\0' ' ' </proc/$$/cmdline >>'${work}/cmdline'`,
+        `printf '%s\\n' "$BROKER_DATABASE_URL" >>'${work}/database-url'`,
+        `printf '%s\\n' "\${1:-serve}" >>'${work}/calls'`,
+        `if [ "$#" -eq 1 ] && [ "$1" = migrate ]; then exit ${migration.exit}; fi`,
+        `[ "$#" -eq 0 ] || exit 2`,
         "",
       ].join("\n"),
       { mode: 0o755 }
@@ -254,6 +267,7 @@ test.skipIf(process.platform !== "linux")(
     const run = Bun.spawnSync(
       [
         "bash",
+        "-e",
         "-c",
         `eval "$(sed -n '/^exec_broker() {$/,/^}$/p' '${join(e2e, "run-broker.sh")}')"\nexec_broker`,
       ],
@@ -265,17 +279,24 @@ test.skipIf(process.platform !== "linux")(
         },
       }
     );
+    expect(run.exitCode).toBe(migration.exit);
     expect(run.stderr.toString()).toBe("");
     const envArgs = existsSync(join(work, "env-args"))
       ? readFileSync(join(work, "env-args"), "utf8")
       : "";
     expect({
+      calls: readFileSync(join(work, "calls"), "utf8").trimEnd().split("\n"),
       envArgs: envArgs.includes("not-a-secret"),
       cmdline: readFileSync(join(work, "cmdline"), "utf8").includes("not-a-secret"),
-      databaseUrl: readFileSync(join(work, "database-url"), "utf8"),
-    }).toEqual({ envArgs: false, cmdline: false, databaseUrl: url });
-  }
-);
+      databaseUrls: readFileSync(join(work, "database-url"), "utf8").trimEnd().split("\n"),
+    }).toEqual({
+      calls: migration.calls,
+      envArgs: false,
+      cmdline: false,
+      databaseUrls: migration.calls.map(() => url),
+    });
+  });
+}
 
 /** Each sign-in run-server.sh starts its server for: the settings a run gives it, and the sign-in
  *  secrets the server gets from them, each a canary of its own (e2e/run-server.sh's

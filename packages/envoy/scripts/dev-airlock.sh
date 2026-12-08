@@ -786,8 +786,18 @@ PROXY_FRONT_URL="$(jq -r .url "$PROXY_FRONT_JSON")"
 # cluster's Service range, which a pod cannot read. These brokers are local processes on loopback,
 # so they start as a local run does, and a BROKER_AIRLOCK_CLUSTER_RANGES the caller exports still
 # reaches them. ---
+BROKER_DATABASE_MIGRATED=false
 start_broker() {
   local n="$1" log="$2"
+  # Both replicas use one database. A failed migration starts neither of them.
+  if [ "$BROKER_DATABASE_MIGRATED" != true ]; then
+    if ! BROKER_DATABASE_URL="$POSTGRES_URL" \
+      "$BROKER_BIN" migrate >"$WORK_DIR/migrate.log" 2>&1; then
+      echo "dev-airlock: migration failed; no airlock broker started (see $WORK_DIR/migrate.log)" >&2
+      return 1
+    fi
+    BROKER_DATABASE_MIGRATED=true
+  fi
   : >"$log"
   BROKER_DATABASE_URL="$POSTGRES_URL" \
   BROKER_PUBLIC_URL="$API_FRONT_URL" \
