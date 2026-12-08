@@ -289,8 +289,10 @@ type wake struct {
 // wave relies on. An exempt wake takes no place and writes its line as it goes.
 //
 // A second launch raised over a claim whose wake still waits replaces that wake and takes a place
-// of its own at the back of its queue; the place the first held is given up as the second binds
-// TimerWake (bindWake, placeTimer), and the turn it would have taken goes to the wake behind it.
+// of its own (placeFor), not always at the back of its queue: one its caller took no place for
+// (carried) takes back the position a suspension or stop kept for the claim's launch while one is
+// kept (Machine.keptPlace). The place the first held is given up as the second binds TimerWake
+// (bindWake, placeTimer), and the turn it would have taken goes to the wake behind it.
 // The replaced wake's work is the same launch the new one makes, and the intent of a stale-plugin
 // relaunch it carried goes with it unwritten, so nothing of the first relaunch is left to put
 // right (wake.pluginMark). Neither stale-plugin relaunch raises such a second launch at all:

@@ -182,9 +182,8 @@ func (p *Pacer) Join(q Queue) *Place {
 
 // KeptPlace is the position of a place Keep gave up: its queue, its order among the pacer's joins,
 // its original join time and the pacer's turns at that join. The pacer keeps no record of it: its
-// holder keeps it and hands it back by Rejoin, and may hand it back again once the place a Rejoin
-// returned has left, until the let-out of such a place spends the position. The zero KeptPlace
-// holds no position (IsZero).
+// holder keeps it and hands it back by Rejoin, and may hand it back again until the let-out of a
+// place a Rejoin returned spends the position. The zero KeptPlace holds no position (IsZero).
 type KeptPlace struct {
 	pacer    *Pacer
 	Queue    Queue
