@@ -138,12 +138,10 @@ export function IssueTree({
   root,
   rootRow,
 }: {
-  /** The reader's acts since they followed the address (`addressKey`): a controller the page
-   *  starts as each following is drawn and the reader's first act since aborts
-   *  (`slots/body.tsx`). A landing whose following saw an act before the address's row drew does
-   *  nothing to the page: the row takes no focus and the page does not scroll to it, so the
-   *  focus and the page stay where the reader put them. Left out, the landing reads the reader's
-   *  acts from the moment its row is drawn. */
+  /** The following's shared watch, started above the issue read (`FollowingReaderActsProvider`).
+   *  Both the addressed-row landing and the ordinary opening read it. Without one, their own
+   *  watches start when the row draws and the tree mounts, respectively. See the module doc of
+   *  `components/focus-place.ts`. */
   addressActs?: RefObject<AbortController | undefined>;
   /** Which following of the address `reveal` comes from (`useFollowing`, the location's key with
    *  its address), a new one at each link followed - one followed again to the address
@@ -924,6 +922,13 @@ export function IssueTree({
       return;
     }
     if (!readsSettled) return;
+    // The shared watch starts before this tree mounts and survives an owner-issue replacement.
+    // Read it once, before the opening chooses its first landing (`failed`); see the module doc
+    // of `components/focus-place.ts`.
+    if (held.failed === undefined && addressActs?.current?.signal.aborted === true) {
+      held.done = true;
+      return;
+    }
     // The question that waits on the reader, which the page opens on wherever the tree holds it,
     // whatever reads failed: the one it opened on, or the first in the outline's order where it
     // has opened on none and has placed no first row. A tree drawn again zoomed to Focus
@@ -1071,7 +1076,7 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
+  }, [addressActs, goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
 
   // A read can answer without the node whose row holds the focus - a comment deleted - and the
   // row then leaves the tree with the focus, which the browser drops to the page's body. Whether

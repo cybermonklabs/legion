@@ -30,7 +30,7 @@ import { useOutlineRequest } from "../outline-request";
 import { KEY_REPORTS } from "../page-structure";
 import { ADDRESS_FALLBACK_WORDS, EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
-import { useFollowingReaderActs } from "../reader-acts";
+import { ContinuedRedirect, useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
 import { FailedReadLine } from "./failed-read-line";
@@ -218,7 +218,8 @@ export function BodySlot({ issue, route }: SlotProps): ReactNode {
  *
  * Going to a document goes to the address that opens it with the item marked (`landingPath`),
  * never to the one the old landing writes (`?comment=`), which this page reads as the item's
- * node again and would go to the same document again and again.
+ * node again and would go to the same document again and again. Going to the issue that owns the
+ * item goes on with the address's following (`ContinuedRedirect`).
  */
 function ItemFallback({
   fallback,
@@ -232,6 +233,9 @@ function ItemFallback({
   const { failure, landing, retrying, route } = fallback;
   // The address is replaced rather than added to the reader's history, so Back still leaves the
   // page they came from.
+  if (landing.kind === "redirect" && landing.owner !== undefined) {
+    return <ContinuedRedirect to={landingPath(landing.to)} />;
+  }
   if (landing.kind === "redirect" || landing.kind === "rewrite") {
     return <Navigate replace to={landingPath(landing.to)} />;
   }

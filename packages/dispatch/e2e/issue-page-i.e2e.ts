@@ -4207,6 +4207,51 @@ test("a comment's address followed from a link while the reader is zoomed elsewh
   });
 });
 
+// The held lookup still redirects to the owning issue and lands on the comment when the reader
+// stays put. See the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): two issues and a comment written, one load of the comment's address under the
+// other issue's key with the comment's read held, then the owner issue's page loaded.
+test("a comment's address under another issue's key lands on the comment's row in the issue that owns it", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: PROJECT, name: "Outline" });
+      const from = await createIssue({ project: PROJECT, title: "The address starts here" });
+      const owner = await createIssue({ project: PROJECT, title: "The comment belongs here" });
+      const comment = await createComment(owner.key, {
+        body: "A comment read after the page drew.",
+      });
+      return { comment: comment.id, from: from.key, owner: owner.key };
+    },
+    async (page, { comment, from, owner }) => {
+      // The comment's own read is held, as a slow server would hold it, until the page under the
+      // other issue's key has drawn.
+      const itemRead = await holdFirstRequest(
+        page,
+        new RegExp(`/api/v1/comments/${comment}(\\?|$)`),
+        { method: "GET" }
+      );
+      await gotoIssue(page, `/issues/${from}/comments/${comment}`);
+      const held = await itemRead.held;
+      await held.continue();
+      await expect(page, "the address did not go to the issue that owns the comment").toHaveURL(
+        `/issues/${owner}/comments/${comment}`
+      );
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the owner issue's page left the focus off the comment's row",
+        })
+        .toBe(comment);
+      await nextFrames(page);
+      expect(await focusedNodeId(page), "the comment's row lost the focus a frame later").toBe(
+        comment
+      );
+    }
+  );
+});
+
 // An address that names an item the outline holds no node of draws the line that says so in the
 // outline's place once the item's read answers (`slots/body.tsx`'s `ItemFallback`). Before the
 // reader's first act since they followed the address the line takes the focus, as the landing on

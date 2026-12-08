@@ -10,11 +10,12 @@ import {
   useMemo,
   useRef,
 } from "react";
+import { useNavigate } from "react-router-dom";
 
 import { watchFocusLeaving } from "../shell/roving";
 import { dialogOpenWithin } from "../shell/useDialog";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import { useFollowing } from "./slots/following";
+import { type ContinuedFollowing, useFollowing } from "./slots/following";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 
 /** A reader's own acts, any of which ends the page's own placing of the focus - the tree's
@@ -138,7 +139,10 @@ const FollowingReaderActs = createContext<ReaderActs | undefined>(undefined);
 /**
  * One watch per following, above the issue read and shared by the stage and Details' portal.
  * The shell's main stop, the stage's opening stop and Details' address stops belong to that
- * navigation; see the module doc of `components/focus-place.ts`.
+ * navigation; see the module doc of `components/focus-place.ts`. An address the page puts in
+ * place of the one followed goes on with its following (`slots/following.ts`), and so with this
+ * watch, the move to another issue's page among them (`ContinuedRedirect`), which today's page
+ * makes too.
  */
 export function FollowingReaderActsProvider({ children }: { children: ReactNode }): ReactNode {
   const following = useFollowing();
@@ -174,6 +178,27 @@ export function useFollowingReaderActs(): ReaderActs {
   const acts = useContext(FollowingReaderActs);
   if (acts === undefined) throw new Error("the issue page has no following's reader-act watch");
   return acts;
+}
+
+/**
+ * Replaces the address with `to`, the page of the issue that owns the address's item
+ * (`useItemLanding`'s `owner`), as the same following of the address (`ContinuedFollowing`):
+ * the page's root keeps that following's watch across the move to the other issue
+ * (`FollowingReaderActsProvider`), and the state says whether the watch had ended as the
+ * address was replaced, for the shell's page-change landing (`app.tsx`). Both issue pages draw
+ * it. See the module doc of `components/focus-place.ts`.
+ */
+export function ContinuedRedirect({ to }: { readonly to: string }): null {
+  const following = useFollowing();
+  const acts = useFollowingReaderActs();
+  const navigate = useNavigate();
+  useEffect(() => {
+    const state: ContinuedFollowing = {
+      continuedFrom: { address: to, expired: acts.current?.signal.aborted === true, following },
+    };
+    navigate(to, { replace: true, state });
+  }, [acts, following, navigate, to]);
+  return null;
 }
 
 /** Details' own modal stop as `useDialog` opens it, before it registers the open dialog. */

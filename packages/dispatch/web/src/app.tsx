@@ -57,6 +57,7 @@ import {
   useMarginDrawerState,
 } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
+import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
@@ -959,6 +960,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
+  // A page's own replacement of its address that goes on with a following whose landing had
+  // ended lands nowhere (`continuesExpiredFollowing`); Back and Forward to that entry, and every
+  // other move, land as any page change does. The same module doc says why.
+  const continuesExpired = replaced && continuesExpiredFollowing(location);
 
   const previousPage = useRef(pageIdentity);
   const previousLocation = useRef(location.key);
@@ -969,8 +974,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     previousLocation.current = location.key;
     if (!pageChanged || !navigated) return;
     if (workspace.shown && hasPaneFocus()) return;
+    if (continuesExpired) return;
     focusPageMain(mainRef.current);
-  }, [location.key, pageIdentity, workspace.shown]);
+  }, [continuesExpired, location.key, pageIdentity, workspace.shown]);
 
   const navigation = (
     <NavigationContents

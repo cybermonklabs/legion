@@ -9614,6 +9614,66 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   }
 });
 
+// The page's opening answers the address the reader followed, and the following's watch
+// (`FollowingReaderActsProvider`) starts above the issue's read, where the outline's own starts
+// as the outline mounts. A key the reader pressed while the issue was still loading, with the
+// focus on the page itself, is an act of that following: the outline drawn after it opens on no
+// row, where one drawn before any act opens on its first. See the module doc of
+// `components/focus-place.ts`.
+test("an outline drawn after the reader acted since following its address opens on no row", async () => {
+  setViewport(1440);
+  const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
+  const route = { key: KEY, kind: "issue" } as const;
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  seedBodyReads(client, { comments: TWO_THREADS });
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  // The page while the issue's read is out (`shown` false) and once it has answered.
+  const draw = (shown: boolean) => (
+    <MemoryRouter initialEntries={[buildIssuePath(route)]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <FollowingReaderActsProvider>
+              <ProvidersSlot issue={issue} route={route}>
+                {shown ? <BodySlot issue={issue} route={route} /> : null}
+              </ProvidersSlot>
+            </FollowingReaderActsProvider>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const unacted = render(draw(false));
+    unacted.rerender(draw(true));
+    await waitFor(() =>
+      expect(
+        focusedRow(unacted.container),
+        "the outline drawn before the reader acted opened on no row"
+      ).toBe("head-a")
+    );
+    unacted.unmount();
+
+    const view = render(draw(false));
+    // Shift alone, which moves nothing, with the focus on the page itself.
+    act(() => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+    });
+    view.rerender(draw(true));
+    await waitFor(() => expect(rowsFor(view.container, "head-a")).not.toEqual([]));
+    await nextFrame();
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the page's opening took the focus after the reader acted before the outline was drawn"
+    ).toBe(document.body);
+  } finally {
+    names.mockRestore();
+  }
+});
+
 /** The page's body at the address the router holds, as the page's root draws it
  *  (`IssueOutlinePage.tsx`): the route read from the address at every render. `held.navigate`
  *  is what a link followed calls. `Slot` is what draws the address: the body, or the stage that
