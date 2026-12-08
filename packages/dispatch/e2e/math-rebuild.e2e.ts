@@ -185,9 +185,7 @@ test("a rebuild keeps the formulas of a math renderer's version and reads the do
     const read = await run(["doc-read", "--issue", issue.key, "--artifact", newerDocument.slug]);
     expect(read.stdout.startsWith(edited)).toBe(true);
 
-    await expect
-      .poll(async () => (await storedVersion(newerDocument.id)).markdown)
-      .toBe(edited);
+    await expect.poll(async () => (await storedVersion(newerDocument.id)).markdown).toBe(edited);
     const savedMath = await storedVersion(newerDocument.id);
     expect(savedMath.number).toBeGreaterThan(1);
     expect(savedMath.renderer).toBe(mathRendererVersion);
@@ -255,10 +253,10 @@ test("a rebuild keeps the formulas of a math renderer's version and reads the do
     await page.keyboard.type("$y$.");
     await expect(editor.locator("[data-math]")).toHaveCount(0);
     const literal = "Saved literal $x$ beside $y$.\n";
-    await expect.poll(async () => (await getArtifactText(literalDocument.id)).markdown).toBe(literal);
     await expect
-      .poll(async () => (await storedVersion(literalDocument.id)).markdown)
+      .poll(async () => (await getArtifactText(literalDocument.id)).markdown)
       .toBe(literal);
+    await expect.poll(async () => (await storedVersion(literalDocument.id)).markdown).toBe(literal);
     const savedLiteral = await storedVersion(literalDocument.id);
     expect(savedLiteral.number).toBeGreaterThan(beforeLiteral.number);
     expect(savedLiteral.renderer).toBe(rendererVersion);
