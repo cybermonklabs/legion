@@ -22,12 +22,12 @@ import (
 // reads from pg_locks every lock each migration's connection holds on a table or view that
 // existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
-// that long reads hold and that the pre-deploy census refuses that lock on. Each of this
-// change's eleven migrations has an exact list of locks above ACCESS SHARE; a later migration
-// added to migrations/ enters the selected set without an edit to this test and is held to the
-// held-list check. The two restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock,
-// and the held list admits it, because a sample of the production database's locks found
-// graph_edges with no holder in 66.5% of samples, with gaps up to 9.2 s.
+// that long reads hold. The held list is this test's own rule. Each of this change's eleven
+// migrations has an exact list of locks above ACCESS SHARE; a later migration added to
+// migrations/ enters the selected set without an edit to this test and is held to the held-list
+// check. The two restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held
+// list admits it, because a sample of the production database's locks found graph_edges with no
+// holder in 66.5% of samples, with gaps up to 9.2 s.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	// Not parallel: it gives each concurrent index build a 10 s wall-clock window to be seen waiting on its holder's lock, which the load of the package's tests beside it could stretch.
 	ctx := context.Background()
@@ -147,8 +147,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("read existing relations: %v", err)
 	}
 
-	// heldRelations is the held list: the 28 tables that long reads hold, on which the
-	// pre-deploy census refuses an ACCESS EXCLUSIVE lock.
+	// heldRelations is the held list, this test's own rule: the 28 tables that long reads hold, on
+	// which this test refuses an ACCESS EXCLUSIVE lock.
 	heldRelations := map[string]bool{
 		"graph_nodes":             true,
 		"artifacts":               true,
