@@ -103,6 +103,16 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/status-writes"],
+      ["POST", "/api/v2/issues/{key}/status-writes"],
+    ]),
+    fields: exclusions([
+      "write_id",
+      "the marked status write's machine UUID, not person-written prose",
+    ]),
+  },
+  {
     match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
@@ -246,6 +256,22 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/_test/statements/read"],
     ]),
     fields: exclusions(["method path frames.[]", "test-only read replay control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/definitions"],
+      ["POST", "/api/v2/definitions"],
+    ]),
+    fields: exclusions(
+      [
+        "document",
+        "reference to the document the defined words are in (or ask_id), not person-written prose",
+      ],
+      [
+        "words.[]",
+        "the person's selection of words already in that ask or document, addressing the passage to define",
+      ]
+    ),
   },
 ];
 
