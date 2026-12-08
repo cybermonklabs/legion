@@ -205,9 +205,9 @@ type eventStreamRelay struct {
 	// a read the relay's own goroutine makes and then read the relay's published cursor or timers.
 	afterRead func(safe int64, gap events.Gap)
 
-	// running counts the generation's background work, not any subscribing request's.
+	// running counts the generation's background goroutines, not any subscribing request's.
 	// Work starts under mu only while closed is false, so shutdown starts none after wait.
-	running backgroundWork
+	running sync.WaitGroup
 
 	// mu guards closed, starting, startsRead, generation, and the running generation's cursor and
 	// subscriber count. It is held across publishing a page and moving the cursor over it, and
@@ -397,8 +397,8 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
 	}
-	r.running.goDetached(func() { listener.Run(runCtx) })
-	r.running.goDetached(func() { r.run(runCtx, g) })
+	r.goDetached(func() { listener.Run(runCtx) })
+	r.goDetached(func() { r.run(runCtx, g) })
 	r.generation = g
 	return g
 }
@@ -411,7 +411,14 @@ func (r *eventStreamRelay) wait() {
 	r.mu.Lock()
 	r.closed = true
 	r.mu.Unlock()
-	r.running.wait()
+	r.running.Wait()
+}
+
+// goDetached starts a relay background goroutine under r.running: its work runs detached from any
+// subscribing request's transaction (such as POST /api/v2/issues/{key}/force-start-requests), while
+// keeping r.running a sync.WaitGroup for shutdown waits.
+func (r *eventStreamRelay) goDetached(work func()) {
+	r.running.Go(work)
 }
 
 // endLocked stops g and closes every subscription it holds, with mu held. Those subscribers'

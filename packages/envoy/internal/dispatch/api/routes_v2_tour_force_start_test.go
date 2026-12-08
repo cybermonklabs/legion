@@ -92,6 +92,7 @@ func refuseForceStartsOf(t *testing.T, tour *routeTour, key, project string) {
 }
 
 func forceStartTourSteps() []tourStep {
+	alice := tourPerson("alice")
 	return []tourStep{
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/force-start-requests", Status: http.StatusCreated,
@@ -143,7 +144,7 @@ func forceStartTourSteps() []tourStep {
 				}
 			},
 			Missing: []tourMissing{
-				{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound},
+				{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound, As: &alice},
 				{Param: "request_id", Value: uuid.NewString(), Code: apicode.ForceStartRequestNotFound},
 			},
 		},
