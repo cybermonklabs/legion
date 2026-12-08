@@ -422,6 +422,51 @@ func TestPatchConflictGit(t *testing.T) {
 			t.Fatalf("independent target file lost: %q", got)
 		}
 	})
+	// The target keeps the branch's line at the patched hunk, so only the patch carries its
+	// choice there, and the target and the branch also conflict at another hunk of the file.
+	for _, tc := range []struct {
+		name   string
+		reEdit bool
+	}{
+		{"target agrees with head probe, ordinary conflict elsewhere", false},
+		// The target also rewrites a line the patch wrote cleanly.
+		{"target re-edits a clean patch line, ordinary conflict elsewhere", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPatchFixture(t, bin, "")
+			source := strings.Replace(testrepo.Read(t, f.dir, patchFile), "patch-line", "branch-line", 1)
+			source = strings.Replace(source, "main-slot: base", "main-slot: final-target", 1)
+			source = strings.Replace(source, "branch-slot: base", "branch-slot: target", 1)
+			targetChoices := []string{"const Choice = \"patch-line\"", "branch-slot: target"}
+			if tc.reEdit {
+				source = strings.Replace(source, "clean-slot: patch", "clean-slot: target", 1)
+				targetChoices = append(targetChoices, "clean-slot: target")
+			}
+			testrepo.Commit(t, f.dir, map[string]string{patchFile: source, "target.txt": "independent target\n"}, nil, "target agrees on conflicting line, edits branch slot")
+			f.branch(t, true)
+			f = f.fresh(t)
+			patchCLI(t, f.dir, bin, 2, "-C", f.dir, "origin/move")
+			if conflicted := testrepo.Git(t, f.dir, "diff", "--name-only", "--diff-filter=U"); conflicted != patchFile {
+				t.Fatalf("conflicted paths %q, want %s alone", conflicted, patchFile)
+			}
+			requirePatchConflict(t, f.dir, false)
+			testrepo.Contains(t, "stage 2, the branch,", testrepo.Git(t, f.dir, "show", ":2:"+patchFile), "branch-line", "branch-slot: branch")
+			testrepo.Contains(t, "stage 3, the target,", testrepo.Git(t, f.dir, "show", ":3:"+patchFile), targetChoices...)
+			content := testrepo.Read(t, f.dir, patchFile)
+			// Each marker region shows the target's side first and the branch's after "=======".
+			if !slices.ContainsFunc(strings.Split(content, "<<<<<<<")[1:], func(region string) bool {
+				region, _, _ = strings.Cut(region, ">>>>>>>")
+				target, branch, _ := strings.Cut(region, "=======")
+				return strings.Contains(target, "branch-slot: target") && strings.Contains(branch, "branch-slot: branch")
+			}) {
+				t.Fatalf("not a visible target-versus-branch conflict at branch-slot:\n%s", content)
+			}
+			testrepo.Contains(t, patchFile, content, "main-slot: final-target")
+			if got := testrepo.Read(t, f.dir, "target.txt"); got != "independent target\n" {
+				t.Fatalf("independent target file lost: %q", got)
+			}
+		})
+	}
 	t.Run("head modifies a deleted file", func(t *testing.T) {
 		f := newPatchFixture(t, bin, "")
 		f.deletionPatch(t)

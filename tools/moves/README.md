@@ -353,6 +353,7 @@ Ordered patch files within one map keep a conflicted file at its final destinati
 The carry follows the patch's explicit rename headers even below Git's default rename-detection similarity.
 An ordinary target commit that matches the marker-free head probe does not by itself resolve the native patch conflict.
 At a conflict path that the final merge leaves clean, the carry merges the patch's change against that result with Git, keeping independent target edits and showing the branch-versus-patch conflict.
+When another hunk conflicts, the conflict also keeps the patch's line if, in each zone where the patch replaces the branch's line, the target holds either the branch's line or the patch's line.
 Resolve the markers, stage each resolved file with `git add` and commit with `git commit --no-edit`.
 In jj, resolve the conflict in `@`, describe the merge, and run `jj new`.
 Run the dependency, build and vet checks the move requires before committing or pushing.

@@ -218,24 +218,44 @@ func (r *Repo) patchProbe(ctx context.Context, stages []Stage) (Stage, error) {
 			return probe, nil
 		}
 	}
-	out, err := r.Run(ctx, nil, "merge-file", "--object-id", "--ours", sides[1].OID, sides[0].OID, sides[2].OID)
+	oid, err := r.MergeFile(ctx, sides[1].OID, sides[0].OID, sides[2].OID, "--ours")
 	if err != nil {
-		if exitCode(err) != 255 {
-			return Stage{}, err
-		}
-		// merge-file rejects binary blobs even with --ours. Confirm with Git's
-		// numstat before retaining the input; propagate any other native failure.
-		for _, other := range []string{sides[0].OID, sides[2].OID} {
-			stat, statErr := r.Run(ctx, nil, "diff", "--no-ext-diff", "--no-textconv", "--numstat", sides[1].OID, other)
-			if statErr != nil {
-				return Stage{}, statErr
-			}
-			if bytes.HasPrefix(stat, []byte("-\t-\t")) {
-				return probe, nil
-			}
-		}
 		return Stage{}, err
 	}
-	probe.OID = strings.TrimSpace(string(out))
+	if oid != "" {
+		probe.OID = oid
+	}
 	return probe, nil
+}
+
+// MergeFile returns the blob from a clean native file merge, or an empty ID for a text
+// conflict or a binary blob. favor is empty, "--ours" or "--theirs"; a favored intermediate
+// is not a conflict stage. Every other native failure is returned to the caller.
+func (r *Repo) MergeFile(ctx context.Context, ours, base, theirs, favor string) (string, error) {
+	args := make([]string, 0, 6)
+	args = append(args, "merge-file", "--object-id")
+	if favor != "" {
+		args = append(args, favor)
+	}
+	out, err := r.Run(ctx, nil, append(args, ours, base, theirs)...)
+	if err == nil {
+		return strings.TrimSpace(string(out)), nil
+	}
+	if code := exitCode(err); code > 0 && code <= 127 {
+		return "", nil
+	} else if code != 255 {
+		return "", err
+	}
+	// merge-file rejects binary blobs even with a favor flag. Confirm with Git's
+	// numstat before retaining the input; propagate any other native failure.
+	for _, other := range []string{base, theirs} {
+		stat, statErr := r.Run(ctx, nil, "diff", "--no-ext-diff", "--no-textconv", "--numstat", ours, other)
+		if statErr != nil {
+			return "", statErr
+		}
+		if bytes.HasPrefix(stat, []byte("-\t-\t")) {
+			return "", nil
+		}
+	}
+	return "", err
 }
