@@ -359,8 +359,8 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // through 20261207001429_production_check_of_each_merge and runs the ways back of the migrations
 // above this one that it holds, as the guide orders them: those of the release that reached main
 // last first of all, 20261205150818_merge_forward_own's, then 20261205150814_plan_roles', which
-// drops plan_roles before the older plan migration's way back drops issue_plans, then those whose
-// releases reached main before it,
+// drops plan_roles before the older plan migration's way back drops issue_plans, then
+// 20261206053940_sign_off_wake's, then those whose releases reached main before it,
 // 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
 // 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then the
 // production check of each merge's, 20261205212853_claim_launch_failure_times', which takes its
@@ -384,11 +384,14 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // and 20261201223438_merged_new_work's, which changes this migration's table of
 // defects. 20261205224500_pod_releases_issue_suspending carries no way back: a rollback leaves
 // its index and its version row standing, and the release before reads and writes pod_releases
-// the same with the index in place. Block B then leaves the store exactly as the store of
-// every migration below this one with that index beside it, which is the store the release
-// before boots on: each column, constraint, function, index and version recorded. That includes
-// 20261201022639's outbox check, with project_controller_publish among its kinds. A difference
-// shows what the block leaves of this migration or what it takes from the earlier store.
+// the same with the index in place. 20261206053940_sign_off_wake's way back leaves its five
+// columns and their check standing, which the release before names in no statement, and deletes
+// its version row; the comparison leaves out the lines that name sign_off_, which are those. Block
+// B then leaves the store exactly as the store of every migration below this one with that index
+// beside it, which is the store the release before boots on: each column, constraint, function,
+// index and version recorded. That includes 20261201022639's outbox check, with
+// project_controller_publish among its kinds. A difference shows what the block leaves of this
+// migration or what it takes from the earlier store.
 //
 // Block A also deletes each branch-refused notice, which this release writes and the release before
 // does not decode. The way back of 20261202160500_branch_refusals deletes them too, but a rollback
@@ -411,6 +414,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	}
 	if _, err := conn.run(t, wayBackOf(t, planRolesVersion, planRolesMigration), ""); err != nil {
 		t.Fatalf("run the way back of %s before block A: %v", planRolesMigration, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, signOffWakeVersion, "sign-off wake"), ""); err != nil {
+		t.Fatalf("run the way back of the sign-off wake after the plan roles': %v", err)
 	}
 	runTheClaimTokenWaysBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"), ""); err != nil {
@@ -475,7 +481,8 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 			t.Fatalf("apply %s, which carries no way back: %v", migration.Name, err)
 		}
 	}
-	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
+	signOffResidue := func(line string) bool { return strings.Contains(line, "sign_off_") }
+	if got, want := slices.DeleteFunc(schemaShape(t, store), signOffResidue), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437 with %d's index:\nit holds besides: %q\nit lacks: %q", podReleasesIssueSuspendingVersion, extra, missing)
 	}
@@ -493,27 +500,12 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds every migration, and seeded runs the ways back below first, newest release
-	// first, as the guide orders them: those of the release that reached main last first of all,
-	// 20261205150818_merge_forward_own's and 20261205150814_plan_roles', which drops plan_roles
-	// before the older plan migration's way back drops issue_plans, then those whose releases
-	// reached main before it, 20261203182606_release_suspends_claims',
-	// 20261203182604_pod_resume_claim's and 20261203131223_step_suspension_and_delivery_agent's
-	// (runTheClaimTokenWaysBack), then
-	// 20261205212853_claim_launch_failure_times', which takes its keys off
-	// the queued supervise starts and notices and drops its columns of claims, issues and
-	// plan_tasks, 20261205174728_release_cyber_policy_holds', which deletes only its version
-	// row, 20261205154717_claim_starting_since's, which drops claims.starting_since,
-	// 20261204000500_stacked_merge_snapshots', which deletes only its version row,
-	// 20261204000400_tree_run's, which gives each pod row of the outbox its root's generation,
-	// those below it, 20261204000300_delivery_branch's, 20261204000201_waited_starts',
-	// 20261204000200_step_wait's and 20261204000100_task_held's, which take their keys off the
-	// queued supervise starts and drop their columns of plan_tasks and pending_task_deliveries,
-	// 20261203110224_claim_session_agent's, which drops claims.session_agent and its function, and
-	// 20261203085337_phase_step_key's, which writes the key (issue, role) of phases again. Seeded
-	// leaves out the production check of each merge's, which touches only its own version row,
-	// production_checks and queued check_bound rows, and 20261204085751_cap_prompt's. The
-	// status-write way back only changes queued next-change-todo status rows, which this test
+	// The store holds every migration, and seeded first runs the ways back it needs before block
+	// A, newest release first, as the guide orders them. Merge-forward own's runs before plan
+	// roles', which drops plan_roles before the older plan migration drops issue_plans.
+	// It runs none of the ways back of 20261206053940_sign_off_wake, the production check of each
+	// merge (20261207001429_production_check_of_each_merge) and 20261204085751_cap_prompt.
+	// The status-write way back only changes queued next-change-todo status rows, which this test
 	// does not seed. 20261205224500_pod_releases_issue_suspending carries no way back.
 	// This test compares the store only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {

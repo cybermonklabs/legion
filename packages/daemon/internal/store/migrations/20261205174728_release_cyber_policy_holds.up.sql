@@ -43,7 +43,8 @@
 -- (docs/rollbacks/20261205174728_release_cyber_policy_holds.md).
 --
 -- At a rollback, first run 20261205150818_merge_forward_own, then 20261205150814_plan_roles,
--- then 20261207052802_status_write_ids, then 20261203182606_release_suspends_claims, then
+-- then 20261206053940_sign_off_wake, then 20261207052802_status_write_ids,
+-- then 20261203182606_release_suspends_claims, then
 -- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent,
 -- where the rollback runs them. Next run 20261207001429_production_check_of_each_merge, then
 -- 20261205212853_claim_launch_failure_times,

@@ -1104,9 +1104,21 @@ What each part is for:
   ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
   interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
   the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
-  that has an Envoy message waiting, which Envoy keeps for one hour, and the relaunch of a role
-  whose own process died; the second holds every other paced wake. At each turn the pacing lets
-  out the head of the first queue, except that while both hold wakes the turn after three
+  that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
+  own process died, and the merger's start after an architect signs off an issue; the second holds
+  every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
+  settlement) among them. The sign-off is recorded on the acceptance's step, and the task's first
+  move into `merging` in that run takes it, so only that move's start of the merger is marked. The
+  daemon stores the mark on the merger's claim, and it stands until the merger's session is ready
+  or takes a turn, a later start of the merger runs, or the marked launch fails, its issue leaves
+  the start or the claim retires, so a restart and a pause keep the merger in the first queue; the
+  start a pause writes for the stopped launch keeps it only while the issue stands in `merging` on
+  that start's work. A sign-off an earlier release made counts only where the store's records
+  prove it outstanding; where they prove neither that nor its use, the merger's start gets no
+  sign-off priority, though a waiting message or a charged death still puts it first, and the log
+  names it at Warn (`workflow: the merger's start has no proved sign-off priority: ...`); each boot
+  logs how many such sign-offs stand, zero included. At each turn the pacing
+  lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
   out in one turn, so the queues change the order of a wave and never its rate. A launch that
   begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, with its
@@ -1115,8 +1127,9 @@ What each part is for:
   turns it waited (`turnsWaited`), the due moment it was given at its join (`dueAtJoin`), how much
   later than that its work started (`laterThanDue`, read as the work starts rather than at the
   pacing's let-out, and negative for a launch an operator ran before its turn), and the wakes that
-  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile. A `catch-up` names the
-  same fields, its work starting when the outbox publishes it. The line is a warning with
+  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile; a wake of the first
+  queue also names its `reason` (`sign-off`, `message` or `death`). A `catch-up` names the same
+  fields, its work starting when the outbox publishes it. The line is a warning with
   `lateForMessage` for a message wake let out more than 45 minutes after the message that marked
   it. The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any

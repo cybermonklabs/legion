@@ -304,10 +304,11 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// The ways back run in the order the guide gives (docs/kubernetes.md, "Rolling back the release
 	// that records each step"), newest release to reach main first, whatever their stamps, so
 	// merge-forward own's and plan roles' run first. Plan roles' drops plan_roles, whose foreign key
-	// references issue_plans, before rollBackOwnersPlans drops that table below. The status write
-	// identities' runs next with the run's project for <PROJECT>: it gives that project's queued
-	// next-change-todo status rows the kind ordinary, which the release before queues for the same
-	// write, and keeps status_write_ids, its identities and its version row (internal/store's
+	// references issue_plans, before rollBackOwnersPlans drops that table below. The sign-off
+	// wake's runs next, then the status write identities' with the run's project for <PROJECT>:
+	// it gives that project's queued next-change-todo status rows the kind ordinary, which the
+	// release before queues for the same write, and keeps status_write_ids, its identities and its
+	// version row (internal/store's
 	// TestTheStatusWriteIDsMigrationAndItsWayBack checks that conversion). The production
 	// check of each merge's restores one check per issue and strips openedAt from the bound rows it
 	// keeps. The tree run's writes step_run_witness back as the step records' release wrote it, so
@@ -321,6 +322,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// records': this issue has one row of each role, but other issues can hold a role at two steps.
 	r.exec(r.wayBackEnding("_merge_forward_own.up.sql"))
 	r.rollBackPlanRoles()
+	r.exec(r.wayBackEnding("_sign_off_wake.up.sql"))
 	r.exec(strings.ReplaceAll(r.wayBackEnding("_status_write_ids.up.sql"), "<PROJECT>", r.cfg.Project))
 	r.rollBackClaimTokens()
 	r.exec(r.wayBackEnding("_production_check_of_each_merge.up.sql"))
