@@ -10,6 +10,7 @@ const noAttributionReason = "no source names an issue Dispatch holds"
 
 // reason describes the candidate's actual input, not merely its shared source name. The facts
 // are the same read that produced inputs, so trailer lines and commit positions are still known.
+// Quoted trailer literals keep controls visible and NUL representable in an event's JSONB text.
 func (candidate attributionCandidate) reason(facts attributionFacts, inputs AttributionInputs) string {
 	key := candidate.key
 	switch candidate.rank {
@@ -20,12 +21,12 @@ func (candidate attributionCandidate) reason(facts attributionFacts, inputs Attr
 	case rankBranch:
 		return "the head branch " + facts.HeadRef
 	case rankBodyTrailer:
-		return `the body's trailer "` + decidingTrailer(facts.Body, key) + `"`
+		return fmt.Sprintf("the body's trailer %q", decidingTrailer(facts.Body, key))
 	case rankCommitTrailer:
 		for i, message := range facts.CommitMessages {
 			_, below, _ := strings.Cut(message, "\n")
 			if line := decidingTrailer(below, key); line != "" {
-				return fmt.Sprintf(`the trailer "%s" of commit %d of %d`, line, i+1, len(facts.CommitMessages))
+				return fmt.Sprintf("the trailer %q of commit %d of %d", line, i+1, len(facts.CommitMessages))
 			}
 		}
 	case rankTitleBodyMention:

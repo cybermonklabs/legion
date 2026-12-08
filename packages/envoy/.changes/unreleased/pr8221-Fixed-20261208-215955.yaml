@@ -4,8 +4,9 @@ body: |-
   so quoted evidence cannot take a pull request from the issue its commits declare. A trailer
   naming only an issue of another repository credits nobody rather than a prose bystander.
   Attribution move events include the actual deciding input as reason text on both affected
-  issues, including why a pull request is credited to nobody. Stored heads are judged again
-  under attribution rule 14.
+  issues, including why a pull request is credited to nobody. Quoted trailer literals preserve
+  control characters in stored events and readable logs. Stored heads are judged again under
+  attribution rule 14.
 time: 2026-12-08T21:59:55Z
 custom:
     Issue: pr8221

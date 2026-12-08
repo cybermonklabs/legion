@@ -213,7 +213,7 @@ func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	broker := events.NewBroker()
 	head := delivery.PullRequestHead{
 		Repo: repo, Number: 401, HeadSHA: "head-401", HeadRef: "work", BaseRef: "main", State: "open",
-		IssueKey: &from, AttributionComplete: true,
+		IssueKey: &from, AttributionComplete: true, AttributionReason: "the head branch work",
 	}
 	if err := delivery.UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
 		t.Fatal(err)

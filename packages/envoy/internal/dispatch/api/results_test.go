@@ -2410,6 +2410,9 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}]`, issueKey+" work", headCommit)
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[]`)
+	})
 	upstream := httptest.NewServer(mux)
 	t.Cleanup(upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
@@ -2469,9 +2472,8 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
 			title, repo, headCommit, repo)
 	})
-	// The title names a candidate held to acme/gadgets, so the read-through keeps it without
-	// paging the commit messages, the fifth source; the handler answers an empty page for a read
-	// that asks anyway.
+	// The read-through checks commit trailers before accepting a title mention. The empty
+	// commit page leaves the title's first held candidate in place.
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
 	})

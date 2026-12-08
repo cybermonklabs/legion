@@ -572,7 +572,7 @@ var issueEventsWithNoIssue = map[string]string{
 	"issue.claimed":                          "its payload is the claim now in force and the one it replaced (model.IssueClaimEventPayload), with the issue's key, status and repository and no priority",
 	"issue.released":                         "its payload is the claim it ended (model.IssueClaimEventPayload), with the issue's key, status and repository and no priority",
 	"issue.deployed":                         "its payload is the deploy run that carried the issue's pull request to production (delivery.IssueDeployedEventPayload)",
-	"issue.pull_request_attribution_changed": "its payload is the pull request whose issue changed, with the issue it left and the one it reached (delivery.IssuePullRequestAttributionEventPayload)",
+	"issue.pull_request_attribution_changed": "its payload is the pull request whose issue changed, with the issue it left, the one it reached and the deciding input as reason text (delivery.IssuePullRequestAttributionEventPayload)",
 	"issue.pull_request_closed":              "its payload is the pull request Dispatch closed, the rule, the issue's status and since when, and the GitHub comment (prclose.IssuePullRequestClosedEventPayload)",
 	"issue.role_holders_changed":             "its payload is the sessions the Legion daemon gave the issue's roles, and the ones before them (issueRoleHoldersChange)",
 }

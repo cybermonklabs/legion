@@ -62,6 +62,9 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 		if got, want := uniqueKeys(text.String()), appendUniqueByScan([]string{}, issueKeyCandidate.FindAllString(text.String(), -1)...); !slices.Equal(got, want) {
 			t.Fatalf("uniqueKeys keeps %v, want the scan's %v", got, want)
 		}
+		if got, want := uniqueKeys(strings.Split(text.String(), "\n")...), appendUniqueByScan([]string{}, issueKeyCandidate.FindAllString(text.String(), -1)...); !slices.Equal(got, want) {
+			t.Fatalf("uniqueKeys across text segments keeps %v, want the scan's %v", got, want)
+		}
 		keyTexts++
 		split := strings.Split(messages.String(), "\x00")
 		want := []string{}
@@ -120,7 +123,7 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 			t.Fatalf("citedIssues keeps %v, want the scan's %v", got, wantURLs)
 		}
 	}
-	if uniqueKeys("") == nil || trailerKeys("") == nil || commitTrailerKeys(nil) == nil || sessionTrailers(nil) == nil || citedIssues(refs.Renames{}, "acme/widgets", citebody.New("", nil)) == nil {
+	if uniqueKeys("") == nil || uniqueKeys() == nil || trailerKeys("") == nil || commitTrailerKeys(nil) == nil || sessionTrailers(nil) == nil || citedIssues(refs.Renames{}, "acme/widgets", citebody.New("", nil)) == nil {
 		t.Errorf("a reading that finds nothing answers nil, want an empty list: a nil stored input means it was never read")
 	}
 	t.Logf("%d sequences, %d key texts, %d session trailer texts, 500 Dispatch trailer bodies and commit lists, 500 canonical citation bodies compared with the scan", sequences, keyTexts, trailerTexts)

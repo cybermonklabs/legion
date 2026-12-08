@@ -156,7 +156,7 @@ func TestAnAttributionMoveRecordsTheDecidingInput(t *testing.T) {
 		pull         firstSourcePull
 		want         string
 	}{
-		{"body trailer", `the body's trailer "dIsPaTcH:` + "\t" + issues.own + `"`,
+		{"body trailer", `the body's trailer "dIsPaTcH:\t` + issues.own + `"`,
 			firstSourcePull{body: "\t dIsPaTcH:\t" + issues.own + " \t\nDispatch: " + issues.other, branch: "topic"}, issues.own},
 		{"commit trailer", `the trailer "Dispatch: ` + issues.own + `" of commit 2 of 3`,
 			firstSourcePull{body: "Follows " + issues.bystander, branch: "topic",
@@ -168,6 +168,11 @@ func TestAnAttributionMoveRecordsTheDecidingInput(t *testing.T) {
 				commits: []string{"Do the work\n\nDispatch: " + issues.other}}, ""},
 		{"no candidate", noAttributionReason,
 			firstSourcePull{branch: "topic", commits: []string{"Tidy"}}, ""},
+		{"control characters", `the body's trailer "Dispatch: ` + issues.own + `\x00\x1b[0m"`,
+			firstSourcePull{body: "Dispatch: " + issues.own + "\x00\x1b[0m", branch: "topic"}, issues.own},
+		{"commit control characters", `the trailer "Dispatch: ` + issues.own + `\x00\x1b[0m" of commit 1 of 1`,
+			firstSourcePull{body: "Follows " + issues.bystander, branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + issues.own + "\x00\x1b[0m"}}, issues.own},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Not parallel: each row reads and writes the test's shared issues' event streams.

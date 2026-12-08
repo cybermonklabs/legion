@@ -179,7 +179,7 @@ func (r *rulesRig) pullInRepo(number int, key string, storedAt, updatedAt time.T
 	r.github.mu.Unlock()
 	must(r.t, delivery.UpsertPullRequestHead(r.ctx, r.pool, r.broker, delivery.PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: pull.sha(), HeadRef: "work", BaseRef: "main", State: pull.state,
-		IssueKey: &key, AttributionSource: "title", AttributionComplete: true, Title: pull.title(), URL: pull.url(), EventAt: &storedAt,
+		IssueKey: &key, AttributionSource: "title", AttributionReason: key + " mentioned in the title", AttributionComplete: true, Title: pull.title(), URL: pull.url(), EventAt: &storedAt,
 	}))
 }
 
@@ -498,6 +498,9 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			encodeFixture(f.t, w, map[string]any{"number": n, "title": pull.title(), "html_url": pull.url(), "state": state,
 				"merged": merged, "locked": pull.locked, "updated_at": pull.updated, "head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]string{"full_name": pull.headRepo}},
 				"base": map[string]any{"ref": "main", "repo": map[string]any{"archived": pull.baseArchived}}})
+			return
+		case "GET " + pull.pullPath() + "/commits":
+			encodeFixture(f.t, w, []any{})
 			return
 		case "GET " + pull.eventsPath():
 			f.serveEvents(w, r, n)

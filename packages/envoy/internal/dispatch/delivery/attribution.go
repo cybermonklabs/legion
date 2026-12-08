@@ -156,10 +156,15 @@ var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 // trailerKeys is every key text's `Dispatch:` trailer lines name, deduplicated in first-seen order.
 func trailerKeys(text string) []string {
 	keys := distinct.New()
+	addTrailerKeys(keys, text)
+	return keys.List()
+}
+
+// addTrailerKeys lets all commit messages share the caller's set.
+func addTrailerKeys(keys *distinct.Strings, text string) {
 	for _, line := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
 		keys.Add(issueKeyCandidate.FindAllString(line[1], -1)...)
 	}
-	return keys.List()
 }
 
 // commitTrailerKeys is trailerKeys over each commit message below its subject line, in commit
@@ -169,7 +174,7 @@ func commitTrailerKeys(messages []string) []string {
 	keys := distinct.New()
 	for _, message := range messages {
 		_, below, _ := strings.Cut(message, "\n")
-		keys.Add(trailerKeys(below)...)
+		addTrailerKeys(keys, below)
 	}
 	return keys.List()
 }
@@ -276,20 +281,21 @@ func isHostByte(b byte) bool {
 }
 
 func (a *Attributor) attributionInputsFrom(facts attributionFacts) AttributionInputs {
-	commits := strings.Join(facts.CommitMessages, "\n")
 	return AttributionInputs{
-		TitleKeys:         uniqueKeys(facts.Title + "\n" + facts.Body),
+		TitleKeys:         uniqueKeys(facts.Title, facts.Body),
 		CitedIssues:       citedIssues(a.renames, facts.Repo, citebody.New(facts.Body, nil)),
 		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
-		CommitKeys:        uniqueKeys(commits),
+		CommitKeys:        uniqueKeys(facts.CommitMessages...),
 		BodyTrailerKeys:   trailerKeys(facts.Body),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
 	}
 }
 
-func uniqueKeys(text string) []string {
+func uniqueKeys(texts ...string) []string {
 	keys := distinct.New()
-	keys.Add(issueKeyCandidate.FindAllString(text, -1)...)
+	for _, text := range texts {
+		keys.Add(issueKeyCandidate.FindAllString(text, -1)...)
+	}
 	return keys.List()
 }
 

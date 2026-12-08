@@ -472,11 +472,10 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROM", parityBeforeMergeCheck)
 		pair.record(t, issue, "k1", headCommit)
-		// From here GitHub names two pull requests for the result's commit: 61, headed at it and
-		// titled after the issue, which its title attributes; and 62, whose title, body and
-		// branch name no issue, so its commit messages are read, and GitHub refuses that read
-		// for a rate limit. The read-through answers 61's row with the refusal
-		// (delivery.Attributor.ReadCommitPulls), and the writer's read stores that row.
+		// GitHub names two pull requests: 61 at the result's commit, with the issue in its title,
+		// and 62 with no keys. The reader checks 61's commits before accepting its title.
+		// Its empty page keeps 61 attributed. GitHub refuses 62's commit read for a rate limit.
+		// The read-through returns 61 with that refusal, and the writer stores its row.
 		pair.github.answersPulls(func(string) string {
 			return "[" + parityOpenPullTitled(61, headCommit, issue+" the work") + "," +
 				parityOpenPullTitled(62, newHeadCommit, "Tidy the build") + "]"
@@ -485,7 +484,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 
 		read := pair.read(t, issue, "the first read")
 		read.calls(t, parityPulls, 1)
-		read.calls(t, parityPullCommits, 1)
+		read.calls(t, parityPullCommits, 2)
 		// The writer's partial store: the row of 61 and nothing of 62. The read-only read answers
 		// what the writer answers on it.
 		want := map[string]bool{fmt.Sprintf("pull request head %s#61 at %s, base main, open, issue %s", parityRepo, headCommit, issue): true}
