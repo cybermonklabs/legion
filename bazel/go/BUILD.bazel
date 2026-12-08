@@ -22,5 +22,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The unit tests of defs.bzl's no_services_env: the rules of a go_test tagged no-test-services.
+# The unit tests of defs.bzl's no_services_env, the rules of a go_test tagged no-test-services, and
+# of its part_services, the services a go_test_part starts.
 defs_test_suite(name = "defs_test")

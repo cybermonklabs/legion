@@ -6,11 +6,3 @@
 # bazel/services-inventory.sh holds each line to the target it names, tools/servicespilot holds the
 # file to the targets its record names as waiting, and the planned CI shard jobs read it to start
 # the job's Postgres for these targets alone.
-//packages/daemon/internal/admit:admit_test	postgres	half-limit plain@x86-64 404.9095s/300s
-//packages/daemon/internal/daemon:daemon_group1_test	postgres	half-limit race@x86-64 357.54s/300s
-//packages/daemon/internal/daemon:daemon_group2_test	postgres	half-limit race@x86-64 358.141s/300s
-//packages/daemon/internal/daemon:daemon_step_models_chain_test	postgres	half-limit e2e@x86-64 200.9245s/300s
-//packages/daemon/internal/daemon:daemon_test	postgres	half-limit race@x86-64 600.948s/300s
-//packages/daemon/internal/intake:intake_test	postgres	half-limit race@x86-64 156.2725s/300s
-//packages/daemon/internal/workflow:workflow_test	postgres	half-limit plain@x86-64 266.0815s/300s
-//packages/envoy/internal/dispatch/api:api_test	postgres	half-limit race@arm64 865.095s/300s

@@ -406,6 +406,7 @@ go_test(
         "//packages/daemon/internal/record:all_files",  # keep
     ],
     embed = [":workflow"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

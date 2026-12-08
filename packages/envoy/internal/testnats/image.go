@@ -8,7 +8,7 @@
 // Every other server of Envoy's tests runs in the test process (nats.go), the one this binary
 // links, or another release built in by packages/envoy/scripts/forced-order.sh. Keeping this half
 // behind the tag keeps testcontainers out of every other build of this package, and the guard in
-// nats_test.go keeps it out of the rest of the module.
+// internal/textcheck/container_runtime_test.go keeps it out of the rest of the module.
 
 package testnats
 
@@ -164,10 +164,18 @@ func localDaemonHost(host string) bool {
 	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
+// imageServer is what imageURL reads of a container: Docker's view of it, and the host of the
+// Docker daemon that runs it. A *tcnats.NATSContainer is one; image_url_test.go hands imageURL a
+// stand-in, so its rows need no Docker.
+type imageServer interface {
+	Inspect(context.Context) (*container.InspectResponse, error)
+	Host(context.Context) (string, error)
+}
+
 // imageURL is the client URL of an image server StartImageReady started: its client port, as
 // Docker published it, on the server's loopback address (startImage), or at the Docker daemon's
 // host where the port took Docker's default binding of every address.
-func imageURL(t testing.TB, ctr *tcnats.NATSContainer) string {
+func imageURL(t testing.TB, ctr imageServer) string {
 	t.Helper()
 	ctx := context.Background()
 	info, err := ctr.Inspect(ctx)

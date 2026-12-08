@@ -726,7 +726,7 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 
 // makeFilled answers filled's template, made where no caller has made it yet (makeTemplate), as a
 // copy of Open's, which it resolves first where no caller has (makeOpen), and again, once, where
-// the copy finds it gone (createFrom, through resolveOpen), as Open's clone does. Where Open's
+// the copy finds it gone (createFrom, through resolveOpenTiming), as Open's clone does. Where Open's
 // could not be made it answers Open's error, which is every later caller's too, since Open's is
 // resolved once. Once the Fill has returned, and before the template is closed to connections,
 // the template fails where the Fill still held a connection of its store's pools, or those pools
@@ -737,7 +737,9 @@ func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("prepare the template it copies, %q: %w", openKey, err)
 	}
-	again := func() (string, error) { return resolveOpen(end, bounded) }
+	// makeTemplate's timing includes this retry, so its resolve must not append another line for
+	// the same time. The resolve's human log and creation error are still returned unchanged.
+	again := func() (string, error) { return resolveOpenTiming(end, bounded, false) }
 	return makeTemplate(filled.Key, end, bounded, open, again, "fill", func(name, databaseURL string) error {
 		closed, err := fillThroughStore(filled.Key, databaseURL, filled.Fill)
 		if err != nil {

@@ -1731,6 +1731,7 @@ go_test(
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
     ],
+    services = ["postgres"],
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -1877,8 +1878,7 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# api_test reads the job's Postgres (bazel/go/services-kept.txt), so each part names the server it
-# starts itself.
+# Each part names the services it starts itself, whatever api_test starts.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -1913,7 +1913,8 @@ go_test_part(
         anchored(REPOSITORY_WALKS),
     ],
     data = ["//:tree"],
-    services = ["postgres"],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
@@ -2039,7 +2040,8 @@ go_test_part(
         ":commands_go_srcs",
         "//packages/envoy:tree",
     ],
-    services = ["postgres"],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual

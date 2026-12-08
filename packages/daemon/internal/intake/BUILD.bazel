@@ -117,6 +117,7 @@ go_test(
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
     ],
     embed = [":intake"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/blockers",

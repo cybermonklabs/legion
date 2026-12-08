@@ -547,15 +547,25 @@ var openConn struct {
 // resolveOpen finds or makes Open's template (openSet) on the server DISPATCH_TEST_DATABASE_URL
 // names, under end, through serverTemplate on the process's template connection, which it opens
 // where none is open yet and opens again where it was lost (reconnectWhereLost), and answers the
-// template's name. Run calls it in TestMain (through makeOpen), and Open's clone (clone) and a
-// Filled template's copy (makeFilled) again where the template was gone. It writes one line to
-// stderr, naming the server by the host and port of the URL alone: `storetest: Open's template
-// <name> on <host:port> found in <d>`, `… made in <d>`, or `storetest: Open's template on
-// <host:port> could not be made after <d>: <error>`.
+// template's name. Run calls it in TestMain (through makeOpen), and Open's clone (clone) again
+// where the template was gone. It writes one line to stderr, naming the server by the host and
+// port of the URL alone: `storetest: Open's template <name> on <host:port> found in <d>`,
+// `… made in <d>`, or `storetest: Open's template on <host:port> could not be made after <d>:
+// <error>`. After a successful make it appends the pilot's timing line (timing.go), with the time
+// it took, which only the stderr line rounds, and answers why it could not. A template it found
+// has no line: another resolve, of this process or another, paid for its making.
 func resolveOpen(end time.Time, bounded bool) (string, error) {
+	return resolveOpenTiming(end, bounded, true)
+}
+
+// resolveOpenTiming does resolveOpen's work. record is false only for makeFilled's retry inside
+// makeTemplate, whose timing already includes this resolve: the human line and every error stay
+// the same, but no separate timing line counts that nested make again.
+func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 	began := time.Now()
 	name, made, host, err := findOrMakeOpen(end, bounded)
-	took := time.Since(began).Round(time.Millisecond)
+	elapsed := time.Since(began)
+	took := elapsed.Round(time.Millisecond)
 	switch {
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "storetest: Open's template on %s could not be made after %s: %v\n", host, took, err)
@@ -563,6 +573,10 @@ func resolveOpen(end time.Time, bounded bool) (string, error) {
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s made in %s\n", name, host, took)
 	default:
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s found in %s\n", name, host, took)
+	}
+	if record && made && err == nil {
+		// One that cannot be written fails each test that asks, as makeTemplate's does.
+		err = writeTemplateTiming(elapsed)
 	}
 	return name, err
 }

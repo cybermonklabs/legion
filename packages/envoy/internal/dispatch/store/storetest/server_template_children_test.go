@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,8 +25,9 @@ import (
 // "A Go test that starts a copy of its own test binary") with STORETEST_OPEN_SET naming a scheme
 // and a fake migration set of the row's own (rowOpenSet), so each copy's TestMain finds or makes,
 // and each copy's Open clones, a template of the row's and never a real one. A row reads what a
-// copy wrote (resolveOpen's line, clone's, Run's listing) and the server's catalogs; the order of
-// its events comes from those, never from how long anything took.
+// copy wrote (resolveOpen's line, clone's, Run's listing, its timing lines identified by pid in the
+// inherited outputs directory) and the server's catalogs; the order of its events comes from
+// those, never from how long anything took.
 
 // rowChildTimeout is each copy's -timeout, a hang guard only, which no verdict reads. The copy's
 // TestMain, which makes or finds the row's template and in
@@ -55,6 +57,9 @@ type rowChild struct {
 	// testing's === RUN on stdout keep the copy's order. A row reads it while the copy runs, so it
 	// is locked (LockedLog).
 	output LockedLog
+	// outputs is the copy's TEST_UNDECLARED_OUTPUTS_DIR: inherited when set, or a directory of the
+	// row's when unset, so the row can read its timing under a plain go test too.
+	outputs string
 	// exited is closed once the copy has exited, with err its exit's error.
 	exited chan struct{}
 	err    error
@@ -62,10 +67,12 @@ type rowChild struct {
 
 // startRowChild starts a copy of this test binary, which the row calls name, with args and
 // -test.timeout rowChildTimeout, and with set as STORETEST_OPEN_SET and env added to the
-// environment it inherits. It refuses to start one from a copy, which a row never runs in. The copy
-// runs on t's waits' context (testwait.Context), so one still running where they give up is
-// killed. When t ends a copy still running is killed and waited for, then each clone and each
-// template of the copy's own that its clone lines name is dropped on admin, where the copy left it.
+// environment it inherits. Its timing lines stay in the inherited TEST_UNDECLARED_OUTPUTS_DIR,
+// alongside the parent's and every other copy's; when unset, it gets a directory of the row's,
+// so a row can still read its timing. It refuses to start one from a copy, which a row never runs
+// in. The copy runs on t's waits' context (testwait.Context), so one still running where they give
+// up is killed. When t ends a copy still running is killed and waited for, then each clone and
+// each template of the copy's own that its clone lines name is dropped on admin, where it left it.
 func startRowChild(t *testing.T, admin *pgx.Conn, name string, set rowOpenSet, args []string, env ...string) *rowChild {
 	t.Helper()
 	if os.Getenv(openSetEnv) != "" {
@@ -75,8 +82,12 @@ func startRowChild(t *testing.T, admin *pgx.Conn, name string, set rowOpenSet, a
 	if err != nil {
 		t.Fatalf("encode the row's set: %v", err)
 	}
-	child := &rowChild{name: name, exited: make(chan struct{})}
+	child := &rowChild{name: name, outputs: os.Getenv(outputsVariable), exited: make(chan struct{})}
 	child.cmd = exec.CommandContext(testwait.Context(t), os.Args[0], slices.Concat(args, []string{"-test.timeout=" + rowChildTimeout.String()})...)
+	if child.outputs == "" {
+		child.outputs = t.TempDir()
+		env = append(env, outputsVariable+"="+child.outputs)
+	}
 	child.cmd.Env = slices.Concat(os.Environ(), []string{openSetEnv + "=" + string(encoded)}, env)
 	child.cmd.Stdout, child.cmd.Stderr = &child.output, &child.output
 	if err := child.cmd.Start(); err != nil {
@@ -183,6 +194,39 @@ func cloneLines(output string) []clonedFrom {
 	return lines
 }
 
+// timingLine is one line of the pilot's timing file (timing.go).
+type timingLine struct {
+	Service string  `json:"service"`
+	Part    string  `json:"part"`
+	Seconds float64 `json:"seconds"`
+	PID     int     `json:"pid"`
+}
+
+// timingLines reads the lines the copy appended to the pilot's timing file, identified by its
+// pid. The file may also hold the parent's, other copies' and the target's servers' lines; none of
+// them is removed or moved to another file for this check.
+func (c *rowChild) timingLines(t *testing.T) []timingLine {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join(c.outputs, timingFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read the timing file of the copy %s: %v", c.name, err)
+	}
+	var lines []timingLine
+	for _, raw := range strings.Split(strings.TrimSuffix(string(text), "\n"), "\n") {
+		var line timingLine
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("the copy %s's timing line %q is no JSON object: %v", c.name, raw, err)
+		}
+		if line.PID == c.cmd.Process.Pid {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
 // rowSet is the STORETEST_OPEN_SET of a row's copies: s, the set of digest, and the gate file the
 // copies' fake migrate waits for, or "".
 func rowSet(s scheme, digest, gate string) rowOpenSet {
@@ -214,7 +258,9 @@ func TestACopyOpensOneStoreChild(t *testing.T) {
 // A made, and still holds, for one that a drop left invalid: it drops it, builds the template again
 // and prints made. A template that A may still clone is then gone, which R1 forbids, and the row
 // fails, at the latest on B's line for Open's template, which says made where it must say found.
-// Each failure names every database under the prefix.
+// Each failure names every database under the prefix. A, which made the template, must also have
+// appended its one timing line (resolveOpen), identified by its own pid; B, which
+// found it, none.
 //
 // It does not take t.Parallel: it acts between its copies' events rather than only waiting on
 // them.
@@ -270,6 +316,14 @@ func TestTwoProcessesThatStartTogetherMakeOneTemplate(t *testing.T) {
 		}
 		if clones := cloneLines(output); len(clones) != 1 || clones[0].template != template {
 			t.Fatalf("copy %s's clone lines are %+v; want one, cloned from %s\n%s", each.copy.name, clones, template, report)
+		}
+		timings := each.copy.timingLines(t)
+		if each.how == "found" && len(timings) != 0 {
+			t.Fatalf("copy %s found the template, and its timing file holds %+v; want no line, since it made no template\n%s", each.copy.name, timings, report)
+		}
+		pid := each.copy.cmd.Process.Pid
+		if each.how == "made" && (len(timings) != 1 || timings[0].Service != "postgres" || timings[0].Part != "template" || timings[0].PID != pid || timings[0].Seconds <= 0) {
+			t.Fatalf("copy %s made the template, and its timing file holds %+v; want one line, of service postgres, part template, its pid %d and the seconds the make took\n%s", each.copy.name, timings, pid, report)
 		}
 	}
 	t.Logf("copy A made %s while copy B waited on the build lock, and B found it; both cloned it", template)
@@ -527,6 +581,19 @@ func cloneAfterTheHoldIsLost(t *testing.T, step string) {
 	}
 	if !databaseExists(t, admin, template) {
 		t.Fatalf("the template %s, which copy A made again, is not on the server", template)
+	}
+	// Both paths pay for two non-overlapping template spans: TestMain's original Open template,
+	// then Open's remake or the Filled template that includes its nested remake of Open. A third
+	// line in the Filled path would add that nested work twice. These are the child's actual
+	// appended lines, not its human log; no elapsed-time threshold decides the assertion.
+	timings := a.timingLines(t)
+	if len(timings) != 2 {
+		t.Fatalf("copy A's %s timing holds %+v; want exactly two template lines, its original Open and its remake or Filled including the nested remake\n%s", step, timings, a.report())
+	}
+	for _, timing := range timings {
+		if timing.Service != "postgres" || timing.Part != "template" || timing.Seconds <= 0 {
+			t.Errorf("copy A's %s timing line is %+v; want service postgres, part template and positive seconds\n%s", step, timing, a.report())
+		}
 	}
 	t.Logf("copy A lost its hold on %s, which the other set's build swept, and made it again for its %s, which cloned %s", template, step, clones[1].template)
 }

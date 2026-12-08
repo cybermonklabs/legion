@@ -101,6 +101,28 @@ def no_services_env(name, services, env, env_inherit, inherited = []):
         error = "",
     )
 
+def part_services(services, tags, of_services):
+    """The services go_test_part gives a part, from the part's own `services` and tags and the
+    services its `of` starts.
+
+    A part that names its services, [] among them, starts those; one tagged NO_TEST_SERVICES that
+    names none starts none; any other part starts `of`'s. A part tagged NO_TEST_SERVICES that names
+    a service keeps it, so _test hands it to no_services_env, which refuses it.
+
+    Args:
+      services: the part's own `services`, or None where it names none.
+      tags: the part's tags, its own or those it takes from `of`.
+      of_services: the names _SERVICES gives the services `of` starts, [] for a go_test with none.
+
+    Returns:
+      The names of the services the part starts.
+    """
+    if services != None:
+        return services
+    if NO_TEST_SERVICES in tags:
+        return []
+    return of_services
+
 # How long and how a test runs, which the service_test takes from the inner test: Bazel times and
 # shards the service_test, and svcinit passes TEST_SHARD_* on to the test it runs.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
@@ -264,11 +286,15 @@ def go_test_part(name, of, args, data = None, **kwargs):
     The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
     all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
     size, timeout and tags, unless the part gives its own. Where `of` is a go_test with services,
-    these are its `<of>_inner`'s but for its tags, which are the service_test's, and the part
-    starts `of`'s services unless it names its own (`services`, as go_test takes them)."""
+    these are its `<of>_inner`'s but for its tags, which are the service_test's.
+
+    The part starts the services part_services gives it: its own (`services`, as go_test takes
+    them) where it names them, none where it is tagged NO_TEST_SERVICES, else `of`'s. A part whose
+    tests need a server names its own, so its services stay the same when `of`'s change."""
     base = native.existing_rule(of)
     if not base:
         fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
+    of_services = []
     if base["kind"] == "service_test":
         wrapped = base
         base = native.existing_rule(of + "_inner")
@@ -278,13 +304,13 @@ def go_test_part(name, of, args, data = None, **kwargs):
             # The target's own tags with block-network, which go_test gives a part with services
             # again; the inner's hold manual.
             kwargs["tags"] = _without(wrapped["tags"], ["block-network"])
-        if "services" not in kwargs and NO_TEST_SERVICES not in kwargs["tags"]:
-            kwargs["services"] = _services_of(wrapped)
+        of_services = _services_of(wrapped)
     inherited = []
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
             inherited.append(attr)
+    kwargs["services"] = part_services(kwargs.get("services"), kwargs.get("tags", []), of_services)
     common = dict(
         name = name,
         srcs = base["srcs"],

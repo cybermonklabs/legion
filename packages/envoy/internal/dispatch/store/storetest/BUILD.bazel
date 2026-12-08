@@ -137,6 +137,7 @@ go_test_part(
         anchored(QUOTA_TESTS),
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    services = ["postgres"],
     tags = ["exclusive"],
 )
 
