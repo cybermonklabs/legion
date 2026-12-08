@@ -19,16 +19,17 @@
 //
 // It reads every server at once, each within 5 s from the start of its connect: it asks
 // testdbcost.ProbeQuery which view holds the counters and testdbcost.IdentityQuery who the server
-// is, and reads the counters and the position with the testdbcost.CountersQuery the probe chose.
-// A server's line is its reading as testdbcost.Counters marshals it, with var, the first variable
-// that names the server, vars, every one in the order given, server, its system identifier, as the
-// wrapper's row names a server, and read_s, the seconds its reading took:
+// is and which build it runs, and reads the counters and the position with the
+// testdbcost.CountersQuery the probe chose. A server's line is its reading as testdbcost.Counters
+// marshals it, with var, the first variable that names the server, vars, every one in the order
+// given, server, its system identifier, as the wrapper's row names a server, and read_s, the
+// seconds its reading took:
 //
 //	{"var":"LEGION_TEST_PG_DSN","vars":["LEGION_TEST_PG_DSN"],"server":"7715423955486015520",
-//	"server_version_num":180007,"system_identifier":"7715423955486015520","instance_id":"…",
-//	"source":"pg_stat_checkpointer","num_timed":14,"num_requested":0,"num_done":1,
-//	"write_time":120361,"sync_time":1,"buffers_written":1195,"stats_reset":"…",
-//	"wal_insert_lsn":"0/1A6B2C48","read_s":0.012}
+//	"server_version_num":180007,"server_version":"18.7 (Debian 18.7-1.pgdg13+5)",
+//	"system_identifier":"7715423955486015520","instance_id":"…","source":"pg_stat_checkpointer",
+//	"num_timed":14,"num_requested":0,"num_done":1,"write_time":120361,"sync_time":1,
+//	"buffers_written":1195,"stats_reset":"…","wal_insert_lsn":"0/1A6B2C48","read_s":0.012}
 //
 // A server it could not read gets {"var","vars","unread","read_s"}, unread one of testdbcost's
 // fixed reasons: timeout when the 5 s ran out, connect failed when no connection answered the
@@ -226,7 +227,7 @@ func readCounters(config *pgx.ConnConfig, bound time.Duration) reading {
 		return failed(testdbcost.UnreadConnectFailed)
 	}
 	var postmasterStart, dataDir string
-	if err := conn.QueryRow(ctx, testdbcost.IdentityQuery).Scan(&c.SystemIdentifier, &postmasterStart, &dataDir); err != nil {
+	if err := conn.QueryRow(ctx, testdbcost.IdentityQuery).Scan(&c.SystemIdentifier, &postmasterStart, &dataDir, &c.ServerVersion); err != nil {
 		return failed(testdbcost.UnreadConnectFailed)
 	}
 	c.InstanceID = testdbcost.InstanceID(c.SystemIdentifier, postmasterStart, dataDir)

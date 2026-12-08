@@ -65,12 +65,39 @@ The skip counter's fixture of #6868 (Appendix B item 5): go-test-events-14365848
 
 ## pod-b3
 
-The counters of three PostgreSQL servers (Appendix B item 3).
+The counters of three PostgreSQL releases (Appendix B items 3 and 11).
 
 - pg18.7-pg-counters.jsonl: the line that `pg-counters LEGION_TEST_PG_DSN` printed on 2026-12-05 against the pod's own PostgreSQL 18.7 server, with pg-counters built by `cd packages/envoy && go build -o <path> ./testdbcost/pgcounters`.
 - pg18.7-psql.tsv and pg18.7-version.tsv: the same server's answers, the same day, to `psql "$LEGION_TEST_PG_DSN" -AtX -F $'\t' -c "<query>"`, with S3's query (`select (select system_identifier from pg_control_system()), num_timed, num_requested, num_done, write_time, sync_time, buffers_written, stats_reset from pg_stat_checkpointer`) and `select current_setting('server_version_num'), to_regclass('pg_catalog.pg_stat_checkpointer') is not null`.
 - pg16.2-pg-counters.jsonl, pg16.2-version.tsv, pg16.2-bgwriter.tsv, pg16.2-start.tsv and pg16.2-version-text.txt: a real PostgreSQL 16.2 server started on 2026-12-05 from the binaries of the PyPI package pgserver 0.1.4, which `uv run --no-project --python 3.12 --with 'pgserver==0.1.4'` fetched, with `initdb -D <dir>/data -U postgres --auth=trust --no-sync` and `pg_ctl -D <dir>/data -o "-p 15433 -k <dir> -c listen_addresses=''" -w start`, all under the pod's TMPDIR; then `LEGION_TEST_PG_DSN='postgres:///postgres?host=<dir>&port=15433&user=postgres&sslmode=disable' pg-counters LEGION_TEST_PG_DSN`, the psql queries of Appendix B item 3 (`select current_setting('server_version_num'), to_regclass('pg_catalog.pg_stat_checkpointer') is not null`, `select (select system_identifier from pg_control_system()), checkpoints_timed, checkpoints_req, checkpoint_write_time, checkpoint_sync_time, buffers_checkpoint, stats_reset from pg_stat_bgwriter`, `select pg_postmaster_start_time(), current_setting('data_directory')`) and `select version()`. The data directory in pg16.2-start.tsv is written `<dir>/data`. The server was stopped and its directory removed.
 - plan-pg16.2-*.tsv, plan-pg17.5-*.json and plan-pg18.7-psql.tsv: the answers Appendix B item 3 writes out, from the planner's captures of 2026-12-04, as the plan gives them: PostgreSQL 16.2 through pgserver as above, PostgreSQL 17.5 as PGlite 0.3.14 runs it (`bun add @electric-sql/pglite@0.3.14`, then a Bun script that queries a new PGlite(): the version query above, `select exists (select 1 from pg_attribute where attrelid = 'pg_catalog.pg_stat_checkpointer'::regclass and attname = 'num_done')`, and `select num_timed, num_requested, write_time, sync_time, buffers_written, stats_reset from pg_stat_checkpointer`), and the psql answer of the pod's PostgreSQL 18.7 to S3's query that day.
+
+The two non-zero captures below supply `TestOlderServersAreReadFromTheViewsTheyHave` in `packages/envoy/testdbcost/pgcounters/main_test.go`.
+Each JSON string is one tab-separated row as `psql -AtX -F $'\t' -c "<query>"` printed it.
+Their five counters are distinct and non-zero, so swapping any two counter scan destinations fails the test.
+
+- pg16.2-nonzero.json (199 bytes): captured on 2026-12-08 from real PostgreSQL 16.2, using the binaries of PyPI `pgserver==0.1.4`, fetched with `uv run --no-project --python 3.12 --with 'pgserver==0.1.4'`.
+  The server started under the pod's TMPDIR with `initdb -D <dir>/data -U postgres --auth=trust --no-sync` and `pg_ctl -D <dir>/data -l <dir>/pg.log -o "-p 15434 -k <dir>/sock -c listen_addresses='' -c checkpoint_timeout=30s -c fsync=on" -w start`.
+  Its psql connection arguments were `-h <dir>/sock -p 15434 -U postgres -d postgres`.
+  `bgwriter` holds the system identifier, then checkpoints_timed, checkpoints_req, checkpoint_write_time, checkpoint_sync_time and buffers_checkpoint: `1, 2, 26, 34, 502`, then stats_reset and the WAL insertion position.
+  The capture is unchanged except that its temporary data directory, whose path included a private issue key, is written `<dir>/data`.
+  After capture, `pg_ctl -D <dir>/data -m immediate stop` stopped the server and its directory was removed.
+
+- pg17.5-nonzero.json (211 bytes): captured on 2026-12-08 from real PostgreSQL 17.5 in a Kubernetes Job, using `mirror.gcr.io/library/postgres@sha256:fbcea1bd13b6a882cd6caa6b58db3ae5c102efe50ec625b3e2a5cbc50db5bfe4`.
+  The server answered `17.5 (Debian 17.5-1.pgdg120+1)` for server_version.
+  The Job ran `initdb -D /scratch/data -U postgres --auth=trust --no-sync` and `pg_ctl -D /scratch/data -l /scratch/pg.log -o "-p 15435 -k /scratch/sock -c listen_addresses='' -c checkpoint_timeout=30s -c fsync=on" -w start` as postgres, on an empty scratch volume.
+  Its psql connection arguments were `-h /scratch/sock -p 15435 -U postgres -d postgres`.
+  `checkpointer` holds num_timed, num_requested, write_time, sync_time and buffers_written: `1, 2, 84, 37, 503`, then stats_reset and the WAL insertion position.
+  Only the source JSON's image, job, pod and cluster metadata fields were cut; the three server answers are unchanged.
+  The image digest is kept above; private deployment names are not kept.
+  The Job registered `pg_ctl -D /scratch/data -m immediate stop` on exit.
+  This is not the PGlite capture of item 3: that capture's checkpoint counters were all zero.
+
+Both servers ran `create table c(i int); insert into c select generate_series(1,50000); checkpoint; insert into c select generate_series(1,50000); checkpoint; insert into c select generate_series(1,50000);`, then waited 33 seconds before the reads.
+This differs from item 11's 10,000-row workload: 50,000 rows per insert, a third insert, fsync on and a 30-second checkpoint_timeout produced one timed checkpoint as well as two requested checkpoints.
+The `probe` query was `testdbcost.ProbeQuery` from `packages/envoy/testdbcost/counters.go`; `ident` was `select (select system_identifier::text from pg_control_system()), extract(epoch from pg_postmaster_start_time())::text, current_setting('data_directory'), current_setting('server_version')`.
+The PG 16 counter query was `select (select system_identifier::text from pg_control_system()), checkpoints_timed, checkpoints_req, checkpoint_write_time, checkpoint_sync_time, buffers_checkpoint, stats_reset::text, pg_current_wal_insert_lsn()::text from pg_stat_bgwriter`.
+The PG 17 counter query was `select num_timed, num_requested, write_time, sync_time, buffers_written, stats_reset::text, pg_current_wal_insert_lsn()::text from pg_stat_checkpointer`.
 
 ## pod-b4
 
@@ -351,10 +378,12 @@ The size of each file in bytes.
 - main-tip/checkout-600918f7.txt (1622)
 - main-tip/checkout-other-tip.txt (1622)
 - pod-b3/pg16.2-bgwriter.tsv (60)
+- pod-b3/pg16.2-nonzero.json (199)
 - pod-b3/pg16.2-pg-counters.jsonl (378)
 - pod-b3/pg16.2-start.tsv (41)
 - pod-b3/pg16.2-version-text.txt (106)
 - pod-b3/pg16.2-version.tsv (9)
+- pod-b3/pg17.5-nonzero.json (211)
 - pod-b3/pg18.7-pg-counters.jsonl (393)
 - pod-b3/pg18.7-psql.tsv (78)
 - pod-b3/pg18.7-version.tsv (9)

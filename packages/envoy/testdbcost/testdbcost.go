@@ -42,8 +42,9 @@
 // import testpool. It imports the standard library, migrationtime and pgx's pgconn alone, pgconn
 // for the typed PostgreSQL error whose SQLSTATE and source location a statement's entry holds, so
 // a test binary that links it links nothing more than pgconn and what pgconn imports. A test that
-// reads a server's counters runs CountersQuery with its own client and hands the typed values to
-// ServerReading.
+// reads a server's counters asks Recording first, so that with nothing recording it opens no
+// connection to the server, then runs CountersQuery with its own client and hands the typed values
+// to ServerReading.
 package testdbcost
 
 import (
@@ -254,6 +255,12 @@ func directory() string {
 	}
 	return ""
 }
+
+// Recording is whether this process's lines go anywhere now: whether DATABASE_COST_DIR or
+// RUNNER_TEMP names a directory (directory). It reads the two variables at each call, as Start
+// does, so a test's t.Setenv turns it on and off. Work done only for the record, a reading of a
+// server's counters, runs only where it is true.
+func Recording() bool { return directory() != "" }
 
 // execRow is the id of the go-cpu-exec.py row of the binary's execution, or "none" outside it.
 func execRow() string {

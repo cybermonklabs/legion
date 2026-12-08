@@ -104,7 +104,8 @@ var leftNamesOnPostgres16 = leftNames{client: "legion_client", lockedOut: "left_
 // writes (maintenance); of the client's login on names.database and on names.readOnly, and of
 // names.lockedOut on names.database, directly; of the PgBouncer entries and the admin console; the
 // path of the server's jsonlog file; and the label of PostgreSQL 16's run, "own:<instance id>"
-// (testdb.ServerReading), which the spans of the databases made there carry.
+// (testdb.ServerReading), which the spans of the databases made there carry, or "" where nothing
+// records (testdbcost.Recording).
 type leftServer struct {
 	names                              leftNames
 	admin, adminRO, maintenance        string
@@ -119,7 +120,8 @@ type leftServer struct {
 // socket alone, in a directory of the test's own (testtmp.Dir) that docker mounts, with no network
 // at all. It reads the server's checkpoint counters once it answers and again before the container
 // is removed (testdb.ServerReading), so the checkpoints the test makes there are put on this
-// server. It makes the logins and databases (prepareLeftServer), and then starts PgBouncer 1.25.2
+// server; where nothing records (testdbcost.Recording), neither reading opens a connection. It
+// makes the logins and databases (prepareLeftServer), and then starts PgBouncer 1.25.2
 // (PoolImage) in front of it through the same socket: pool_mode = transaction,
 // max_prepared_statements = 1000, server_round_robin = 0, its three entries, and postgres both its
 // one login, which it trusts (its socket's directory is the test's alone too), and its admin, so

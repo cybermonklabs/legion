@@ -269,6 +269,36 @@ func TestTheLinesGoUnderRunnerTempWhenNoDirectoryIsNamed(t *testing.T) {
 	}
 }
 
+// Recording is true exactly where a directory is set, DATABASE_COST_DIR or RUNNER_TEMP, and so
+// exactly where Start records; it reads the two variables at each call, so a t.Setenv turns it on
+// and off.
+func TestRecordingIsWhetherADirectoryIsSet(t *testing.T) {
+	// Not parallel: t.Setenv.
+	for _, c := range []struct {
+		name, dir, runnerTemp string
+		want                  bool
+	}{
+		{"neither set", "", "", false},
+		{"DATABASE_COST_DIR set", t.TempDir(), "", true},
+		{"RUNNER_TEMP set", "", t.TempDir(), true},
+		{"both set", t.TempDir(), t.TempDir(), true},
+		{"neither set again", "", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("DATABASE_COST_DIR", c.dir)
+			t.Setenv("RUNNER_TEMP", c.runnerTemp)
+			if got := Recording(); got != c.want {
+				t.Errorf("Recording() with DATABASE_COST_DIR %q and RUNNER_TEMP %q = %v, want %v", c.dir, c.runnerTemp, got, c.want)
+			}
+			span := Start(t, "seed", "recording")
+			if (span != nil) != c.want {
+				t.Errorf("Start returned %+v where Recording() is %v: Recording is not whether Start records", span, c.want)
+			}
+			span.End(nil)
+		})
+	}
+}
+
 // Divert has a test's lines go to a directory of its own, where the test reads them, and at the
 // test's end appends them to the file they would have gone to, whole and in their order, after the
 // line written there before the divert and before the one written once DATABASE_COST_DIR is back.
@@ -646,9 +676,9 @@ func TestAMigrationAStoreReportsIsASpan(t *testing.T) {
 }
 
 // A server reading is a "server_reading" line of key "own_server" naming the server and the phase
-// and holding the typed counters: num_done a number on PostgreSQL 18 and null on 16, the WAL
-// insertion position where the server gave one, and a reading that failed only its reason, which
-// the line marks as an error.
+// and holding the typed counters: the server's version text, num_done a number on PostgreSQL 18
+// and null on 16, the WAL insertion position where the server gave one, and the read interval,
+// even for a reading that failed. A failed reading holds its reason and marks the line as an error.
 func TestAServerReadingHoldsTheTypedCounters(t *testing.T) {
 	// Not parallel: t.Setenv.
 	_, file := recordIn(t)
@@ -659,13 +689,14 @@ func TestAServerReadingHoldsTheTypedCounters(t *testing.T) {
 		phase   string
 		reading Counters
 	}{
-		{"after", Counters{ServerVersionNum: 180007, SystemIdentifier: "7715472178296601035", InstanceID: "18f23b6751f4", Source: SourceCheckpointer,
-			NumTimed: 1, NumRequested: 4, NumDone: &done, WriteTime: 12.5, SyncTime: 0.25, BuffersWritten: 96, StatsReset: "2026-12-04 15:32:33.398585+00",
-			WALInsertLSN: &position18}},
-		{"before", Counters{ServerVersionNum: 160002, SystemIdentifier: "7715472178296601035", InstanceID: "18f23b6751f4", Source: SourceBgwriter,
-			NumTimed: 2, NumRequested: 9, WriteTime: 30, SyncTime: 1.5, BuffersWritten: 410, StatsReset: "2026-12-04 15:32:33.398585+00",
-			WALInsertLSN: &position16}},
-		{"before", Counters{Unread: UnreadTimeout}},
+		{"after", Counters{ServerVersionNum: 180007, ServerVersion: "18.7 (Debian 18.7-1.pgdg13+5)", SystemIdentifier: "7715472178296601035",
+			InstanceID: "18f23b6751f4", Source: SourceCheckpointer, NumTimed: 1, NumRequested: 4, NumDone: &done, WriteTime: 12.5, SyncTime: 0.25,
+			BuffersWritten: 96, StatsReset: "2026-12-04 15:32:33.398585+00", WALInsertLSN: &position18,
+			ReadStart: 1796747425.426072, ReadEnd: 1796747426.123456}},
+		{"before", Counters{ServerVersionNum: 160002, ServerVersion: "16.2", SystemIdentifier: "7715472178296601035", InstanceID: "18f23b6751f4",
+			Source: SourceBgwriter, NumTimed: 2, NumRequested: 9, WriteTime: 30, SyncTime: 1.5, BuffersWritten: 410,
+			StatsReset: "2026-12-04 15:32:33.398585+00", WALInsertLSN: &position16}},
+		{"before", Counters{Unread: UnreadTimeout, ReadStart: 1796747427.000001, ReadEnd: 1796747432.000001}},
 	}
 	for _, r := range readings {
 		ServerReading(t, "own:18f23b6751f4", r.phase, r.reading)
@@ -694,6 +725,17 @@ func TestAServerReadingHoldsTheTypedCounters(t *testing.T) {
 		}
 		if _, ok := fields["unread"]; ok != (r.reading.Unread != "") {
 			t.Errorf("line %d holds unread %v, want it only where the reading failed", i, ok)
+		}
+		if version, ok := fields["server_version"]; ok != (r.reading.ServerVersion != "") || (ok && version != r.reading.ServerVersion) {
+			t.Errorf("line %d's server_version = %#v (present %v), want %q, and none where the reading has none", i, version, ok, r.reading.ServerVersion)
+		}
+		for key, want := range map[string]float64{"read_start": r.reading.ReadStart, "read_end": r.reading.ReadEnd} {
+			value, present := fields[key]
+			if present != (want != 0) {
+				t.Errorf("line %d holds %s %v, want it only when the read interval is set", i, key, present)
+			} else if present && fraction(t, key, value) != want {
+				t.Errorf("line %d's %s is %v, want %v", i, key, value, want)
+			}
 		}
 		data, err := json.Marshal(attrs["reading"])
 		if err != nil {

@@ -51,7 +51,8 @@ var pgDiskWait = testPGResetBound
 // the rig's server readings are recorded for. instanceID, which mu guards, is the label of the run
 // of the server the rig last read serving, "own:<instance id>" (testdb.ReadCounters), or "" where
 // it knows none: a reset, or a stop and a start, replaces the run (aroundServerChange), and the
-// spans of the databases the rig makes carry the run they were made on.
+// spans of the databases the rig makes carry the run they were made on. Where nothing records
+// (testdbcost.Recording), the rig takes no reading, opens no connection to read, and knows no run.
 type pgDiskRig struct {
 	cfg        Config
 	dir        string
@@ -73,7 +74,8 @@ type pgDiskRig struct {
 // records the server's checkpoint counters once the first ensure serves it and again right before
 // the rig stops it (testdbcost.ServerReading), and a check or script that replaces the run records
 // the old run's last reading and the new run's first (aroundServerChange), so each run of the
-// server the test makes checkpoints on has its own pair.
+// server the test makes checkpoints on has its own pair. Each reading is taken only where the
+// recorder is on (testdbcost.Recording), being only for the record.
 func newPGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
 	path := t.TempDir()
@@ -120,10 +122,12 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 	if err := runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, ensureRun()); err != nil {
 		t.Fatalf("the first ensure: %v\n%s", err, r.log)
 	}
-	server, read := testdb.ReadCounters(r.readingDSN())
-	testdbcost.ServerReading(t, server, "before", read)
-	if read.Unread == "" {
-		r.instanceID = server
+	if testdbcost.Recording() {
+		server, read := testdb.ReadCounters(r.readingDSN())
+		testdbcost.ServerReading(t, server, "before", read)
+		if read.Unread == "" {
+			r.instanceID = server
+		}
 	}
 	// Registered after the stop above, so it runs right before the rig stops the server: the
 	// "after" of the run the rig last read serving, whichever run a reset or a restart left
@@ -131,14 +135,14 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 	t.Cleanup(func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.instanceID == "" {
+		if r.instanceID == "" || !testdbcost.Recording() {
 			return
 		}
 		server, read := testdb.ReadCounters(r.readingDSN())
 		if read.Unread == "" && server != r.instanceID {
 			// Another run serves, one no check or script of the rig started: the run the rig knew
 			// is gone unread.
-			read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed}
+			read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed, ReadStart: read.ReadStart, ReadEnd: read.ReadEnd}
 		}
 		testdbcost.ServerReading(t, r.instanceID, "after", read)
 		r.instanceID = ""
@@ -263,8 +267,13 @@ func (r *pgDiskRig) script(t *testing.T, command string) {
 // nothing. mu holds instanceID through each read and each update, so a check in the background
 // (checkInBackground) and a check or script of the test's own record a change once; fn itself
 // runs outside it, since the two can wait on each other (a reset waits for a start's lock). The
-// readings only read t's name, which a background check may do.
+// readings only read t's name, which a background check may do. Where nothing records
+// (testdbcost.Recording), fn runs alone, with no reading around it.
 func (r *pgDiskRig) aroundServerChange(fn func()) {
+	if !testdbcost.Recording() {
+		fn()
+		return
+	}
 	r.mu.Lock()
 	known := r.instanceID
 	r.mu.Unlock()
@@ -303,16 +312,17 @@ func (r *pgDiskRig) server() string {
 // endReading records now the "after" of the run the rig last read serving, and forgets that run, so
 // a later check or script records only the "before" of the run it leaves. A case calls it right
 // before it blocks the server's catalog itself: a reading then would wait on that block until its
-// bound and record no "after" at all.
+// bound and record no "after" at all. Where nothing records (testdbcost.Recording), it reads
+// nothing.
 func (r *pgDiskRig) endReading() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.instanceID == "" {
+	if r.instanceID == "" || !testdbcost.Recording() {
 		return
 	}
 	server, read := testdb.ReadCounters(r.readingDSN())
 	if read.Unread == "" && server != r.instanceID {
-		read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed}
+		read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed, ReadStart: read.ReadStart, ReadEnd: read.ReadEnd}
 	}
 	testdbcost.ServerReading(r.t, r.instanceID, "after", read)
 	r.instanceID = ""

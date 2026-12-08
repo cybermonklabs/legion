@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -219,6 +222,76 @@ func TestCreateRecordsNoStatementWhenItsAdminConnectFails(t *testing.T) {
 			t.Errorf("admin connect failure established %s: %v", key, line)
 		}
 	}
+}
+
+// countingListener is a loopback server that accepts each connection and closes it at once,
+// counting them: a reading of it connects and fails at once, unread, and accepted is every
+// connection the readings of it opened. Its URL disables TLS, so pgx makes one attempt.
+func countingListener(t *testing.T) (dsn string, accepted func() int64) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count atomic.Int64
+	var served sync.WaitGroup
+	t.Cleanup(func() {
+		listener.Close()
+		served.Wait()
+	})
+	served.Go(func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			count.Add(1)
+			conn.Close()
+		}
+	})
+	return "postgres://reader@" + listener.Addr().String() + "/postgres?sslmode=disable", count.Load
+}
+
+// M3i: a server reading opens no connection to the server and answers no label where nothing
+// records (testdbcost.Recording), and opens one where the recorder is on, which records the
+// reading, unread. The server is countingListener's. The recorder is on through a
+// DATABASE_COST_DIR of the test's own, never testdbcost.Divert, whose end would copy this reading,
+// of a server that never named itself, into the binary's record. Planted defect: ServerReading
+// without its Recording guard opens one connection with the recorder off.
+func TestServerReadingDoesNotConnectWhenNotRecording(t *testing.T) {
+	// Not parallel: t.Setenv.
+	dsn, accepted := countingListener(t)
+	t.Run("recorder off", func(t *testing.T) {
+		t.Setenv("DATABASE_COST_DIR", "")
+		t.Setenv("RUNNER_TEMP", "")
+		before := accepted()
+		server := ServerReading(t, dsn, "before")
+		if got := accepted() - before; server != "" || got != 0 {
+			t.Errorf("with nothing recording, the reading answered %q and opened %d connection(s) to the server, want \"\" and none", server, got)
+		}
+	})
+	t.Run("recorder on", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("DATABASE_COST_DIR", dir)
+		before := accepted()
+		beforeRead := testdbcost.UnixSeconds(time.Now())
+		server := ServerReading(t, dsn, "before")
+		afterRead := testdbcost.UnixSeconds(time.Now())
+		if got := accepted() - before; server != "own:unread" || got != 1 {
+			t.Errorf("with the recorder on, the reading answered %q and opened %d connection(s) to the server, want own:unread and one", server, got)
+		}
+		lines := spanLines(t, dir)
+		if len(lines) != 1 || lines[0]["kind"] != "server_reading" || lines[0]["error"] != true {
+			t.Fatalf("with the recorder on, the reading recorded %v, want one server_reading line that failed", lines)
+		}
+		attrs, _ := lines[0]["attrs"].(map[string]any)
+		read, _ := attrs["reading"].(map[string]any)
+		start, startOK := read["read_start"].(float64)
+		end, endOK := read["read_end"].(float64)
+		if !startOK || !endOK || !(beforeRead <= start && start <= end && end <= afterRead) {
+			t.Errorf("reading interval [%v, %v] does not lie inside the actual call [%v, %v]: %v", start, end, beforeRead, afterRead, read)
+		}
+	})
 }
 
 // statementOutcomeAdmin exercises the real retrying helper without server timing or a

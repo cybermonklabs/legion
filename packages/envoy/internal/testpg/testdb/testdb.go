@@ -537,13 +537,19 @@ const readingBound = 5 * time.Second
 // It runs testdbcost's ProbeQuery, IdentityQuery and the CountersQuery the probe chooses on a
 // connection of its own, within readingBound. A reading it could not take records its fixed reason
 // (testdbcost.UnreadTimeout where the bound ran out, UnreadConnectFailed for any other failure),
-// under the server "own:unread" where the server never named itself. It never fails t: no test's
-// result depends on the record.
+// under the server "own:unread" where the server never named itself. Where nothing records
+// (testdbcost.Recording), it returns at once and opens no connection: the reading is only for the
+// record. It never fails t: no test's result depends on the record.
 func ServerReading(t testing.TB, serverURL, phase string) {
+	if !testdbcost.Recording() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), readingBound)
 	defer cancel()
 	server, read := "own:unread", testdbcost.Counters{}
+	readStart := time.Now()
 	err := readCounters(ctx, serverURL, &read)
+	readEnd := time.Now()
 	switch {
 	case err == nil:
 		server = "own:" + read.InstanceID
@@ -552,6 +558,8 @@ func ServerReading(t testing.TB, serverURL, phase string) {
 	default:
 		read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed}
 	}
+	read.ReadStart = testdbcost.UnixSeconds(readStart)
+	read.ReadEnd = testdbcost.UnixSeconds(readEnd)
 	testdbcost.ServerReading(t, server, phase, read)
 }
 
@@ -561,13 +569,15 @@ func readCounters(ctx context.Context, serverURL string, read *testdbcost.Counte
 	if err != nil {
 		return err
 	}
-	defer conn.Close(context.Background())
+	// Close sends the server its goodbye within what is left of the bound, and closes the socket
+	// whether or not that is sent.
+	defer conn.Close(ctx)
 	var checkpointer, numDone bool
 	if err := conn.QueryRow(ctx, testdbcost.ProbeQuery).Scan(&read.ServerVersionNum, &checkpointer, &numDone); err != nil {
 		return err
 	}
 	var started, dataDir string
-	if err := conn.QueryRow(ctx, testdbcost.IdentityQuery).Scan(&read.SystemIdentifier, &started, &dataDir); err != nil {
+	if err := conn.QueryRow(ctx, testdbcost.IdentityQuery).Scan(&read.SystemIdentifier, &started, &dataDir, &read.ServerVersion); err != nil {
 		return err
 	}
 	read.InstanceID = testdbcost.InstanceID(read.SystemIdentifier, started, dataDir)

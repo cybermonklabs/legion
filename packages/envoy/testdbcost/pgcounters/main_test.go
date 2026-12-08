@@ -1,5 +1,7 @@
 package main
 
+//ci:reads .github/scripts/testdata/database-cost/pod-b3/pg*-nonzero.json TestOlderServersAreReadFromTheViewsTheyHave reads each older server's capture under ../../../.. (readCapture)
+
 import (
 	"bytes"
 	"context"
@@ -9,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,8 +33,8 @@ var serverVariables = []string{"DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABA
 // The fields of a line, sorted: of a server that was read, and of one that was not.
 var (
 	readFields = []string{"buffers_written", "instance_id", "num_done", "num_requested", "num_timed", "read_s", "server",
-		"server_version_num", "source", "stats_reset", "sync_time", "system_identifier", "var", "vars", "wal_insert_lsn",
-		"write_time"}
+		"server_version", "server_version_num", "source", "stats_reset", "sync_time", "system_identifier", "var", "vars",
+		"wal_insert_lsn", "write_time"}
 	unreadFields = []string{"read_s", "unread", "var", "vars"}
 )
 
@@ -121,20 +124,23 @@ func connect(t *testing.T, dsn string) *pgx.Conn {
 	return conn
 }
 
-// facts is what a server says of itself to the test's own connection.
+// facts is what a server says of itself to the test's own connection: its version's number and
+// text, its system identifier, and the instance id its identity gives, its postmaster's start
+// read in Unix seconds.
 type facts struct {
-	version    int
-	systemID   string
-	instanceID string
+	version     int
+	versionText string
+	systemID    string
+	instanceID  string
 }
 
 func serverFacts(t *testing.T, conn *pgx.Conn) facts {
 	t.Helper()
 	var f facts
 	var start, dataDir string
-	err := conn.QueryRow(t.Context(), "select current_setting('server_version_num')::int, "+
-		"(select system_identifier::text from pg_control_system()), pg_postmaster_start_time()::text, "+
-		"current_setting('data_directory')").Scan(&f.version, &f.systemID, &start, &dataDir)
+	err := conn.QueryRow(t.Context(), "select current_setting('server_version_num')::int, current_setting('server_version'), "+
+		"(select system_identifier::text from pg_control_system()), extract(epoch from pg_postmaster_start_time())::text, "+
+		"current_setting('data_directory')").Scan(&f.version, &f.versionText, &f.systemID, &start, &dataDir)
 	if err != nil {
 		t.Fatalf("the server's facts: %v", err)
 	}
@@ -225,6 +231,9 @@ func TestPrintsTheCountersOfTheServerAVariableNames(t *testing.T) {
 	if line.InstanceID != server.instanceID || line.ServerVersionNum != server.version {
 		t.Errorf("the line's instance id is %q and its version %d, want %q and %d", line.InstanceID, line.ServerVersionNum, server.instanceID, server.version)
 	}
+	if line.ServerVersion == "" || line.ServerVersion != server.versionText {
+		t.Errorf("the line's server_version is %q, want the server's %q", line.ServerVersion, server.versionText)
+	}
 	wantSource := testdbcost.SourceCheckpointer
 	if server.version < 170000 {
 		wantSource = testdbcost.SourceBgwriter
@@ -255,6 +264,58 @@ func TestPrintsTheCountersOfTheServerAVariableNames(t *testing.T) {
 		password = config.Password
 	}
 	requireNoAddress(t, o.stdout+o.stderr, dsn, password)
+}
+
+// A session's TimeZone changes the printed postmaster start time, but not the identity of that
+// server run. Each invocation has its own connection so server grouping cannot hide a difference.
+func TestInstanceIDIsTheSameUnderEverySessionTimeZone(t *testing.T) {
+	t.Parallel()
+	name := liveVariable(t)
+	dsn := os.Getenv(name)
+	var instanceID, startText string
+	for _, zone := range []string{"UTC", "America/New_York"} {
+		zonedDSN := dsn + " TimeZone='" + zone + "'"
+		if u, err := url.Parse(dsn); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
+			// Keep every other query pair byte-for-byte; a plus may be a literal DSN value.
+			var pairs []string
+			for _, pair := range strings.Split(u.RawQuery, "&") {
+				key, _, _ := strings.Cut(pair, "=")
+				key, _ = url.QueryUnescape(key)
+				if pair != "" && !strings.EqualFold(key, "TimeZone") {
+					pairs = append(pairs, pair)
+				}
+			}
+			u.RawQuery = strings.Join(append(pairs, "TimeZone="+url.QueryEscape(zone)), "&")
+			zonedDSN = u.String()
+		}
+		conn := connect(t, zonedDSN)
+		var gotZone, gotStart string
+		if err := conn.QueryRow(t.Context(), "select current_setting('TimeZone'), pg_postmaster_start_time()::text").Scan(&gotZone, &gotStart); err != nil {
+			t.Fatalf("read the session's time zone and postmaster start: %v", err)
+		}
+		if gotZone != zone {
+			t.Fatalf("the session's TimeZone is %q, want %q", gotZone, zone)
+		}
+		server := serverFacts(t, conn)
+		o := runCounters(t, []string{name}, environment(map[string]string{name: zonedDSN}), readBound)
+		if o.code != 0 || o.stderr != "" || len(o.lines) != 1 {
+			t.Fatalf("TimeZone %s: pg-counters exited %d with %d lines and stderr %q", zone, o.code, len(o.lines), o.stderr)
+		}
+		line := o.lines[0]
+		if line.Unread != "" || line.InstanceID == "" || line.InstanceID != server.instanceID || line.ServerVersion == "" || line.ServerVersion != server.versionText {
+			t.Fatalf("TimeZone %s: got unread %q, instance_id %q and server_version %q; want %q and %q", zone, line.Unread,
+				line.InstanceID, line.ServerVersion, server.instanceID, server.versionText)
+		}
+		if instanceID != "" {
+			if line.InstanceID != instanceID {
+				t.Errorf("TimeZone changed instance_id from %q to %q", instanceID, line.InstanceID)
+			}
+			if gotStart == startText {
+				t.Error("control: the two session time zones printed the same postmaster start time")
+			}
+		}
+		instanceID, startText = line.InstanceID, gotStart
+	}
 }
 
 // Variables that name one server, whatever database each selects, and two addresses of one server
@@ -486,74 +547,99 @@ func serve(conn net.Conn, answers map[string][]column, asked func(string)) {
 	}
 }
 
-// M4h: a server of PostgreSQL 16, which has no pg_stat_checkpointer, is read from pg_stat_bgwriter,
-// and one of PostgreSQL 17, whose pg_stat_checkpointer has no num_done, from that view with
-// num_done null. Each fake server answers as the real one answered the plan's Appendix B item 3:
-// PostgreSQL 16.2, from the PyPI package pgserver 0.1.4 under $TMPDIR, whose probe answered
-// 160002 and f, whose pg_stat_bgwriter's checkpoint columns were all 0 with stats_reset
-// 2026-12-04 15:32:33.398585+00, and whose identity was 7715472178296601035 and a start of
-// 2026-12-04 15:32:34.271045+00; PostgreSQL 17.5, as PGlite 0.3.14 runs it, whose probe answered
-// 170005, true and no num_done, and whose pg_stat_checkpointer's counters were all 0 with
-// stats_reset 2026-12-04T15:41:40.909Z. PGlite gave no identity, so the 17.5 server's is the
-// test's own, and neither data directory was kept, so each is a placeholder. Neither capture read
-// a WAL insertion position, so each server's is the test's own too. Every other query fails as on
-// those servers.
+// M4h: PostgreSQL 16 reads pg_stat_bgwriter, and PostgreSQL 17 reads pg_stat_checkpointer with
+// num_done null. The fake servers replay real non-zero captures, whose provenance is in the
+// fixture README. Distinct counters make any two swapped scan destinations fail this comparison.
 func TestOlderServersAreReadFromTheViewsTheyHave(t *testing.T) {
 	t.Parallel()
-	text := func(value string) []byte { return []byte(value) }
-	probe := func(version string, hasCheckpointer bool) []column {
-		answer := map[bool]string{false: "f", true: "t"}[hasCheckpointer]
-		return []column{{"current_setting", pgtype.Int4OID, text(version)}, {"?column?", pgtype.BoolOID, text(answer)},
-			{"coalesce", pgtype.BoolOID, text("f")}}
+	readCapture := func(t *testing.T, name string) map[string]string {
+		t.Helper()
+		path := filepath.Join("..", "..", "..", "..", ".github", "scripts", "testdata", "database-cost", "pod-b3", name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read the server capture %s: %v", name, err)
+		}
+		var capture map[string]string
+		if err := json.Unmarshal(data, &capture); err != nil {
+			t.Fatalf("decode the server capture %s: %v", name, err)
+		}
+		return capture
 	}
-	identity := func(systemID, start, dataDir string) []column {
-		return []column{{"system_identifier", pgtype.TextOID, text(systemID)}, {"pg_postmaster_start_time", pgtype.TextOID, text(start)},
-			{"current_setting", pgtype.TextOID, text(dataDir)}}
-	}
-	zeros := func(statsReset, wal string) []column {
-		return []column{{"num_timed", pgtype.Int8OID, text("0")}, {"num_requested", pgtype.Int8OID, text("0")}, {"int8", pgtype.Int8OID, nil},
-			{"write_time", pgtype.Float8OID, text("0")}, {"sync_time", pgtype.Float8OID, text("0")},
-			{"buffers_written", pgtype.Int8OID, text("0")}, {"coalesce", pgtype.TextOID, text(statsReset)},
-			{"case", pgtype.TextOID, text(wal)}}
+	fields := func(t *testing.T, row string, count int) []string {
+		t.Helper()
+		values := strings.Split(row, "\t")
+		if len(values) != count {
+			t.Fatalf("capture row has %d fields, want %d: %q", len(values), count, row)
+		}
+		return values
 	}
 	for _, server := range []struct {
-		name                     string
-		version                  int
-		systemID, start, dataDir string
-		hasCheckpointer          bool
-		source, statsReset, wal  string
+		name, file, source string
+		version            int
+		timed, requested   int64
+		write, sync        float64
+		buffers            int64
 	}{
-		{name: "PostgreSQL 16.2", version: 160002, systemID: "7715472178296601035", start: "2026-12-04 15:32:34.271045+00",
-			dataDir: "<dir>/data", source: testdbcost.SourceBgwriter, statsReset: "2026-12-04 15:32:33.398585+00",
-			wal: "0/1A2B3C8"},
-		{name: "PostgreSQL 17.5", version: 170005, systemID: "1700050000000000001", start: "2026-12-04 15:41:40.909+00",
-			dataDir: "<pglite>/data", hasCheckpointer: true, source: testdbcost.SourceCheckpointer,
-			statsReset: "2026-12-04 15:41:40.909+00", wal: "0/2000F10"},
+		{"PostgreSQL 16.2", "pg16.2-nonzero.json", testdbcost.SourceBgwriter, 160002, 1, 2, 26, 34, 502},
+		{"PostgreSQL 17.5", "pg17.5-nonzero.json", testdbcost.SourceCheckpointer, 170005, 1, 2, 84, 37, 503},
 	} {
 		t.Run(server.name, func(t *testing.T) {
 			t.Parallel()
-			counters := testdbcost.CountersQuery(server.hasCheckpointer, false)
+			capture := readCapture(t, server.file)
+			probe := fields(t, capture["probe"], 3)
+			identity := fields(t, capture["ident"], 4)
+			hasCheckpointer := server.source == testdbcost.SourceCheckpointer
+			var values []string
+			if hasCheckpointer {
+				values = fields(t, capture["checkpointer"], 7)
+			} else {
+				row := fields(t, capture["bgwriter"], 8)
+				if row[0] != identity[0] {
+					t.Fatalf("the counter row's system identifier %q differs from its identity %q", row[0], identity[0])
+				}
+				values = row[1:]
+			}
+			counters := testdbcost.CountersQuery(hasCheckpointer, false)
 			dsn, queries := fakeServer(t, map[string][]column{
-				testdbcost.ProbeQuery:    probe(strconv.Itoa(server.version), server.hasCheckpointer),
-				testdbcost.IdentityQuery: identity(server.systemID, server.start, server.dataDir),
-				counters:                 zeros(server.statsReset, server.wal),
+				testdbcost.ProbeQuery: {
+					{"current_setting", pgtype.Int4OID, []byte(probe[0])},
+					{"?column?", pgtype.BoolOID, []byte(probe[1])},
+					{"coalesce", pgtype.BoolOID, []byte(probe[2])},
+				},
+				testdbcost.IdentityQuery: {
+					{"system_identifier", pgtype.TextOID, []byte(identity[0])},
+					{"extract", pgtype.TextOID, []byte(identity[1])},
+					{"current_setting", pgtype.TextOID, []byte(identity[2])},
+					{"current_setting", pgtype.TextOID, []byte(identity[3])},
+				},
+				counters: {
+					{"num_timed", pgtype.Int8OID, []byte(values[0])},
+					{"num_requested", pgtype.Int8OID, []byte(values[1])},
+					{"int8", pgtype.Int8OID, nil},
+					{"write_time", pgtype.Float8OID, []byte(values[2])},
+					{"sync_time", pgtype.Float8OID, []byte(values[3])},
+					{"buffers_written", pgtype.Int8OID, []byte(values[4])},
+					{"coalesce", pgtype.TextOID, []byte(values[5])},
+					{"case", pgtype.TextOID, []byte(values[6])},
+				},
 			})
 			o := runCounters(t, []string{"PG_COUNTERS_FAKE"}, environment(map[string]string{"PG_COUNTERS_FAKE": dsn}), readBound)
-			if o.code != 0 || len(o.lines) != 1 {
+			if o.code != 0 || o.stderr != "" || len(o.lines) != 1 {
 				t.Fatalf("pg-counters exited %d with %d lines, want 0 and one line: %s %s", o.code, len(o.lines), o.stdout, o.stderr)
 			}
 			if got := fieldsOf(o.fields[0]); !slices.Equal(got, readFields) {
 				t.Errorf("the line's fields are %v, want %v: %s", got, readFields, o.stdout)
 			}
-			want := testdbcost.Counters{ServerVersionNum: server.version, SystemIdentifier: server.systemID,
-				InstanceID: testdbcost.InstanceID(server.systemID, server.start, server.dataDir), Source: server.source,
-				StatsReset: server.statsReset}
+			want := testdbcost.Counters{ServerVersionNum: server.version, ServerVersion: identity[3], SystemIdentifier: identity[0],
+				InstanceID: testdbcost.InstanceID(identity[0], identity[1], identity[2]), Source: server.source,
+				NumTimed: server.timed, NumRequested: server.requested, WriteTime: server.write, SyncTime: server.sync,
+				BuffersWritten: server.buffers, StatsReset: values[5]}
 			got := o.lines[0]
 			position := got.WALInsertLSN
 			got.WALInsertLSN = nil
-			if got.Counters != want || got.Server != server.systemID || position == nil || *position != server.wal {
+			if got.Counters != want || got.Server != identity[0] || position == nil || *position != values[6] {
 				t.Errorf("the line is %s\nwant the counters %+v, server %q, num_done null and wal_insert_lsn %q", o.stdout, want,
-					server.systemID, server.wal)
+					identity[0], values[6])
 			}
 			if got, want := queries(), []string{testdbcost.ProbeQuery, testdbcost.IdentityQuery, counters}; !slices.Equal(got, want) {
 				t.Errorf("the server was asked %q, want %q", got, want)
