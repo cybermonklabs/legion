@@ -53,6 +53,31 @@ func TestSizesTakeProjectsAndIssues(t *testing.T) {
 			t.Errorf("project plan = %d projects, %d issues, want %+v", len(plan.projects), total, counts)
 		}
 	}
+	t.Run("minimum and small counts keep blocker links valid", func(t *testing.T) {
+		for _, projects := range []int{1, 2, 24} {
+			for issues := 1; issues <= 8; issues++ {
+				counts := sizeCounts{Projects: projects, Issues: issues}
+				sizes := newSizes(0.001, counts)
+				if sizes.HubLinks < 0 || sizes.HubLinks >= sizes.BigProjectIssues {
+					t.Errorf("%+v: %d hub links, want 0 to %d", counts, sizes.HubLinks, sizes.BigProjectIssues-1)
+				}
+				plan := &seedPlan{sizes: sizes, vocabulary: newVocabulary(), random: newRandom(), hub: -1}
+				plan.planProjects()
+				plan.planIssues()
+				links := plan.blockedByLinks()
+				seen := make(map[[2]int]bool, len(links))
+				for _, link := range links {
+					if link[0] < 0 || link[0] >= len(plan.issues) || link[1] < 0 || link[1] >= len(plan.issues) || link[0] == link[1] {
+						t.Errorf("%+v: invalid blocker link %v", counts, link)
+					}
+					if seen[link] {
+						t.Errorf("%+v: duplicate blocker link %v", counts, link)
+					}
+					seen[link] = true
+				}
+			}
+		}
+	})
 	t.Run("the flags set the stored counts", func(t *testing.T) {
 		database := storetest.Open(t)
 		var stdout, stderr bytes.Buffer
@@ -69,6 +94,34 @@ func TestSizesTakeProjectsAndIssues(t *testing.T) {
 			t.Errorf("stored %d projects, %d issues, want 24 and 61", projects, issues)
 		}
 	})
+	for _, row := range []struct{ projects, issues, links int }{
+		{1, 1, 0}, {24, 1, 0}, {1, 2, 2}, {24, 2, 0},
+	} {
+		t.Run(fmt.Sprintf("%d projects and %d issues seed and report", row.projects, row.issues), func(t *testing.T) {
+			database := storetest.Open(t)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database),
+				"--no-migrate", "--scale", "0.0001", "--projects", fmt.Sprint(row.projects),
+				"--issues", fmt.Sprint(row.issues)}, &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("run = %d, want 0; stderr %s", code, stderr.String())
+			}
+			var projects, issues, links int
+			if err := database.Pool.QueryRow(t.Context(), `
+				select (select count(*) from projects), (select count(*) from issues),
+				       (select count(*) from issue_links where kind = 'blocked_by')
+			`).Scan(&projects, &issues, &links); err != nil {
+				t.Fatal(err)
+			}
+			if projects != row.projects || issues != row.issues || links != row.links {
+				t.Errorf("stored %d projects, %d issues, %d blocker links, want %d, %d, %d",
+					projects, issues, links, row.projects, row.issues, row.links)
+			}
+			if row.links == 0 && !strings.Contains(stdout.String(), "max=0 issues with children=0") {
+				t.Errorf("report does not record zero children: %s", stdout.String())
+			}
+		})
+	}
 	for _, row := range []struct{ flag, value string }{
 		{"projects", "0"}, {"projects", "-1"}, {"projects", "1000000"},
 		{"issues", "0"}, {"issues", "-1"}, {"issues", "20000001"},

@@ -195,8 +195,12 @@ func TestIssueListSnapshotSurvivesPublicationAndFallback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("loadFallbackEvents: %v", err)
 		}
-		if loaded[legacyID].event.IssueList != nil {
-			t.Errorf("loadFallbackEvents legacy row = %+v, want nil", loaded[legacyID].event.IssueList)
+		legacy, ok := loaded[legacyID]
+		if !ok {
+			t.Fatalf("loadFallbackEvents omitted legacy row %d", legacyID)
+		}
+		if legacy.event.IssueList != nil {
+			t.Errorf("loadFallbackEvents legacy row = %+v, want nil", legacy.event.IssueList)
 		}
 		if !reflect.DeepEqual(loaded[knownNumeric.ID].event.IssueList, wantNumeric) {
 			t.Errorf("loadFallbackEvents known row = %+v, want %+v", loaded[knownNumeric.ID].event.IssueList, wantNumeric)

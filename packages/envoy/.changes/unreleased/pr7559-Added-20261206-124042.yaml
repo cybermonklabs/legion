@@ -6,7 +6,8 @@ body: |-
   the lists report their server time in `Server-Timing`, and the project visibility hook
   changes visibility with its access-change event in one transaction. A concurrent
   `issues_created_order` index covers creation time and key. `dispatch-seed` accepts explicit
-  `--projects` and `--issues` counts while keeping its existing defaults.
+  `--projects` and `--issues` counts down to one, including a report with no parent issue,
+  while keeping its existing defaults.
 time: 2026-12-06T12:40:42Z
 custom:
     Issue: pr7559

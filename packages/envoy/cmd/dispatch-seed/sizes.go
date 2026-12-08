@@ -51,8 +51,8 @@ func (counts sizeCounts) refusal(flags *flag.FlagSet) error {
 
 // sizes is how many rows of each kind one run writes. Every figure is the parent spec's Decision
 // "Test database sizes" (ten times production) multiplied by Scale, except where the comment on
-// the field names another source. A figure never falls below one, so the shape survives the small
-// scale the CI test runs at: a data set with no message has no message arm of the graph.
+// the field names another source. Scaled row counts never fall below one, so the shape survives
+// the small scale the CI test runs at: a data set with no message has no message arm of the graph.
 type sizes struct {
 	Scale float64
 
@@ -224,7 +224,7 @@ func newSizes(scale float64, counts sizeCounts) sizes {
 	}
 	// The hub cannot have more children or more blockers than the big project has other issues.
 	if room := s.BigProjectIssues - 1; room < s.HubLinks {
-		s.HubLinks = max(room, 1)
+		s.HubLinks = room
 	}
 	if s.BlockedBy < s.HubLinks {
 		s.BlockedBy = s.HubLinks

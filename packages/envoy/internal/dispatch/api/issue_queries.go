@@ -665,9 +665,9 @@ var issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTe
 		  and ((cardinality($21::text[]) = 0 and not $22::boolean)
 		       or i.assignee = any($21::text[])
 		       or ($22::boolean and i.assignee is null))
-		  and not exists (
+		  and (cardinality($23::text[]) = 0 or not exists (
 		      select 1 from unnest(i.labels) as label
-		      where translate(label, $16::text, $17::text) = any($23::text[]))`
+		      where translate(label, $16::text, $17::text) = any($23::text[])))`
 
 // issueListAccessFilterV2 applies access.ProjectClause to the filtered set, before either the
 // page or its total is computed. $20 binds access.VisibilityArgument(viewer).
