@@ -146,6 +146,12 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Record runner CPU model and verify empty cache preflight
+      shell: bash
+      run: |
+        lscpu | grep -E 'Architecture:|Model name:|CPU\(s\):' || true
+        rm -rf /tmp/legion-bazel ~/go/pkg/mod ~/.cache/go-build
+        echo "cache-preflight: /tmp/legion-bazel=$(test -e /tmp/legion-bazel && echo present || echo absent)"
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
@@ -267,7 +273,7 @@ runs:
     # on every other commit the restore-keys prefix takes main's latest save for this platform.
     # Any external repository the shared entry lacks is still downloaded.
     # why: .github/ci-notes/ci-caches.md#the-bazel-caches
-    - if: inputs.restore-cache != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
+    - if: false && (inputs.restore-cache != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository))
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -285,7 +291,7 @@ runs:
     # go-notices entry in its place. A job whose `restore-go-caches` is 'false' reads neither cache
     # and restores neither entry.
     # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && inputs.restore-go-caches != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
+    - if: false && (inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && inputs.restore-go-caches != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository))
       id: go-modules
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -297,7 +303,7 @@ runs:
     # (ci-caches.yaml's bun-cache job saves it under this key, from main): the packages of the root
     # bun.lock and of each pinned release's, for this architecture, whose optional packages are
     # its own.
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
+    - if: false && (inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository))
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/bun-cache
@@ -358,7 +364,7 @@ runs:
     # it names.
     # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
     # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && inputs.restore-go-caches != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.go-notices == 'always' || steps.go-modules.outputs.cache-matched-key == '') && steps.go-sdk.outputs.go-version != ''
+    - if: false && (inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && inputs.restore-go-caches != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.go-notices == 'always' || steps.go-modules.outputs.cache-matched-key == '') && steps.go-sdk.outputs.go-version != '')
       id: go-notices
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
