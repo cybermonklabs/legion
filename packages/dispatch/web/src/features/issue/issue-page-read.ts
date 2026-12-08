@@ -2,6 +2,7 @@ import {
   focusManager,
   type Query,
   type QueryStatus,
+  type UseQueryOptions,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -39,6 +40,14 @@ interface IssueReadOptions {
   readonly staleTime?: number;
 }
 
+/** The key union of the two issue-detail queries `useIssueRead` chooses between, kept local to
+ *  the hook boundary so `issueQuery` and `issuePageQuery` preserve their literal tuple keys. */
+type IssueReadQueryKey =
+  | readonly ["issue", string | undefined]
+  | readonly ["issue", string | undefined, "page", IssuePageCountForm];
+
+type IssueReadQueryOptions = UseQueryOptions<IssueDetails, Error, IssueDetails, IssueReadQueryKey>;
+
 /**
  * Reads `key` through the enclosing issue page's `issuePageQuery(key, form)` when
  * `IssuePageReadContext` names that same key, and falls back to the live-count `issueQuery(key)`
@@ -47,7 +56,9 @@ interface IssueReadOptions {
 export function useIssueRead(key: string | undefined, options?: IssueReadOptions) {
   const page = useContext(IssuePageReadContext);
   const usePage = page !== undefined && key !== undefined && page.key === key;
-  const base = usePage ? issuePageQuery(key, page.form) : issueQuery(key);
+  const base = (
+    usePage ? issuePageQuery(key, page.form) : issueQuery(key)
+  ) as IssueReadQueryOptions;
   return useQuery({ ...base, ...options });
 }
 

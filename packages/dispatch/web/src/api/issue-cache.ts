@@ -1,12 +1,26 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
+import type { Query } from "./paths";
 import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } from "./types";
 
-/** The two count forms the issue pages send to `GET /api/v1/issues/{key}`: the new page asks for
- *  the stored count or null (`stored`), and today's page asks for the stored count or the live
- *  one (`stored_or_live`). Every other surface omits the option and keeps the live count. */
-const ISSUE_PAGE_COUNT_FORMS = ["stored", "stored_or_live"] as const;
-export type IssuePageCountForm = (typeof ISSUE_PAGE_COUNT_FORMS)[number];
+/** The count forms the issue pages send to `GET /api/v1/issues/{key}`, derived from the
+ *  generated route query contract: the new page asks for the stored count or null (`stored`), and
+ *  today's page asks for the stored count or the live one (`stored_or_live`). Every other surface
+ *  omits the option and keeps the live count. */
+export type IssuePageCountForm = NonNullable<
+  Query<"/api/v1/issues/{key}", "get">["referenced_by_count"]
+>;
+
+/** Every `IssuePageCountForm` value the generated contract defines. Keying a total `Record` on the
+ *  generated union makes TypeScript refuse both an unknown member and a missing one if the route
+ *  enum changes. */
+const ISSUE_PAGE_COUNT_FORM_SET: Readonly<Record<IssuePageCountForm, true>> = {
+  stored: true,
+  stored_or_live: true,
+};
+const ISSUE_PAGE_COUNT_FORMS = Object.keys(
+  ISSUE_PAGE_COUNT_FORM_SET
+) as readonly IssuePageCountForm[];
 
 /** The count form the reader's issue page sends: the new page's `stored`, today's page's
  *  `stored_or_live`. */

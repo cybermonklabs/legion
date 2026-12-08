@@ -31,10 +31,12 @@ generated.
   `PARENT_STATUS_CONFLICT` names (`ParentStatusConflictIssue`), and `changed` what a refused
   `POST /api/v1/issues/{key}/status-change` already changed (`StatusChangeEntry`). The client
   reads the body before it knows which refusal it holds, so one shape takes every member.
-- **`client.ts`'s projections of generated types** — `CreateArtifactReviewInput` is
-  `Body<"/api/v1/artifacts/{id}/reviews", "post">`, `ErrorCandidate` is the union of the
-  candidate shapes a refusal carries, and `ReferenceSourceKind` is read off that route's own
-  query schema. Each is derived from the document rather than declared beside it.
+- **`client.ts`'s and `issue-cache.ts`'s projections of generated types** —
+  `CreateArtifactReviewInput` is `Body<"/api/v1/artifacts/{id}/reviews", "post">`,
+  `ErrorCandidate` is the union of the candidate shapes a refusal carries, `ReferenceSourceKind` is
+  read off that route's own query schema, and `IssuePageCountForm` is
+  `NonNullable<Query<"/api/v1/issues/{key}", "get">["referenced_by_count"]>`. Each is derived from
+  the document rather than declared beside it.
 - **`types.ts`'s `IssueCollaboratorLegionAgent`** — the generated `IssueCollaboratorAgent` with
   its `legion` entry narrowed to non-null. The two readers that keep the registry's sessions
   apart from the rest - the Collaborators tab's Legion sections and the composer's "Not running"
@@ -46,9 +48,10 @@ generated.
   method reads its own shapes **out of** the generated document; each is a projection of
   `paths`, and none declares a field.
 - **`live-socket.ts`** — `LiveSocketConnection`, `LiveSocketState`, `DeliveryLiveVerdict`,
-  `EventsHandlers`, `AgentHandlers`, `LiveSocket`, `PendingLoad`, the three `*Subscription`s,
-  `Subscription`, `LiveSocketPill`. The socket's own state machine, not a wire shape. The frames
-  it carries are hand-written too, in `@legion/contracts`, for the reason below.
+  `EventsHandlers`, `MeasuredSocketRoundTrip`, `AgentHandlers`, `BacklinkCountHandlers`,
+  `LiveSocket`, `PendingLoad`, the four `*Subscription`s, `Subscription`, `LiveSocketPill`. The
+  socket's own state machine and handler interfaces, not a wire shape. The frames it carries are
+  hand-written too, in `@legion/contracts`, for the reason below.
 - **`event-feed.ts`'s `EventPages`, `query-refresh.ts`'s `RefreshTarget`, `RefreshCheck`,
   `DeferredCheck` and `SchedulerState`, `queries.ts`'s `DeliveryLiveBodies`, and
   `reachability.ts`'s `Reachable`** — the page's cache, its refresh scheduler and its
