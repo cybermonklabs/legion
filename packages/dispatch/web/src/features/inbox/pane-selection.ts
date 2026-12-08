@@ -1,9 +1,10 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { scrollToNearest } from "../../components/focus-place";
+import { focusLost, scrollToNearest } from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
 import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { placeInView } from "../doc/readers-place";
+import { takesText } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
@@ -83,6 +84,19 @@ function itemAfter(drawn: readonly PlacedRow[], acted: ReadonlySet<string>): str
     }
   }
   return undefined;
+}
+
+/** WebKit reveals a collapsed caret a removed reading view strands in the list. With the focus
+ *  lost, a collapsed caret outside an editable host draws nothing, so dropping it changes
+ *  nothing the reader sees. The withdrawal's layout effect runs after the view's DOM leaves. */
+function dropStrandedCaret(): void {
+  if (!focusLost()) return;
+  const selection = window.getSelection();
+  if (selection === null || selection.rangeCount === 0 || !selection.isCollapsed) return;
+  const node = selection.getRangeAt(0).startContainer;
+  const element = node instanceof Element ? node : node.parentElement;
+  if (element !== null && takesText(element)) return;
+  selection.removeAllRanges();
 }
 
 export interface PaneSelectionOptions {
@@ -795,7 +809,10 @@ export function usePaneSelection({
     // unless it is keeping a question for an unsent answer.
     if (listedRows.current.length === 0) {
       if (listAnswered.current && paneSubject.current?.kept !== true) {
-        if (selectedId !== undefined && !leftByReader(selectedId)) onOpenRowLeft(selectedId);
+        if (selectedId !== undefined && !leftByReader(selectedId)) {
+          dropStrandedCaret();
+          onOpenRowLeft(selectedId);
+        }
         leaveView();
       }
       return;
@@ -818,6 +835,7 @@ export function usePaneSelection({
     // The list is hidden behind the view, so a row that left on its own is not swapped for one
     // the reader never opened: the list comes back at that place, and says the row left.
     if (selectedId !== undefined && !leftByReader(selectedId)) {
+      dropStrandedCaret();
       onOpenRowLeft(selectedId);
       leaveView();
       return;
