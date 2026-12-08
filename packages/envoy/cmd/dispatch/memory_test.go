@@ -39,9 +39,9 @@ const (
 	// entry's real accounting weight, so this process can build two complete cache fills.
 	documentReadBudgetForTest = 256 << 20
 	// marginEditAllowance is the most a margin filled to its bounds may add to the live heap a cold
-	// edit of its document holds (coldEditLiveHeap). Read that way on a 288-CPU host, two cold edits
-	// of one heaviest document, with a full margin and without, differed by -5 to +5 MiB over 42
-	// pairs; an injected defect holding 1,361,082 bytes of margin records 100 times (129.8 MiB) read
+	// edit of its document holds (tryLiveHeapAboveIdle). Read that way on a 288-CPU host, two cold
+	// edits of one heaviest document, with a full margin and without, differed by -5 to +5 MiB over
+	// 42 pairs; an injected defect holding 1,361,082 bytes of margin records 100 times (129.8 MiB) read
 	// +126 to +132 MiB, and 160 times (207.7 MiB) +206 to +213 MiB.
 	marginEditAllowance = 128 << 20
 )
@@ -49,29 +49,32 @@ const (
 // A markdown upload of any shape at the 1 MiB cap holds at most 256 MiB above the server's idle
 // memory, through the real route on a real Dispatch process, multipart and JSON alike: stored, or
 // refused with a 4xx that names why. Before LEGION-481 one 1 MiB `)_` upload took a gigabyte and
-// the production task with it. Each shape runs on a fresh server, so what one leaves resident
-// does not hide what the next costs, and the peak counts the settlement that follows a stored one.
+// the production task with it. Each shape and mode runs on a fresh server on its own clone, so
+// what one leaves resident does not hide what the next costs. The peak counts settlement too.
 func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
 	for _, shape := range capShapes() {
 		modes := []string{"json"}
 		if shape.name == ")_" {
 			modes = append(modes, "multipart")
 		}
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
 			markdown := shape.markdown()
 			if len(markdown) != documentCap {
 				t.Fatalf("shape is %d bytes, want the %d-byte cap", len(markdown), documentCap)
 			}
 			for _, mode := range modes {
 				t.Run(mode, func(t *testing.T) {
+					t.Parallel()
+					memory := newMemoryHarness(t)
 					server := memory.start(t)
 					var upload uploadResult
 					peak := server.peakAboveIdle(t, func() {
 						upload = server.upload(t, mode, memory.issue, markdown)
 						memory.waitForSettlement(t, upload)
 					})
+					server.kill(t)
 					requireAnswered(t, upload)
 					t.Logf("%s %s: %d, %d MiB above idle in %s", shape.name, mode, upload.status, peak>>20, upload.elapsed)
 					if peak > requestMemoryBound {
@@ -86,53 +89,9 @@ func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 	}
 }
 
-// The heaviest documents the element limit admits are stored, and storing one - upload and
-// settlement - and then reading it - its text, its blocks, and a websocket load of its room - each
-// hold at most the bound, a read on a server that has not loaded the document. Escaped syntax is
-// among them (escapedAdmittedShapes): a stored document of `\)\_`, which weighed four elements
-// before an escape weighed one, held 256 MiB to read cold. Each row runs its writer and its reader
-// at once, so the test reserves both slots before its first start (dispatchSlots.reserve).
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	memory := newMemoryHarness(t)
-	for _, shape := range append(heaviestAdmittedShapes(t), escapedAdmittedShapes(t)...) {
-		t.Run(shape.name, func(t *testing.T) {
-			writer := memory.start(t)
-			var upload uploadResult
-			peak := writer.peakAboveIdle(t, func() {
-				upload = writer.upload(t, "json", memory.issue, shape.markdown)
-				memory.waitForSettlement(t, upload)
-			})
-			if upload.status != http.StatusCreated {
-				t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
-			}
-			t.Logf("%s: stored, %d MiB above idle in %s", shape.name, peak>>20, upload.elapsed)
-			if peak > requestMemoryBound {
-				t.Errorf("storing %s held %d MiB above idle, want at most %d MiB", shape.name, peak>>20, requestMemoryBound>>20)
-			}
-			reader := memory.start(t)
-			for _, read := range []struct {
-				name string
-				run  func(t *testing.T)
-			}{
-				{"text", func(t *testing.T) { reader.get(t, "/api/v1/artifacts/"+upload.artifactID+"/text") }},
-				{"blocks", func(t *testing.T) { reader.get(t, "/api/v1/artifacts/"+upload.artifactID+"/blocks") }},
-				{"websocket load", func(t *testing.T) { reader.loadOverWebsocket(t, upload.artifactID) }},
-			} {
-				peak := reader.peakAboveIdle(t, func() { read.run(t) })
-				t.Logf("%s: %s read, %d MiB above idle", shape.name, read.name, peak>>20)
-				if peak > requestMemoryBound {
-					t.Errorf("%s read of %s held %d MiB above idle, want at most %d MiB", read.name, shape.name, peak>>20, requestMemoryBound>>20)
-				}
-			}
-		})
-	}
-}
-
 // appendColdReadMemoryUpdates leaves several durable Yjs updates after the source server's
 // shutdown compaction. The updates touch an unrelated map: a cold document fold must still apply
-// them, while the rendered Proof document stays the admitted heavyweight the test uploaded.
+// them, while the rendered Proof document stays the admitted heavyweight from the stored copy.
 func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID string, count int) {
 	t.Helper()
 	versioned := docs.NewPgVersioned(memory.database)
@@ -161,18 +120,11 @@ func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID
 
 func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
 	shape := admittedShape{name: `\)\_`, markdown: heaviestAdmittedNamed(t, `\)\_`)}
-	writer := memory.start(t)
-	upload := writer.upload(t, "json", memory.issue, shape.markdown)
-	if upload.status != http.StatusCreated {
-		t.Fatalf("upload %s: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
-	}
-	memory.waitForSettlement(t, upload)
-	writer.stop(t)
-	appendColdReadMemoryUpdates(t, memory, upload.artifactID, 4)
+	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
+	appendColdReadMemoryUpdates(t, memory, artifactID, 4)
 	var updates int
-	if err := memory.database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, upload.artifactID).Scan(&updates); err != nil {
+	if err := memory.database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
 		t.Fatalf("count multi-update history: %v", err)
 	}
 	if updates < 2 {
@@ -181,8 +133,9 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 
 	reader := memory.start(t)
 	peak := reader.peakAboveIdle(t, func() {
-		reader.get(t, "/api/v1/artifacts/"+upload.artifactID+"/text")
+		reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
 	})
+	reader.kill(t)
 	t.Logf("%s: %d durable updates, cold text peak %d MiB above idle", shape.name, updates, peak>>20)
 	if peak > requestMemoryBound {
 		t.Errorf("cold text read of %s with %d updates held %d MiB above idle, want at most %d MiB", shape.name, updates, peak>>20, requestMemoryBound>>20)
@@ -235,8 +188,8 @@ func cloneColdReadArtifact(t *testing.T, memory *memoryHarness, sourceID string,
 // half the budget this test held it to before (INFRA-3904).
 func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
-	markdown := heaviestAdmittedNamed(t, "headings")
+	shape := admittedShape{name: "headings", markdown: heaviestAdmittedNamed(t, "headings")}
+	markdown := withSentinelWord(t, shape.markdown)
 	weight, err := docs.DocumentReadWeightForTest(markdown)
 	if err != nil {
 		t.Fatalf("weigh cache-fill document: %v", err)
@@ -245,17 +198,11 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 		t.Fatalf("cache-fill document weighs %d MiB, want at most documentReadBudget/8 (%d MiB)", weight>>20, (documentReadBudgetForTest/8)>>20)
 	}
 	perFill := int((2*int64(documentReadBudgetForTest) + weight - 1) / weight)
-	writer := memory.start(t)
-	upload := writer.upload(t, "json", memory.issue, markdown)
-	if upload.status != http.StatusCreated {
-		t.Fatalf("upload cache-fill document: status %d body %.300s, want 201", upload.status, upload.body)
-	}
-	memory.waitForSettlement(t, upload)
-	writer.stop(t)
+	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 
 	artifactIDs := make([]string, perFill*2)
 	for index := range artifactIDs {
-		artifactIDs[index] = cloneColdReadArtifact(t, memory, upload.artifactID, index)
+		artifactIDs[index] = cloneColdReadArtifact(t, memory, artifactID, index)
 	}
 	// The reader's profiler takes a port the kernel chooses, which the line it logs names
 	// (pprofListening). The server logs it before it serves, but its output reaches this test
@@ -301,6 +248,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	first := cache()
 	secondPeak := reader.peakAboveIdle(t, func() { read(artifactIDs[perFill:]) })
 	second := cache()
+	reader.kill(t)
 	t.Logf("cache eviction: weight %d MiB, %d documents/fill, budget %d MiB, idle %d MiB; first fill: %d entries of %d MiB, peak %d MiB above idle; second fill: %d entries of %d MiB, peak %d MiB above idle",
 		weight>>20, perFill, documentReadBudgetForTest>>20, reader.idle>>20, first.Entries, first.Bytes>>20, firstPeak>>20, second.Entries, second.Bytes>>20, secondPeak>>20)
 	for _, fill := range []struct {
@@ -330,13 +278,14 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 // element limit refuses, and two of the heaviest `)_` document it admits, which are stored.
 func TestTwoUploadsAtOnceStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
 	heaviest := heaviestAdmittedNamed(t, ")_")
 	for _, pair := range []struct{ name, markdown string }{
 		{name: "cap-sized )_", markdown: fill(")_")},
 		{name: "heaviest admitted )_", markdown: heaviest},
 	} {
 		t.Run(pair.name, func(t *testing.T) {
+			t.Parallel()
+			memory := newMemoryHarness(t)
 			server := memory.start(t)
 			var uploads [2]uploadResult
 			var failures [2]error
@@ -356,6 +305,7 @@ func TestTwoUploadsAtOnceStayWithinTheMemoryBound(t *testing.T) {
 					memory.waitForSettlement(t, upload)
 				}
 			})
+			server.kill(t)
 			for _, upload := range uploads {
 				requireAnswered(t, upload)
 			}
@@ -373,9 +323,9 @@ func TestTwoUploadsAtOnceStayWithinTheMemoryBound(t *testing.T) {
 // reads held up to 1,044 MiB while an image weighed one, and escaped syntax, of which four cold
 // reads of a stored `\)\_` held 973 MiB before an escape weighed an element. Four reads at once are
 // logged beside them, the production task being 4,096 MiB.
+// The two readings run on separate clones of the stored document.
 func TestConcurrentColdReadsStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
 	var shapes []admittedShape
 	for _, shape := range heaviestAdmittedShapes(t) {
 		if shape.name == ")_" || shape.name == "images" || strings.HasPrefix(shape.name, "hard breaks") {
@@ -384,17 +334,28 @@ func TestConcurrentColdReadsStayWithinTheMemoryBound(t *testing.T) {
 	}
 	for _, shape := range append(shapes, escapedAdmittedShapes(t)...) {
 		t.Run(shape.name, func(t *testing.T) {
-			writer := memory.start(t)
-			upload := writer.upload(t, "json", memory.issue, shape.markdown)
-			if upload.status != http.StatusCreated {
-				t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
+			t.Parallel()
+			stored := storedCopyForConsumer(t, shape)
+			twoDB, artifactID := stored.open(t)
+			fourDB, _ := stored.open(t)
+			dispatchSlots.reserve(t, 2)
+
+			two := &memoryWindow{
+				name: "two text reads", harness: twoDB, kill: true,
+				during: func(p *memoryServer) error { return p.tryColdTextReads(artifactID, 2) },
 			}
-			memory.waitForSettlement(t, upload)
-			writer.stop(t)
-			for _, readers := range []int{2, 4} {
-				server := memory.start(t)
-				peak := server.peakAboveIdle(t, func() { server.coldTextReads(t, upload.artifactID, readers) })
-				server.stop(t)
+			four := &memoryWindow{
+				name: "four text reads", harness: fourDB, kill: true,
+				during: func(p *memoryServer) error { return p.tryColdTextReads(artifactID, 4) },
+			}
+			group := atOnce(t)
+			group.start(two, four)
+			group.wait()
+			for _, reading := range [...]struct {
+				readers int
+				peak    int64
+			}{{2, two.peak}, {4, four.peak}} {
+				readers, peak := reading.readers, reading.peak
 				t.Logf("%s: %d cold text reads at once, %d MiB above idle", shape.name, readers, peak>>20)
 				if readers == 2 && peak > concurrentMemoryBound {
 					t.Errorf("two cold reads of %s at once held %d MiB above idle, want at most %d MiB", shape.name, peak>>20, concurrentMemoryBound>>20)
@@ -411,41 +372,34 @@ func TestConcurrentColdReadsStayWithinTheMemoryBound(t *testing.T) {
 // lines held over 500 MiB.
 func TestEveryQuoteAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
-	setup := memory.start(t)
-	created := setup.send(t, http.MethodPost, "/api/v1/issues", "application/json",
-		strings.NewReader(`{"project":"MEM","title":"Quotes","spec":"Before.\n"}`), http.Header{"X-Dispatch-User": {"alice"}})
-	var issue struct {
-		Key               string `json:"key"`
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
-	if created.status != http.StatusCreated || json.Unmarshal(created.body, &issue) != nil || issue.PrimaryArtifactID == "" {
-		t.Fatalf("create the quoted issue: status %d body %.300s", created.status, created.body)
-	}
-	setup.stop(t)
+	requireMemoryLinux(t)
 	routes := []struct {
-		name, path string
-		body       func(quote string) map[string]any
+		name string
+		path func(createdIssue) string
+		body func(quote string) map[string]any
 	}{
-		{"an edit's find", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits", func(quote string) map[string]any {
+		{"an edit's find", func(issue createdIssue) string { return "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits" }, func(quote string) map[string]any {
 			return map[string]any{"ops": []map[string]any{{"op": "replace", "find": quote, "with": "x"}}}
 		}},
-		{"a comment's quote", "/api/v1/issues/" + issue.Key + "/comments", func(quote string) map[string]any {
+		{"a comment's quote", func(issue createdIssue) string { return "/api/v1/issues/" + issue.Key + "/comments" }, func(quote string) map[string]any {
 			return map[string]any{"body": "why", "anchor": map[string]any{"artifact": "spec", "quote": quote}}
 		}},
-		{"an ask's quote", "/api/v1/issues/" + issue.Key + "/asks", func(quote string) map[string]any {
+		{"an ask's quote", func(issue createdIssue) string { return "/api/v1/issues/" + issue.Key + "/asks" }, func(quote string) map[string]any {
 			return map[string]any{"question": "why?", "anchor": map[string]any{"artifact": "spec", "quote": quote}}
 		}},
 	}
 	for _, unit := range []string{")_", "- a\n"} {
 		for _, route := range routes {
 			t.Run(fmt.Sprintf("%s of %q", route.name, unit), func(t *testing.T) {
+				t.Parallel()
+				memory, issue := quotedMemoryIssue(t).open(t)
 				body := bodyAtTheCap(t, unit, route.body)
 				server := memory.start(t)
 				var answer response
 				peak := server.peakAboveIdle(t, func() {
-					answer = server.send(t, http.MethodPost, route.path, "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
+					answer = server.send(t, http.MethodPost, route.path(issue), "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
 				})
+				server.kill(t)
 				var refusal struct{ Code, Error string }
 				if answer.status >= 500 || answer.status >= 400 && (json.Unmarshal(answer.body, &refusal) != nil || refusal.Code == "") {
 					t.Fatalf("%s answered %d %.300s, want a success or a 4xx naming its code", route.name, answer.status, answer.body)
@@ -457,6 +411,25 @@ func TestEveryQuoteAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 			})
 		}
 	}
+}
+
+func quotedMemoryIssue(t *testing.T) memoryTemplate[createdIssue] {
+	t.Helper()
+	return memorySnapshotFromSeed(t, "quoted issue", func(t *testing.T, h *memoryHarness) createdIssue {
+		var issue createdIssue
+		err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
+			var err error
+			issue, err = createSeedIssue(handler, `{"project":"MEM","title":"Quotes","spec":"Before.\n"}`)
+			if err != nil {
+				return fmt.Errorf("create the quoted issue: %w", err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issue
+	})
 }
 
 // A run of writes, each within what one upload may hold, cannot grow a document past it on a real
@@ -472,7 +445,6 @@ func TestEveryQuoteAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 // one-word edit held about a gigabyte.
 func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
 	const spec = "Before sentinel.\n"
 	prose := func(bytes int) string { return strings.Repeat("word ", bytes/5) }
 	for _, shape := range []struct {
@@ -489,6 +461,8 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 		{"a thousand table rows", spec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, false},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			memory := newMemoryHarness(t)
 			insert := map[string]any{"op": "insert", "after": shape.after, "markdown": shape.chunk}
 			server := memory.start(t)
 			issue := server.createIssue(t, "Growth by "+shape.name, shape.spec)
@@ -549,9 +523,11 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 			if upload.status != http.StatusCreated {
 				t.Errorf("an upload of the document's own %d-byte text answered %d %.300s, want 201", len(text), upload.status, upload.body)
 			}
-			// The subtest after this one starts a server it measures, which must find this
-			// upload settled rather than settling it inside a measured window.
+			// The upload of the document's own text must settle before the server is killed.
+			// A pending settlement left after a 201 would mean the server took the text but
+			// could not finish the write.
 			memory.waitForSettlement(t, upload)
+			reader.kill(t)
 		})
 	}
 }
@@ -579,7 +555,6 @@ func refusedWithAdvice(answer response) bool {
 // bound holds.
 func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
 	// Forty writes of 31,500 characters are 1.26 MB, so the document meets the 1 MiB cap partway
 	// through whichever route writes them.
 	const asks = 40
@@ -602,6 +577,8 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 		{"POST /api/v1/asks/{id}/answer", http.MethodPost, "/answer", map[string]any{"text": prose, "expected_edited_at": nil}, false, true},
 	} {
 		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			memory := newMemoryHarness(t)
 			body, err := json.Marshal(route.body)
 			if err != nil {
 				t.Fatalf("encode the write: %v", err)
@@ -642,7 +619,7 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 			peak := cold.peakAboveIdle(t, func() {
 				answer = cold.edit(t, issue.PrimaryArtifactID, map[string]any{"op": "replace", "find": "sentinel", "with": "marker"})
 			})
-			cold.stop(t)
+			cold.kill(t)
 			t.Logf("%s: a one-word edit of the %d-byte document answered %d, %d MiB above idle: %.200s", route.name, len(text), answer.status, peak>>20, answer.body)
 			if answer.status != http.StatusOK {
 				t.Errorf("a one-word edit answered %d %.300s, want 200", answer.status, answer.body)
@@ -699,23 +676,31 @@ func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 			t.Errorf("refusing an option description of %s took %s, want at most 10s", description.name, elapsed)
 		}
 	}
+	server.kill(t)
 }
 
 // An answer is held on its ask's node, and while a process of another
 // build serves, whose pages read it from the block, settlement writes it back into a block that
-// returns to the document (docs' rollWindowAskAttributes), so this test registers one
-// (registerOtherBuild) and returning blocks cannot grow a document past what one upload may hold
-// on a real Dispatch process there either: forty answers of 32,000 characters, the most an answer
-// may hold (INFRA-370), each taken against a document their deleted blocks had left small, then all
-// forty blocks returned in one edit, leave the document within 1 MiB, the edit and its settlement
-// hold at most the bound, and so does each cold read of the document. An answer of 900,000
+// returns to the document (docs' rollWindowAskAttributes). This test registers an earlier build
+// on the writer's database and on each cold server's clone. Returning blocks cannot grow a
+// document past what one upload may hold there either: forty answers of 32,000 characters, the
+// most an answer may hold (INFRA-370), are taken against a document their deleted blocks had left
+// small. Returning all forty blocks in one edit leaves the document within 1 MiB. The edit, its
+// settlement and each cold read of the document hold at most the bound. An answer of 900,000
 // characters, which this test took before that bound, is refused with 400 CAP_EXCEEDED saying how
 // far over the bound it is, so no answer reaches a block longer than that. Before settlement
 // weighed what it writes back, twenty-four such answers left a 21.6 MB document whose cold text
 // read held 373 MiB, and four reads at once over 1,000 MiB.
 func TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
+	requireMemoryLinux(t)
+	run := memorySnapshotRunKey(t)
+	writes := memorySnapshotFromSeed(t, "writes "+run, writeReturnedAnswers)
+	coldPeaks(t, "returned answers", run, writes, true)
+}
+
+func writeReturnedAnswers(t *testing.T, memory *memoryHarness) createdIssue {
+	t.Helper()
 	// Forty answers of 32,000 characters are 1.28 MB, so returning their blocks would take the
 	// document past the 1 MiB cap if settlement wrote every one of them back.
 	const asks = 40
@@ -735,7 +720,8 @@ func TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 		t.Fatalf("encode the answer past the bound: %v", err)
 	}
 	server := memory.start(t)
-	registerOtherBuild(t, context.Background(), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
+	other := registerOtherBuild(t, context.Background(), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
+	defer other.stop()
 	issue := server.createIssue(t, "Returned answers", spec.String())
 	askIDs := server.blockAsks(t, issue.Key, asks)
 	refusal := server.send(t, http.MethodPost, "/api/v1/asks/"+askIDs[0]+"/answer", "application/json", bytes.NewReader(tooLong), http.Header{"X-Dispatch-User": {"alice"}})
@@ -769,7 +755,7 @@ func TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	if peak > requestMemoryBound {
 		t.Errorf("the edit returning the blocks and its settlement held %d MiB above idle, want at most %d MiB", peak>>20, requestMemoryBound>>20)
 	}
-	memory.coldPeaks(t, "returned answers", issue.PrimaryArtifactID, sentinelEdit)
+	return issue
 }
 
 // sentinelEdit is a one-word edit of a document that holds "sentinel".
@@ -782,9 +768,11 @@ var sentinelEdit = map[string]any{"op": "replace", "find": "sentinel", "with": "
 // to its bound, and an ordinary workload of comments, suggestions and replies, which is taken
 // whole. On main thirty-two suggestions of 900 KB took a cold websocket load of their document to
 // 296 MiB, and sixty-four took four cold reads at once to 1,223 MiB.
+// Each row snapshots its writes. Its text read runs beside the websocket load. The four reads
+// and the edit each start from a clone of what the websocket load left.
 func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
+	requireMemoryLinux(t)
 	var spec strings.Builder
 	spec.WriteString("Before sentinel.\n\n")
 	for index := range 100 {
@@ -823,46 +811,51 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 		{"an ordinary workload", 72, ordinary, true},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			server := memory.start(t)
-			issue := server.createIssue(t, "Margin of "+shape.name, spec.String())
-			var roots []string
-			taken, refused, heaviest := 0, 0, int64(0)
-			for index := range shape.comments {
-				request := shape.comment(index, roots)
-				body, err := json.Marshal(request)
-				if err != nil {
-					t.Fatalf("encode comment %d: %v", index+1, err)
-				}
-				var answer response
-				peak := server.peakAboveIdle(t, func() {
-					answer = server.send(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
-				})
-				heaviest = max(heaviest, peak)
-				switch {
-				case answer.status == http.StatusCreated:
-					taken++
-					var created struct{ ID string }
-					if err := json.Unmarshal(answer.body, &created); err != nil {
-						t.Fatalf("decode comment %d: %v", index+1, err)
+			t.Parallel()
+			run := memorySnapshotRunKey(t)
+			writes := memorySnapshotFromSeed(t, "writes "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
+				server := memory.start(t)
+				issue := server.createIssue(t, "Margin of "+shape.name, spec.String())
+				var roots []string
+				taken, refused, heaviest := 0, 0, int64(0)
+				for index := range shape.comments {
+					request := shape.comment(index, roots)
+					body, err := json.Marshal(request)
+					if err != nil {
+						t.Fatalf("encode comment %d: %v", index+1, err)
 					}
-					if _, reply := request["reply_to"]; !reply {
-						roots = append(roots, created.ID)
+					var answer response
+					peak := server.peakAboveIdle(t, func() {
+						answer = server.send(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
+					})
+					heaviest = max(heaviest, peak)
+					switch {
+					case answer.status == http.StatusCreated:
+						taken++
+						var created struct{ ID string }
+						if err := json.Unmarshal(answer.body, &created); err != nil {
+							t.Fatalf("decode comment %d: %v", index+1, err)
+						}
+						if _, reply := request["reply_to"]; !reply {
+							roots = append(roots, created.ID)
+						}
+					case answer.status == http.StatusRequestEntityTooLarge && strings.Contains(string(answer.body), `"code":"CAP_EXCEEDED"`):
+						refused++
+					default:
+						t.Fatalf("comment %d answered %d %.300s, want 201 or 413 CAP_EXCEEDED", index+1, answer.status, answer.body)
 					}
-				case answer.status == http.StatusRequestEntityTooLarge && strings.Contains(string(answer.body), `"code":"CAP_EXCEEDED"`):
-					refused++
-				default:
-					t.Fatalf("comment %d answered %d %.300s, want 201 or 413 CAP_EXCEEDED", index+1, answer.status, answer.body)
 				}
-			}
-			server.stop(t)
-			t.Logf("%s: %d taken, %d refused 413, the heaviest request %d MiB above idle", shape.name, taken, refused, heaviest>>20)
-			if heaviest > requestMemoryBound {
-				t.Errorf("%s: a comment held %d MiB above idle, want at most %d MiB", shape.name, heaviest>>20, requestMemoryBound>>20)
-			}
-			if shape.allTaken && refused > 0 {
-				t.Errorf("%s: %d of %d comments refused, want every one taken", shape.name, refused, shape.comments)
-			}
-			memory.coldPeaks(t, shape.name, issue.PrimaryArtifactID, sentinelEdit)
+				server.stop(t)
+				t.Logf("%s: %d taken, %d refused 413, the heaviest request %d MiB above idle", shape.name, taken, refused, heaviest>>20)
+				if heaviest > requestMemoryBound {
+					t.Errorf("%s: a comment held %d MiB above idle, want at most %d MiB", shape.name, heaviest>>20, requestMemoryBound>>20)
+				}
+				if shape.allTaken && refused > 0 {
+					t.Errorf("%s: %d of %d comments refused, want every one taken", shape.name, refused, shape.comments)
+				}
+				return issue
+			})
+			coldPeaks(t, shape.name, run, writes, false)
 		})
 	}
 }
@@ -872,55 +865,83 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 // together - are each still read and loaded within the bound on a server that has not loaded them,
 // and a full margin adds at most marginEditAllowance to what a cold one-word edit of the document
 // held before it. The edit replaces a word with one as long, so it is weighed whole - its
-// rendering's elements and its trial load - and taken. Each edit is read by the most heap its
-// server's collections found live while it ran, above idle (coldEditLiveHeap): its resident memory
-// above idle moves by more than a margin adds (memory_live_heap_test.go).
-// What the edit holds without a margin is the element limit's own (logged), which the margin's
-// bounds do not move.
+// rendering's elements and its trial load - and taken. Both edits start from the same stored
+// document; only one has the margin. Each edit is read by the most heap its server's collections
+// found live while it ran, above idle: resident memory above idle moves by more than a margin
+// adds (memory_live_heap_test.go). The readings run on separate clones in three steps of two
+// servers each: the no-margin edit runs beside the writer that fills the margin; then, in
+// coldReadSchedule's two steps, a cold text read of the document with its margin runs beside a
+// websocket load, and four text reads run beside the full-margin edit. Each step waits for the one
+// before it, whose snapshot it reads and whose two slots its servers take. What the edit holds
+// without a margin is the element limit's own (logged), which the margin's bounds do not move.
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
 	for _, shape := range heaviestAdmittedShapes(t) {
 		t.Run(shape.name, func(t *testing.T) {
-			// Each row on a database of its own, so the rows run at the same time: each one's
-			// servers drain and lease that database alone (drainBeforeStart, holdBlockIndexLease).
 			t.Parallel()
-			memory := newMemoryHarness(t)
-			writer := memory.start(t)
-			upload := writer.upload(t, "json", memory.issue, shape.markdown)
-			if upload.status != http.StatusCreated {
-				t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
+			stored := storedCopyForConsumer(t, shape)
+			noMarginDB, artifactID := stored.open(t)
+			dispatchSlots.reserve(t, 2)
+
+			group := atOnce(t)
+			var noMarginAnswer, fullMarginAnswer response
+			noMargin := &memoryWindow{
+				name: "no-margin edit", harness: noMarginDB, kind: liveHeapWindow, kill: true,
+				during: func(p *memoryServer) error {
+					var err error
+					noMarginAnswer, err = p.tryEdit(artifactID, edit)
+					return err
+				},
 			}
-			memory.waitForSettlement(t, upload)
-			writer.stop(t)
-			alone := memory.coldEditLiveHeap(t, shape.name+" with no margin", upload.artifactID, edit)
-			writer = memory.start(t)
-			taken := 0
-			for {
-				body, err := json.Marshal(map[string]any{
-					"body":       "a suggestion",
-					"anchor":     map[string]any{"artifact": upload.artifactID, "quote": "word", "occurrence": taken},
-					"suggestion": map[string]string{"replace_with": replacement},
-				})
-				if err != nil {
-					t.Fatalf("encode the suggestion: %v", err)
+			group.start(noMargin)
+
+			run := memorySnapshotRunKey(t)
+			margin := memorySnapshot(t, "margin "+shape.name+" "+run, &stored.built, func(t *testing.T, h *memoryHarness) int {
+				writer := h.startWriter(t)
+				taken := 0
+				for {
+					body, err := json.Marshal(map[string]any{
+						"body":       "a suggestion",
+						"anchor":     map[string]any{"artifact": artifactID, "quote": "word", "occurrence": taken},
+						"suggestion": map[string]string{"replace_with": replacement},
+					})
+					if err != nil {
+						t.Fatalf("encode the suggestion: %v", err)
+					}
+					answer := writer.send(t, http.MethodPost, "/api/v1/issues/"+h.issue+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
+					if answer.status == http.StatusCreated && taken < 8 {
+						taken++
+						continue
+					}
+					if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), "a document's margin holds at most 1 MiB") {
+						t.Fatalf("suggestion %d answered %d %.300s, want 201 until the margin's bound refuses one", taken+1, answer.status, answer.body)
+					}
+					break
 				}
-				answer := writer.send(t, http.MethodPost, "/api/v1/issues/"+memory.issue+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
-				if answer.status == http.StatusCreated && taken < 8 {
-					taken++
-					continue
-				}
-				if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), "a document's margin holds at most 1 MiB") {
-					t.Fatalf("suggestion %d answered %d %.300s, want 201 until the margin's bound refuses one", taken+1, answer.status, answer.body)
-				}
-				break
-			}
-			writer.stop(t)
-			t.Logf("%s: %d suggestions of %d bytes taken before the margin's bound", shape.name, taken, len(replacement))
+				writer.stop(t)
+				h.drainAfterSnapshotBuild(t, writer.base)
+				return taken
+			})
+			textDB, taken := margin.open(t)
+			group.waitFor(noMargin)
 			name := shape.name + " with a full margin"
-			memory.coldReads(t, name, upload.artifactID)
-			if full := memory.coldEditLiveHeap(t, name, upload.artifactID, edit); full-alone > marginEditAllowance {
+			fullMargin := &memoryWindow{
+				name: "full-margin edit", kind: liveHeapWindow, kill: true,
+				during: func(p *memoryServer) error {
+					var err error
+					fullMarginAnswer, err = p.tryEdit(artifactID, edit)
+					return err
+				},
+			}
+			coldReadSchedule(t, group, name, shape.name+" "+run, &margin.built, textDB, artifactID, false, fullMargin)
+
+			alone, full := noMargin.peak, fullMargin.peak
+			recordColdLiveEdit(t, shape.name+" with no margin", noMarginAnswer, alone)
+			t.Logf("%s: %d suggestions of %d bytes taken before the margin's bound", shape.name, taken, len(replacement))
+			recordColdLiveEdit(t, name, fullMarginAnswer, full)
+			if full-alone > marginEditAllowance {
 				t.Errorf("%s: a cold one-word edit held %d MiB of live heap above idle, %d MiB more than with no margin, want at most %d MiB more", name, full>>20, (full-alone)>>20, marginEditAllowance>>20)
 			}
 		})
@@ -1036,6 +1057,7 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
 	if text := server.text(t, issue.PrimaryArtifactID); !strings.HasPrefix(text, "---\ntitle: a spec\n---\n") || strings.Count(text, "# a\n") != 16_384 {
 		t.Fatalf("the spec reads back %d bytes opening %q, want its front matter and 16,384 headings", len(text), text[:min(len(text), 40)])
 	}
+	server.kill(t)
 }
 
 // Every block's path and every table's rows in one walk (pmdoc.BlockPathsAndTableRows, which a
@@ -1046,6 +1068,7 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
 // above out for every cell would cost the square of the width in strings, and its cube in grid
 // steps.
 func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
+	// Not parallel: a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 	shapes := []admittedShape{{name: widestTableBuild.name, markdown: heaviestAdmittedNamed(t, widestTableBuild.name)}}
 	for _, shape := range heaviestAdmittedShapes(t) {
 		if strings.HasSuffix(shape.name, "table") {
@@ -1115,6 +1138,7 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 // spans 1,000 columns and the 100 rows below it, which a budget per table laid out at well past
 // the bound.
 func TestTableRowsOfSpannedTablesShareOneSpanBudget(t *testing.T) {
+	// Not parallel: a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 	cell := func(kind, value string, colspan, rowspan int) *pmdoc.Node {
 		return &pmdoc.Node{
 			Type: kind,
