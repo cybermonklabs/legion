@@ -86,6 +86,7 @@ A list item folds the blocks after its first paragraph.
 Folds affect only your view, not the shared document or undo history.
 Browser Find can reveal folded text.
 Margin placements for blocks and marks inside a fold use the position of their outermost hidden block.
+Define's answer to a selection that starts or ends inside a fold stands beside the fold, not beside the folded text.
 Selecting a margin card whose text a fold hides opens that fold.
 Folding it again keeps it folded: the scroll corrections that follow as late content draws do not reopen it.
 The block-placement pass reads each hidden block's box once, without laying out its hidden descendants.
