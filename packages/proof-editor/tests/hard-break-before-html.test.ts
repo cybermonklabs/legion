@@ -517,8 +517,8 @@ const blockHtml = ["<div>", '<span a="\n- y\n">'] as const;
  * src/hard-break-before-html.ts), so the break and the HTML are written as the defaults write them,
  * the HTML as it is. A heading of level 1 or 2 holding a break is written setext, where
  * `containerPhrasing` writes a space for the line ending the break writes before the HTML. A
- * heading of level 3 is written ATX, and a table cell as a cell, each on one line, where the break
- * is a space; the heading stands in a quote, whose marker opens each later line of the HTML.
+ * heading of level 3 is written ATX, and a table cell as a cell, where the break is a space; the
+ * heading stands in a quote, whose marker opens each later line of the HTML.
  * `TestInlineHTMLAfterAHardBreakInAHeadingOrATableCellIsWrittenAsItIs` in
  * packages/envoy/internal/dispatch/pmdoc holds Go's writer to the same rule.
  */

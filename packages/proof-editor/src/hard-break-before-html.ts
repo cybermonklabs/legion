@@ -1,7 +1,7 @@
 /**
  * Writes a hard break as the Go renderer writes it, so that both readers read the break back:
- * right before inline HTML a backslash, a line ending, then the HTML, and after a backslash two
- * spaces and a line ending.
+ * right before inline HTML a backslash, a line ending, then the HTML, and after a backslash, where
+ * the break ends its line, two spaces and a line ending.
  *
  * remark-stringify's own break handler writes a backslash and a line ending. Before an `html`
  * node, `containerPhrasing` in mdast-util-to-markdown then replaces that line ending with a space,
@@ -35,14 +35,16 @@
  * Text that ends in a backslash right before a break is written with that backslash escaped
  * (`x\\`), and the default's break after it makes `x\\\` and a line ending: the browser's reader
  * reads that back with the break, but Go's reader reads it as text and no break. So after a
- * backslash the break writes two spaces and a line ending instead, before plain text as before
- * inline HTML. Both spellings are those of the `hardbreak` case of the Go renderer
+ * backslash, where the default writes the break with a line ending, the break writes two spaces in
+ * place of its backslash, before plain text as before inline HTML. Both spellings are those of the
+ * `hardbreak` case of the Go renderer
  * (packages/envoy/internal/dispatch/pmdoc/render_inline.go).
  *
  * In a heading and in a table cell, both handlers write a break before inline HTML, and the HTML,
- * as the defaults do: the rules above hold only on the lines `htmlOnBreakLines` finds, a set the Go
- * renderer defines the same way. Where a line ending cannot stand (a table cell, an ATX heading),
- * the default writes a space for the break. Writer only: a parse runs no handler.
+ * as the defaults do: the rules above for inline HTML hold only on the lines `htmlOnBreakLines`
+ * finds, a set the Go renderer defines the same way. Where a line ending cannot stand (a table
+ * cell, an ATX heading), the default writes a space for the break, and no two spaces replace it.
+ * Writer only: a parse runs no handler.
  * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both and a `root` handler
  * that writes as the default does, in their markdown writer's `handlers`.
  */
