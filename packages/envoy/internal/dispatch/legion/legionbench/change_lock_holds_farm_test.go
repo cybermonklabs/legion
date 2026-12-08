@@ -41,7 +41,7 @@ import (
 //
 //   - one day's volume of runs at ten times the stated run rate, 200 deploy runs of 8 jobs and 600
 //     pull-request runs of 40 jobs, spread evenly over 5 minutes, one deploy run in four: each
-//     run's row (delivery.UpsertRun) and then its jobs in one statement (delivery.UpsertRunJobs);
+//     run's row (delivery.UpsertRun) and then its jobs (delivery.UpsertRunJobs);
 //   - after each deploy run's jobs, its deploy (delivery.RecordProductionDeploys), the attribution
 //     to that deploy of the pull request the run ships (pull_request_deploys, which the
 //     reconcile's attribution step writes in production), and then the deployed write
@@ -435,9 +435,9 @@ func (p *farmPlan) driveRuns(ctx context.Context, r *farmReport, writers map[str
 	}
 }
 
-// writeRun writes run index of the drive: its row, its jobs in one statement and, for a deploy run,
-// its deployed write, each counted as its writer's. It writes on a context of its own, so the
-// drive's end lets a run in flight land.
+// writeRun writes run index of the drive: its row, its jobs and, for a deploy run, its deployed
+// write, each counted as its writer's. It writes on a context of its own, so the drive's end lets
+// a run in flight land.
 func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

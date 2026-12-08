@@ -3,8 +3,13 @@
 -- The installed trigger function can remain: after the drop, the ignored jobs_final_attempt and
 -- jobs_final_digest keys occur in no row. Retaining the function also avoids overwriting a later
 -- migration's replacement.
--- The last statement deletes the migration's version row, so the next boot of a release that
--- carries it applies it again.
+-- It drops both proof columns and deletes the migration's version row, so the next boot of a
+-- release that carries it applies it again. It is one statement, so the drop and the delete are
+-- one transaction however it is run: run by psql with autocommit, a failure of the delete leaves
+-- both columns and the version row as they were.
 
-alter table delivery_runs drop column jobs_final_attempt, drop column jobs_final_digest;
-delete from schema_migrations where version = 20261208012656;
+do $$
+begin
+	alter table delivery_runs drop column jobs_final_attempt, drop column jobs_final_digest;
+	delete from schema_migrations where version = 20261208012656;
+end $$;
