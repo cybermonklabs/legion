@@ -593,11 +593,8 @@ var cutReadsCases = []struct {
 }{{0, "all"}, {0, "few"}, {20, "all"}, {20, "few"}, {2, "all"}, {2, "few"}}
 
 // cutReadsEachCase runs run as a subtest of t, named changed_1_in_<every>/<reader>, for each case
-// of cutReadsCases, each beside the others on a database of its own. t first makes the template
-// templateFor answers, through a clone of its own that its cleanup drops: storetest makes a
-// template in the first test that asks for it and holds every other asker until it is made, and
-// a case held there would hold one of the package's parallel slots doing nothing for as long as
-// the build runs. After its t.Parallel, a case clones the template (storetest.OpenBuilt), sets the
+// of cutReadsCases, each beside the others on a database of its own. The first case to ask builds
+// the template. After its t.Parallel, a case clones the template (storetest.OpenBuilt), sets the
 // as-of searches' reach margin on the clone's store, a field of the store that no clone copies,
 // and brings the clone to the case's state (cutReadsReplay). run then reads it with what the
 // template's build recorded (cutReadsTemplateOf). The case's cleanup drops the clone once run and
@@ -605,7 +602,6 @@ var cutReadsCases = []struct {
 func cutReadsEachCase(t *testing.T, templateFor func(t *testing.T) storetest.Built,
 	run func(t *testing.T, database *store.Store, fixture cutReadsTemplate, every int, reader string)) {
 	t.Helper()
-	storetest.OpenBuilt(t, templateFor(t))
 	for at, each := range cutReadsCases {
 		t.Run(fmt.Sprintf("changed_1_in_%d/%s", each.every, each.reader), func(t *testing.T) {
 			t.Parallel()
