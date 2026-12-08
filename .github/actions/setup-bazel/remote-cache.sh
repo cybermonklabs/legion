@@ -105,22 +105,31 @@ owned() {
   [ "$current" = "$2" ]
 }
 
+wait_gone() {
+  local deadline=$((SECONDS + $3))
+  while owned "$1" "$2"; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 0.2
+  done
+}
+
 stop_one() {
-  local name=$1 seconds=$2 pid stamp deadline status=0
+  local name=$1 seconds=$2 pid stamp status=0
   [ -f "$RUNNER_TEMP/$name.pid" ] || return 0
   read -r pid stamp < "$RUNNER_TEMP/$name.pid"
   if owned "$pid" "$stamp"; then
     kill -TERM "$pid" 2>/dev/null || true
-    deadline=$((SECONDS + seconds))
-    while owned "$pid" "$stamp"; do
-      if [ "$SECONDS" -ge "$deadline" ]; then
-        kill -KILL "$pid" 2>/dev/null || true
-        echo "::warning::setup-bazel: $name did not stop within $seconds s" >&2
-        status=1
-        break
+    if ! wait_gone "$pid" "$stamp" "$seconds"; then
+      kill -KILL "$pid" 2>/dev/null || true
+      echo "::warning::setup-bazel: $name did not stop within $seconds s" >&2
+      status=1
+      # KILL requests exit; it does not wait for sockets and the process identity to disappear.
+      # Keep the PID state if even forced termination cannot be observed within another 5 s.
+      if ! wait_gone "$pid" "$stamp" 5; then
+        echo "::error::setup-bazel: $name still runs after KILL; keeping its process state" >&2
+        return 1
       fi
-      sleep 0.2
-    done
+    fi
   fi
   rm -f "$RUNNER_TEMP/$name.pid" || status=1
   return "$status"

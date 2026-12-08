@@ -178,8 +178,8 @@ function standIn({
     );
   const gh: Reach["gh"] = (args) => {
     calls.push(args.join(" "));
-    if (args.length === 2 && args[0] === "api") {
-      const [, path] = args;
+    const [, path] = args;
+    if (args.length === 2 && args[0] === "api" && path !== undefined) {
       const name = [ciName, nightlyName].find((each) => path === listingOf(each));
       if (name !== undefined) return answerOf(listed.filter((served) => served.name === name));
       const ofRun = runListing.exec(path);

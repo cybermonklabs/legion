@@ -1194,9 +1194,19 @@ and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 
 The lint-base configuration's `//.github/scripts:shellcheck_check` runs .github/scripts/check-shellcheck.sh with the ShellCheck of the `shellcheck` rows of .github/ci-tools.yaml (0.11.0, a `ci_tool` the target holds), with `--norc --severity=error` over the `shell`-class files the change adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the checked-out commit, through the pathspec `:(attr:quality-class=shell)`.
 When the change edits .gitattributes, the script or a ShellCheck row, it reads every `shell`-class file instead, because a reclassified file or another ShellCheck then reaches files the diff does not list.
-The manifest's pins and tools lists contribute rows named shellcheck or starting with shellcheck-.
-An edit of unrelated tool rows keeps the incremental scan.
-When the manifest changed, an unreadable or invalid manifest on either side, or one with no ShellCheck rows, selects the full scan.
+`bazel-pins rows-changed` validates both manifests, then reads rows with `tools/bazelci/pins.ParseRows`.
+It selects every row whose name starts with `shellcheck`, regardless of its section, and compares their fields and non-comment row text.
+An edit outside those selected rows keeps the incremental scan.
+When the manifest changed, the script selects the full scan for any of these cases:
+
+- The selected rows differ or either selection is empty.
+
+- Either manifest is unreadable, invalid YAML or has selected fields outside the flat subset that `ParseRows` reads.
+
+- Git cannot supply the base manifest.
+
+- Neither `BAZEL_PINS` nor the Go fallback can run the command.
+
 `--norc` and no `-x` make the result for each file depend on that file alone, so once main holds no error, the changed files are the whole set that can hold a new one.
 The base is CI_BASE_SHA (#the-commit-a-change-is-measured-against), which the configuration passes with `--test_env=CI_BASE_SHA`, so the target's key follows the base, and which the script fetches from origin, one commit deep and without blobs, where the checkout lacks it; the daemon API contract check reads the same commit.
 When the `shell` class lists no tracked file, the check prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census, since every path still has a value, and would leave this check nothing to read and a pass.
@@ -1245,9 +1255,23 @@ reaches a target's key. Their time is part of the lint job, which `ci-ok` needs,
 pull-request feedback time counts it. `c-quality-exception` of dispatch://INFRA-7803 checks each of
 these limits. The report and its tools are INFRA-6473's.
 
+The report's `golangciInstall` builds the pinned linter from its module-cache tree with the recipe of `//.github/scripts:dispatch_envoy_boundary`.
+It locates that exact module version, downloads it when the tree is absent, then runs `go build ./cmd/golangci-lint` there.
+The build uses `GOWORK=off`, `GOFLAGS=-mod=readonly` and the same version/date linker stamps.
+Both builds inherit the job's Go SDK, GOCACHE and GOMODCACHE, so Go can reuse matching compile actions.
+The report keeps its own versioned binary cache and verifies the binary's version on each side.
+It never reads the boundary target's disposable `TEST_TMPDIR` binary.
+
 The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
 On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
 So the report's steps come after the job's targets, and no target of the job reads what they write.
+
+Within one report, tsc's adapter keeps successful `--showConfig` results from selection for the following run with the same compiler, root and program paths.
+Each root's run consumes those results before its first clean or build changes that tree.
+It reads any selected programs that selection did not inspect on that side.
+A new plan discards previous snapshots.
+Failed reads and run-time reads are not cached.
+Both cleans, reference traversal, strict flags and selected checks remain unchanged.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
 their own: a job of its own would add one runner allocation and one queue wait to every
@@ -1329,7 +1353,8 @@ An audit-mode run runs it again, as it does the other lint targets.
 It is in `lint-base`, whose `--test_env=CI_BASE_SHA` makes its key follow the base (#the-commit-a-change-is-measured-against), and it inherits `GITHUB_EVENT_NAME` from the Bazel command's environment (`env_inherit`), so the event is in its key and in no other target's: the mode script below reads both, the event and, on a pull request, the base.
 
 The target reads golangci-lint's version from `tools/quality/internal/tools/golangci.go#GolangciVersion`, the quality report's pin, so the repository keeps one pin, and refuses a missing version with an `::error` on that file.
-It finds the pinned module's tree in the module cache with `go list -m`, which fetches nothing, and runs `go mod download` only when the cache holds no tree, as `packages/envoy/scripts/forced-order.sh` finds nats-server's.
+It finds the pinned module's tree in the module cache with `go list -m`, which may fetch version metadata.
+When that names no tree, it runs `go mod download` and looks up the tree again, as `packages/envoy/scripts/forced-order.sh` finds nats-server's.
 It then builds `./cmd/golangci-lint` there with the Go SDK the target holds, `GOWORK=off` and `GOFLAGS=-mod=readonly`, so the module's own go.mod and go.sum pin every dependency and nothing writes to the cache.
 `go install <package>@<version>` would also look up the module's latest version for a deprecation notice, and no module cache answers that under `GOPROXY=off`.
 A build from a module tree reports its version as `(devel)`, and `prove` (below) refuses a golangci-lint whose `version --short` is not the pinned release, so the build stamps the release with `-X main.version`, beside `-X main.date`, without which golangci-lint reports the module's version.
@@ -2843,7 +2868,10 @@ How it reads it:
 
 - An `always()` step stops bazel-remote after the job's last Bazel command (`remote-cache.sh stop`).
   Cleanup checks the PID's process start time and signals no unrelated process.
-  A forced shutdown fails cleanup after it ends the process.
+  Stopping the cache reader gives its owned process five seconds to handle TERM.
+  If it needs KILL, stop returns failure even after termination succeeds.
+  KILL only requests exit, so stop observes the same PID and start time for at most five further seconds before removing process state.
+  If that identity still runs, stop returns failure and retains the PID state for another cleanup attempt.
   The daily comparison still records its own bucket requests into `$RUNNER_TEMP/bazel-s3-requests`, as `bazel-cache daily` requires, and no step uploads that directory.
 
 Where each private value goes, and where it never goes:

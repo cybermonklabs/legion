@@ -32,6 +32,7 @@ function answerUnder(
   name: string,
   change: { readonly expired?: boolean; readonly workflow_run?: null } = {}
 ) {
+  if (activeArtifact === undefined) throw new Error("the captured run lists no active artifact");
   return { ...activeAnswer, artifacts: [{ ...activeArtifact, name, ...change }] };
 }
 
