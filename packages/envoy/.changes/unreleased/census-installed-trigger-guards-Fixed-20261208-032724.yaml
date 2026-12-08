@@ -6,11 +6,14 @@ body: |-
   trigger name can take it. It reads each guard and default as the catalog stores them, in its
   own snapshot, so an equivalent guard, a cast to text, a constant default and SQL NULL are read
   rather than refused, and it resolves each statement's target table from that snapshot.
+  Known unrelated relation identities do not invalidate reviewed or triggerless bounded writes;
+  views, partitioned tables and foreign tables still cannot take the non-firing proof.
   The proof refuses unknown values, function-bearing guards and possible BEFORE ROW rewrites,
   and leaves migration files, the table-size limit and reviewed-trigger admissions unchanged.
-  A delete-only migration of a large table is still refused on its size alone. The report keeps
-  the list of enabled triggers and adds each trigger the proof showed cannot run, with its
-  reason: by event or by guard.
+  A delete-only migration of a large table, including graph_tuples, now receives the general
+  size-only refusal. The report label changes from reviewed enabled triggers to enabled triggers
+  and names every enabled trigger, attributing each unreviewed row trigger proved non-firing
+  to its event mask or guard.
 time: 2026-12-08T03:27:24Z
 custom:
     Issue: census-installed-trigger-guards

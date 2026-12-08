@@ -106,7 +106,8 @@ func (w *writeReading) wholeStatement(s statement, targets statementWriteTargets
 //
 // A write into a view runs the view's rules or its INSTEAD OF triggers, or writes the table under
 // it, and a partitioned or a foreign table hands its rows on to another relation, none of which
-// the census reads, so such a target is unread, as is a table only a pending migration creates.
+// the census reads. Even with a known identity, such a target is ineligible for this proof, as
+// is a table only a pending migration creates.
 // A bounded write names no relation but the one it writes, and its values and the key values of
 // its WHERE clause are literals: no operator but the unqualified = or IN its WHERE clause compares
 // each bare key column with (keyRows), no cast but of a constant to a type admittedType admits,
@@ -116,7 +117,7 @@ func (w *writeReading) wholeStatement(s statement, targets statementWriteTargets
 // census does not judge.
 func (w *writeReading) wholeWrite(s statement, targets statementWriteTargets, oid uint32, guards *installedGuards) (string, error) {
 	name := rangeVarOf(writtenRangeVar(s)).sanitized()
-	if targets.unread || len(targets.oids) == 0 {
+	if targets.unread || targets.reason != writeTargetKnown || len(targets.oids) == 0 {
 		return "writes " + name + ", and " + targets.unreadWhy(), nil
 	}
 	insert := s.tree.GetInsertStmt()
@@ -262,7 +263,7 @@ func (w *writeReading) writeTargetOf(s statement) (statementWriteTargets, error)
 	if !reading.known {
 		return statementWriteTargets{direct: true, unread: true, reason: reading.reason}, nil
 	}
-	return statementWriteTargets{oids: []uint32{reading.oid}, direct: true}, nil
+	return statementWriteTargets{oids: []uint32{reading.oid}, direct: true, reason: reading.reason}, nil
 }
 
 // writtenRangeVar is the relation that s, an insert or an update, writes, as its parse tree names

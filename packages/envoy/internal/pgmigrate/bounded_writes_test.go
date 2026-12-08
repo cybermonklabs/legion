@@ -164,6 +164,272 @@ func TestCensusAdmitsATableAboveTheLimitForEachBoundedWriteShape(t *testing.T) {
 	}
 }
 
+// A table absent from both target lookups is not a write of an existing reviewed or triggerless
+// table. The extra statements still face the whole-migration rule under the unreviewed fallback.
+func TestCensusPreservesOrdinaryBoundedWritesBesideAFutureTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := boundedWritesDatabase(t, ctx)
+	const future = "create table future_notes (id integer); insert into future_notes (id) values (1); "
+	for _, row := range []struct {
+		name, sql, table string
+	}{
+		{"reviewed", boundedInsert, "tuples"},
+		{"no triggers", "insert into nodes (kind, id, state) values ('issue', 'future', 'open')", "nodes"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sql := future + row.sql
+			entry := censusReviewing(t, ctx, conn, []string{sql}, tuplesTriggerReviewed())[0]
+			table, found := tableNamed(entry, row.table)
+			if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 1 ||
+				entry.TableSizeExemption != "" || entry.ConcurrentIndex || len(entry.Refusals) != 0 {
+				t.Fatalf("ordinary bounded-write admission beside a future table was lost: %+v, table %+v", entry, table)
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				t.Fatalf("execute the admitted future-table migration: %v", err)
+			}
+		})
+	}
+}
+
+// Earlier catalog-trust and parsed-target invalidation checks needed by the unreviewed proof do
+// not take away the established admission beside reviewed bodies or without enabled triggers.
+func TestCensusPreservesOrdinaryBoundedWritesAfterEarlierSettingsAndSpellings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := boundedWritesDatabase(t, ctx)
+	for _, target := range []struct{ name, insert, table string }{
+		{"reviewed", boundedInsert, "tuples"},
+		{"no triggers", "insert into nodes (kind, id, state) values ('issue', 'future', 'open')", "nodes"},
+	} {
+		qualified := strings.Replace(target.insert, "into "+target.table, "into public . "+target.table, 1)
+		for _, row := range []struct{ name, earlier string }{
+			{"earlier session SET", "set work_mem = '1MB'"},
+			{"earlier RESET", "reset work_mem"},
+			{"earlier qualified bounded insert", qualified},
+			{"earlier local setting and qualified bounded insert", "set local work_mem = '1MB'; " + qualified},
+		} {
+			t.Run(target.name+"/"+row.name, func(t *testing.T) {
+				pending := censusReviewing(t, ctx, conn, []string{row.earlier, target.insert}, tuplesTriggerReviewed())
+				entry := pending[1]
+				table, found := tableNamed(entry, target.table)
+				if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 1 ||
+					entry.TableSizeExemption != "" || entry.ConcurrentIndex || len(entry.Refusals) != 0 {
+					t.Fatalf("ordinary bounded-write admission after an earlier migration was lost: %+v, table %+v", entry, table)
+				}
+			})
+		}
+	}
+}
+
+func TestCensusKeepsUnreviewedGuardTrustAfterEarlierSettingsAndSpellings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedWriteTargetDatabase(t, ctx)
+	const insert = "insert into guarded (id, kind, target) values (2, 'waits_on_person', 'value')"
+	const qualified = "insert into public . guarded (id, kind, target) values (3, 'waits_on_person', 'value')"
+	control := censusOf(t, ctx, conn, []string{insert})[0]
+	if table, found := tableNamed(control, "guarded"); !found || table.BoundedWrites != 1 || len(control.Refusals) != 0 {
+		t.Fatalf("the installed guard must admit the insert without the earlier migration: %+v", control)
+	}
+	for _, row := range []struct{ name, earlier, cause string }{
+		{"earlier session SET", "set work_mem = '1MB'", "no trusted catalog"},
+		{"earlier RESET", "reset work_mem", "no trusted catalog"},
+		{"earlier qualified bounded insert", qualified, "earlier pending migration 0002_row.up.sql"},
+		{"earlier local setting and qualified bounded insert", "set local work_mem = '1MB'; " + qualified, "earlier pending migration 0002_row.up.sql"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			entry := censusOf(t, ctx, conn, []string{row.earlier, insert})[1]
+			table, found := tableNamed(entry, "guarded")
+			if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 ||
+				!refusalSays(entry, row.cause) {
+				t.Fatalf("the earlier migration must still prevent the unreviewed-trigger proof: %+v, table %+v", entry, table)
+			}
+		})
+	}
+}
+
+// Target resolution still works without a trusted migration catalog, but that does not grant
+// the catalog-dependent literal forms any trust they lacked before.
+func TestCensusKeepsCastAndCallTrustAfterEarlierSessionSettings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := boundedWritesDatabase(t, ctx)
+	for _, row := range []struct{ name, sql, table string }{
+		{"reviewed cast", strings.Replace(boundedInsert, "'{}'", "'{}'::jsonb", 1), "tuples"},
+		{"reviewed call", strings.Replace(boundedInsert, "'2026-11-21T00:00:00Z'", "now()", 1), "tuples"},
+		{"triggerless cast", "insert into nodes (kind, id, state, made_at) values ('issue', 'future', 'open', '2026-11-21T00:00:00Z'::timestamptz)", "nodes"},
+		{"triggerless call", "insert into nodes (kind, id, state, made_at) values ('issue', 'future', 'open', now())", "nodes"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			control := censusReviewing(t, ctx, conn, []string{row.sql}, tuplesTriggerReviewed())[0]
+			if table, found := tableNamed(control, row.table); !found || table.BoundedWrites != 1 || len(control.Refusals) != 0 {
+				t.Fatalf("the literal must be admitted while its catalog is trusted: %+v", control)
+			}
+			entry := censusReviewing(t, ctx, conn, []string{"set work_mem = '1MB'", row.sql}, tuplesTriggerReviewed())[1]
+			table, found := tableNamed(entry, row.table)
+			if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 || len(entry.Refusals) == 0 {
+				t.Fatalf("an earlier setting must still remove cast/call trust: %+v, table %+v", entry, table)
+			}
+		})
+	}
+}
+
+func TestCensusRefusesAFutureTableRouteBesideAnUnreviewedGuard(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedWriteTargetDatabase(t, ctx)
+	const insert = "insert into guarded (id, kind, target) values (2, 'waits_on_person', 'value')"
+	control := censusOf(t, ctx, conn, []string{insert})[0]
+	if table, found := tableNamed(control, "guarded"); !found || table.BoundedWrites != 1 || len(control.Refusals) != 0 {
+		t.Fatalf("the installed guard must admit the insert without the future-table route: %+v", control)
+	}
+	entry := censusOf(t, ctx, conn, []string{
+		"create table future_notes (id integer); insert into future_notes (id) values (1); " + insert,
+	})[0]
+	table, found := tableNamed(entry, "guarded")
+	if !found || table.BoundedWrites != 0 ||
+		!refusalSays(entry, "installed_guard", "statement 2", "unread", "missing from the snapshot") {
+		t.Fatalf("the future table must not open an unreviewed-trigger route: %+v, table %+v", entry, table)
+	}
+}
+
+type nonTableWriteCase struct {
+	name, sql string
+}
+
+// installNonTableWrites supplies real updatable views and partition routing, plus a loopback
+// postgres_fdw relation where the disposable login can install it. The FDW names only this test's
+// own database and role, needs no password, and never connects outside its PostgreSQL server.
+func installNonTableWrites(t *testing.T, ctx context.Context, conn *pgx.Conn) []nonTableWriteCase {
+	t.Helper()
+	if _, err := conn.Exec(ctx, `
+		create table other_notes (id integer);
+		insert into other_notes values (1);
+		create view other_notes_view as select id from other_notes;
+		create table other_parts (id integer) partition by range (id);
+		create table other_part partition of other_parts for values from (0) to (100);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	rows := []nonTableWriteCase{
+		{"updatable view insert", "insert into other_notes_view (id) values (2)"},
+		{"updatable view update", "update other_notes_view set id = 2 where id = 1"},
+		{"partitioned table insert", "insert into other_parts (id) values (2)"},
+	}
+	var canInstallFDW bool
+	if err := conn.QueryRow(ctx, `select rolsuper and exists (
+		select from pg_available_extensions where name = 'postgres_fdw'
+	) from pg_roles where rolname = current_user`).Scan(&canInstallFDW); err != nil {
+		t.Fatal(err)
+	}
+	if !canInstallFDW {
+		t.Log("foreign-relation rows require a disposable superuser login and postgres_fdw")
+		return rows
+	}
+	if _, err := conn.Exec(ctx, "create extension if not exists postgres_fdw"); err != nil {
+		t.Fatal(err)
+	}
+	var ddl string
+	if err := conn.QueryRow(ctx, `select format($ddl$
+		create server census_other foreign data wrapper postgres_fdw
+			options (host '127.0.0.1', port %L, dbname %L);
+		create user mapping for current_user server census_other
+			options (user %L, password_required 'false');
+		create foreign table other_foreign (id integer) server census_other
+			options (schema_name 'public', table_name 'other_notes');
+		$ddl$, current_setting('port'), current_database(), current_user)`).Scan(&ddl); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, ddl); err != nil {
+		t.Fatal(err)
+	}
+	return append(rows,
+		nonTableWriteCase{"foreign table insert", "insert into other_foreign (id) values (2)"},
+		nonTableWriteCase{"foreign table update", "update other_foreign set id = 2 where id = 1"})
+}
+
+// Eligibility is not identity: writes of unrelated views and routing relations must not be
+// attributed to the ordinary table whose bounded write the census is judging.
+func TestCensusPreservesOrdinaryBoundedWritesBesideUnrelatedNonTables(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := boundedWritesDatabase(t, ctx)
+	rows := installNonTableWrites(t, ctx, conn)
+	for _, target := range []struct{ name, insert, table string }{
+		{"reviewed", boundedInsert, "tuples"},
+		{"no triggers", "insert into nodes (kind, id, state) values ('issue', 'other', 'open')", "nodes"},
+	} {
+		for _, row := range rows {
+			t.Run(target.name+"/"+row.name, func(t *testing.T) {
+				sql := row.sql + "; " + target.insert
+				entry := censusReviewing(t, ctx, conn, []string{sql}, tuplesTriggerReviewed())[0]
+				table, found := tableNamed(entry, target.table)
+				if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 1 ||
+					entry.TableSizeExemption != "" || entry.ConcurrentIndex || len(entry.Refusals) != 0 {
+					t.Fatalf("ordinary admission beside an unrelated non-table was lost: %+v, table %+v", entry, table)
+				}
+				tx, err := conn.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(ctx) }()
+				if _, err := tx.Exec(ctx, sql); err != nil {
+					t.Fatalf("execute the admitted non-table migration: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestCensusKeepsNonTablesOutsideTheUnreviewedFallback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedWriteTargetDatabase(t, ctx)
+	rows := installNonTableWrites(t, ctx, conn)
+	const insert = "insert into guarded (id, kind, target) values (2, 'waits_on_person', 'value')"
+	control := censusOf(t, ctx, conn, []string{insert})[0]
+	if table, found := tableNamed(control, "guarded"); !found || table.BoundedWrites != 1 || len(control.Refusals) != 0 {
+		t.Fatalf("the installed guard must admit the insert without the non-table route: %+v", control)
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			entry := censusOf(t, ctx, conn, []string{insert + "; " + row.sql})[0]
+			table, found := tableNamed(entry, "guarded")
+			if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 ||
+				!refusalSays(entry, "installed_guard", "statement 2", "unread", "not a plain table") {
+				t.Fatalf("a resolved non-table must still refuse the unreviewed fallback: %+v, table %+v", entry, table)
+			}
+			tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			statements, parsed := parseStatements(row.sql)
+			if !parsed || len(statements) != 1 {
+				t.Fatalf("parse the non-table write: %q", row.sql)
+			}
+			w := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: tx}}
+			targets, err := w.writeTargetOf(statements[0])
+			if err != nil || targets.unread || targets.reason != writeTargetNotTable ||
+				len(targets.oids) != 1 || targets.oids[0] == 0 {
+				t.Fatalf("the non-table identity must be known but ineligible: targets %+v, error %v", targets, err)
+			}
+			if why, err := w.wholeWrite(statements[0], targets, 0, nil); err != nil || why == "" {
+				t.Fatalf("the whole-statement reader must refuse that known non-table: reason %q, error %v", why, err)
+			}
+			if _, _, ok := writtenRelation(writtenRangeVar(statements[0]), targets, targets.oids[0]); ok {
+				t.Fatal("the bounded-write shape check must not admit an ineligible target by its matching OID")
+			}
+		})
+	}
+}
+
 // A bounded write after an earlier pending concurrent index build of the same table is admitted:
 // the build is one non-unique index, which changes none of the keys, rules, row-level security,
 // children and triggers the census judges the write by, so it does not count as a change of the

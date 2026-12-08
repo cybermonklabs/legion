@@ -15,42 +15,33 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// errNotUTF8 is the error parseTree answers for a text that is not valid UTF-8, wherever the bad
-// byte is, a comment included: PostgreSQL refuses such a text, and the census refuses it too.
+// errNotUTF8 is the error parseTree and scanTree answer for text that is not valid UTF-8,
+// wherever the bad byte is, a comment included: PostgreSQL refuses such text, and so does the census.
 var errNotUTF8 = errors.New("the text is not valid UTF-8")
 
-// errParserPanicked is the error parseTree answers where go-pgquery's Parse panics on a text.
+// errParserPanicked is the error parseTree and scanTree answer when go-pgquery panics on text.
 var errParserPanicked = errors.New("the parser panicked")
 
-// trappedLine is the firstLine of the first text on which go-pgquery's Parse panicked in this
-// process, nil until one has. go-pgquery turns a wasm trap into a panic and puts the trapped
-// instance back into its pool, where later parses on it answer wrong or trap again; so the census
-// refuses every later text as a text that does not parse, which tableSizeExemption's doc comment
-// states for a failure of the parser.
+// trappedLine is the firstLine of the first text on which go-pgquery panicked in this process,
+// nil until one has. go-pgquery turns a wasm trap into a panic and puts the trapped instance back
+// into its pool, where later parses or scans on it answer wrong or trap again; so both entry points
+// refuse every later text, as tableSizeExemption's doc comment states for a failure of the parser.
 var trappedLine atomic.Pointer[string]
 
-// parserTrappedError is the error parseTree answers for every text once Parse has panicked in this
-// process (trappedLine): first is the firstLine of the text that trapped.
+// parserTrappedError is the error both entry points answer for every text once go-pgquery has
+// panicked in this process (trappedLine): first is the firstLine of the text that trapped.
 type parserTrappedError struct{ first string }
 
 func (e parserTrappedError) Error() string {
 	return fmt.Sprintf("the parser trapped earlier in this process, on a text whose first line of SQL is %q", e.first)
 }
 
-// parseTree reads sql with Postgres's own parser into its typed parse tree. Once Parse has panicked
-// in this process, it answers every text a parserTrappedError, naming the firstLine of the text
-// that trapped, and calls Parse no more (trappedLine). Otherwise it first checks the whole text with
-// utf8.ValidString and answers errNotUTF8 for a text that is not valid UTF-8, wherever the bad
-// byte is, a comment included: without the check, Parse refuses a bad byte in a literal, a quoted
-// name or a dollar-quoted body and reads one in a comment. It then calls go-pgquery's Parse, the
-// one call of go-pgquery outside the tests, and turns a panic into errParserPanicked. The first
-// panic in the process keeps the text's firstLine, which the check has made valid UTF-8.
+// parseTree reads sql with Postgres's own parser into its typed parse tree. parserInput checks
+// the whole text before entering go-pgquery, including comments the lexer would otherwise skip.
+// A panic poisons the shared parser pool for both parsing and scanning.
 func parseTree(sql string) (tree *pg_query.ParseResult, err error) {
-	if first := trappedLine.Load(); first != nil {
-		return nil, parserTrappedError{first: *first}
-	}
-	if !utf8.ValidString(sql) {
-		return nil, errNotUTF8
+	if err := parserInput(sql); err != nil {
+		return nil, err
 	}
 	defer func() {
 		if recover() != nil {
@@ -60,6 +51,32 @@ func parseTree(sql string) (tree *pg_query.ParseResult, err error) {
 		}
 	}()
 	return pgquery.Parse(sql)
+}
+
+// scanTree protects go-pgquery's lexer with the same text and poisoned-pool checks as parseTree.
+func scanTree(sql string) (tree *pg_query.ScanResult, err error) {
+	if err := parserInput(sql); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if recover() != nil {
+			line := firstLine(sql)
+			trappedLine.CompareAndSwap(nil, &line)
+			tree, err = nil, errParserPanicked
+		}
+	}()
+	return pgquery.Scan(sql)
+}
+
+// parserInput refuses invalid UTF-8 and all input after either go-pgquery entry point panics.
+func parserInput(sql string) error {
+	if first := trappedLine.Load(); first != nil {
+		return parserTrappedError{first: *first}
+	}
+	if !utf8.ValidString(sql) {
+		return errNotUTF8
+	}
+	return nil
 }
 
 // firstLine is the first line of sql that is neither blank nor, once its leading white space is

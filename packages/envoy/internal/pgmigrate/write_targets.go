@@ -4,17 +4,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
-	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // statementWriteTargets supplements the text reader once a table is already being judged.
 // direct makes parsed identities authoritative for a top-level write's named targets; other
-// statements keep the text reader's structural touches. unread may reach any judged table.
+// statements keep the text reader's structural touches. Only unread identities may reach any
+// judged table. reason can also record a resolved target that is ineligible for bounded writes.
 type statementWriteTargets struct {
 	oids           []uint32
 	direct, unread bool
@@ -32,10 +31,10 @@ type writeTargetReason uint8
 const (
 	writeTargetKnown writeTargetReason = iota
 	writeTargetUnsupported
-	writeTargetNoCatalog
 	writeTargetPathUnread
 	writeTargetCatalogUnread
 	writeTargetMissing
+	writeTargetAbsent
 	writeTargetNotTable
 	writeTargetRebound
 )
@@ -44,14 +43,14 @@ func (r writeTargetReason) explanation() string {
 	switch r {
 	case writeTargetUnsupported:
 		return "the parsed target is not a supported relation name"
-	case writeTargetNoCatalog:
-		return "the migration has no trusted catalog for target resolution"
 	case writeTargetPathUnread:
 		return "the census could not read the target's search path as an identifier list"
 	case writeTargetCatalogUnread:
 		return "the census could not read the target's snapshot and live identities"
 	case writeTargetMissing:
 		return "the target is missing from the snapshot or the live lookup"
+	case writeTargetAbsent:
+		return "the target is missing from the snapshot and the live lookup"
 	case writeTargetNotTable:
 		return "the snapshot target is not a plain table"
 	case writeTargetRebound:
@@ -60,6 +59,8 @@ func (r writeTargetReason) explanation() string {
 	return "the census could not resolve the target"
 }
 
+// writeRelationReading separates an agreed relation identity (known, oid) from its eligibility:
+// a matching non-table OID is known, with writeTargetNotTable as its refusal reason.
 type writeRelationReading struct {
 	oid    uint32
 	known  bool
@@ -178,13 +179,24 @@ func (w *writeReading) readWriteTargets() error {
 			if err != nil {
 				return err
 			}
+			if reading.reason == writeTargetAbsent {
+				if !readings[i].unread {
+					readings[i].reason = writeTargetAbsent
+				}
+				continue
+			}
 			if !reading.known {
 				if !readings[i].unread {
 					readings[i].reason = reading.reason
 				}
 				readings[i].unread = true
-			} else if !slices.Contains(readings[i].oids, reading.oid) {
-				readings[i].oids = append(readings[i].oids, reading.oid)
+			} else {
+				if reading.reason == writeTargetNotTable && !readings[i].unread {
+					readings[i].reason = writeTargetNotTable
+				}
+				if !slices.Contains(readings[i].oids, reading.oid) {
+					readings[i].oids = append(readings[i].oids, reading.oid)
+				}
 			}
 		}
 	}
@@ -232,14 +244,13 @@ func dropObjectRangeVar(object *pg_query.Node, dropLast bool) (*pg_query.RangeVa
 // writeRelationOID is the one resolver for parsed writes, both statement selection and the
 // shape check of an already-judged table. Ordinary pg_namespace/pg_class rows bind the name in
 // the census's snapshot. The live to_regclass of exactly that sanitized name can only refuse:
-// missing or different OIDs, or a snapshot row of another relation kind, are unread. The canonical
-// cache is keyed by OID, and is consulted only after each occurrence's snapshot/live cross-check.
+// differing OIDs, including a target missing from only one lookup, are unread regardless of kind.
+// Matching OIDs identify the relation even when its kind is ineligible for bounded writes.
+// Absence in both lookups identifies no existing relation. The canonical cache is keyed by OID,
+// and is consulted only after each occurrence's snapshot/live cross-check.
 func (w *writeReading) writeRelationOID(relation *pg_query.RangeVar) (writeRelationReading, error) {
 	if relation == nil || !writtenTableFields.admits(relation.ProtoReflect()) || relation.GetCatalogname() != "" || relation.GetRelname() == "" {
 		return writeRelationReading{reason: writeTargetUnsupported}, nil
-	}
-	if w.c.catalog == nil {
-		return writeRelationReading{reason: writeTargetNoCatalog}, nil
 	}
 	name := rangeVarOf(relation)
 	paths := []string{name.Schemaname}
@@ -247,7 +258,7 @@ func (w *writeReading) writeRelationOID(relation *pg_query.RangeVar) (writeRelat
 	if name.Schemaname == "" || name.Schemaname == "pg_temp" {
 		if w.writePath == nil {
 			path := &writeTargetPath{}
-			found, err := w.c.read(w.c.catalog, writeTargetContextQuery, 0, &path.setting, &path.user, &path.temp)
+			found, err := w.c.read(w.c.census, writeTargetContextQuery, 0, &path.setting, &path.user, &path.temp)
 			if err != nil {
 				return writeRelationReading{}, err
 			}
@@ -283,7 +294,7 @@ func (w *writeReading) writeRelationOID(relation *pg_query.RangeVar) (writeRelat
 	args = append(args, paths...)
 	var oid, live uint32
 	var kind string
-	found, err := w.c.read(w.c.catalog, writeRelationOIDQuery, args, &oid, &kind, &live)
+	found, err := w.c.read(w.c.census, writeRelationOIDQuery, args, &oid, &kind, &live)
 	if err != nil {
 		return writeRelationReading{}, err
 	}
@@ -291,10 +302,10 @@ func (w *writeReading) writeRelationOID(relation *pg_query.RangeVar) (writeRelat
 	switch {
 	case !found:
 		reason = writeTargetCatalogUnread
+	case oid == 0 && live == 0:
+		reason = writeTargetAbsent
 	case oid == 0 || live == 0:
 		reason = writeTargetMissing
-	case kind != "r":
-		reason = writeTargetNotTable
 	case oid != live:
 		reason = writeTargetRebound
 	}
@@ -305,6 +316,9 @@ func (w *writeReading) writeRelationOID(relation *pg_query.RangeVar) (writeRelat
 		return reading, nil
 	}
 	reading := writeRelationReading{oid: oid, known: true}
+	if kind != "r" {
+		reading.reason = writeTargetNotTable
+	}
 	if w.writeRelations == nil {
 		w.writeRelations = make(map[uint32]writeRelationReading)
 	}
@@ -350,20 +364,13 @@ const writeRelationOIDQuery = `/* census write target snapshot */
 // SQL string literals, comments or expressions as schema names. Keywords in the setting are
 // identifiers, not SELECT expressions, so quote those lexer-identified words before parsing.
 func writeSearchPath(setting string) (path []string, ok bool) {
-	if trappedLine.Load() != nil || !utf8.ValidString(setting) {
-		return nil, false
-	}
-	defer func() {
-		if recover() != nil {
-			line := firstLine(setting)
-			trappedLine.CompareAndSwap(nil, &line)
-			path, ok = nil, false
-		}
-	}()
 	if strings.TrimSpace(setting) == "" {
+		if err := parserInput(setting); err != nil {
+			return nil, false
+		}
 		return []string{}, true
 	}
-	scanned, err := pgquery.Scan(setting)
+	scanned, err := scanTree(setting)
 	if err != nil || len(scanned.GetTokens())%2 != 1 {
 		return nil, false
 	}

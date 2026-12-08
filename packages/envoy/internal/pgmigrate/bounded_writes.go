@@ -39,10 +39,10 @@ type writeReading struct {
 	// changedBy names, by table, the first earlier pending migration that touches the table with
 	// anything but bounded writes or a concurrent index build, where that migration is not a
 	// catalog-only one that only adds plain columns to the table or only references it by its
-	// primary key (Census keeps it). changedByOID records the same by resolved table OID from
-	// parsed targets, and unreadChangedBy records an earlier non-exempt migration with an unread
-	// target that could match any judged table. admittedOIDs records table OIDs admitted for
-	// bounded writes in this migration.
+	// primary key (Census keeps it). The unreviewed-trigger fallback additionally uses
+	// changedByOID, the same record by resolved OID from parsed targets, and unreadChangedBy,
+	// an earlier non-exempt migration with an unread target that could match any judged table.
+	// admittedOIDs records table OIDs admitted for bounded writes in this migration.
 	changedBy       map[string]string
 	changedByOID    map[uint32]string
 	unreadChangedBy string
@@ -61,8 +61,8 @@ type writeReading struct {
 	// an earlier pending migration's insert or update beside the table judged
 	// (earlierWholeWrite), keyed by that table's name and oid, which reads, besides that snapshot,
 	// the guards and reviewed entries readInstalledGuards read by that name and oid, and the
-	// migration's catalog, the census's transaction for every migration that reaches the proof: a
-	// migration with none has every write target unread, so boundedWrites refuses it first.
+	// migration's catalog, the census's transaction for every migration that reaches the
+	// unreviewed-trigger proof: boundedWrites refuses that fallback without a trusted catalog.
 	// boundedTables holds Catalog read 8's answer by oid (boundedTableOf). An error is not kept. A
 	// writeReading made without them makes each on first use, for itself.
 	earlierWrites map[earlierWrite]string
@@ -205,12 +205,6 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		}
 	}
 	changed := w.changedBy[table]
-	if changed == "" {
-		changed = w.changedByOID[oid]
-	}
-	if changed == "" {
-		changed = w.unreadChangedBy
-	}
 	switch {
 	case !writes:
 		return boundedVerdict{}, nil
@@ -227,10 +221,22 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		return boundedVerdict{why: "the census could not read the table's keys, rules and row-level security"}, nil
 	}
 	unreviewed := unreviewedTriggers(table, facts.triggers, w.reviewed)
+	if unreviewed != "" {
+		if w.c.catalog == nil {
+			return boundedVerdict{why: unreviewed + "; the migration has no trusted catalog for the non-firing proof"}, nil
+		}
+		changed := w.changedByOID[oid]
+		if changed == "" {
+			changed = w.unreadChangedBy
+		}
+		if changed != "" {
+			return boundedVerdict{why: fmt.Sprintf("the earlier pending migration %s touches %s with more than bounded writes, while the census reads the table's keys, rules and triggers as they stand before any pending migration applies", changed, table)}, nil
+		}
+	}
 	for _, number := range touching {
 		s := w.statements[number]
 		var why string
-		if w.writeTargets[number].unread {
+		if w.writeTargets[number].unread || w.writeTargets[number].reason == writeTargetNotTable {
 			why = w.writeTargets[number].unreadWhy()
 		} else {
 			switch s.node {
@@ -257,6 +263,13 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	}
 	var nonFiring []nonFiringTrigger
 	if unreviewed != "" {
+		// An absent or ineligible relation is not an unidentified write of this table, but the
+		// unreviewed fallback still cannot judge a write through either kind of target.
+		for number, targets := range w.writeTargets {
+			if targets.reason == writeTargetAbsent || targets.reason == writeTargetNotTable {
+				return boundedVerdict{why: fmt.Sprintf("%s; statement %d of the migration; %s", targets.unreadWhy(), number+1, unreviewed)}, nil
+			}
+		}
 		var guards *installedGuards
 		for _, number := range touching {
 			s := w.statements[number]
@@ -622,7 +635,7 @@ func keyTable(relation rangeVar) string {
 func writtenRelation(relation *pg_query.RangeVar, targets statementWriteTargets, oid uint32) (inh bool, qualifier string, ok bool) {
 	if relation == nil || !writtenTableFields.admits(relation.ProtoReflect()) ||
 		relation.GetCatalogname() != "" || relation.GetRelname() == "" ||
-		targets.unread || len(targets.oids) != 1 || targets.oids[0] != oid {
+		targets.unread || targets.reason != writeTargetKnown || len(targets.oids) != 1 || targets.oids[0] != oid {
 		return false, "", false
 	}
 	qualifier = relation.GetRelname()
@@ -872,21 +885,11 @@ func keyRows(where *pg_query.Node, qualifier string) (columns []string, rows [][
 // equality says whether expr, an A_Expr of keyRows, holds no field outside its kind, its operator,
 // its two sides and its location, and whether its operator is an unqualified =.
 func equality(expr *pg_query.A_Expr) bool {
-	name, ok := comparisonOperator(expr)
-	return ok && name == "="
-}
-
-// comparisonOperator reads an unqualified operator without changing the accepted comparison
-// fields. Each caller still restricts its spelling and expression kind for that caller's use.
-func comparisonOperator(expr *pg_query.A_Expr) (string, bool) {
 	if !keyComparisonFields.admits(expr.ProtoReflect()) {
-		return "", false
+		return false
 	}
 	name := names(expr.GetName())
-	if len(name) != 1 || name[0] == "" {
-		return "", false
-	}
-	return name[0], true
+	return len(name) == 1 && name[0] == "="
 }
 
 // nodeFields reads a node of list's kind, admitted by list, as the items of its one list field:

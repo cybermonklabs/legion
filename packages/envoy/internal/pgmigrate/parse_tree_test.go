@@ -745,6 +745,10 @@ func TestTheTypedReaderRefusesATextThatIsNotUTF8(t *testing.T) {
 			if tree != nil || !errors.Is(err, errNotUTF8) || err.Error() != "the text is not valid UTF-8" {
 				t.Errorf("parseTree(%q) = %v, %v; want nil, errNotUTF8 (%q)", tc.sql, tree, err, "the text is not valid UTF-8")
 			}
+			scanned, err := scanTree(tc.sql)
+			if scanned != nil || !errors.Is(err, errNotUTF8) {
+				t.Errorf("scanTree(%q) = %v, %v; want nil, errNotUTF8", tc.sql, scanned, err)
+			}
 			marked := "-- pgmigrate:non-transactional\n" + tc.sql
 			_, err = concurrentIndex(marked)
 			const wantErr = "parse non-transactional migration: the text is not valid UTF-8"

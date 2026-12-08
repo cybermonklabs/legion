@@ -183,24 +183,29 @@ func (w *writeReading) readInstalledGuards(table string, oid uint32, enabled []s
 			deterministic: deterministic[i], generated: generated[i], stored: defaults[i]}
 		g.columnIndex[name] = i
 	}
+	const (
+		triggerRow    = 1
+		triggerBefore = 2
+		triggerInsert = 4
+	)
 	for i, name := range names {
 		mask := masks[i]
 		entry, reviewed := reviewedEntry(w.reviewed, table, name)
 		switch {
-		case mask&1 == 0 && !reviewed:
+		case mask&triggerRow == 0 && !reviewed:
 			g.triggers = append(g.triggers, installedGuard{name: name,
 				why: "trigger " + name + " is a statement trigger that is not on the reviewed list"})
 			return g, "", nil
-		case mask&1 == 0:
+		case mask&triggerRow == 0:
 			continue // A reviewed statement trigger.
-		case mask&4 == 0:
+		case mask&triggerInsert == 0:
 			// A row trigger of no INSERT event runs for no row an insert writes: its guard is not
 			// read, and its body, where unreviewed, is excluded by its event.
 			if !reviewed {
 				g.nonFiring = append(g.nonFiring, nonFiringTrigger{name: name, reason: nonFiringByEvent})
 			}
 			continue
-		case reviewed && (mask&2 == 0 || entry.preservesNew):
+		case reviewed && (mask&triggerBefore == 0 || entry.preservesNew):
 			continue // A reviewed AFTER row trigger, or a reviewed BEFORE one that preserves NEW.
 		}
 		trigger := g.compileTrigger(name, mask, constraints[i], quals[i])
@@ -222,9 +227,10 @@ func (w *writeReading) readInstalledGuards(table string, oid uint32, enabled []s
 // trigger order, not returned ahead of an earlier trigger's firing row or unknown input. No
 // trigger after a failed compilation can affect the verdict.
 func (g *installedGuards) compileTrigger(name string, mask int32, constraint bool, qual *string) installedGuard {
+	const triggerInsteadOf = 64
 	entry := installedGuard{name: name}
 	switch {
-	case mask&64 != 0:
+	case mask&triggerInsteadOf != 0:
 		entry.why = "trigger " + name + " is an INSTEAD OF trigger, which the census does not prove non-firing"
 	case constraint:
 		entry.why = "trigger " + name + " is a constraint trigger that is not on the reviewed list"
@@ -348,7 +354,7 @@ func (g *installedGuards) guardValueOf(raw *pg_query.Node) (guardValue, bool, er
 			if err != nil {
 				return guardValue{}, false, err
 			}
-			text = admitted && typ.oid == 25
+			text = admitted && typ.oid == storedTextType
 			g.textTypes[name] = text
 		}
 		if !text {

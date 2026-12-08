@@ -5842,6 +5842,7 @@ It refuses:
 
   - A literal is what Postgres stores as an added column's default without a rewrite, and none of them reads a table: a constant (a negative number and `null` among them), an `array[…]` of constants, a cast of one of those to a type the census admits for a column (`'{"a":1}'::jsonb`), a SQL value function (`current_timestamp`), or a call of no argument of a stable or immutable `pg_catalog` function under the rules for a default (`now()`).
     A cast and a call need the catalog reads, so a migration without them has only the others.
+    Parsed target identities still come from the census snapshot; casts, calls and the unreviewed-trigger fallback retain their trusted-catalog requirements.
     An operator, a subquery, a call with arguments (`jsonb_build_object(…)`), a function outside `pg_catalog` and a column reference are not literals, and neither is `default`, since the census does not read the default it stands for.
     Such a write takes ROW EXCLUSIVE, which holds off no read and no write of another row, and reads and writes only the rows it names, so its time grows with its rows and not with the table:
     on this pod's PostgreSQL 18.6, over `graph_tuples` at 3,000,000 rows and 1.2 GiB, an insert of 1,000 literal rows took 63 to 194 ms and an update of 1,000 rows by `seq` 170 to 344 ms, where 10,000 took 1.0 s and 2.9 s (`pgmigrate.BoundedWriteRows` holds the measurement).
@@ -5860,6 +5861,8 @@ It refuses:
 
   - An enabled trigger can read any table, so its body must be on the census's reviewed list (`reviewedTriggers`), or an `insert … values` must prove from installed trigger metadata that the body cannot run for any supplied row.
     Once a table is being judged, the census resolves every parsed write target by identity, including data-modifying CTEs, and keeps its existing checks of non-DML table touches.
+    A target absent from both the snapshot and live lookup is not a write of an existing judged table; disagreement between those lookups remains unread and refuses.
+    A matching view, partitioned-table or foreign-table OID identifies that distinct relation without making it eligible for bounded writes.
     The proof reads INSERT event masks and row timing together with the stored guard (`pg_trigger.tgqual`), then evaluates only bare `new` text columns against constant text or SQL `null`, using `=`, `<>`, `in`, `not in`, `is null`, `is not null`, `and`, `or` and `not`.
     It reads each guard column's installed type, collation and stored omitted default (`pg_attrdef.adbin`) in that same census repeatable-read snapshot, allowing only plain `pg_catalog.text`, deterministic collations, identity text casts and constant defaults.
     A strict reader decodes the supported stored-node forms and text Datum bytes on UTF8 databases; an unsupported node, field, field order, value representation or encoding refuses with the trigger and reason.
@@ -5875,7 +5878,8 @@ It refuses:
     An admitted table's report prints the number of statements, the bound and every enabled trigger, a list that does not say which bodies run.
     Beside it, `proved non-firing:` names each unreviewed row trigger the proof showed cannot run for any statement the migration admits, with its reason: `(by event)` for one whose events hold no `insert`, and `(by guard)` for one whose stored guard is FALSE or NULL for every row.
     A reviewed trigger is never named there, a preserving BEFORE ROW one included, and a refused proof names the relevant trigger.
-    For the ask migration `20261203111020` beside the question map's triggers, the `graph_tuples` line ends `proved non-firing: graph_tuples_question_revisions_changed (by event), graph_tuples_question_revisions_deleted (by event), graph_tuples_question_revisions_inserted (by guard)`.
+    For the ask migration `20261203111020` beside the question map's triggers, the `graph_tuples` line's enabled-triggers clause ends `proved non-firing: graph_tuples_question_revisions_changed (by event), graph_tuples_question_revisions_deleted (by event), graph_tuples_question_revisions_inserted (by guard)`.
+    The lock-holder clause follows.
 
   - The census reads no function's, trigger's, default's or rule's body, so that proof covers only the statements that write the judged table, and beside it the census judges every other statement of the migration and each statement of an earlier pending migration that names a relation the migration names or makes or changes code (`unjudgedRoutes`).
     An earlier pending migration's statement that does neither is not judged, so its `select` of a function the catalog already holds, or its write of a table below the size limit whose value calls such a function, runs code the census does not read.
@@ -5883,6 +5887,7 @@ It refuses:
     Any other statement is refused, naming its place and kind (`…; statement 2 of the migration (select) is neither an insert of literal rows, …`): a `select`, which can call a function that writes the table, a `create function`, `create table`, `create trigger` or `create view`, a `drop` and an `alter table` among them.
     A write of a view, of a partitioned or a foreign table, or of a table only a pending migration creates names no ordinary table of the snapshot, and is refused as a write whose target is unread.
     No earlier pending migration may name a relation that a statement of the migration names, in any schema or spelling, the judged table among them, but in such a bounded write, and an `insert` of it into the judged table must pass the proof too.
+    An earlier `update` of the judged table is refused by this fallback, even when it names rows by their primary key.
     Nor may it create or replace a view, function, procedure or trigger, or enable or disable a trigger or a rule.
     The refusal names that migration and its statement, so a default, a check or a trigger an earlier migration gives a relation the migration writes, and another table's foreign key `on update cascade` to it, refuse the migration.
     Code the catalog already holds before the pending migrations apply is not read, as for every bounded-write admission: a trigger, rule, default or policy of another ordinary table the migration writes, and an operator that an unqualified `=` resolves to, a cast function or a type input function outside `pg_catalog`, which a bounded write's values and key can run.

@@ -7,10 +7,13 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // installedGuardDatabase reuses the bounded-write fixture and installs helper functions, a
@@ -534,13 +537,103 @@ func TestCensusRefusesInstalledGuardProofAcrossTableRouting(t *testing.T) {
 	}
 }
 
+// guardCodeTx observes real server errors before readInSavepoint can turn them into a refusal.
+// It forwards queries and results unchanged, including every nested savepoint and deferred row
+// error. The fixture's P0001 and 0A000 traps are execution witnesses, not refusal-text checks.
+type guardCodeTx struct {
+	pgx.Tx
+	t *testing.T
+}
+
+func (s *guardCodeTx) observe(err error) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "P0001" || pgErr.Code == "0A000") {
+		s.t.Errorf("census executed user code (SQLSTATE %s): %s", pgErr.Code, pgErr.Message)
+	}
+}
+
+func (s *guardCodeTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	nested, err := s.Tx.Begin(ctx)
+	s.observe(err)
+	if err != nil {
+		return nil, err
+	}
+	return &guardCodeTx{Tx: nested, t: s.t}, nil
+}
+
+func (s *guardCodeTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	tag, err := s.Tx.Exec(ctx, sql, args...)
+	s.observe(err)
+	return tag, err
+}
+
+func (s *guardCodeTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	rows, err := s.Tx.Query(ctx, sql, args...)
+	s.observe(err)
+	if err != nil {
+		return rows, err
+	}
+	return &guardCodeRows{Rows: rows, witness: s}, nil
+}
+
+func (s *guardCodeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return guardCodeRow{Row: s.Tx.QueryRow(ctx, sql, args...), witness: s}
+}
+
+type guardCodeRow struct {
+	pgx.Row
+	witness *guardCodeTx
+}
+
+func (r guardCodeRow) Scan(dest ...any) error {
+	err := r.Row.Scan(dest...)
+	r.witness.observe(err)
+	return err
+}
+
+type guardCodeRows struct {
+	pgx.Rows
+	witness *guardCodeTx
+}
+
+func (r *guardCodeRows) Err() error {
+	err := r.Rows.Err()
+	r.witness.observe(err)
+	return err
+}
+
+func (r *guardCodeRows) Next() bool {
+	next := r.Rows.Next()
+	if !next {
+		r.witness.observe(r.Rows.Err())
+	}
+	return next
+}
+
+func (r *guardCodeRows) Close() {
+	r.Rows.Close()
+	r.witness.observe(r.Rows.Err())
+}
+
+func (r *guardCodeRows) Scan(dest ...any) error {
+	err := r.Rows.Scan(dest...)
+	r.witness.observe(err)
+	return err
+}
+
+func (r *guardCodeRows) Values() ([]any, error) {
+	values, err := r.Rows.Values()
+	r.witness.observe(err)
+	return values, err
+}
+
 // User-controlled code in a guard, a column default, a domain check, a custom operator, or a base
 // type's output function must never execute when the census reads guard metadata. The census reads
 // raw stored node text (pg_trigger.tgqual, pg_attrdef.adbin) without deparsing or evaluating any
-// expression. The four non-superuser subtests always run on any login; when the login is a
-// superuser (as in CI), the test also installs a base type whose output function is trigger_out
-// (which raises SQLSTATE 0A000 whenever pg_get_triggerdef or pg_get_expr prints a constant of it)
-// and proves the census refuses both the guard and default without triggering 0A000.
+// expression. Each non-superuser case isolates its unsupported guard or omitted default. A
+// superuser login (required in CI) also installs a base type whose output function is trigger_out,
+// which raises SQLSTATE 0A000 when a deparser prints a constant of it. The forwarding transaction
+// observes actual trap errors even if production swallows them and refuses the proof.
 func TestCensusReadsGuardMetadataWithoutExecutingUserCode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -558,22 +651,6 @@ func TestCensusReadsGuardMetadataWithoutExecutingUserCode(t *testing.T) {
 		create function guard_enum_eq(guard_custom_enum, guard_custom_enum) returns boolean language plpgsql immutable as $$
 		begin raise exception 'user operator ran' using errcode = 'P0001'; end $$;
 		create operator public.= (leftarg = guard_custom_enum, rightarg = guard_custom_enum, function = guard_enum_eq);
-
-		create table guarded (
-			kind text default guard_default_probe(),
-			target text,
-			dom guard_raising_domain,
-			en guard_custom_enum
-		);
-		insert into guarded (kind, target) values ('seed', 'value');
-		create trigger installed_guard after insert on guarded for each row
-			when (new.kind = 'copied_from') execute function guard_body();
-		create trigger fn_guard after insert on guarded for each row
-			when (guard_when_probe(new.kind)) execute function guard_body();
-		create trigger domain_guard after insert on guarded for each row
-			when (new.dom is not null) execute function guard_body();
-		create trigger enum_guard after insert on guarded for each row
-			when (new.en operator(public.=) 'copied_from'::guard_custom_enum) execute function guard_body();
 	`); err != nil {
 		t.Fatalf("install non-superuser user-code fixture: %v", err)
 	}
@@ -591,19 +668,45 @@ func TestCensusReadsGuardMetadataWithoutExecutingUserCode(t *testing.T) {
 		}
 	}
 
+	check := func(t *testing.T, sql, trigger string) {
+		t.Helper()
+		report, err := Census(ctx, conn,
+			[]Migration{{Version: 2, Name: "0002_user_code.up.sql", SQL: sql}},
+			"schema_migrations", CensusOptions{TableLimit: 1, readThrough: func(tx pgx.Tx) pgx.Tx {
+				return &guardCodeTx{Tx: tx, t: t}
+			}})
+		if err != nil {
+			t.Fatalf("census: %v", err)
+		}
+		if len(report.Pending) != 1 {
+			t.Fatalf("pending migrations = %d, want 1", len(report.Pending))
+		}
+		entry := report.Pending[0]
+		table, ok := tableNamed(entry, "guarded")
+		if !ok || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 ||
+			!refusalSays(entry, "trigger "+trigger+" ") {
+			t.Fatalf("want a causal refusal for %s above the size limit without executing user code, got %+v, table %+v", trigger, entry, table)
+		}
+	}
 	for _, row := range []struct {
-		name, sql, trigger string
+		name, columns, guard, sql, trigger string
 	}{
-		{"guard function, domain, and custom enum operator", "insert into guarded (kind, target) values ('waits_on_person', 'value')", "domain_guard"},
-		{"omitted guard column with raising default function", "insert into guarded (target) values ('value')", "installed_guard"},
+		{"guard function", "kind text, target text", "guard_when_probe(new.kind)",
+			"insert into guarded (kind, target) values ('waits_on_person', 'value')", "fn_guard"},
+		{"domain check", "kind text, target text, dom guard_raising_domain", "new.dom is not null",
+			"insert into guarded (kind, target, dom) values ('waits_on_person', 'value', 'x')", "domain_guard"},
+		{"custom enum operator", "kind text, target text, en guard_custom_enum", "new.en operator(public.=) 'copied_from'::guard_custom_enum",
+			"insert into guarded (kind, target, en) values ('waits_on_person', 'value', 'waits_on_person')", "enum_guard"},
+		{"omitted guard column with raising default function", "kind text default guard_default_probe(), target text", "new.kind = 'copied_from'",
+			"insert into guarded (target) values ('value')", "installed_guard"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// censusOf fails the test on any census error, including any P0001 from user code.
-			entry := censusOf(t, ctx, conn, []string{row.sql})[0]
-			table, ok := tableNamed(entry, "guarded")
-			if !ok || table.Bytes <= 1 || table.BoundedWrites != 0 || !refusalSays(entry, row.trigger) {
-				t.Fatalf("want a refusal naming %s above the size limit without running user code, got %+v, table %+v", row.trigger, entry, table)
+			if _, err := conn.Exec(ctx, "drop table if exists guarded; create table guarded ("+row.columns+"); "+
+				"insert into guarded (kind, target) values ('seed', 'value'); "+
+				"create trigger "+row.trigger+" after insert on guarded for each row when ("+row.guard+") execute function guard_body()"); err != nil {
+				t.Fatalf("install isolated user-code case: %v", err)
 			}
+			check(t, row.sql, row.trigger)
 		})
 	}
 
@@ -626,19 +729,20 @@ func TestCensusReadsGuardMetadataWithoutExecutingUserCode(t *testing.T) {
 		create type guard_shown (input = guard_shown_in, output = guard_shown_out, like = text);
 		create function guard_shown_equal(guard_shown, guard_shown) returns boolean language sql immutable as 'select false';
 		create operator public.= (leftarg = guard_shown, rightarg = guard_shown, function = guard_shown_equal);
-		create table guarded_shown (kind text default ('x'::guard_shown)::text, target text, shown guard_shown default 'x'::guard_shown);
-		insert into guarded_shown (kind, target) values ('seed', 'value');
-		create trigger installed_shown_guard after insert on guarded_shown for each row
-			when (new.kind = 'copied_from') execute function guard_body();
-		create trigger shown_guard after insert on guarded_shown for each row
-			when (new.shown = 'x'::guard_shown) execute function guard_body();
 	`); err != nil {
 		t.Fatalf("install base type whose output function raises: %v", err)
 	}
+	if _, err := conn.Exec(ctx, `drop table guarded;
+		create table guarded (kind text default ('x'::guard_shown)::text, shown guard_shown);
+		insert into guarded (kind) values ('seed');
+		create trigger shown_guard after insert on guarded for each row
+			when (new.shown = 'x'::guard_shown) execute function guard_body()`); err != nil {
+		t.Fatalf("install base-type execution controls: %v", err)
+	}
 	const featureNotSupported = "0A000"
 	for _, control := range []string{
-		"select pg_get_triggerdef(oid) from pg_trigger where tgrelid = 'guarded_shown'::regclass and tgname = 'shown_guard'",
-		"select pg_get_expr(d.adbin, d.adrelid) from pg_attrdef d join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum where d.adrelid = 'guarded_shown'::regclass and a.attname = 'kind'",
+		"select pg_get_triggerdef(oid) from pg_trigger where tgrelid = 'guarded'::regclass and tgname = 'shown_guard'",
+		"select pg_get_expr(d.adbin, d.adrelid) from pg_attrdef d join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum where d.adrelid = 'guarded'::regclass and a.attname = 'kind'",
 	} {
 		var printed string
 		var pgErr *pgconn.PgError
@@ -647,17 +751,20 @@ func TestCensusReadsGuardMetadataWithoutExecutingUserCode(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name, sql, trigger string
+		name, columns, guard, sql, trigger string
 	}{
-		{"base type constant in guard", "insert into guarded_shown (kind, target) values ('waits_on_person', 'value')", "shown_guard"},
-		{"base type constant in omitted default", "insert into guarded_shown (target) values ('value')", "installed_shown_guard"},
+		{"base type constant in guard", "kind text, target text, shown guard_shown", "new.shown = 'x'::guard_shown",
+			"insert into guarded (kind, target) values ('waits_on_person', 'value')", "shown_guard"},
+		{"base type constant in omitted default", "kind text default ('x'::guard_shown)::text, target text", "new.kind = 'copied_from'",
+			"insert into guarded (target) values ('value')", "installed_shown_guard"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			entry := censusOf(t, ctx, conn, []string{row.sql})[0]
-			table, ok := tableNamed(entry, "guarded_shown")
-			if !ok || table.Bytes <= 1 || table.BoundedWrites != 0 || !refusalSays(entry, row.trigger) {
-				t.Fatalf("want a refusal naming %s above the size limit, got %+v, table %+v", row.trigger, entry, table)
+			if _, err := conn.Exec(ctx, "drop table guarded; create table guarded ("+row.columns+"); "+
+				"insert into guarded (kind, target) values ('seed', 'value'); "+
+				"create trigger "+row.trigger+" after insert on guarded for each row when ("+row.guard+") execute function guard_body()"); err != nil {
+				t.Fatalf("install isolated base-type case: %v", err)
 			}
+			check(t, row.sql, row.trigger)
 		})
 	}
 }
@@ -862,7 +969,7 @@ func TestCensusSelectsEveryWriteSpellingFromItsParseTree(t *testing.T) {
 		{name: "table RENAME", sql: "alter table %s rename to guarded_renamed", voided: true},
 	}
 
-	// Verify parsed target extraction directly across all 10x7 combinations, including statement
+	// Verify parsed target extraction directly across all 10x8 combinations, including statement
 	// kinds that the keep-on list voids before boundedWrites iterates statements.
 	t.Run("readWriteTargets inventory", func(t *testing.T) {
 		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -1108,8 +1215,8 @@ func TestWriteSearchPathParsingAndOrdering(t *testing.T) {
 		if got, _ := resolve(t, `select, public`, "guarded", false); !got.known || got.oid != selectOID {
 			t.Errorf(`keyword schema: got %+v, want select OID %d`, got, selectOID)
 		}
-		if got, _ := resolve(t, ``, "guarded", false); got.known || got.reason != writeTargetMissing {
-			t.Errorf(`empty search_path unqualified: got %+v, want writeTargetMissing`, got)
+		if got, _ := resolve(t, ``, "guarded", false); got.known || got.reason != writeTargetAbsent {
+			t.Errorf(`empty search_path unqualified: got %+v, want writeTargetAbsent`, got)
 		}
 		if got, _ := resolve(t, ``, "public.guarded", false); !got.known || got.oid != publicOID {
 			t.Errorf(`empty search_path qualified: got %+v, want public OID %d`, got, publicOID)
@@ -1193,5 +1300,111 @@ func TestCensusRefusesNonTableWriteTargetsAsUnread(t *testing.T) {
 				t.Fatalf("a write of a non-table target must refuse as unread at statement 2, saying %q: %+v", row.reason, entry)
 			}
 		})
+	}
+}
+
+// An ineligible snapshot kind must never hide an identity disagreement. The unchanged snapshot
+// barrier consumes real invalidations after a second connection creates or renames a view.
+// Mixed-target statements put a matching non-table before and after the disagreeing occurrence
+// in the parsed walk, so neither aggregation order may clear the globally unread verdict.
+func TestCensusRefusesNonTableIdentityDisagreements(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	conn := reboundTargetDatabase(t, ctx)
+	if _, err := conn.Exec(ctx, "create table other_notes (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	var probeOID uint32
+	if err := conn.QueryRow(ctx, "select 'invalidation_probe'::regclass::oid").Scan(&probeOID); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []struct {
+		name, ddl, cause string
+		existed          bool
+	}{
+		{"different nonzero OIDs", "alter view rebound_view rename to moved_view; create view rebound_view as select id from other_notes", "different relation OIDs", true},
+		{"snapshot only", "alter view rebound_view rename to moved_view", "missing from the snapshot or the live lookup", true},
+		{"live only", "create view rebound_view as select id from other_notes", "missing from the snapshot or the live lookup", false},
+	} {
+		for _, shape := range []struct{ name, sql string }{
+			{"single target", "insert into public.rebound_view (id) values (3)"},
+			{"matching non-table before disagreement", "with changed as (insert into public.rebound_view (id) values (3) returning id) insert into stable_view (id) select id from changed"},
+			{"matching non-table after disagreement", "with changed as (insert into stable_view (id) values (3) returning id) insert into public.rebound_view (id) select id from changed"},
+		} {
+			t.Run(change.name+"/"+shape.name, func(t *testing.T) {
+				if _, err := conn.Exec(ctx, `drop view if exists rebound_view, moved_view, stable_view;
+					create view stable_view as select id from other_notes`); err != nil {
+					t.Fatal(err)
+				}
+				if change.existed {
+					if _, err := conn.Exec(ctx, "create view rebound_view as select id from other_notes"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var beforeOID uint32
+				if err := conn.QueryRow(ctx, "select coalesce(to_regclass('rebound_view')::oid, 0::oid)").Scan(&beforeOID); err != nil {
+					t.Fatal(err)
+				}
+				candidate := "insert into other_plain (id, kind, target) values (2, 'safe', 'value'); " + shape.sql
+				barrier := &writeTargetSnapshotBarrier{
+					wantName: `"public"."rebound_view"`, probeOID: probeOID,
+					events: make(chan writeTargetSnapshotEvent, 2), release: make(chan struct{}),
+				}
+				var releaseOnce sync.Once
+				release := func() { releaseOnce.Do(func() { close(barrier.release) }) }
+				finished := false
+				t.Cleanup(func() {
+					release()
+					if !finished {
+						testwait.Receive(t, "the released non-table census to return", barrier.events)
+					}
+				})
+				go func() {
+					report, err := Census(ctx, conn,
+						[]Migration{{Version: 2, Name: "0002_non_table_identity.up.sql", SQL: candidate}},
+						"schema_migrations", CensusOptions{TableLimit: 1, readThrough: func(tx pgx.Tx) pgx.Tx {
+							return &writeTargetSnapshotTx{Tx: tx, barrier: barrier}
+						}})
+					barrier.events <- writeTargetSnapshotEvent{report: report, err: err}
+				}()
+				event := testwait.Receive(t, "the census to pause before resolving the non-table", barrier.events)
+				if !event.reached {
+					finished = true
+					t.Fatalf("the census missed its target barrier: report %+v, error %v", event.report, event.err)
+				}
+				other := connect(t, ctx, conn.Config().ConnString())
+				if _, err := other.Exec(ctx, change.ddl); err != nil {
+					t.Fatalf("change the live view identity: %v", err)
+				}
+				var liveOID uint32
+				if err := other.QueryRow(ctx, "select coalesce(to_regclass('rebound_view')::oid, 0::oid)").Scan(&liveOID); err != nil {
+					t.Fatal(err)
+				}
+				if beforeOID == liveOID || (beforeOID != 0) != change.existed {
+					t.Fatalf("the control must change existence or OID: before %d, live %d, existed %v", beforeOID, liveOID, change.existed)
+				}
+				release()
+				event = testwait.Receive(t, "the paused non-table census to return", barrier.events)
+				finished = true
+				if barrier.probeErr != nil || barrier.observedLiveOID != liveOID || barrier.hits.Load() != 1 {
+					t.Fatalf("the paused backend must observe the changed live identity: got %d, want %d, hits %d, error %v",
+						barrier.observedLiveOID, liveOID, barrier.hits.Load(), barrier.probeErr)
+				}
+				if event.reached || event.err != nil || event.report == nil || len(event.report.Pending) != 1 {
+					t.Fatalf("the paused census must return one pending migration: %+v", event)
+				}
+				entry := event.report.Pending[0]
+				table, found := tableNamed(entry, "other_plain")
+				if !found || !table.Exists || table.Bytes <= 1 || table.BoundedWrites != 0 ||
+					!refusalSays(entry, "unread", change.cause) {
+					t.Fatalf("a non-table must not hide a disagreeing target: %+v, table %+v", entry, table)
+				}
+				fresh := censusOf(t, ctx, conn, []string{candidate})[0]
+				table, found = tableNamed(fresh, "other_plain")
+				if !found || table.BoundedWrites != 1 || len(fresh.Refusals) != 0 {
+					t.Fatalf("a fresh census must admit the ordinary table beside agreed unrelated targets: %+v", fresh)
+				}
+			})
+		}
 	}
 }
