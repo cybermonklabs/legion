@@ -727,6 +727,9 @@ func Nodes(ctx context.Context, q Queryer, who model.Actor, targets []Target) (m
 type ExcerptedNode struct {
 	Node    model.GraphNode
 	Excerpt *model.GraphExcerpt
+	// Whole is the complete text of a node whose own address returns it uncut, such as an
+	// interaction. Existing edge readers keep using Excerpt; a tree can retain the full text.
+	Whole string `json:"-"`
 }
 
 // ExcerptedNodes is Nodes with each node's excerpt beside it, cut as an edge at the node cuts it:
@@ -742,7 +745,11 @@ func ExcerptedNodes(ctx context.Context, q Queryer, who model.Actor, targets []T
 	}
 	nodes := make(map[Target]ExcerptedNode, len(resolved))
 	for key, node := range resolved {
-		nodes[Target{Kind: key[0], ID: key[1]}] = ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, origins)}
+		whole := ""
+		if node.wholeText {
+			whole = node.text
+		}
+		nodes[Target{Kind: key[0], ID: key[1]}] = ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, origins), Whole: whole}
 	}
 	return nodes, nil
 }

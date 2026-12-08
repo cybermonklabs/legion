@@ -61,6 +61,33 @@ export type MessageDeliveryMode = DeliveryCapability;
  */
 export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
 
+/**
+ * The most nodes one page of `GET /api/v1/issues/{key}/tree` answers, its context nodes counted
+ * with its tree's own. A page ends at this or at `TREE_PAGE_MAX_BYTES`, whichever it reaches
+ * first, and names the node it ended before in its `cursor`. A node that, with the context nodes
+ * it brings, holds more nodes than this is refused `413 TREE_NODE_CONTEXT_TOO_LARGE`, which names
+ * the node, the nodes it would hold and the bound in force, and carries the cursor of the page
+ * after it. A test process may set a smaller count; no process sets a larger one. Generated into
+ * Go as `contracts.TreePageMaxNodes`.
+ */
+export const TREE_PAGE_MAX_NODES = 12_000;
+
+/**
+ * The most bytes of uncompressed JSON one page of `GET /api/v1/issues/{key}/tree` answers: its
+ * nodes, its tuples, its context nodes, the rest of its body and the newline after it. A node that
+ * cannot stand on a page of its own within this bound is refused `413 TREE_NODE_TOO_LARGE`, which
+ * names the node, its encoded size and this bound, and carries the cursor of the page after it.
+ * Generated into Go as `contracts.TreePageMaxBytes`.
+ */
+export const TREE_PAGE_MAX_BYTES = 2_000_000;
+
+/**
+ * The most comments one comment page of `GET /api/v1/issues/{key}/tree` holds: the newest, by
+ * when each was made and then by id, older than the page's `comments_before`. Generated into Go as
+ * `contracts.TreeCommentPageSize`.
+ */
+export const TREE_COMMENT_PAGE_SIZE = 200;
+
 /** The longest `IDEMPOTENCY_KEY_HEADER` value, in characters. */
 export const IDEMPOTENCY_KEY_MAX = 128;
 

@@ -224,6 +224,9 @@ type AppContextOptions struct {
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
+	// TreePageNodes replaces the most nodes one page of GET /api/v1/issues/{key}/tree answers;
+	// zero keeps contracts.TreePageMaxNodes. See api.Deps.TreePageNodes.
+	TreePageNodes int
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced; zero keeps the server's twelve seconds. See api.Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
@@ -351,6 +354,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Files:                  opts.Files,
 		TestHooksEnabled:       opts.TestHooksEnabled,
 		RouteRosterTTL:         opts.RouteRosterTTL,
+		TreePageNodes:          opts.TreePageNodes,
 		ListenerTakeoverWindow: opts.ListenerTakeoverWindow,
 		HorizonStallAfter:      opts.HorizonStallAfter,
 		HorizonWarnEvery:       opts.HorizonWarnEvery,

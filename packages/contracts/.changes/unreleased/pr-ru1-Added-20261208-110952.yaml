@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Add the OpenAPI route and response schemas for GET /api/v1/issues/{key}/tree and the
+  generated TypeScript response types, including its non-null node arrays, author/options
+  arrays and attribute maps.
+  Declare the shared issue-tree limits: 12,000 nodes and 2,000,000 uncompressed JSON bytes
+  per node page, with context, tuples and the trailing newline included, and 200 comments
+  per independent comment page. Generate the same limits for the Go server.
+time: 2026-12-08T11:09:52Z
+custom:
+  Issue: pr-ru1

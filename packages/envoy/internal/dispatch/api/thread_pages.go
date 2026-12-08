@@ -46,6 +46,21 @@ func (p threadPosition) activity() string { return p.at.UTC().Format(threadActiv
 // hashes this same form so a cached answer belongs to the position it was read from.
 func (p threadPosition) cursor() string { return p.activity() + "," + p.id }
 
+// parseThreadPosition reads the shared time/UUID position codec. Thread pages additionally
+// require the time to round-trip through cursor; tree comment windows retain time.Parse's forms.
+func parseThreadPosition(written string) (threadPosition, bool) {
+	at, id, cut := strings.Cut(written, ",")
+	if !cut {
+		return threadPosition{}, false
+	}
+	stamp, timeErr := time.Parse(threadActivityTime, at)
+	parsed, idErr := uuid.Parse(id)
+	if timeErr != nil || idErr != nil || parsed.String() != id {
+		return threadPosition{}, false
+	}
+	return threadPosition{at: stamp, id: id}, true
+}
+
 // parseThreadPage reads the query shared by the three issue thread lists. Without order or
 // any page parameter, nil leaves the existing list unchanged. Page parameters require
 // order=activity because the list's oldest-first order has no activity cursor. The page
@@ -88,11 +103,8 @@ func parseThreadPage(query url.Values, people ...string) (*threadPage, error) {
 	}
 	if query.Has("before") {
 		before := query.Get("before")
-		at, id, _ := strings.Cut(before, ",")
-		stamp, timeErr := time.Parse(threadActivityTime, at)
-		parsed, idErr := uuid.Parse(id)
-		pos := threadPosition{at: stamp, id: parsed.String()}
-		if timeErr != nil || idErr != nil || pos.cursor() != before {
+		pos, valid := parseThreadPosition(before)
+		if !valid || pos.cursor() != before {
 			return nil, invalid("before")
 		}
 		p.before = &pos

@@ -205,6 +205,11 @@ type Deps struct {
 	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks), so a row
 	// that reads two processes inside one answer's life needs no timing window.
 	RouteRosterTTL time.Duration
+	// TreePageNodes replaces the most nodes one page of GET /api/v1/issues/{key}/tree answers
+	// (contracts.TreePageMaxNodes). Zero keeps that bound; only a test process sets a smaller one
+	// (cmd/dispatch: DISPATCH_TEST_TREE_PAGE_NODES, under the test hooks), so a row that walks
+	// the node cursor needs no tree of twelve thousand nodes.
+	TreePageNodes int
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced (listenerTakeoverWindow, envoy_resolve.go). Zero keeps twelve seconds; a
 	// deployment leaves it zero, and only a test process sets another (cmd/dispatch:
@@ -448,6 +453,9 @@ type DepsInput struct {
 	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
 	// agents lists; see Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
+	// TreePageNodes replaces the most nodes one page of the tree read answers; see
+	// Deps.TreePageNodes.
+	TreePageNodes int
 	// ListenerTakeoverWindow replaces the twelve-second listener take-over window; see
 	// Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
@@ -577,6 +585,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,
 		RouteRosterTTL:         input.RouteRosterTTL,
+		TreePageNodes:          input.TreePageNodes,
 		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
 		HorizonStallAfter:      input.HorizonStallAfter,
 		HorizonWarnEvery:       input.HorizonWarnEvery,

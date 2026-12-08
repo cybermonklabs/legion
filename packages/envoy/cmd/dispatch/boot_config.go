@@ -164,6 +164,10 @@ type bootConfig struct {
 	// statement, zero for none; only DISPATCH_TEST_COVERAGE_FILL_FAILURES, under the test hooks,
 	// sets it, so a test sees a failed fill logged and tried again.
 	CoverageFillFailures int
+	// TreePageNodes is the most nodes one page of GET /api/v1/issues/{key}/tree answers, zero for
+	// contracts.TreePageMaxNodes; only DISPATCH_TEST_TREE_PAGE_NODES, under the test hooks, sets it,
+	// so a process-level test walks the node cursor over a tree of a few nodes.
+	TreePageNodes int
 	// SearchFillLockTimeout is the lock timeout of each read the keyword fill's deferral line makes
 	// at boot (searchFillTableRows), zero for searchFillTableLockTimeout's five seconds; the
 	// statement timeout and the client's deadline keep their margins past it (searchFillBounds).

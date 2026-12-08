@@ -369,6 +369,8 @@ STEP_INPUT 400 # #4400, record each phase of an issue as a step
 STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step
 SUPERTAG_NOT_HELD 409 # #4193, a node of a type the store holds no supertag row of
+TREE_NODE_CONTEXT_TOO_LARGE 413 # #pr-ru1, a node of an issue's tree read that with its context holds more nodes than a page's node bound
+TREE_NODE_TOO_LARGE 413 # #pr-ru1, a node of an issue's tree read that no page within the byte bound can hold
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 VISIBILITY_NOT_ADMITTED 400 # #4193, author-only visibility on a kind that does not admit it
 VISIBILITY_WIDER_THAN_PARENT 400 # #4193, a wider-visibility node under or on an author-only parent

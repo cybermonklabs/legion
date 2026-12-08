@@ -10063,6 +10063,87 @@
         "x-auth": "any"
       }
     },
+    "/api/v1/issues/{key}/tree": {
+      "get": {
+        "description": "One issue's tree as the caller may see it, read from the issue's own sources - its row, the blocks of its documents, its asks, its decisions and their readings, its comments and its messages - while its documents have not moved to the node store: {issue, converted, documents, nodes, document_nodes, tuples, cursor, remaining, comments_before}. converted is false and documents names the issue's spec, Verification document and plan by artifact id, each null where the issue holds none; the issue's own node carries both again. nodes is the issue's own node, then each node before its children: under the issue its memo first (the callout its spec opens with), then under each node its asks, comments and messages by when each was made, then its typed blocks by their document - the spec, the Verification document, the plan, then the other documents - and their position in it. The tree holds every typed block of the issue's role documents, the decision, reading and ask blocks the Decisions read names in its other documents, every question and approval ask at any state but gone, and admitted conversation prose. A comment or message is admitted when a person wrote it or wrote in its thread. A message by the Legion daemon and every message under a daemon root are excluded. The tree holds no untyped role-document block, workflow record (plan, step run, status move or claim) or block of a comment or message, and a document only as context. An otherwise unvoiced comment thread on returned typed text is retained as context, including its replies. A typed block stands under the nearest typed block of its document that holds it, else under the issue; a comment under the comment its request answered (answers), else the comment its reply_to names, else the ask its ask_id names, else its document, else the issue; a message under the message its in_reply_to names, else the issue. A reply's replies_to_block is answered as its pointer, replies_to_block {kind, id}, the block of its parent it names, never as its parent, and is absent where the reader may not see that block or its item, or the block is gone; every other read keeps the shared loaders' parents. A parent the reader may not see, or that no source holds now, is replaced by the nearest node above it the reader may see, and nothing of it is answered, its words inside a visible block's text included. A parent the read holds no tree node of - the issue on a later comment page, a document, a comment of another comment page - is answered as a context node (role context), and the node stands under the issue in the walk. A context node names no parent and imports no context. Each context node stands, with its own tuples, on the first page that names it: as a node's parent, at a node's tuple's far end, or at the far end of the tuple of a context that page answers. Each node: kind and id as the store keys it (a block's `\u003cref_key\u003e#\u003cblock id\u003e`), block_id, supertag, role, parent {kind, id, supertag, first_line}, replies_to_block on a reply that names a block, author, state, visibility, made_at, edited_at, deleted_at and deleted_by on a comment or a message that holds them, attributes, text and, for a caller that sent Dispatch-Trees: 1, text_tree; document {artifact_id, slug, position} on a node of a document; ask {options, urgency, multiple, answer_state, answer, selected, answered_by, answered_at, declined} on a question, no decision payload on an approval ask; converted and documents on the issue. placement_seq is the current part_of tuple's seq for an indexed document block and is absent on legacy sources that store none. tuples is every current stored relation between two returned nodes, of every kind, with store identities at both ends. rank is the current stored rank value, null where none is stated; legacy document order comes from the parser. document_nodes is each other document of kind doc the issue lists, {artifact_id, slug, block_count}, block_count the number of blocks GET /api/v1/artifacts/{id}/blocks lists for it, on the first page alone. The comment page is the 200 newest comments older than ?comments_before=\u003cmade_at\u003e,\u003cid\u003e (made_at in RFC 3339, UTC, with microseconds), or the 200 newest without it, by made_at and then by id; comments_before is the position of the oldest comment of the page where older ones remain, and null where none does. A read with comments_before answers the comments of that page alone, with their context. A page holds at most 12000 nodes, context included, and at most 2000000 bytes of JSON, its tuples, its context and the newline after it included. A page that ends early answers cursor, which ?cursor= reads on from beside the same comments_before, and remaining: every walk node after the page, including all later refused nodes, plus every context the full continuation actually delivers, never 0; both are null on the last page. A node that cannot stand on a page of its own within 2000000 bytes is refused 413 TREE_NODE_TOO_LARGE, {code, error, node: {kind, id}, encoded_bytes, bound, cursor}; a node that, with the context nodes it brings, holds more than the page's node bound is refused 413 TREE_NODE_CONTEXT_TOO_LARGE, {code, error, node: {kind, id}, node_count, bound, cursor}, bound the node bound in force. Each refusal's cursor is the page after the node, null where none follows, and owes the context a later page answers; a page that holds nodes ends before such a node and its cursor names it. Nothing is shortened: the node's document reads answer it whole. A cursor of another shape, of another reader, or beside another comments_before, and one that names no node of the read, are 400 INVALID_QUERY naming cursor; a comments_before of another shape is 400 INVALID_QUERY naming comments_before; a key that names no issue is 404 NOT_FOUND. The cursor binds its issue and visible legacy-source contents and order; if those sources changed, read the first page again after 400 INVALID_QUERY. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1IssuesByKeyTree",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "comments_before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueTreeRead"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/IssueTreeNodeTooLarge"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/IssueTreeNodeContextTooLarge"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
     "/api/v1/lenses": {
       "get": {
         "description": "The lenses invoked on one node, and each chain of triggered lenses they stand in: ?on= the node's dispatch:// address (or its store address as /nodes/{id} takes one), any node the caller may see of a kind a lens stands on - an issue, a document or a block of one, an ask, a comment or a message or a block of one, a lens, a finding, a risk or a constraint - of an issue or of none; a block no current version of its document, or no current revision of its ask or comment, holds is read at the version or the revision its #b-\u003cid\u003e@v\u003cN\u003e address pins, and a retired document's address reads the document itself; an address that names no node, a node of any other kind (a person, a session, a role or a page among them, whatever the store holds of it), a node nobody holds and a node the caller may not see are one 404 NOT_FOUND, and an empty on is 400 INVALID_QUERY. It takes no other query: nothing chooses a kind, an edge or a depth. Answers {on, lens, lenses, chains}: on the node read (address, kind, state, visibility), its address the one a lens on it names it by; lens the node itself, whole, where it is a lens, else null; lenses the lenses whose part_of tuple points at the node, in the order they were invoked (the seq of each one's first part_of tuple, so neither a later write of a lens's row nor a move of the lens to another parent moves it); and chains. Each lens is {address, kind {id, words}, on, author, created_at, verdict, state, visibility, triggered_by, triggered, findings, risks}: kind the lens_kind its has_kind tuple names with that kind's words, on the address of the node it stands on (a block a version removed, a retired document and a block of one at the version of the document that last held it, dispatch://KEY/artifact/\u003cslug\u003e#b-\u003cid\u003e@v\u003cN\u003e or dispatch://KEY/artifact/\u003cslug\u003e@v\u003cN\u003e, and a block of a comment or a part of an ask a revision removed at the revision of its item that last held it, dispatch://KEY/comment/\u003cuuid\u003e#b-\u003cid\u003e@v\u003cN\u003e or dispatch://KEY/ask/\u003cuuid\u003e#b-\u003cid\u003e@v\u003cN\u003e: for the lens such a node is history, so the lens stays live and its on is never null), author the person or session its authored_by tuple names (the session the body named on the shared bearer, null where the write named only a workload), triggered_by the lenses its triggered_by tuples point at and triggered the lenses whose triggered_by tuples point at it, each by address in the order written; findings in rank order, each {address, text, rank, state, visibility}, rank the seq of its part_of tuple, a sparse key; risks in the order of their part_of tuples, each {address, heading, early_warning, prevention, prevented_by, state, visibility}, prevented_by the address of each check that prevents it, [] where none does. A chain is {lenses, stopped_at}: the lenses joined to one another by triggered_by tuples the caller may see, walked both ways, breadth first, with a visited set so a lens is in one chain at most, and listed in the order they were invoked. A lens is triggered only by a lens invoked before it, so no triggered_by closes a cycle. A chain starts only at a lens the read answers in its own right (the node itself where it is a lens, then each lens on the node, in that order) that holds no triggered_by tuple the caller may see to another of those lenses, and the chains come in the order they started, so each of those lenses starts a chain or stands in one, but those past a cut. A chain lists at most 50 lenses: past them stopped_at names the first lens it reached and did not list; a chain of exactly 50 has stopped_at null. The lenses past that cut start no chain of their own, so the read of a chain of 60 lenses on the node answers 50 of them in all, across every chain, and names the 51st. A chain holds two lenses or more. A lens, a finding or a risk the caller may not see is in no list, no chain and no count, and no chain passes through a lens the caller may not see, so a lens reached only through one is in none of that caller's. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -29373,6 +29454,591 @@
           "total",
           "limit",
           "offset"
+        ],
+        "type": "object"
+      },
+      "IssueTreeAsk": {
+        "properties": {
+          "answer": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "answer_state": {
+            "type": "string"
+          },
+          "answer_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "answered_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "answered_by": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "declined": {
+            "type": "boolean"
+          },
+          "multiple": {
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/AskOption"
+            },
+            "type": "array"
+          },
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "urgency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "options",
+          "urgency",
+          "multiple",
+          "answer_state",
+          "answer",
+          "selected",
+          "answered_by",
+          "answered_at",
+          "declined"
+        ],
+        "type": "object"
+      },
+      "IssueTreeDecision": {
+        "properties": {
+          "asks": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "block_id": {
+            "type": "string"
+          },
+          "changed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "changed_version": {
+            "type": "integer"
+          },
+          "heading": {
+            "type": "string"
+          },
+          "kept": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecisionKeep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "replaced": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          },
+          "text_sha256": {
+            "type": "string"
+          },
+          "text_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "uncertainty": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "uncertainty_reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "unsure": {
+            "type": "boolean"
+          },
+          "waiting_review": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "block_id",
+          "heading",
+          "ref",
+          "text",
+          "text_sha256",
+          "kind",
+          "unsure",
+          "replaced",
+          "asks",
+          "links",
+          "changed_version",
+          "changed_at",
+          "kept",
+          "waiting_review",
+          "uncertainty",
+          "uncertainty_reason"
+        ],
+        "type": "object"
+      },
+      "IssueTreeDocument": {
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "slug",
+          "position"
+        ],
+        "type": "object"
+      },
+      "IssueTreeDocumentNode": {
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "block_count": {
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "slug",
+          "block_count"
+        ],
+        "type": "object"
+      },
+      "IssueTreeDocuments": {
+        "properties": {
+          "plan": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "spec": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "verification": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "spec",
+          "verification",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "IssueTreeEnd": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
+      "IssueTreeNode": {
+        "properties": {
+          "ask": {
+            "$ref": "#/components/schemas/IssueTreeAsk"
+          },
+          "attributes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "author": {
+            "items": {
+              "$ref": "#/components/schemas/Actor"
+            },
+            "type": "array"
+          },
+          "block_id": {
+            "type": "string"
+          },
+          "converted": {
+            "type": "boolean"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/IssueTreeDecision"
+          },
+          "deleted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "document": {
+            "$ref": "#/components/schemas/IssueTreeDocument"
+          },
+          "documents": {
+            "$ref": "#/components/schemas/IssueTreeDocuments"
+          },
+          "edited_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "made_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueTreeParent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "placement_seq": {
+            "type": "integer"
+          },
+          "rank": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "replies_to_block": {
+            "$ref": "#/components/schemas/IssueTreeEnd"
+          },
+          "role": {
+            "enum": [
+              "tree",
+              "context"
+            ],
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
+            "type": "string"
+          },
+          "supertag": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "text_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "supertag",
+          "role",
+          "parent",
+          "rank",
+          "author",
+          "state",
+          "visibility",
+          "made_at",
+          "attributes",
+          "text"
+        ],
+        "type": "object"
+      },
+      "IssueTreeNodeContextTooLarge": {
+        "properties": {
+          "bound": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "error": {
+            "type": "string"
+          },
+          "node": {
+            "$ref": "#/components/schemas/IssueTreeEnd"
+          },
+          "node_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "node",
+          "node_count",
+          "bound",
+          "cursor"
+        ],
+        "type": "object"
+      },
+      "IssueTreeNodeTooLarge": {
+        "properties": {
+          "bound": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "encoded_bytes": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "node": {
+            "$ref": "#/components/schemas/IssueTreeEnd"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "node",
+          "encoded_bytes",
+          "bound",
+          "cursor"
+        ],
+        "type": "object"
+      },
+      "IssueTreeParent": {
+        "properties": {
+          "first_line": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "supertag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "supertag",
+          "first_line"
+        ],
+        "type": "object"
+      },
+      "IssueTreeRead": {
+        "properties": {
+          "comments_before": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "converted": {
+            "type": "boolean"
+          },
+          "cursor": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "document_nodes": {
+            "items": {
+              "$ref": "#/components/schemas/IssueTreeDocumentNode"
+            },
+            "type": "array"
+          },
+          "documents": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueTreeDocuments"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue": {
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/IssueTreeNode"
+            },
+            "type": "array"
+          },
+          "remaining": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "tuples": {
+            "items": {
+              "$ref": "#/components/schemas/IssueTreeTuple"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "issue",
+          "converted",
+          "documents",
+          "nodes",
+          "document_nodes",
+          "tuples",
+          "cursor",
+          "remaining",
+          "comments_before"
+        ],
+        "type": "object"
+      },
+      "IssueTreeTuple": {
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/IssueTreeEnd"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "to": {
+            "$ref": "#/components/schemas/IssueTreeEnd"
+          }
+        },
+        "required": [
+          "kind",
+          "from",
+          "to"
         ],
         "type": "object"
       },

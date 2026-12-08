@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -52,6 +53,13 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	if err := testHookCount(env, "DISPATCH_TEST_COVERAGE_FILL_FAILURES", boot.TestHooksEnabled, &boot.CoverageFillFailures); err != nil {
 		return bootConfig{}, err
 	}
+	if err := testHookCount(env, "DISPATCH_TEST_TREE_PAGE_NODES", boot.TestHooksEnabled, &boot.TreePageNodes); err != nil {
+		return bootConfig{}, err
+	}
+	if pages := boot.TreePageNodes; pages != 0 && (pages < minTreePageNodes || pages > contracts.TreePageMaxNodes) {
+		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_TREE_PAGE_NODES=%q (expected %d to %d: a page's first node can bring the context node its tuple names, and no test lifts the bound a deployment holds)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_TREE_PAGE_NODES")), minTreePageNodes, contracts.TreePageMaxNodes)
+	}
 	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor)
@@ -91,6 +99,11 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 // background wait after a failed discovery (1 s), the shorter of the two waits the setting
 // replaces, so a test shortens both and lengthens neither.
 const oidcDiscoveryRetryBound = time.Second
+
+// minTreePageNodes is the fewest nodes DISPATCH_TEST_TREE_PAGE_NODES may set: a node of the tree
+// read and the one context node its part_of tuple can bring onto its page, which a page of one
+// node could never hold.
+const minTreePageNodes = 2
 
 // testHookDuration reads the test-only duration setting name into target, leaving target as it
 // is when the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so

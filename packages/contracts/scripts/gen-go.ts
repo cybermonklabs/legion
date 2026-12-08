@@ -101,6 +101,9 @@ import {
   SPEC_CHECK_RESULT_BOUND_MS,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
+  TREE_COMMENT_PAGE_SIZE,
+  TREE_PAGE_MAX_BYTES,
+  TREE_PAGE_MAX_NODES,
 } from "../src/dispatch-api";
 import {
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
@@ -496,6 +499,22 @@ const HandoffBodiesMaxIDs = ${HANDOFF_BODIES_MAX_IDS}
 // whatever its size. Generated from HANDOFF_BODIES_MAX_BYTES in packages/contracts so the route
 // and the page's loader read one number.
 const HandoffBodiesMaxBytes = ${HANDOFF_BODIES_MAX_BYTES}
+
+// TreePageMaxNodes is the most nodes one page of GET /api/v1/issues/{key}/tree answers, its
+// context nodes counted with its tree's own; a test process may set a smaller count. Generated from
+// TREE_PAGE_MAX_NODES in packages/contracts so the route and its readers read one number.
+const TreePageMaxNodes = ${TREE_PAGE_MAX_NODES}
+
+// TreePageMaxBytes is the most bytes of uncompressed JSON one page of GET
+// /api/v1/issues/{key}/tree answers, its tuples, its context nodes and the newline after its body
+// counted; a node that cannot stand alone within it is refused 413 TREE_NODE_TOO_LARGE. Generated
+// from TREE_PAGE_MAX_BYTES in packages/contracts so the route and its readers read one number.
+const TreePageMaxBytes = ${TREE_PAGE_MAX_BYTES}
+
+// TreeCommentPageSize is the most comments one comment page of GET /api/v1/issues/{key}/tree
+// holds, the newest older than its comments_before. Generated from TREE_COMMENT_PAGE_SIZE in
+// packages/contracts so the route and its readers read one number.
+const TreeCommentPageSize = ${TREE_COMMENT_PAGE_SIZE}
 
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from
 // SEARCH_QUERY_MAX in packages/contracts so the server's refusal and the \`dispatch search\`

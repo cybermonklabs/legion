@@ -542,6 +542,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_FILL_FAILURES": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_TREE_PAGE_NODES": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.TreePageNodes != 0 {
+			t.Errorf("DISPATCH_TEST_TREE_PAGE_NODES unset: TreePageNodes = %d, want 0", boot.TreePageNodes)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TREE_PAGE_NODES": "7"})
+		if boot.TreePageNodes != 7 {
+			t.Errorf("DISPATCH_TEST_TREE_PAGE_NODES: TreePageNodes = %d, want 7", boot.TreePageNodes)
+		}
+		for _, invalid := range []string{"1", "12001"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TREE_PAGE_NODES": invalid},
+				fmt.Sprintf("DISPATCH_TEST_TREE_PAGE_NODES=%q (expected 2 to 12000", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_TREE_PAGE_NODES": "7"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{})
 		if boot.SearchFillLockTimeout != 0 {
