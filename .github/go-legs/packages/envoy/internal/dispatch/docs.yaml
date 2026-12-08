@@ -843,6 +843,7 @@
   - TestADiscardedJoinedWriteDoesNotOutrankALaterCommitOfTheSameAskID  # 0.6 s
   - TestADiscardedNamedVersionMarksNothing  # 0.8 s
   - TestADocumentCopiedOnItsIssueShowsItsSourcesAsksAndOpensNone  # 0.9 s
+  - TestADocumentDeferredAfterALongPassWaitsItsWholeBackoff
   - TestADocumentEndingInABackslashRendersAsItWasStored  # 0.8 s
   - TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor  # 0.8 s
   - TestADocumentSocketAnnouncesNoMoreAwarenessClientsThanItsBound  # 0.0 s
@@ -1097,6 +1098,7 @@
   - TestSettlementRepairThatRendersTheSameMarkdownRecordsNoContentChange  # 0.4 s
   - TestSettlementReusesTheRenderOnlyOfAnUntouchedRead  # 0.5 s
   - TestSettlementStampVersionKeepsAnEditMadeAfterItsRead  # 0.5 s
+  - TestSettlementTakeOfARoomNoRoomHolds
   - TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands  # 1.3 s
   - TestShutdownClosesDocumentPeers  # 0.3 s
   - TestShutdownDrainsPendingUpdateBeforeSettling  # 0.8 s
