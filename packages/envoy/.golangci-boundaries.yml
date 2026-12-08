@@ -1023,6 +1023,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/processes/processestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/startup$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/files$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/files/filestest$
@@ -1041,6 +1042,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/tables$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-modules$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-grant$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
@@ -1170,6 +1172,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/bytelru$
             - github.com/sjawhar/envoy/internal/dispatch/retry$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc$
+            - github.com/sjawhar/envoy/internal/dispatch/pmdoc/genviews$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
@@ -1181,6 +1184,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/accesslog$
             - github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - github.com/sjawhar/envoy/internal/dispatch/processes$
+            - github.com/sjawhar/envoy/internal/dispatch/processes/processestest$
             - github.com/sjawhar/envoy/internal/dispatch/startup$
             - github.com/sjawhar/envoy/internal/dispatch/files$
             - github.com/sjawhar/envoy/internal/dispatch/files/filestest$
@@ -1199,6 +1203,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/tables$
             - github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - github.com/sjawhar/envoy/cmd/dispatch-modules$
+            - github.com/sjawhar/envoy/cmd/dispatch-grant$
             - github.com/sjawhar/envoy/internal/tests3$
             - github.com/sjawhar/envoy/internal/dispatch/duty$
             - github.com/sjawhar/envoy/internal/dispatch/events$
@@ -1352,6 +1357,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/processes/processestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/startup$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/files$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/files/filestest$
@@ -1370,6 +1376,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/tables$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-modules$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-grant$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
@@ -1412,6 +1419,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/tables/**.go'
             - '**/packages/envoy/cmd/dispatch-route-adopt/**.go'
             - '**/packages/envoy/cmd/dispatch-modules/**.go'
+            - '**/packages/envoy/cmd/dispatch-grant/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
@@ -1844,6 +1852,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/tables/**.go'
             - '**/packages/envoy/cmd/dispatch-route-adopt/**.go'
             - '**/packages/envoy/cmd/dispatch-modules/**.go'
+            - '**/packages/envoy/cmd/dispatch-grant/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
@@ -1979,6 +1988,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/tables/**.go'
             - '**/packages/envoy/cmd/dispatch-route-adopt/**.go'
             - '**/packages/envoy/cmd/dispatch-modules/**.go'
+            - '**/packages/envoy/cmd/dispatch-grant/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
@@ -2021,6 +2031,7 @@ linters:
             - '!**/packages/envoy/internal/dispatch/pmdoc/pmdoctest/**.go'
             - '!**/packages/envoy/loadtest/**.go'
             - '!**/packages/envoy/internal/dispatch/accesslog/accesslogtest/**.go'
+            - '!**/packages/envoy/internal/dispatch/processes/processestest/**.go'
             - '!**/packages/envoy/internal/dispatch/files/filestest/**.go'
             - '!**/packages/envoy/internal/dispatch/horizontest/**.go'
             - '!**/packages/envoy/internal/dispatch/testlimits/**.go'
@@ -2053,6 +2064,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/processes/processestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/files/filestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/horizontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/testlimits$
@@ -2188,6 +2200,12 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
       # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
       # subscriber route onto the filtered queries.
+      - path: ^cmd/dispatch/boot_config\.go$ # roles: dispatch://INFRA-7347
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(roles)'
+      - path: ^cmd/dispatch/startup_outbox\.go$ # roles: dispatch://INFRA-7347
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(roles)'
       - path: ^internal/dispatch/api/subscribers\.go$ # routing: dispatch://INFRA-7347
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(routing)'
@@ -2199,7 +2217,7 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
       # A file with an import of each kind: dispatch://INFRA-7347 removes the one, and
       # dispatch://INFRA-7349 the other.
-      - path: ^cmd/dispatch/main\.go$ # roles and envconf: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
+      - path: ^cmd/dispatch/boot_config_core\.go$ # roles and envconf: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|envconf|roles)'
       - path: ^internal/dispatch/outbox/publisher\.go$ # roles: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
@@ -2207,6 +2225,21 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
       # dispatch://INFRA-7349 moves every other bus import and raw handle onto the bus operations
       # Envoy publishes.
+      - path: ^cmd/dispatch/boot_config_features\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/startup_delivery\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/startup_healthz\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/startup_message_bus\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/startup_state\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/agentstream/agentstream\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'

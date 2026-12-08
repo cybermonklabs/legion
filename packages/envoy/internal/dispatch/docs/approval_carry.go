@@ -24,7 +24,7 @@ import (
 
 // A person's answer is held once, on the ask's node, and the text a person approves is the
 // document's words and blocks. What changes the bytes beside them is the answer's old second copy:
-// the server-owned attributes of every ask block (askServerAttributeNames), which the release
+// the server-owned attributes of every ask block, which the release
 // before wrote into every version. While two builds serve, the roll window keeps all of them in
 // step with each ask (rollWindowAskAttributes); once the whole fleet runs this build, every write
 // takes the answer's words and selection off, and an open ask's state, and keeps the state of an
@@ -584,7 +584,7 @@ func holdsDecision(tree *pmdoc.Node) bool {
 // than the source's, as its row or its node (onNode) holds it (showsItsAsksState with the source's
 // document). Its wording is the source's by the classification that found it.
 func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model.Ask) bool {
-	if _, flagged := node.Attrs["invalid"]; flagged {
+	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
 	return showsItsAsksState(node, source.ask, onNode, source.document)
@@ -599,7 +599,7 @@ func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model
 // (askBlock.asks, settlement's own test), which settlement writes back over a decided block. An
 // open row's body is free: its question is still being written, and the row takes it.
 func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
-	if _, flagged := node.Attrs["invalid"]; flagged {
+	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
 	if !showsItsAsksState(node, ask, onNode, "") {
@@ -643,8 +643,8 @@ func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) b
 // attributesOf is a node of node's type holding a copy of its attributes alone, for a write to an
 // ask block's attributes to be tried on without changing node.
 func attributesOf(node *pmdoc.Node) *pmdoc.Node {
-	attributes := make(pmdoc.Attrs, len(node.Attrs))
-	maps.Copy(attributes, node.Attrs)
+	attributes := node.Attrs
+	attributes.Block = maps.Clone(attributes.Block)
 	return &pmdoc.Node{Type: node.Type, Attrs: attributes}
 }
 
@@ -817,10 +817,10 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 	var nodes map[string]*pmdoc.Node
 	repeated := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated = nodes[id]; repeated {
 			return false
 		}
@@ -946,6 +946,6 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 // parsers read an empty container as (withoutBlocksFilled). Each container on the way to an ask
 // block is a fresh node; every other node is the parsed tree's own, which nothing here changes.
 func WithoutAskBlocks(node *pmdoc.Node) *pmdoc.Node {
-	cut, _ := withoutBlocksFilled(node, func(child *pmdoc.Node) bool { return child.Type == "ask" })
+	cut, _ := withoutBlocksFilled(node, func(child *pmdoc.Node) bool { return pmdoc.TypeWaitsOnPerson(child.Type) })
 	return cut
 }

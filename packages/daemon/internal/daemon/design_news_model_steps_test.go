@@ -657,7 +657,7 @@ func (m *newsModel) readmit() {
 	if child == nil || len(child.Running) == 0 {
 		m.fail("%s runs no step after the re-admission of its tree, want the step its promotion started again: %+v", pathChild, child)
 	}
-	m.entered(child.Running[0].Agent, newsModelUnknown)
+	m.entered(child.Running[0].RunsAsAgent, newsModelUnknown)
 	m.clear(m.root)
 	m.root.record("").base = m.latest
 	m.r.marks++

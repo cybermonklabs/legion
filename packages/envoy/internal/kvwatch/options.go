@@ -8,6 +8,9 @@ import (
 // Option configures a Watcher.
 type Option func(*Watcher)
 
+// defaultRequestWait is the request wait of a watcher that WithRequestWait does not set.
+const defaultRequestWait = 10 * time.Second
+
 // WithLogger sets the logger the watcher writes its lines through: each read's warm-up, a first
 // start that failed, a recreated or deleted bucket, a re-read that failed and its own end. The
 // listener passes its own, so they are JSON records with machine_id, as internal/store's are
@@ -15,6 +18,20 @@ type Option func(*Watcher)
 // logs where slog.Default() points.
 func WithLogger(log *slog.Logger) Option {
 	return func(w *Watcher) { w.log = log }
+}
+
+// WithRequestWait sets the JetStream MaxWait of the legacy lookup and of the legacy bucket handle
+// that Rewatch opens on the connection it moves to (bus.OpenKeyValue). The handle keeps that wait
+// for its later requests unless a caller's context replaces it. The registries pass their own
+// request wait: store.Open to its interest and role claim watchers, and session.OpenSessionRegistry
+// to the session registry's. Every other watcher keeps defaultRequestWait. A d of zero or less
+// keeps the default.
+func WithRequestWait(d time.Duration) Option {
+	return func(w *Watcher) {
+		if d > 0 {
+			w.requestWait = d
+		}
+	}
 }
 
 // WithKeys watches only the keys matching keys, a KV key pattern whose `*` matches one token and
@@ -88,6 +105,22 @@ func WithAfterFunc(after AfterFunc) Option {
 // armed them, never by their duration or their order, which the other waits can share.
 func WithScanIdleAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.idleAfter = after }
+}
+
+// WithBeforeApply has the watcher call before with a read (Read) before it applies each entry that
+// read's scan delivers: on that read's consume goroutine, once for each record taken while the scan
+// is under way, before the record reaches the cache (Cache.Apply), and never for one taken after
+// the scan's end. The entry counts as the scan's last, for its idle wait, from the moment before
+// returns. It is a test seam that no deployment sets. A before that blocks holds the read's apply,
+// and so, once nats.go's buffer of the watcher's updates is full, nats.go's handler of the read's
+// subscription, while the connection's reads go on: the server stops sending past its flow-control
+// window until nats.go answers it, which nats.go does from its read loop at the server's next idle
+// heartbeat when the handler has not caught up, and what the server sends meanwhile waits in the
+// subscription's pending messages. So a test holds a read under way at an entry it chooses, and the
+// server's idle heartbeats still reach the read's subscription, which nats.go's heartbeat check
+// reads as activity. Unset, the watcher calls nothing.
+func WithBeforeApply(before func(Read)) Option {
+	return func(w *Watcher) { w.beforeApply = before }
 }
 
 // WithNow sets the clock the stale episode (Servable), the age of the latest stream confirmation
