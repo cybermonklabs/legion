@@ -1411,6 +1411,7 @@ var goingExcludedRoutes = map[string]goingExclusion{
 	"PUT /api/v1/issues/{key}/plans/{id}":                           goingExcludedDaemonRefusing(apicode.StepWriter),
 	"POST /api/v1/projects/{key}/results":                           {kind: goingExcludedNoPerson},
 	"POST /api/v1/issues/{key}/status-change":                       goingExcludedThrough(goingIssueUpdateTool, goingExcludedStatusChange),
+	"POST /api/v1/issues/{key}/status-writes":                       goingExcludedThrough(goingIssueUpdateTool, "the PATCH's status write marked with a UUID its caller reads back from the event: the bar writes the same status through its update row, whose landing records the write as the run's"),
 	"POST /api/v1/live/_test/disconnect":                            {kind: goingExcludedTestHook},
 	"POST /api/v1/live/_test/rotate":                                {kind: goingExcludedTestHook},
 	"POST /api/v1/artifacts/_test/quiesce":                          {kind: goingExcludedTestHook},
