@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -111,19 +112,7 @@ func TestMathVersionSaveAndRebuildKeepExistingFormulasAcrossBuilds(t *testing.T)
 	for _, writer := range mathBuilds {
 		for _, reader := range mathBuilds {
 			t.Run("saved on the "+writer.name+", rebuilt on the "+reader.name, func(t *testing.T) {
-				database := storetest.Open(t)
-				artifactID := createDocument(t, database, "Placeholder.\n")
-				persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database)}
-				deps := testServiceDeps(database)
-				deps.Persistence, deps.Settle = persist, time.Hour
-				service := New(deps)
-				testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-				seedServiceText(t, service, artifactID, "Placeholder.\n")
-				tree := parseHoldingMath(t, markdown)
-				func() {
-					defer pmdoc.CreateStagedForTest()()
-					editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return tree })
-				}()
+				service, artifactID, database, persist, tree := seedRebuildableMath(t, markdown)
 				var saved VersionResult
 				func() {
 					if writer.creating {
@@ -146,9 +135,7 @@ func TestMathVersionSaveAndRebuildKeepExistingFormulasAcrossBuilds(t *testing.T)
 				if stored != markdown || renderer != max(pmdoc.RendererVersion, pmdoc.MathRendererVersion) {
 					t.Fatalf("the actual saved version holds %q stamped %d, want %q at the math renderer", stored, renderer, markdown)
 				}
-				awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-				awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
-				evictRoomLoadRoom(t, service, artifactID)
+				leaveTheWritersBuild(t, service, artifactID)
 				persist.invalid = true
 				onMathBuild(t, reader.creating)
 				if report, rebuilt, err := rebuildDocument(t, service, artifactID, nil); err != nil || rebuilt.Wrote || report.SourceVersion != saved.Version.Number {
@@ -176,19 +163,7 @@ func TestMathVersionComparisonStoresAFormulaReplacedWithLiteralDollarsAcrossBuil
 		for _, writer := range mathBuilds {
 			for _, reader := range mathBuilds {
 				t.Run(row.name+"/saved on the "+writer.name+", changed on the "+reader.name, func(t *testing.T) {
-					database := storetest.Open(t)
-					artifactID := createDocument(t, database, "Placeholder.\n")
-					persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database)}
-					deps := testServiceDeps(database)
-					deps.Persistence, deps.Settle = persist, time.Hour
-					service := New(deps)
-					testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-					seedServiceText(t, service, artifactID, "Placeholder.\n")
-					tree := parseHoldingMath(t, row.written)
-					func() {
-						defer pmdoc.CreateStagedForTest()()
-						editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return tree })
-					}()
+					service, artifactID, database, persist, tree := seedRebuildableMath(t, row.written)
 					func() {
 						if writer.creating {
 							defer pmdoc.CreateStagedForTest()()
@@ -218,9 +193,7 @@ func TestMathVersionComparisonStoresAFormulaReplacedWithLiteralDollarsAcrossBuil
 					}); err != nil || !saved.Wrote || saved.Version.Number != before+1 {
 						t.Fatalf("replacing formula y with literal $y$ saved version %d (wrote=%t, error=%v), want new version %d", saved.Version.Number, saved.Wrote, err, before+1)
 					}
-					awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-					awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
-					evictRoomLoadRoom(t, service, artifactID)
+					leaveTheWritersBuild(t, service, artifactID)
 					persist.invalid = true
 					if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
 						t.Fatal(err)
@@ -248,9 +221,7 @@ func TestMathVersionComparisonKeepsStampFourDollarsAsText(t *testing.T) {
 			`, artifactID); err != nil {
 				t.Fatal(err)
 			}
-			awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-			awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
-			evictRoomLoadRoom(t, service, artifactID)
+			leaveTheWritersBuild(t, service, artifactID)
 			onMathBuild(t, reader.creating)
 			var saved VersionResult
 			if err := joinedWrite(service, func(ctx context.Context) (err error) {
@@ -304,6 +275,27 @@ func leaveTheWritersBuild(t *testing.T, service *Service, artifactID string) {
 	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
 	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
 	evictRoomLoadRoom(t, service, artifactID)
+}
+
+// seedRebuildableMath is a test service whose document holds markdown's tree, math included, as
+// seedHoldingMath seeds one, on a database of its own and a persistence a row can turn invalid
+// (persist.invalid), so that a rebuild reads the document from its stored versions alone
+// (rebuildCaptureStore). Settlement waits an hour, so only the row's own saves and settlements
+// version the document. tree is the tree the document holds.
+func seedRebuildableMath(t *testing.T, markdown string) (service *Service, artifactID string, database *store.Store, persist *rebuildCaptureStore, tree *pmdoc.Node) {
+	t.Helper()
+	database = storetest.Open(t)
+	artifactID = createDocument(t, database, "Placeholder.\n")
+	persist = &rebuildCaptureStore{VersionedStore: NewPgVersioned(database)}
+	deps := testServiceDeps(database)
+	deps.Persistence, deps.Settle = persist, time.Hour
+	service = New(deps)
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	seedServiceText(t, service, artifactID, "Placeholder.\n")
+	tree = parseHoldingMath(t, markdown)
+	defer pmdoc.CreateStagedForTest()()
+	editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return tree })
+	return service, artifactID, database, persist, tree
 }
 
 // An approval carries to a version that restores the approved text, each version read in the
@@ -503,19 +495,7 @@ func TestMathSettlementVersionsAFormulaReplacedWithTheSameBytesAsText(t *testing
 	for _, writer := range mathBuilds {
 		for _, reader := range mathBuilds {
 			t.Run("settled on the "+writer.name+", changed on the "+reader.name, func(t *testing.T) {
-				database := storetest.Open(t)
-				artifactID := createDocument(t, database, "Placeholder.\n")
-				persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database)}
-				deps := testServiceDeps(database)
-				deps.Persistence, deps.Settle = persist, time.Hour
-				service := New(deps)
-				testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-				seedServiceText(t, service, artifactID, "Placeholder.\n")
-				formula := parseHoldingMath(t, "$y$\n")
-				func() {
-					defer pmdoc.CreateStagedForTest()()
-					editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return formula })
-				}()
+				service, artifactID, database, persist, _ := seedRebuildableMath(t, "$y$\n")
 				func() {
 					if writer.creating {
 						defer pmdoc.CreateStagedForTest()()
@@ -547,9 +527,7 @@ func TestMathSettlementVersionsAFormulaReplacedWithTheSameBytesAsText(t *testing
 				if latest := latestVersionNumber(t, service, artifactID); latest != first+1 {
 					t.Fatalf("settling formula y replaced with the text $y$ left version %d, want version %d", latest, first+1)
 				}
-				awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-				awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
-				evictRoomLoadRoom(t, service, artifactID)
+				leaveTheWritersBuild(t, service, artifactID)
 				persist.invalid = true
 				if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
 					t.Fatal(err)
@@ -770,19 +748,7 @@ func TestMathUnchangedUploadKeepsTheWriterGrammarAcrossBuilds(t *testing.T) {
 	for _, writer := range mathBuilds {
 		for _, reader := range mathBuilds {
 			t.Run("re-saved on the "+writer.name+", rebuilt on the "+reader.name, func(t *testing.T) {
-				database := storetest.Open(t)
-				artifactID := createDocument(t, database, "Placeholder.\n")
-				persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database)}
-				deps := testServiceDeps(database)
-				deps.Persistence, deps.Settle = persist, time.Hour
-				service := New(deps)
-				testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-				seedServiceText(t, service, artifactID, "Placeholder.\n")
-				tree := parseHoldingMath(t, markdown)
-				func() {
-					defer pmdoc.CreateStagedForTest()()
-					editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return tree })
-				}()
+				service, artifactID, database, persist, tree := seedRebuildableMath(t, markdown)
 				var uploaded WrittenText
 				func() {
 					if writer.creating {

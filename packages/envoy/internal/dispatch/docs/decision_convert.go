@@ -831,7 +831,7 @@ func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string,
 	numbers := map[int]bool{}
 	for index, keep := range waiting {
 		key, found := keyAt[keep.start]
-		if !found || !current[key].alone || (!pmdoc.OtherRenderer(keep.stamp) && pmdoc.StampReadsMath(keep.stamp) == math) {
+		if !found || !current[key].alone || !pmdoc.MaySpellOtherwise(keep.stamp, math) {
 			continue
 		}
 		keys[index], standing[index] = key, true

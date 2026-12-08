@@ -62,7 +62,7 @@ func replayStoredOrder(t *testing.T, since time.Time, updates ...[]byte) StoredO
 			t.Fatal(err)
 		}
 		after := renderStoredFold(doc)
-		tx.classes = append(tx.classes, !before.renders || !after.renders || before.markdown != after.markdown || before.math != after.math)
+		tx.classes = append(tx.classes, before.changedTo(after))
 		before = after
 	}
 	var report StoredOrderReport

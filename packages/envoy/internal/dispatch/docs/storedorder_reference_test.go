@@ -69,7 +69,7 @@ func fullPrefixStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, si
 			report.UpdatesSkipped++
 		default:
 			report.UpdatesChecked++
-			expected := !previous.renders || !current.renders || previous.markdown != current.markdown || previous.math != current.math
+			expected := previous.changedTo(current)
 			if expected != stored {
 				report.Mismatches = append(report.Mismatches, StoredOrderMismatch{
 					Kind: StoredOrderClass, Update: version, StoredClass: stored, ExpectedClass: expected,

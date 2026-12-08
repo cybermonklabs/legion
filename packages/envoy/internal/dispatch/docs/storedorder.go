@@ -303,6 +303,13 @@ type storedRender struct {
 	renders  bool
 }
 
+// changedTo reports whether the fold's render changed from r to next, the class an update between
+// them stores (content_changed): either side does not render, or their markdown or its grammar
+// differs, since equal bytes in two grammars are two trees.
+func (r storedRender) changedTo(next storedRender) bool {
+	return !r.renders || !next.renders || r.markdown != next.markdown || r.math != next.math
+}
+
 // renderStoredFold is what the fold renders now and the grammar it is written in
 // (renderFragmentMarkdown).
 func renderStoredFold(doc *crdt.Doc) storedRender {
@@ -378,7 +385,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 			report.UpdatesSkipped++
 		default:
 			report.UpdatesChecked++
-			expected := !previous.renders || !current.renders || previous.markdown != current.markdown || previous.math != current.math
+			expected := previous.changedTo(current)
 			if expected != stored {
 				report.Mismatches = append(report.Mismatches, StoredOrderMismatch{
 					Kind: StoredOrderClass, Update: version, StoredClass: stored, ExpectedClass: expected,
@@ -416,7 +423,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 			if !differs {
 				continue
 			}
-			if current.renders && (pmdoc.OtherRenderer(written.rendererVersion) || pmdoc.StampReadsMath(written.rendererVersion) != current.math) {
+			if current.renders && pmdoc.MaySpellOtherwise(written.rendererVersion, current.math) {
 				if respelled == nil {
 					respelled = make(map[int]foldRendering)
 				}

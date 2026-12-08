@@ -137,6 +137,18 @@ func Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
+// RenderWritingMath is Render with whether that rendering is written in the math grammar
+// (writesMath, WritesMath of doc), as the one render that wrote it chose: a comparison of two
+// renderings holds the grammar beside the bytes, since equal bytes in two grammars are two trees
+// (`$y$` is a formula in one and text in the other), and takes it here without walking doc again.
+func RenderWritingMath(doc *Node) (string, bool, error) {
+	r, err := render(doc, maxSpanCells)
+	if err != nil {
+		return "", false, err
+	}
+	return r.b.String(), r.math, nil
+}
+
 // renderSpanless is the renderer of Render writing no cell for a table's spans: each cell once,
 // and the header as wide as the widest row as it holds cells (tableGrid). The read-back of one
 // document-level block at a time (ReadBackBlock) reads it so. It runs once for each block a write

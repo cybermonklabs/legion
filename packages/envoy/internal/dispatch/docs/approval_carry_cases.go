@@ -581,15 +581,15 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 }
 
 // renderSame reports whether the trees a and b render byte for byte the same in one grammar: the
-// grammar each one's writer chooses (pmdoc.WritesMath) is part of its rendering, since equal bytes
-// in two grammars are two trees (`$y$` is a formula in one and text in the other).
+// grammar each one's writer chooses (pmdoc.RenderWritingMath) is part of its rendering, since
+// equal bytes in two grammars are two trees (`$y$` is a formula in one and text in the other).
 func renderSame(a, b *pmdoc.Node) (bool, error) {
-	aText, err := pmdoc.Render(a)
+	aText, aMath, err := pmdoc.RenderWritingMath(a)
 	if err != nil {
 		return false, err
 	}
-	bText, err := pmdoc.Render(b)
-	return err == nil && aText == bText && pmdoc.WritesMath(a) == pmdoc.WritesMath(b), err
+	bText, bMath, err := pmdoc.RenderWritingMath(b)
+	return err == nil && aText == bText && aMath == bMath, err
 }
 
 // blockIDsStand reports whether every typed block id approved holds - the ids a stored version

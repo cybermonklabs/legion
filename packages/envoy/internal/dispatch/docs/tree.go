@@ -497,17 +497,20 @@ func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (*pmdoc.Node, *replica
 
 // renderFragmentMarkdown is renderDocumentForUpdate's read and render without its layout and
 // without its tree: what fragment renders now, and whether that rendering is written in the math
-// grammar (pmdoc.WritesMath of the tree read, the one rule the writer chose it by), for the
-// measures that compare one rendering with another and keep neither's blocks - a live write's
-// shadow (roomShadow.renderLocked) and the fold of a document's stored updates (renderStoredFold) -
-// which pmdoc.RenderWithLayout would hand a pmdoc.Layout each has nothing to do with.
+// grammar, from the same render (pmdoc.RenderWritingMath: the one rule the writer chose it by),
+// for the measures that compare one rendering with another and keep neither's blocks - a live
+// write's shadow (roomShadow.renderLocked) and the fold of a document's stored updates
+// (renderStoredFold) - which pmdoc.RenderWithLayout would hand a pmdoc.Layout each has nothing to
+// do with. The render is counted, and a tree only the renderer refuses is the document's error, as
+// documentMarkdown has them.
 func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, bool, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {
 		return "", false, err
 	}
-	markdown, err := documentMarkdown(tree)
-	return markdown, pmdoc.WritesMath(tree), err
+	markdown, math, err := pmdoc.RenderWritingMath(tree)
+	countDocumentRender(markdown)
+	return markdown, math, documentSchemaError(err)
 }
 
 // snapshotDocument copies doc's state as of one moment. Encoding it takes the document's lock, which

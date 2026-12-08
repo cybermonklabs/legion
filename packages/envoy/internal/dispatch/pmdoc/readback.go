@@ -47,21 +47,18 @@ func ReadBack(doc *Node) (*Node, error) {
 // RenderingOf is what this build renders stored as, stored being a document's markdown that any
 // build of the store may have written, an older renderer version's among them, and read in the
 // math grammar exactly where readMath says so (StampReadsMath of its stamp): the tree stored
-// reads as (ParseStoredRendering's read), rendered as the store renders a document (Render, the
-// markdown RenderWithBlockOffsets writes). math is whether that rendering is written in the math
-// grammar (WritesMath of the tree read), since equal bytes in the two grammars are two trees. read
-// is false where stored reads as no document, and then nothing was rendered; err is the refusal of
-// the read or of the render.
+// reads as (ParseStoredRendering's read), rendered as the store renders a document
+// (RenderWritingMath: Render, the markdown RenderWithBlockOffsets writes). math is whether that
+// rendering is written in the math grammar (WritesMath of the tree read), since equal bytes in
+// the two grammars are two trees. read is false where stored reads as no document, and then
+// nothing was rendered; err is the refusal of the read or of the render.
 func RenderingOf(stored string, readMath bool) (rendering string, math, read bool, err error) {
 	tree, err := parseMathRendering(stored, readMath)
 	if err != nil {
 		return "", false, false, err
 	}
-	r, err := render(tree, maxSpanCells)
-	if err != nil {
-		return "", false, true, err
-	}
-	return r.b.String(), r.math, true, nil
+	rendering, math, err = RenderWritingMath(tree)
+	return rendering, math, true, err
 }
 
 // SameRendering reports whether a and b are one rendering: equal once each is taken without the
@@ -139,14 +136,22 @@ func FragmentReadsAs(stored string, storedMath bool, rendering string, rendering
 // document version's renderer_version), names a renderer other than this build's
 // (RendererVersion): another renderer version's, or none, for a rendering stored before
 // renderings were stamped or with no stamp. Such a rendering may spell the tree it holds otherwise
-// than this build does, so where its bytes are not this build's rendering it is compared as this
-// build reads it by its stamp and renders it again: a whole document through docs' counted path
-// (docs' readsAs and holdsRendering), which records the render as every render of a whole document
-// is recorded, and a fragment cut from it by FragmentReadsAs. A rendering this renderer version
-// stored is compared byte for byte where it is of the grammar it is compared with; a rendering in
-// the other grammar is always read and rendered again (StampReadsMath).
+// than this build does (MaySpellOtherwise).
 func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
+}
+
+// MaySpellOtherwise reports whether a stored rendering stamped stamp may spell the tree it holds
+// otherwise than this build renders a tree in the grammar math names: another renderer version
+// stored it or none stamped it (OtherRenderer), or its stamp reads it in the other grammar
+// (StampReadsMath), where equal bytes are another tree (`$y$` is a formula in one and text in the
+// other). Such a rendering, unless it is this build's rendering byte for byte in that grammar, is
+// compared as this build reads it by its stamp and renders it again: a whole document through
+// docs' counted path (docs' readsAs and holdsRendering), which records the render as every render
+// of a whole document is recorded, and a fragment cut from it by FragmentReadsAs. Any other
+// rendering is this renderer version's spelling in that grammar, and is compared byte for byte.
+func MaySpellOtherwise(stamp *int, math bool) bool {
+	return OtherRenderer(stamp) || StampReadsMath(stamp) != math
 }
 
 func readBack(doc *Node, spanCells int) (*Node, error) {

@@ -1994,7 +1994,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	// persistence has not stored yet is in no update row. Either way the line feeds the two end in
 	// do not count (pmdoc.SameRendering). A latest version of the other grammar was read so by
 	// holds already, which compares each side in its own grammar (holdsRendering).
-	if !pmdoc.OtherRenderer(latest.rendererVersion) && pmdoc.StampReadsMath(latest.rendererVersion) == math {
+	if !pmdoc.MaySpellOtherwise(latest.rendererVersion, math) {
 		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, latest.docUpdateVersion)
 		if err != nil {
 			return VersionResult{}, err
@@ -2082,7 +2082,7 @@ func holdsRendering(stored string, stamp *int, rendering string, renderingMath b
 	if storedMath == renderingMath && stored == rendering {
 		return true
 	}
-	return (storedMath != renderingMath || pmdoc.OtherRenderer(stamp)) && readsAs(stored, storedMath, rendering, renderingMath)
+	return pmdoc.MaySpellOtherwise(stamp, renderingMath) && readsAs(stored, storedMath, rendering, renderingMath)
 }
 
 // prevalidateLiveOperations performs database-backed table-anchor checks
