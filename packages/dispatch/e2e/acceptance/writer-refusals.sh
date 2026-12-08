@@ -1020,6 +1020,7 @@ run_close() {
       -u FAKE_EMBEDDER_PORT \
       -u FAKE_ENVOY_PORT \
       -u FAKE_GITHUB_PORT \
+      -u FAKE_MODEL_PORT \
       -u PLAIN_HTTP_PORT \
       -u REAL_BROKER_PORT \
       -u DISPATCH_E2E_SIGNIN_ISSUER_PORT \
