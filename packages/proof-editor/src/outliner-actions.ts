@@ -39,6 +39,12 @@ function mayCreate(
   return creatable(manifest.version, element);
 }
 
+/** Whether the manifest lets the editor of `state` make a list item, and so make one a task: the
+ *  outliner actions' plugin's state, false where that plugin is not installed. */
+export function mayMakeTask(state: EditorState): boolean {
+  return outlinerActionsKey.getState(state) === true;
+}
+
 function selectedText(view: EditorView): LinkRange | undefined {
   const { selection, doc, schema } = view.state;
   if (
@@ -65,7 +71,7 @@ function selectedText(view: EditorView): LinkRange | undefined {
  *  manifest lets the editor make no list item (`outlinerActionsPlugin`), anywhere else, and in an
  *  item that is a task already. */
 export function taskFromBox(state: EditorState, at: number): Transaction | null {
-  if (outlinerActionsKey.getState(state) !== true) return null;
+  if (!mayMakeTask(state)) return null;
   const $at = state.doc.resolve(at);
   const item = itemAt($at);
   if (
@@ -135,11 +141,7 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
               } else if (mod && event.key.toLowerCase() === "k" && canLink()) {
                 const range = selectedText(view);
                 handled = range !== undefined && openLinkBox(view, range);
-              } else if (
-                view.editable &&
-                event.key === "Enter" &&
-                outlinerActionsKey.getState(view.state) === true
-              ) {
+              } else if (view.editable && event.key === "Enter" && mayMakeTask(view.state)) {
                 const item = itemAt(view.state.selection.$from);
                 if (item?.node.attrs.checked != null) {
                   separateUndoStep(view);

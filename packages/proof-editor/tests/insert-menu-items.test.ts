@@ -10,10 +10,13 @@ import {
   wrapInHeadingCommand,
   wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
+import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import * as Y from "yjs";
 import type { BlockSchema } from "../src/block-schema";
 import { type InsertBlock, insertBlockFits, insertBlockTransaction } from "../src/insert-blocks";
 import type { ProofEditorHandle } from "../src/lib";
 import { openLinkBox } from "../src/link-box";
+import { run } from "../src/table-commands";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { keyEvent, typeText, withMarksEditor } from "./marks-editor";
 import { control, emptyLine, HOST, INSERT_ITEMS, items, key, LINE, labels, menu } from "./menu-dom";
@@ -85,7 +88,9 @@ function readyLine(view: EditorView, handle: ProofEditorHandle): void {
   handle.setInsertHost(HOST);
 }
 
-function open(view: EditorView, opening: Opening): void {
+/** Opens the menu by `opening`, which offers `offered`: every item where the editor may make
+ *  every block. */
+function open(view: EditorView, opening: Opening, offered: string[] = INSERT_ITEMS): void {
   if (opening === "button") {
     const button = control(view, "Insert");
     if (!button) throw new Error("no Insert button beside the empty line");
@@ -95,7 +100,7 @@ function open(view: EditorView, opening: Opening): void {
   } else {
     expect(key(view, "/", true)).toBe(true);
   }
-  expect(labels(view)).toEqual(INSERT_ITEMS);
+  expect(labels(view)).toEqual(offered);
 }
 
 /** Types `label`'s name into the open menu, which filters it to that item alone. */
@@ -144,13 +149,14 @@ const typedCache = new Map<string, Typed>();
 
 /**
  * What typing `typed` at the start of the empty line of `seed` stores, through the editor's own
- * input rules. That editor records no authorship: typing the Markdown that an input rule then
- * takes away leaves an authorship mark on a character of another block (here, of "After"), which
- * is no part of the block, while the menu writes no characters a person typed.
+ * input rules, in an editor of `blockSchema` where one is given. That editor records no
+ * authorship: typing the Markdown that an input rule then takes away leaves an authorship mark on
+ * a character of another block (here, of "After"), which is no part of the block, while the menu
+ * writes no characters a person typed.
  */
-async function typedAt(seed: string, typed: string): Promise<Typed> {
+async function typedAt(seed: string, typed: string, blockSchema?: BlockSchema): Promise<Typed> {
   const cacheKey = `${seed}\u0000${typed}`;
-  const cached = typedCache.get(cacheKey);
+  const cached = blockSchema ? undefined : typedCache.get(cacheKey);
   if (cached) return cached;
   let result: Typed | undefined;
   await withMarksEditor(
@@ -164,10 +170,10 @@ async function typedAt(seed: string, typed: string): Promise<Typed> {
         selection: view.state.selection.toJSON(),
       };
     },
-    { proofMarks: false }
+    { proofMarks: false, blockSchema }
   );
   if (!result) throw new Error("the typing editor did not run");
-  typedCache.set(cacheKey, result);
+  if (!blockSchema) typedCache.set(cacheKey, result);
   return result;
 }
 
@@ -429,6 +435,8 @@ function submit(form: HTMLFormElement): void {
 }
 
 const ADDRESS = "https://example.com/page";
+const TYPIST = "human:alice";
+const OTHER_AUTHOR = "human:bob";
 
 for (const opening of OPENINGS) {
   for (const how of PICKS) {
@@ -456,8 +464,11 @@ for (const opening of OPENINGS) {
           expect(line.type.name).toBe("paragraph");
           expect(line.textContent).toBe(ADDRESS);
           expect(line.childCount).toBe(1);
-          expect(line.child(0).marks.map((mark) => [mark.type.name, mark.attrs.href])).toEqual([
+          // The address is the typist's, as typed text is.
+          const marks = line.child(0).marks;
+          expect(marks.map((mark) => [mark.type.name, mark.attrs.href ?? mark.attrs.by])).toEqual([
             ["link", ADDRESS],
+            ["proofAuthored", TYPIST],
           ]);
           expect(view.state.selection.empty).toBe(true);
           expect(view.state.selection.$head.parentOffset).toBe(ADDRESS.length);
@@ -612,6 +623,63 @@ for (const path of ["selected text", "empty line"] as const) {
   }
 }
 
+/** The text of the document's block `index` in runs, each with the author its `proofAuthored`
+ *  mark names, or null where no authorship mark covers it. */
+function authorship(doc: ProseMirrorNode, index: number): [string, string | null][] {
+  const runs: [string, string | null][] = [];
+  doc.child(index).forEach((child) => {
+    const mark = child.marks.find((each) => each.type.name === "proofAuthored");
+    const by = (mark?.attrs.by as string | undefined) ?? null;
+    const last = runs.at(-1);
+    if (last !== undefined && last[1] === by) last[0] += child.text ?? "";
+    else runs.push([child.text ?? "", by]);
+  });
+  return runs;
+}
+
+for (const proofMarks of [true, false]) {
+  test(`R8: the address the box puts in at a caret is ${proofMarks ? "the typist's, as typed text is," : "nobody's"} in the editor and in the shared document, with authorship marks ${proofMarks ? "on" : "off"}`, async () => {
+    await withMarksEditor(
+      LINE,
+      ({ handle, view, ydoc }) => {
+        readyLine(view, handle);
+        open(view, "button");
+        pick(view, "Link", "pointer");
+        const { form, input } = linkBox();
+        input.value = ADDRESS;
+        submit(form);
+        // The shared Yjs document is where Dispatch stores authorship.
+        const fragment = ydoc.getXmlFragment("prosemirror");
+        const stored = yXmlFragmentToProseMirrorRootNode(fragment, view.state.schema);
+        for (const doc of [view.state.doc, stored]) {
+          expect(linkedRuns(doc)).toEqual([ADDRESS]);
+          expect(authorship(doc, 1)).toEqual([[ADDRESS, proofMarks ? TYPIST : null]]);
+        }
+      },
+      { proofMarks }
+    );
+  });
+}
+
+test("R8: a link the box puts on selected text keeps the text's author, in the editor and in the shared document", async () => {
+  const seed = `Before\n\n<span data-proof="authored" data-by="${OTHER_AUTHOR}">Blank</span>\n\nAfter`;
+  await withMarksEditor(seed, ({ view, ydoc }) => {
+    expect(authorship(view.state.doc, 1)).toEqual([["Blank", OTHER_AUTHOR]]);
+    view.focus();
+    const start = view.state.doc.child(0).nodeSize + 1;
+    expect(openLinkBox(view, { from: start, to: start + "Blank".length })).toBe(true);
+    const { form, input } = linkBox();
+    input.value = ADDRESS;
+    submit(form);
+    const fragment = ydoc.getXmlFragment("prosemirror");
+    const stored = yXmlFragmentToProseMirrorRootNode(fragment, view.state.schema);
+    for (const doc of [view.state.doc, stored]) {
+      expect(linkedRuns(doc)).toEqual(["Blank"]);
+      expect(authorship(doc, 1)).toEqual([["Blank", OTHER_AUTHOR]]);
+    }
+  });
+});
+
 test("R7: an editor whose schema may not create a link yet offers no Link", async () => {
   const blockSchema: BlockSchema = {
     ...structuredClone(serverBlockSchema),
@@ -630,3 +698,53 @@ test("R7: an editor whose schema may not create a link yet offers no Link", asyn
     { blockSchema }
   );
 });
+
+/** A manifest under which the editor reads a list item but may not make one yet, so it may make
+ *  no task: typing a task's box makes none (`taskFromBox`). */
+const STAGED_LIST_ITEMS: BlockSchema = {
+  ...structuredClone(serverBlockSchema),
+  nodes: [
+    ...(serverBlockSchema.nodes ?? []).filter((node) => node.name !== "list_item"),
+    { name: "list_item", since: 1, creatable_since: serverBlockSchema.version + 1 },
+  ],
+};
+
+const STAGED_LIST_ITEMS_OFFERED = INSERT_ITEMS.filter((label) => label !== "Task list");
+
+test("R8: an editor whose schema stages list items offers no Task list, and a forced pick of it writes nothing", async () => {
+  await withMarksEditor(
+    LINE,
+    async ({ handle, view, ydoc }) => {
+      readyLine(view, handle);
+      open(view, "button", STAGED_LIST_ITEMS_OFFERED);
+      const ctx = await presetCommands(view.state.schema);
+      const doc = view.state.doc;
+      const before = Y.encodeStateAsUpdate(ydoc);
+      expect(insertBlockFits(ctx, view.state, "task-list")).toBe(false);
+      // What the menu's pick of Task list runs.
+      expect(run(view, insertBlockTransaction(ctx, view.state, "task-list"))).toBe(false);
+      expect(view.state.doc).toBe(doc);
+      expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+    },
+    { blockSchema: STAGED_LIST_ITEMS }
+  );
+});
+
+for (const block of BLOCKS.filter(({ label }) => label !== "Task list")) {
+  test(`R8: in an editor whose schema stages list items, ${block.label} from the menu stores what typing ${JSON.stringify(block.typed)} there stores`, async () => {
+    const typed = await typedAt(LINE, block.typed, STAGED_LIST_ITEMS);
+    await withMarksEditor(
+      LINE,
+      ({ handle, view }) => {
+        readyLine(view, handle);
+        open(view, "button", STAGED_LIST_ITEMS_OFFERED);
+        pick(view, block.label, "pointer");
+        expect(block.caretIn(view.state.selection.$head)).toBe(true);
+        expect(view.state.selection.toJSON()).toEqual(typed.selection);
+        expect(handle.getMarkdown()).toBe(typed.markdown);
+        expect(tree(view.state.doc)).toEqual(typed.tree);
+      },
+      { blockSchema: STAGED_LIST_ITEMS }
+    );
+  });
+}

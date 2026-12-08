@@ -9,6 +9,7 @@ import {
 import { StepMap } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { markAsTyped } from "./authored-tracker";
 import { type BlockSchema, creatable, elementVersions } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
@@ -68,6 +69,9 @@ export function writeLink(view: EditorView, range: LinkRange, address: string): 
     const $at = tr.doc.resolve(range.from);
     if (!$at.parent.inlineContent || !$at.parent.type.allowsMarkType(mark.type)) return;
     tr.insert(range.from, schema.text(address, mark.addToSet($at.marks())));
+    // The address is new text the person entered, which is theirs where the editor records
+    // authorship.
+    markAsTyped(view.state, tr, range.from, range.from + address.length);
     // The caret goes after the link, and a character typed there is not part of it.
     tr.setSelection(TextSelection.create(tr.doc, range.from + address.length));
     dispatchAsOwnUndoStep(view, tr.removeStoredMark(mark.type).setMeta(linkBoxKey, null));

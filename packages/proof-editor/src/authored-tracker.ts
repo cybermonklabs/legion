@@ -1,5 +1,5 @@
 import type { MarkType, Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
-import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
+import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { Mapping } from "@milkdown/kit/prose/transform";
 import { $prose } from "@milkdown/kit/utils";
 import { getCurrentActor } from "proof-sdk-upstream/src/editor/actor";
@@ -31,6 +31,22 @@ function holdsMark(slice: Slice, type: MarkType): boolean {
   return found;
 }
 
+/** The key of `authoredTrackerPlugin`, which an editor holds only where it records authorship. */
+const authoredTrackerKey = new PluginKey("authored-tracker");
+
+/**
+ * Marks `from` to `to` of `tr`'s document as typed by this editor's person (`proofAuthored`, by
+ * `getCurrentActor()`), where `state`'s editor records authorship, that is, holds
+ * `authoredTrackerPlugin`. It is for new text a command of the editor writes from what the person
+ * entered outside the document, such as the address the link box puts in at a caret, which reaches
+ * neither of that plugin's handlers.
+ */
+export function markAsTyped(state: EditorState, tr: Transaction, from: number, to: number): void {
+  const authored = state.schema.marks.proofAuthored;
+  if (authored === undefined || authoredTrackerKey.get(state) === undefined) return;
+  tr.addMark(from, to, authored.create({ by: getCurrentActor() }));
+}
+
 /**
  * Marks the text a person types with their authorship (`proofAuthored`, by `getCurrentActor()`),
  * and text pasted without any authorship as `unknown:pasted`, in place of the fork's
@@ -59,6 +75,7 @@ function holdsMark(slice: Slice, type: MarkType): boolean {
 export const authoredTrackerPlugin = $prose(() => {
   let typed: TypedText | undefined;
   return new Plugin({
+    key: authoredTrackerKey,
     appendTransaction(transactions, oldState, newState) {
       const input = typed;
       typed = undefined;

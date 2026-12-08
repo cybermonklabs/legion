@@ -15,6 +15,7 @@ import {
   wrapInHeadingCommand,
   wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
+import { mayMakeTask } from "./outliner-actions";
 import { capture, caretParagraph, slashQuery } from "./table-commands";
 
 /** The blocks the insert menu makes besides a table. */
@@ -103,11 +104,14 @@ function dividerAt(tr: Transaction, at: number): boolean {
 /**
  * Whether the insert menu can make `block` on the caret's line, as `insertBlockTransaction`
  * would, without building its transaction: the preset command's own answer when run with no
- * dispatch, and for a divider whether the rule and the line after it fit where the line is.
+ * dispatch, for a task list also whether the manifest lets the editor make a task, as typing its
+ * box reads it (`mayMakeTask`), and for a divider whether the rule and the line after it fit where
+ * the line is.
  */
 export function insertBlockFits(ctx: Ctx, state: EditorState, block: InsertBlock): boolean {
   const $head = caretParagraph(state);
   if (!$head || slashQuery($head) === undefined) return false;
+  if (block === "task-list" && !mayMakeTask(state)) return false;
   if (block !== "divider") return presetCommand(ctx, block)(state);
   const hr = state.schema.nodes.hr;
   const index = $head.index(-1);
@@ -144,8 +148,12 @@ export function insertBlockTransaction(
       made = wrapAt(tr, at, presetCommand(ctx, block), nodes.bullet_list);
       break;
     case "task-list":
-      // Typing `- [ ] `: the bullet list's rule, then the task's.
-      made = wrapAt(tr, at, presetCommand(ctx, block), nodes.bullet_list) && markTask(tr);
+      // Typing `- [ ] `: the bullet list's rule, then the task's, which makes no task where the
+      // manifest lets the editor make no list item.
+      made =
+        mayMakeTask(state) &&
+        wrapAt(tr, at, presetCommand(ctx, block), nodes.bullet_list) &&
+        markTask(tr);
       break;
     case "numbered-list":
       // Typing `1. ` joins a numbered list before the line only where 1 is its next number.
