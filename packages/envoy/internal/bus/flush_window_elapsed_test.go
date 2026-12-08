@@ -2,9 +2,13 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,4 +49,37 @@ func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 	if got, want := spent.Error(), errWindowElapsed(subject).Error(); got != want {
 		t.Errorf("a spent flush window reads %q, want %q", got, want)
 	}
+}
+
+// A flush whose own timeout runs out on its window clock answers nats.ErrTimeout,
+// keeping its timeout distinct from its caller's cancellation or deadline.
+func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
+	t.Parallel()
+	t.Run("window timeout", func(t *testing.T) {
+		t.Parallel()
+		proxy := testnats.StartProxy(t, testnats.URL(t))
+		start := time.Now()
+		fake := clocktest.New(start)
+		const timeout = time.Second
+		client := serverClient(t, proxy.URL(), WithWindowClock(fake))
+		conn := client.Connection()
+		if err := conn.Publish("notifications.team.flush-timeout", []byte("{}")); err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+
+		proxy.FreezeServerReplies()
+		flushed := runCall(func() (struct{}, error) {
+			return struct{}{}, client.flushWithin(t.Context(), conn, timeout)
+		})
+		t.Cleanup(func() {
+			proxy.Restore()
+			flushed.await(t, "the flush goroutine to return")
+		})
+
+		endsOnlyAt(t, fake, start.Add(timeout), "the flush's window timeout", flushed.done)
+		_, err := flushed.await(t, "the flush to end at its window timeout")
+		if !errors.Is(err, nats.ErrTimeout) {
+			t.Fatalf("the flush answered %v, want %v", err, nats.ErrTimeout)
+		}
+	})
 }
