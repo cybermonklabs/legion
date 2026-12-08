@@ -537,12 +537,14 @@ check "judging each work job of it as a job ci-ok holds, its gate being true on 
 echo "case: c-browser-regression: one failed full-lane browser leg of a merge group fails ci-ok and names the leg"
 # Verification's c-browser-regression on this layout: on a merge group, the leg browser
 # (browser-alone) of the full lane ends failure, with no shutdown annotation. Its own ci-ok-report
-# step (JOB=browser, on the leg's runner) reads the run's jobs and posts the failing ci-ok at once,
-# the group being the front of the queue, naming the leg; at the end of the run the ci-ok job's
-# verdict over toJSON(needs), browser-report failed beside it, reads the run's jobs once and fails
-# naming the leg too. Both read the real ci.yaml's classes. Negative controls: a copy of ci-ok.sh on
-# that path that lets a planned job's failure pass, which lets the group pass at both places, and
-# one that names no entry, which loses the leg's identity.
+# step (JOB=browser, on the leg's runner) reads the run's jobs, browser-report still queued, and
+# posts the failing ci-ok at once, the group being the front of the queue, naming the leg. At the
+# end of the run the leg is the one failure the ci-ok job's verdict over toJSON(needs) sees: every
+# other planned job, browser-report among them, succeeded, and the run's jobs say the same, so
+# that a report failure cannot mask a verdict that ignores the failed leg. That verdict reads the
+# run's jobs once, and fails on the leg alone, naming it. Both read the real ci.yaml's classes.
+# Negative controls: a copy of ci-ok.sh on that path that lets a planned job's failure pass, which
+# lets the group pass at both places, and one that names no entry, which loses the leg's identity.
 real_workflow="$script_dir/../workflows/ci.yaml"
 # The real ci.yaml's classes, read once, as the ci-ok job's verdict step hands them to ci-ok.sh.
 real_classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
@@ -553,20 +555,22 @@ real_planned=$(jq -c .planned <<<"$real_classes")
 lane=(changes=completed/success "shard (x86-64-1)=completed/success" "shard (x86-64-2)=completed/success"
   "shard (arm64-1)=completed/success" "browser (browser-embedder)=completed/success"
   "browser (browser-multiprocess)=completed/success" "browser (browser-visual)=completed/success"
-  lint=completed/success priority-conflicts=completed/success browser-report=queued)
-# leg_report [<report script>]: the leg's own ci-ok-report step, the leg still running on its runner.
+  lint=completed/success priority-conflicts=completed/success)
+# leg_report [<report script>]: the leg's own ci-ok-report step, the leg still running on its runner
+# and browser-report queued behind it.
 leg_report() {
-  jobs "${lane[@]}" "browser (browser-alone)=in_progress@runner-alone"
+  jobs "${lane[@]}" browser-report=queued "browser (browser-alone)=in_progress@runner-alone"
   report_job=browser report_runner=runner-alone report_script=${1:-$script_dir/ci-ok-report.sh} \
     run_report "$planned_changes" merge_group failure "$real_workflow"
 }
-# final_verdict [<ci-ok.sh>]: the ci-ok job's verdict step at the end of the run.
+# final_verdict [<ci-ok.sh>]: the ci-ok job's verdict step at the end of the run, every job but the
+# leg succeeded.
 final_needs=$(jq -nc --argjson changes "$planned_changes" '{changes: $changes, shard: {result: "success", outputs: {}},
   browser: {result: "failure", outputs: {}}, lint: {result: "success", outputs: {}},
-  "browser-report": {result: "failure", outputs: {}}, "formal-models-deep": {result: "skipped", outputs: {}},
+  "browser-report": {result: "success", outputs: {}}, "formal-models-deep": {result: "skipped", outputs: {}},
   "priority-conflicts": {result: "success", outputs: {}}}')
 final_verdict() {
-  jobs "${lane[@]}" "browser (browser-alone)=completed/failure"
+  jobs "${lane[@]}" browser-report=completed/success "browser (browser-alone)=completed/failure"
   run_verdict "$final_needs" "$real_always" "$real_same" "$real_skipped" "$real_planned" "${1:-}"
 }
 leg_report
@@ -575,10 +579,10 @@ early=$([ "$status" -eq 0 ] && [ "$(posted)" = 1 ] && [ "$(field .conclusion)" =
   echo true || echo false)
 check "the leg's report step posts a failing ci-ok at once, titled with the leg" "$early"
 final_verdict
-final=$([ "$verdict_status" -eq 1 ] &&
+final=$([ "$verdict_status" -eq 1 ] && [ "$(grep -c '^::error::' "$work/verdict.out")" = 1 ] &&
   [ "$(contains "$(<"$work/verdict.out")" '^::error::browser ended failure in browser (browser-alone); changes planned it')" = true ] &&
   echo true || echo false)
-check "the ci-ok job's verdict fails, naming the leg" "$final"
+check "the ci-ok job's verdict, browser-report succeeded, fails on the leg alone, naming it" "$final"
 # The controls' copies: the real scripts beside a ci-ok.sh changed by one substitution.
 verdict_copy() { # verdict_copy <name> <python re.sub pattern> <replacement>: echoes the copy's directory
   mkdir -p "$work/$1"

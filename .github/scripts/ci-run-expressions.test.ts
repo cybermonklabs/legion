@@ -7,8 +7,9 @@
 // legs' concurrency group it reads under the caller's run, beside the group of tests-closed.yaml,
 // which joins one of ci.yaml's, and the call of ci.yaml in large-pr-lanes.yaml; and, for a pull
 // request's draft and ready runs (Decision 47), the trigger's types, the changes job's step if:s
-// and outputs, and every job's if:. Each file is read with yaml 2.9.0, and each expression is
-// lexed, parsed and evaluated by GitHub's own library, @actions/expressions 0.3.61 (the version
+// and outputs, and every job's if:, which the rows of each mode of a dispatch whose changes job
+// fails read too (c-one-job). Each file is read with yaml 2.9.0, and each expression is lexed,
+// parsed and evaluated by GitHub's own library, @actions/expressions 0.3.61 (the version
 // .github/ci-notes/ci.md records); a value with text around its expressions is evaluated as the
 // format() call GitHub's workflow parser makes of it.
 // And, for .github/workflows/dispatch-browser-nightly.yaml (plan #nightly; check
@@ -1211,33 +1212,44 @@ function pullRequestTypes(files: Files): string[] {
 
 /** The changes job's steps as GitHub runs them in a run of `contexts`: each step's if: evaluated
  * over the steps before it, a step that runs succeeding with the outputs `written` gives its id,
- * and a skipped one writing none; and the job's outputs over those steps. */
-function changesRun(files: Files, contexts: Obj, written: Record<string, Obj>) {
+ * and a skipped one writing none, but for the step whose id is `fails`, which fails once it has
+ * written its outputs, as GitHub keeps them, so that success() is false and failure() true for
+ * every step after it; and the job's outputs over those steps, and whether a step failed. */
+function changesRun(files: Files, contexts: Obj, written: Record<string, Obj>, fails = "") {
   const job = obj(obj(files.ci.jobs).changes);
-  const functions = statusFunctions(true);
   const steps: Record<string, Obj> = {};
+  let failed = false;
   for (const step of Array.isArray(job.steps) ? job.steps.map(obj) : []) {
     const effective = effectiveCondition(step.if);
+    const functions = statusFunctions(!failed);
     const runs = truthy(evaluate(effective, { ...contexts, steps }, STEP_IF, functions));
+    const outcome = runs && step.id === fails ? "failure" : "success";
+    if (outcome === "failure") failed = true;
     if (typeof step.id !== "string") continue;
     steps[step.id] = runs
-      ? { outputs: written[step.id] ?? {}, outcome: "success", conclusion: "success" }
+      ? { outputs: written[step.id] ?? {}, outcome, conclusion: outcome }
       : { outputs: {}, outcome: "skipped", conclusion: "skipped" };
   }
   const outputs: Obj = {};
   for (const [name, value] of Object.entries(obj(job.outputs))) {
     outputs[name] = field(value, { ...contexts, steps }, STEP_IF);
   }
-  return { steps, outputs };
+  return { steps, outputs, failed };
 }
 
-/** The jobs GitHub starts in a run of `contexts` whose changes job wrote `outputs`: each job once
- * every job it needs has ended, when its if: holds; a job that starts succeeds. */
-function startedJobs(files: Files, contexts: Obj, outputs: Obj): string[] {
+/** The jobs GitHub starts in a run of `contexts` whose changes job ended `result` having written
+ * `outputs`: each job once every job it needs has ended, when its if: holds; any other job that
+ * starts succeeds. */
+function startedJobs(
+  files: Files,
+  contexts: Obj,
+  outputs: Obj,
+  result: Need["result"] = "success"
+): string[] {
   return scheduleJobs(
     obj(files.ci.jobs),
     contexts,
-    (name) => ({ result: "success", outputs: name === "changes" ? outputs : {} }),
+    (name) => (name === "changes" ? { result, outputs } : { result: "success", outputs: {} }),
     (left) => `ci.yaml's jobs ${left.join(", ")} never start`
   ).started;
 }
@@ -1745,6 +1757,263 @@ describe("Decision 28: a deep dispatch keeps its workflow-level run-id group", (
       ],
     ]
   );
+});
+
+// ---------------------------------------------------------------------------------------------
+// c-one-job: a dispatch whose changes job fails starts no work job (plan #workflow-verdict). Each
+// mode of a dispatch meets each fault of changes: a step that fails after the step that publishes
+// the mode's plan or refusal, that step failing before it publishes, and a changes that publishes
+// no outputs, as after a lost runner or a failed job setup. changesRun runs changes' steps, and
+// each job's if: is read over the results of the jobs it needs. Only changes and ci-ok start;
+// ci-ok.test.sh holds the verdict's failure and the fault it names.
+
+describe("c-one-job: a dispatch whose changes job fails starts no work job", () => {
+  // A branch that is the head of no open pull request, as c-one-job's dispatches name.
+  const LONE_BRANCH = "refs/heads/infra-7843-one-job";
+  const RELEASE_TAG = "refs/tags/legion-envoy-v30.12.0";
+  // The jobs whose start reads the plan on a dispatch: the five gated jobs and pr-title.
+  const PLANNED_JOBS = [
+    "shard",
+    "browser",
+    "lint",
+    "browser-report",
+    "priority-conflicts",
+    "pr-title",
+  ];
+  const gate = (job: string) => `${job.replaceAll("-", "_")}_planned`;
+  // What the plan step publishes in each mode: the three matrices and the six gates of one plan.
+  const ENVOY_GO_PLAN: Obj = {
+    shard: JSON.stringify([
+      { entry: "request_envoy-go_arm64-envoy_1" },
+      { entry: "request_envoy-go_arm64-timeout-900_1" },
+    ]),
+    browser: "[]",
+    lint: "[]",
+    shard_planned: "true",
+    browser_planned: "false",
+    lint_planned: "false",
+    browser_report_planned: "true",
+    priority_conflicts_planned: "false",
+    pr_title_planned: "false",
+  };
+  // The planner's refusal of a request whose queries give no target to run: the empty plan, no
+  // gate, and a refusal that names the head, the base and the job.
+  const REFUSED_PLAN: Obj = {
+    shard: "[]",
+    browser: "[]",
+    lint: "[]",
+    shard_planned: "false",
+    browser_planned: "false",
+    lint_planned: "false",
+    browser_report_planned: "false",
+    priority_conflicts_planned: "false",
+    pr_title_planned: "false",
+    refusal: `refused: the request of docs at head ${HEAD_A} (base ${MAIN_SHA}, mode request) has no target to run: each query of its pattern sets succeeded and gave none, or only manual targets no pattern names`,
+  };
+  const MAIN_PLAN: Obj = {
+    shard: JSON.stringify([{ entry: "x86-64-1" }, { entry: "arm64-1" }]),
+    browser: JSON.stringify([{ entry: "browser-alone" }]),
+    lint: JSON.stringify([{ entry: "lint" }]),
+    shard_planned: "true",
+    browser_planned: "true",
+    lint_planned: "true",
+    browser_report_planned: "true",
+    priority_conflicts_planned: "true",
+    pr_title_planned: "true",
+  };
+  // The release comparison: dispatch-two-builds' and lint's sets, and priority-conflicts.
+  const RELEASE_PLAN: Obj = {
+    shard: JSON.stringify([{ entry: "x86-64-1" }]),
+    browser: "[]",
+    lint: JSON.stringify([{ entry: "lint" }, { entry: "lint-base" }]),
+    shard_planned: "true",
+    browser_planned: "false",
+    lint_planned: "true",
+    browser_report_planned: "false",
+    priority_conflicts_planned: "true",
+    pr_title_planned: "false",
+  };
+
+  interface Mode {
+    label: string;
+    run: (files: Files) => Run;
+    /** What the ref, request, base and plan steps of changes write where they run. */
+    written: Record<string, Obj>;
+    /** The step that publishes what changes decided: the plan step, or the request step of a
+     * refusal, after which no other step of changes runs. */
+    publisher: "plan" | "request";
+  }
+  const NOT_MAIN = { is_main: "false" };
+  const BASE = { sha: MAIN_SHA, registry_mode: "head" };
+  const MODES: Mode[] = [
+    {
+      label: "a request of envoy-go",
+      run: (files) => dispatchRun(files, LONE_BRANCH, HEAD_A, "49000000701", { job: "envoy-go" }),
+      written: {
+        ref: NOT_MAIN,
+        request: { dispatch_mode: "request", requested_job: "envoy-go" },
+        base: BASE,
+        plan: ENVOY_GO_PLAN,
+      },
+      publisher: "plan",
+    },
+    {
+      label: "a request of a job that is no source job, which the request step refuses",
+      run: (files) =>
+        dispatchRun(files, LONE_BRANCH, HEAD_A, "49000000702", { job: "no-such-source" }),
+      written: {
+        ref: NOT_MAIN,
+        request: {
+          dispatch_mode: "refused",
+          refusal:
+            "job no-such-source is no source job: no pattern set of .github/ci/configurations.json comes from it",
+        },
+      },
+      publisher: "request",
+    },
+    {
+      label: "a request of docs whose queries give no target to run, which the planner refuses",
+      run: (files) => dispatchRun(files, LONE_BRANCH, HEAD_A, "49000000703", { job: "docs" }),
+      written: {
+        ref: NOT_MAIN,
+        request: { dispatch_mode: "request", requested_job: "docs" },
+        base: BASE,
+        plan: REFUSED_PLAN,
+      },
+      publisher: "plan",
+    },
+    {
+      label: "a dispatch of refs/heads/main",
+      run: (files) => dispatchRun(files, "refs/heads/main", MAIN_SHA, "49000000704", {}),
+      written: {
+        ref: { is_main: "true" },
+        request: { dispatch_mode: "all" },
+        base: { sha: MERGE_A, registry_mode: "merged-range" },
+        plan: MAIN_PLAN,
+      },
+      publisher: "plan",
+    },
+    {
+      label: "the release comparison at a release's tag",
+      run: (files) =>
+        dispatchRun(files, RELEASE_TAG, HEAD_B, "49000000705", { "two-builds-previous": MERGE_B }),
+      written: {
+        ref: NOT_MAIN,
+        request: { dispatch_mode: "release" },
+        base: BASE,
+        plan: RELEASE_PLAN,
+      },
+      publisher: "plan",
+    },
+  ];
+
+  interface Fault {
+    label: string;
+    /** The step of changes that fails, or "" for a changes that publishes no outputs. */
+    fails: string;
+    /** What the steps of changes write before that step fails. */
+    written: Record<string, Obj>;
+    /** Whether the outputs of the mode's publisher reach the outputs of changes. */
+    published: boolean;
+  }
+  const faultsOf = (mode: Mode): Fault[] => {
+    const what = mode.publisher === "plan" ? "its plan" : "its refusal";
+    const before = Object.fromEntries(
+      Object.entries(mode.written).filter(([id]) => id !== mode.publisher)
+    );
+    return [
+      {
+        label: `fails after ${what} was published`,
+        fails: mode.publisher === "plan" ? "identity-out" : "request",
+        written: mode.written,
+        published: true,
+      },
+      {
+        label: `fails before ${what} was published`,
+        fails: mode.publisher,
+        written: before,
+        published: false,
+      },
+      {
+        label: "publishes no outputs, as after a lost runner or a failed job setup",
+        fails: "",
+        written: {},
+        published: false,
+      },
+    ];
+  };
+
+  /** What is wrong with the run of `mode` whose changes fails at `fault`: a fault that does not
+   * happen, outputs of changes other than the fault leaves, and each job but changes and ci-ok
+   * that starts, or either of those that does not. */
+  const found = (mode: Mode, fault: Fault, files: Files): string[] => {
+    const run = mode.run(files);
+    const problems = [...run.refused];
+    let outputs: Obj = {};
+    if (fault.fails !== "") {
+      const changes = changesRun(files, run.contexts, fault.written, fault.fails);
+      if (!changes.failed)
+        problems.push(`its ${fault.fails} step does not run, so changes does not fail there`);
+      outputs = changes.outputs;
+      // The outputs of changes that carry what the mode's publisher decided.
+      const names =
+        mode.publisher === "plan"
+          ? [...PLANNED_JOBS.map(gate), "refusal"]
+          : ["dispatch_mode", "refusal"];
+      const published = obj(mode.written[mode.publisher]);
+      for (const name of names) {
+        const want = fault.published ? String(published[name] ?? "") : "";
+        if (outputs[name] !== want) {
+          problems.push(
+            `changes publishes ${name}=${JSON.stringify(outputs[name])}, where this fault leaves ${JSON.stringify(want)}`
+          );
+        }
+      }
+    }
+    const started = startedJobs(files, run.contexts, outputs, "failure");
+    const work = started.filter((job) => job !== "changes" && job !== "ci-ok");
+    if (work.length > 0) problems.push(`${work.join(", ")} start after changes failed`);
+    for (const job of ["changes", "ci-ok"]) {
+      if (!started.includes(job)) problems.push(`${job} does not start`);
+    }
+    return problems;
+  };
+
+  /** A copy whose `job` starts after a failed changes, as a fail-open job did before a dispatch
+   * failed closed. */
+  const failsOpen = (job: string): Control => [
+    `a copy whose ${job} fails open after a failed changes`,
+    (files) =>
+      withJobIf(
+        files,
+        job,
+        `\${{ !cancelled() && (needs.changes.result != 'success' || (${conditionExpression(obj(obj(files.ci.jobs)[job]).if)})) }}`
+      ),
+  ];
+  /** A copy whose `job` reads the gate a failed changes published as if changes had succeeded. */
+  const trustsGate = (job: string): Control => [
+    `a copy whose ${job} trusts the gate a failed changes published`,
+    (files) =>
+      withJobIf(
+        files,
+        job,
+        `\${{ !cancelled() && (${conditionExpression(obj(obj(files.ci.jobs)[job]).if).replaceAll("needs.changes.result == 'success'", "true")}) }}`
+      ),
+  ];
+
+  for (const mode of MODES) {
+    for (const fault of faultsOf(mode)) {
+      const plan = fault.published ? obj(mode.written.plan) : {};
+      row(
+        `${mode.label}: changes ${fault.label}, and only changes and ci-ok start`,
+        (files) => found(mode, fault, files),
+        [
+          ...PLANNED_JOBS.map(failsOpen),
+          ...PLANNED_JOBS.filter((job) => plan[gate(job)] === "true").map(trustsGate),
+        ]
+      );
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------------------------

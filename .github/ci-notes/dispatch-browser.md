@@ -202,6 +202,7 @@ The walk's result depends on the tags as well as on the target's inputs, so a re
 `//packages/dispatch:e2e_report_merge` is the report: `.github/workflows/ci.yaml#browser-report` and the merge job of `dispatch-browser.yaml` run it with `bazel run`, over the directories they downloaded the run's results into.
 `.github/scripts/dispatch-browser-report.sh` takes the newest attempt of each target's blob report (#why-only-the-newest-attempt-of-each-leg-is-merged), merges them with `playwright merge-reports` into an HTML report, a JSON report and the list reporter's lines, reads the flake rate and the row durations (#what-reading-four-measures-and-which-rows-it-reads) into the step summary and the log, and fails where the merged report holds a failed row.
 A failed row failed its target too, so the report gates nothing the targets do not; `ci-ok` judges the shard and browser jobs.
+The verdict's case of one failed full-lane leg on a merge group, in `.github/scripts/ci-ok-report.test.sh`, lets `browser-report` succeed, so that a report failure cannot mask a verdict that ignores the failed leg.
 Where no target's blob report is there, because every browser target of the run was served from the cache with no outputs, it says so and ends.
 The target holds the pinned Bun and `@bun_deps`' install, which the script places in the checkout through `//bazel/tools:with_tools` before the merge, so the job installs no tool.
 The merges run Playwright through that Bun, `bun x playwright merge-reports`, because the target declares the `bun` tool and no second executable.
