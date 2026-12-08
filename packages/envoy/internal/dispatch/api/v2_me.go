@@ -931,10 +931,6 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	dismissals.dismiss.roots = roots
 	updated := 0
-	// dismissed is how many threads the dismiss pass dismissed, which the request line names where
-	// the request asked to dismiss or restore, whatever the passes found to write: 0 where it
-	// dismissed none, as a restore never dismisses any, and no count for a request of read marks
-	// or snoozes alone.
 	dismissed := 0
 	var events []model.Event
 	for _, pass := range []struct {

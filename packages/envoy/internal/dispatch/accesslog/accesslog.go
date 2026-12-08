@@ -562,12 +562,9 @@ func NoteCut(ctx context.Context, source CutSource) {
 	rec.mu.Unlock()
 }
 
-// NoteInboxDismissed records how many Inbox threads its request dismissed, as inbox_dismissed: a
-// dismissal (POST /api/v1/me/inbox/dismiss, and PATCH /api/v2/me/marks or
-// /api/v2/me/marks/{kind}/{id} with a dismissal or a restore in it), or a write that dismisses
-// its writer's own thread (an answer, a reply). A request that dismissed none, a restore among
-// them, notes 0, which the line writes; a later call replaces the earlier. The line names it only
-// on a signed-in person's successful request.
+// NoteInboxDismissed records how many Inbox threads its request dismissed, as inbox_dismissed; 0
+// is written, and a later call replaces the earlier. The line names it only on a signed-in
+// person's successful request.
 func NoteInboxDismissed(ctx context.Context, n int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -651,9 +648,9 @@ func NoteInboxPage(ctx context.Context, page InboxPage) {
 	rec.mu.Unlock()
 }
 
-// NoteInboxGated records how many rows an Inbox read (GET /api/v1/inbox, GET /api/v1/me/replies)
-// answered with an approval gate, as inbox_gated; 0 is written, and a later call replaces the
-// earlier. The line names it only on a signed-in person's successful request.
+// NoteInboxGated records how many rows an Inbox read answered with an approval gate, as
+// inbox_gated; 0 is written, and a later call replaces the earlier. The line names it only on a
+// signed-in person's successful request.
 func NoteInboxGated(ctx context.Context, n int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {

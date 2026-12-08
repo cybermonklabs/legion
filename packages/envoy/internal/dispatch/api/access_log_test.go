@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1028,10 +1029,9 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 }
 
 // A marks request that asks to dismiss and dismisses no thread names inbox_dismissed=0 on its
-// line, as a dismiss that dismisses none does: R5 says "A dismiss or marks request that dismissed
-// none names inbox_dismissed=0". PATCH /api/v2/me/marks naming the Agent row the person had
-// already dismissed, and the single-item route that dismisses that row again, each answer 200 and
-// change nothing, and each line names inbox_dismissed=0, not no field.
+// line, as a dismiss that dismisses none does. PATCH /api/v2/me/marks naming the Agent row the
+// person had already dismissed, and the single-item route that dismisses that row again, each
+// answer 200 and change nothing, and each line names inbox_dismissed=0, not no field.
 func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedInboxRead(t)
@@ -1067,6 +1067,167 @@ func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 			requireDismissedFieldAlone(t, database, line, "inbox_dismissed=0")
 		})
 	}
+}
+
+// An own reply that waited for a restore of its thread names the dismissal it then wrote: its line
+// names inbox_dismissed=1, and the thread is dismissed at the reply's moment. Alice has dismissed a
+// Reply thread on an issue and her Agent row, and a restore of both, through POST
+// /api/v1/me/inbox/dismiss and through the filter form of PATCH /api/v2/me/marks, is held before
+// its commit: the test holds the owner lock of the issue's project, which the restore takes for
+// its Reply thread's event only once it has cleared that thread's mark and deleted the Agent
+// row's (commitInboxMarks). Her reply under the Agent row then waits inside its dismissal
+// statement, on the restore's transaction id: the restore holds her marks lock shared, as the
+// reply does, and no root lock. Her reply in the Reply thread waits before its dismissal
+// statement, on the issue's owner lock, which the restore holds shared. Each wait is read off the
+// reply's own backend (oneConnectionHandler). Once the restore commits, each reply dismisses the
+// thread the restore put back, and the restore's own line names inbox_dismissed=0. No line
+// carries an id or a text the test seeded.
+func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	const project = "RSTR"
+	for _, row := range []struct {
+		name, method, route string
+		// body is the restore's, which puts back the Reply thread and the Agent row it is given,
+		// and restored how many threads the restore answers it changed.
+		body     func(thread, root string) map[string]any
+		restored func(*testing.T, *httptest.ResponseRecorder) int
+	}{
+		{name: "a restore through the dismiss route", method: http.MethodPost, route: "/api/v1/me/inbox/dismiss",
+			body: func(thread, root string) map[string]any {
+				return map[string]any{"threads": []string{inboxDismissReplyPrefix + thread, inboxDismissAgentPrefix + root}, "restore": true}
+			},
+			restored: dismissedBy},
+		{name: "a restore through the marks route's filter form", method: http.MethodPatch, route: "/api/v2/me/marks",
+			body: func(string, string) map[string]any { return map[string]any{"set": map[string]any{"dismissed": false}} },
+			restored: func(t *testing.T, response *httptest.ResponseRecorder) int {
+				return decodeBody[markUpdatesV2](t, response).Updated
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			live := true
+			var sent []map[string]any
+			listener := sessionListener(t, &live, &sent)
+			t.Cleanup(listener.Close)
+			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+			issue := createInteractionIssue(t, handler, project, "Restores beside own replies", "A spec")
+			f := &ownDismissFixture{handler: handler, database: database, issue: issue.Key}
+			thread := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Is the rollback rehearsed?"}, "alice")
+			createThreadComment(t, handler, issue.Key, map[string]any{"body": "Rehearsed on Monday.", "reply_to": thread.ID}, "bob")
+			root, sessionReply := agentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
+			f.requireInboxThread(t, thread.ID)
+			f.requireInboxThread(t, root.ID)
+			if dismissed := dismissRows(t, handler, database, "alice",
+				inboxDismissReplyPrefix+thread.ID, inboxDismissAgentPrefix+root.ID); dismissed != 2 {
+				t.Fatalf("alice's dismissal of her Reply thread and her Agent row changed %d threads, want 2", dismissed)
+			}
+			restoreHandler, restorePID := heldRestoreHandler(t, deps)
+			agentHandler, agentPID := oneConnectionHandler(t, deps)
+			commentHandler, commentPID := oneConnectionHandler(t, deps)
+
+			hold := beginGateHold(t, database, "the project's owner lock")
+			if err := store.LockOwner(t.Context(), hold.tx, store.ProjectOwner(project)); err != nil {
+				t.Fatalf("hold %s's owner lock: %v", project, err)
+			}
+			logged := captureLog(t)
+			restore := serveRequest(t, restoreHandler, row.method, row.route, row.body(thread.ID, root.ID), "alice")
+			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, restorePID, restore); early {
+				t.Fatalf("the restore answered %d %s before it queued behind %s's owner lock", response.Code, response.Body.String(), project)
+			}
+			agentReply := startOwnAgentReply(t, agentHandler, sessionReply.ID)
+			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, agentPID, agentReply); early {
+				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the restore", response.Code, response.Body.String())
+			}
+			requireWaitsOnTheRestore(t, hold, agentPID, restorePID, "transactionid", "the reply under the Agent row")
+			commentReply := serveRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+				map[string]any{"body": "Good, then it can ship.", "reply_to": thread.ID}, "alice")
+			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, commentPID, commentReply); early {
+				t.Fatalf("the reply in the Reply thread answered %d %s before it queued behind the restore", response.Code, response.Body.String())
+			}
+			requireWaitsOnTheRestore(t, hold, commentPID, restorePID, "advisory", "the reply in the Reply thread")
+			hold.release()
+
+			restoreAnswer := awaitResponse(t, restore)
+			if restoreAnswer.Code != http.StatusOK {
+				t.Fatalf("the restore: status=%d body=%s, want 200", restoreAnswer.Code, restoreAnswer.Body.String())
+			}
+			if changed := row.restored(t, restoreAnswer); changed != 2 {
+				t.Fatalf("the restore answered it changed %d threads, want 2: the Reply thread and the Agent row", changed)
+			}
+			agentAnswer := awaitResponse(t, agentReply)
+			requireOwnWriteStatus(t, agentAnswer, http.StatusCreated)
+			commentAnswer := awaitResponse(t, commentReply)
+			requireOwnWriteStatus(t, commentAnswer, http.StatusCreated)
+
+			lines := accessLines(t, logged)
+			requireDismissedFieldAlone(t, database, requestLineAmong(t, lines, row.method, row.route), "inbox_dismissed=0")
+			requireDismissedFieldAlone(t, database,
+				requestLineAmong(t, lines, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
+			requireDismissedFieldAlone(t, database,
+				requestLineAmong(t, lines, http.MethodPost, "/api/v1/issues/{key}/comments"), "inbox_dismissed=1")
+			requireOwnDismissal(t, f, ownWrite{
+				person: "alice", rootID: root.ID, at: decodeBody[model.Message](t, agentAnswer).CreatedAt, agent: true,
+			})
+			requireOwnDismissal(t, f, ownWrite{
+				person: "alice", rootID: thread.ID, at: decodeBody[model.Comment](t, commentAnswer).CreatedAt,
+			})
+		})
+	}
+}
+
+// heldRestoreHandler is oneConnectionHandler for a restore the test holds behind a lock of its
+// own: its server bounds the dismissal's statements by pastTheRun (server.inboxStatementBound),
+// as seedHeldInboxRead's server does, since Postgres counts the production bound from the moment
+// the restore queues, and a loaded machine that took ten seconds over the steps the test takes
+// meanwhile would answer a correct run 500.
+func heldRestoreHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
+	t.Helper()
+	callStore, pid := oneConnectionStore(t, deps)
+	deps.Store = callStore
+	mux := http.NewServeMux()
+	served := register(mux, t.Context(), deps)
+	served.inboxStatementBound = pastTheRun
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	return mux, pid
+}
+
+// requireWaitsOnTheRestore fails t unless backend pid, the one connection of the request what
+// names, waits for a lock of locktype that the restore's backend holds (pg_blocking_pids): the
+// lock at which that request waits for the restore to commit. It reads pg_locks through hold's
+// own connection, as storetest.QueuedBehind does, and where pid waits elsewhere it names what pid
+// waits for (storetest.LockWaitsOf).
+func requireWaitsOnTheRestore(t *testing.T, hold gateHold, pid, restore uint32, locktype, what string) {
+	t.Helper()
+	var waits bool
+	if err := hold.tx.QueryRow(t.Context(), `
+		select exists (
+			select 1 from pg_locks
+			where pid = $1 and not granted and locktype = $2 and $3 = any(pg_blocking_pids(pid))
+		)`, pid, locktype, restore).Scan(&waits); err != nil {
+		t.Fatalf("read the lock %s's backend %d waits for: %v", what, pid, err)
+	}
+	if !waits {
+		waiting, err := storetest.LockWaitsOf(t.Context(), hold.tx, pid)
+		t.Fatalf("%s's backend %d waits for %s (err %v), want a %s lock the restore's backend %d holds",
+			what, pid, waiting, err, locktype, restore)
+	}
+}
+
+// requestLineAmong is the one line of lines naming method and route. None, or more than one,
+// fails t.
+func requestLineAmong(t *testing.T, lines []string, method, route string) string {
+	t.Helper()
+	var named []string
+	for _, line := range lines {
+		gotMethod, _ := horizontest.Field(line, "method")
+		gotRoute, _ := horizontest.Field(line, "route")
+		if gotMethod == method && gotRoute == route {
+			named = append(named, line)
+		}
+	}
+	if len(named) != 1 {
+		t.Fatalf("%d access-log lines name %s %s, want 1:\n%s", len(named), method, route, strings.Join(lines, "\n"))
+	}
+	return named[0]
 }
 
 // A socket that outlives its request resolves its caller again on every heartbeat, and that
