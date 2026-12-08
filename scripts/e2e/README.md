@@ -3833,7 +3833,9 @@ Each journaled answer from before the quiet moment must count no more of its win
 
 - `credential-write.trace.jsonl`, the metadata [`fork-drill/trace-metadata.py`](#fork-drilltrace-metadatapy) read from a FIFO of curl's own trace of the harness's recorded write, compared request by request with that unit's journal (method, route, status, `x-github-request-id` and the `x-ratelimit-*` headers);
 
-- `credential-read.rate.json` and `credential-write.rate.json`, GitHub's `GET /rate_limit` of each installation before and after the harness's recorded read and write, between which each journaled answer's `x-ratelimit-used` must lie.
+- `credential-read.rate.json` and `credential-write.rate.json`, GitHub's `GET /rate_limit` of each installation before and after the harness's recorded read and write, between which each journaled answer's `x-ratelimit-used` must lie: above the first read's count and no more than the second's.
+  Both reads must name one window of the answer's resource, the same reset, and a window that rolled over between them fails the read's or the write's step.
+  The answer's own `x-ratelimit-reset` is kept as evidence, not taken as the window `GET /rate_limit` names, since GitHub documents that a response's `x-ratelimit-*` headers may differ from `GET /rate_limit`.
 
 The recorded read and write are the harness's own units in the controller pane's environment, not a launch of the controller.
 Only the launch the harness made last is counted, so a row's kill of an earlier launch does not reach the count, while a launch the daemon relaunched on its own, or a call cut short before the quiet moment, leaves the count incomplete and fails the row.

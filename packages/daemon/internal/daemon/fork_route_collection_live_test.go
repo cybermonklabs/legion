@@ -19,8 +19,10 @@
 //     route, status, x-github-request-id and x-ratelimit-* headers, so no raw trace byte reaches a
 //     regular file; its exchanges are held to the recorder's journal (forkTraceProblems). The
 //     harness's recorded read and write are each held to GitHub's own counts, GET /rate_limit
-//     before and after (forkRateBetween). These two units are the harness's, run in the
-//     controller pane's environment, and no launch of the controller.
+//     before and after, which must name one window: the answer's used count above the first and
+//     no more than the second, whatever reset its own header names (forkRateBetween). These two
+//     units are the harness's, run in the controller pane's environment, and no launch of the
+//     controller.
 //   - The controller's own `legion gh` and `legion fork-runs` calls write their legion_gh_calls
 //     lines to its pane's log (the local runtime gives the shim a pipe as its standard error). The
 //     collection row compares, for the launch the harness made last and ended after a quiet wait,
@@ -698,8 +700,12 @@ func forkRateNumbers(answered forkAnswered) (used, reset int64, resource string,
 }
 
 // forkRateBetween is why an answer's own count cannot lie between GitHub's counts before and after
-// its request, "" where it does: in the window both name, more requests used than before it and no
-// more than after it.
+// its request, "" where it does: both GET /rate_limit reads must name one window of its resource by
+// one positive reset (a reset that changed between them fails), and the answer must count more used
+// than the first and no more than the second. The answer's x-ratelimit-reset must be positive, and
+// is evidence each problem names, not the window's identity: a response's x-ratelimit-* headers may
+// differ from GET /rate_limit
+// (https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#checking-the-status-of-your-rate-limit).
 func forkRateBetween(answered forkAnswered, before, after map[string]forkRateWindow) string {
 	used, reset, resource, ok := forkRateNumbers(answered)
 	if !ok {
@@ -710,12 +716,20 @@ func forkRateBetween(answered forkAnswered, before, after map[string]forkRateWin
 	switch {
 	case !wasOK || !nowOK:
 		return fmt.Sprintf("GET /rate_limit names no resource %s", resource)
-	case reset != was.Reset && reset != now.Reset:
-		return fmt.Sprintf("request %s's answer is of the window that resets at %d, and GitHub's counts are of %d and %d", answered.seq, reset, was.Reset, now.Reset)
-	case reset == was.Reset && used <= was.Used:
-		return fmt.Sprintf("request %s's answer counts %d used, no more than GitHub's %d before the request", answered.seq, used, was.Used)
-	case reset == now.Reset && used > now.Used:
-		return fmt.Sprintf("request %s's answer counts %d used, more than GitHub's %d after the request", answered.seq, used, now.Used)
+	case was.Reset <= 0 || now.Reset <= 0:
+		return fmt.Sprintf("GET /rate_limit's %s window resets at %d before request %s and at %d after it: a reset that is not positive names no window",
+			resource, was.Reset, answered.seq, now.Reset)
+	case reset <= 0:
+		return fmt.Sprintf("request %s's answer names the reset %d of its %s window: a reset that is not positive names no window", answered.seq, reset, resource)
+	case was.Reset != now.Reset:
+		return fmt.Sprintf("GET /rate_limit's %s window resets at %d before request %s and at %d after it: the window rolled over between them, so no count brackets the request, whose answer names the reset %d",
+			resource, was.Reset, answered.seq, now.Reset, reset)
+	case used <= was.Used:
+		return fmt.Sprintf("request %s's answer counts %d used, no more than GitHub's %d before the request (GET /rate_limit's %s window resets at %d, the answer names %d)",
+			answered.seq, used, was.Used, resource, was.Reset, reset)
+	case used > now.Used:
+		return fmt.Sprintf("request %s's answer counts %d used, more than GitHub's %d after the request (GET /rate_limit's %s window resets at %d, the answer names %d)",
+			answered.seq, used, now.Used, resource, now.Reset, reset)
 	}
 	return ""
 }
@@ -1152,7 +1166,10 @@ func TestForkRouteToolEvidenceIsTheModelsOwnCall(t *testing.T) {
 
 // The journal of a traced curl is held to its trace exchange by exchange, the proxy's CONNECT
 // aside: a missing or an extra exchange, or one whose request id, status or rate header differs,
-// is a difference; and an answer's own count must lie between GitHub's counts before and after it.
+// is a difference; and an answer's own count must lie between GitHub's counts before and after it,
+// above the first and no more than the second, whatever positive reset its own header names, and
+// both counts must be of one window a positive reset names: counts of a window that rolled over
+// between them bracket nothing.
 func TestForkRouteIndependentObservationsHoldTheJournal(t *testing.T) {
 	t.Parallel()
 	journal := []byte(`{"kind":"unit_open","unit_id":"w","observation_id":"w/open"}
@@ -1187,25 +1204,59 @@ func TestForkRouteIndependentObservationsHoldTheJournal(t *testing.T) {
 			}
 		})
 	}
-	window := func(used int64) map[string]forkRateWindow {
-		return map[string]forkRateWindow{"core": {Limit: 5000, Used: used, Remaining: 5000 - used, Reset: 1800000000}}
+	// window is GET /rate_limit's count of the core resource: used requests of the window that
+	// resets at reset.
+	window := func(used, reset int64) map[string]forkRateWindow {
+		return map[string]forkRateWindow{"core": {Limit: 5000, Used: used, Remaining: 5000 - used, Reset: reset}}
 	}
+	// labelled is the journal's answer with used and reset in place of its x-ratelimit-used and
+	// -reset.
+	labelled := func(used, reset string) forkAnswered {
+		answered := answers[0]
+		answered.rate = maps.Clone(answered.rate)
+		answered.rate["x-ratelimit-used"], answered.rate["x-ratelimit-reset"] = used, reset
+		return answered
+	}
+	// GitHub can give one window two resets: GET /rate_limit says it resets at body, and an ordinary
+	// answer's x-ratelimit-reset a second before. The read and the write below are such answers,
+	// each between two counts of that window; next is the window after it.
+	const reset, body, next int64 = 1800000000, 1796693018, 1796696618
 	for _, tc := range []struct {
 		name          string
-		before, after int64
-		want          string
+		answered      forkAnswered
+		before, after map[string]forkRateWindow
+		problem       bool
+		resets        []int64 // each reset the problem must name
 	}{
-		{"between", 9, 12, ""},
-		{"no more than before", 10, 12, "no more than"},
-		{"more than after", 8, 9, "more than GitHub's 9 after"},
+		{"between", answers[0], window(9, reset), window(12, reset), false, nil},
+		{"no more than before", answers[0], window(10, reset), window(12, reset), true, nil},
+		{"more than after", answers[0], window(8, reset), window(9, reset), true, nil},
+		{"a read between counts of the window its header labels a second early", labelled("2539", "1796693017"), window(2538, body), window(2539, body), false, nil},
+		{"a write between counts of the window its header labels a second early", labelled("2543", "1796693017"), window(2541, body), window(2544, body), false, nil},
+		{"no more than before under another label", labelled("2541", "1796693017"), window(2541, body), window(2544, body), true, nil},
+		{"more than after under another label", labelled("2545", "1796693017"), window(2541, body), window(2544, body), true, nil},
+		{"a window that rolled over between the counts", labelled("1", "1796696618"), window(2544, body), window(2, next), true, []int64{body, next}},
+		// The counts alone would hold this answer, so only the rollover fails it; its header names
+		// neither window's reset, so a problem naming both took them from GitHub's two reads.
+		{"a rollover the counts alone would hold", labelled("6", "1796696617"), window(5, body), window(7, next), true, []int64{body, next}},
+		// A reset that is not positive, as GET /rate_limit's decodes where it names none, names no
+		// window, though the counts fit.
+		{"GitHub's counts with no reset before or after", answers[0], window(9, 0), window(12, 0), true, nil},
+		{"an answer whose reset is not positive", labelled("10", "0"), window(9, reset), window(12, reset), true, nil},
 	} {
 		t.Run("rate "+tc.name, func(t *testing.T) {
-			if problem := forkRateBetween(answers[0], window(tc.before), window(tc.after)); (tc.want == "") != (problem == "") || !strings.Contains(problem, tc.want) {
-				t.Errorf("forkRateBetween = %q, want %q", problem, tc.want)
+			problem := forkRateBetween(tc.answered, tc.before, tc.after)
+			if (problem != "") != tc.problem {
+				t.Errorf("forkRateBetween = %q, want a problem %v", problem, tc.problem)
+			}
+			for _, named := range tc.resets {
+				if !strings.Contains(problem, strconv.FormatInt(named, 10)) {
+					t.Errorf("forkRateBetween = %q, which names no reset %d", problem, named)
+				}
 			}
 		})
 	}
-	if problem, checked := forkRateAfter(answers[0], window(9)); !checked || problem == "" {
+	if problem, checked := forkRateAfter(answers[0], window(9, reset)); !checked || problem == "" {
 		t.Errorf("forkRateAfter over a later count below the answer's = %q, %v; want a problem", problem, checked)
 	}
 	if _, checked := forkRateAfter(answers[0], map[string]forkRateWindow{"core": {Used: 1, Reset: 1}}); checked {
