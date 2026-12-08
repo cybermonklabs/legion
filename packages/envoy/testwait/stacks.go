@@ -135,7 +135,11 @@ func diagnostics(t testing.TB, wait Wait) (string, bool) {
 	}
 	if !wait.Spent {
 		binary.Lock()
-		binary.longest = longer(binary.longest, &waited{test: t.Name(), what: oneLine.Replace(wait.What), duration: duration})
+		// Only a wait longer than the one recorded allocates a waited record, reads t.Name, and escapes What.
+		candidate := waited{duration: duration}
+		if longer(binary.longest, &candidate) == &candidate {
+			binary.longest = &waited{test: t.Name(), what: oneLine.Replace(wait.What), duration: duration}
+		}
 		binary.stacksPrinted = true
 		binary.Unlock()
 		return dumpStacks(t.Name(), when, traces()), true
