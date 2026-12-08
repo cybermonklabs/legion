@@ -282,7 +282,7 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 // the base, with the probe's answer given (rankBase). One known failure of the rank, where the model holds a request
 // that the code frees, as the rank control's code rule and every rule but the one that orders two issues at one board
 // place by creation time, then key, do, passes as a known failure of that gap on a base whose CompareRank keeps the
-// old rank. On a base whose CompareRank has INFRA-6648's one rank it fails: classify gives a difference, and a tally
+// old rank. On a base whose CompareRank has the one board order it fails: classify gives a difference, and a tally
 // that counted it as a known failure anyway fails its report (allowance). A difference the rank does not cause fails
 // on both. The end-to-end one-rank control checks the probe against the code's comparator.
 func TestKnownRankFailuresCloseOnTheOneRank(t *testing.T) {
@@ -296,7 +296,7 @@ func TestKnownRankFailuresCloseOnTheOneRank(t *testing.T) {
 		closed bool
 	}{
 		{"old-rank", rankBase{found: "a CompareRank that ranks two issues at one board place equal"}, knownRankFailure, false},
-		{"one-rank", rankBase{oneRank: true, found: "a CompareRank with INFRA-6648's one rank"}, differs, true},
+		{"one-rank", rankBase{oneRank: true, found: "a CompareRank with the one board order"}, differs, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o, gap := classify("held by #2", "free", control, true, equal, tc.base)

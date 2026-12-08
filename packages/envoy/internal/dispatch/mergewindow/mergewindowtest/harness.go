@@ -600,7 +600,7 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 }
 
 // IssueAt is Issue with a new issue created at created. The one board order ranks two issues at one
-// board place by creation time, then by key (INFRA-6648, R1), so a replay of the merge-window model
+// board place by creation time, then by key, so a replay of the merge-window model
 // gives each issue the creation time the model's order of its issues gives it, whatever key and in
 // whatever order it writes them. An issue there keeps the creation time it has.
 func (h *Harness) IssueAt(key, project string, priority int, rank string, created time.Time) {
@@ -939,9 +939,9 @@ func (h *Harness) Dismiss(n int) {
 	h.Deliver(map[string]any{"kind": "review", "action": "dismissed", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(row.reviewID), "head_sha": row.head})
 }
 
-// DismissAll delivers the dismissal of each approval of pull request n that stands on the fake
-// GitHub, which holds each as dismissed first: one dismissal event for each, which stands as its
-// event delivers it.
+// DismissAll dismisses each undismissed standing review of pull request n on the fake GitHub.
+// It marks that exact review ID in both latest opinions and history, leaving other history unchanged.
+// It then delivers one dismissal event for each selected review.
 func (h *Harness) DismissAll(n int) {
 	h.t.Helper()
 	h.mu.Lock()
@@ -950,6 +950,7 @@ func (h *Harness) DismissAll(n int) {
 	var dismissed []Review
 	h.GitHub.update(n, func(p *Pull) {
 		p.Approvals = slices.Clone(p.Approvals)
+		p.History = slices.Clone(p.History)
 		for i := range p.Approvals {
 			if p.Approvals[i].Dismissed {
 				continue
@@ -958,6 +959,15 @@ func (h *Harness) DismissAll(n int) {
 			review := p.Approvals[i]
 			if review.ID == 0 {
 				review.ID = int64(100*p.Number + i + 1) // the fake's own id of the review (Pull.node)
+			}
+			for j := range p.History {
+				id := p.History[j].ID
+				if id == 0 {
+					id = int64(100*p.Number + j + 1) // the fake's own id of the review (Pull.node)
+				}
+				if id == review.ID {
+					p.History[j].Dismissed = true
+				}
 			}
 			dismissed = append(dismissed, review)
 		}

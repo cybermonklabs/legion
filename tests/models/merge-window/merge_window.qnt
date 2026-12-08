@@ -27,11 +27,11 @@ module merge_window {
   pure val READ_AGES = 0.to(READ_GAP + 1)
   // The one repository's default branch, which is every stack's trunk here (README, "Stacks").
   pure val TRUNK = "main"
-  // The window's spec at version 41, R1 and R19 (INFRA-6534, #r-rank and #r-one-rank), and the model's spec at version
-  // 34, R2: a pull request's delivery rank is its issue's own rank, its place in one board order across all projects:
-  // its board rank, then its creation time, then its key (INFRA-6648, R1); and an unfinished start prerequisite
-  // (`blocked_by`) ranks at least as high as each issue that it blocks. Priority orders nothing. RANK_RULE is that rule.
-  // A rank rule names, for each of the four gaps of the window's code until INFRA-6648's change, whether it has it:
+  // A pull request's delivery rank is its issue's own rank in one board order across all projects:
+  // its board rank, then its creation time, then its key. An unfinished start prerequisite
+  // (`blocked_by`) ranks at least as high as each issue that it blocks. Priority orders nothing.
+  // RANK_RULE is that rule (R1 and R19).
+  // A rank rule names each of the four retained gaps of the old comparator:
   // priority first (byPriority), two projects' issues of one priority equal (projectsTie), no blocked_by rule
   // (blockedBy false), and two issues at one board place equal (byCreation false; byCreation orders them by creation
   // time, then by key). CODE_RANK has all four; no start and no event reads it: the Go replays read it alone, as the
@@ -116,7 +116,7 @@ module merge_window {
   // These finite strings retain the production byte order, including B before a.
   pure val BOARD = Map("" -> 0, "B" -> 1, "U" -> 2, "V" -> 3, "a" -> 4)
   // Each issue key's place in the order the issues were created, the earliest first. Each issue's creation time is
-  // fixed and follows its key's byte order (the code's deliveryrank.Compare after INFRA-6648, strings.Compare), so
+  // fixed and follows its key's byte order (strings.Compare in deliveryrank.Compare), so
   // the model keeps no creation time and no state variable for it: this one order is both the creation order and the
   // key order, and the key after the creation time never decides. It holds every issue key of the instance
   // (merge_window_deep.qnt, ISSUE_KEYS), "" among them for a rank with no issue.
@@ -160,9 +160,8 @@ module merge_window {
   // with nothing unread. A resolving merge requires a new approval.
   // The other rows follow TestReadyPullRequest (plan-window:311-325): no standing approval needs
   // no checks fact, and a checks fact that was not read is unread. Checks read at a head other than the pull request's
-  // head are no checks fact at its head (INFRA-8208, R5: "A view of an older head says nothing of the current one";
-  // Dispatch's loader joins the checks record on the head), so they are unread too, as checksHead 0 is (the architect's
-  // decision, dispatch://INFRA-6540/comment/f3f1c606-e963-497c-8329-0643381cb442).
+  // head are no checks fact at its head: an older head says nothing of the current one.
+  // Dispatch's loader joins the checks record on the head, so those checks are unread too, as checksHead 0 is.
   pure def readiness(p: PullRequest): Readiness =
     if (p.status != "open") { ready: false, unread: "" }
     else if (p.queued) { ready: true, unread: "" }
@@ -543,8 +542,8 @@ module merge_window {
   // or, with none ready, each request's effective ranks.
   pure def capRanksAt(f: Facts, cx: Ctx, h: int): Set[DeliveryRank] =
     maximalRanks(cx.rule, capLayersAt(f, cx, h).map(x => cx.er.get(x)).flatten())
-  // Request s's effective rank as a source of a place, an issue's effective rank in R1's total order (INFRA-6648, R1;
-  // #7693's deliveryrank.Ranked.Effective): its own rank with the effective ranks of the requests whose issues its
+  // Request s's effective rank as a source of a place, an issue's effective rank in R1's total order
+  // (#7693's deliveryrank.Ranked.Effective): its own rank with the effective ranks of the requests whose issues its
   // issue blocks (blockedByLendersOf, under a rule with blockedBy), and not what a ready upper layer lends it, since
   // that layer is a source of its own (lendersOf; #7693's window.lend lends the upper layer's whole rank).
   pure def capSourceRanks(f: Facts, cx: Ctx, s: int): Set[DeliveryRank] = {
@@ -932,8 +931,8 @@ module merge_window {
     { ...s.recorded, unreadConflicts: s.recorded.unreadConflicts.exclude(asked) }
   }
   // The Go replays' rank control (Verification v33, c-conformance and c-sequence): the verdicts the model's own
-  // definitions give on facts f, at each head a subject of f is at, under CODE_RANK, the window's code's rank until
-  // INFRA-6648's change to CompareRank (code); under CODE_RANK with two projects' issues of one priority ordered by
+  // definitions give on facts f, at each head a subject of f is at, under CODE_RANK, the retained old comparator
+  // (code); under CODE_RANK with two projects' issues of one priority ordered by
   // board rank (oneOrder); under RANK_RULE with no blocked_by rule and two issues at one board place equal (ownBoard);
   // and under RANK_RULE with no blocked_by rule (ownRank). A replay counts a difference between the code and a post on f
   // as a known failure of the rank only where the code gives the code verdict there; any other difference fails it. The
@@ -1269,7 +1268,7 @@ module merge_window {
   // The requests member n's verdict was judged for under evaluateHeadIn's sound rule: n itself when no request at h
   // is ready, n is queued, n's own stack, rank or readiness fact is unread (subjectUnread), or the repository cannot
   // be judged as a whole (wholeRepoKind); otherwise h's top ready requests (R6). A member keeping its own verdict
-  // was judged by judgeIn at its own run's ranks. This follows R8 (dispatch://INFRA-6534/spec#b-r-unknown) and
+  // was judged by judgeIn at its own run's ranks. This follows the unread-fact rule R8 and
   // evaluateHeadIn, not the planted perMember fault, which keeps every member's own verdict.
   pure def judgedFor(f: Facts, cx: Ctx, h: int, n: int): Set[int] = {
     val tops = topsIn(f, cx, h)
@@ -1376,10 +1375,10 @@ module merge_window {
   pure def postsKind(s: State, h: int, k: str): bool =
     s.posted.get(h).verdict.members.keys().exists(n => s.posted.get(h).verdict.members.get(n).kind == k)
   // The heads among cands whose runs can land: every layer below a request at it, at another head and not queued, is
-  // at a head where a request is queued or at a head of cands whose run can land too. The architect's decision on R26
-  // (README, "The queue cap and the read gap"), (a): a layer whose run waits for a lower layer that is not freed is
-  // not freed by every other rule, since root R7 judges a stack by the run it would land, which cannot land then. A
-  // greatest fixed point over the heads.
+  // at a head where a request is queued or at a head of cands whose run can land too. Under R26,
+  // a layer whose run waits for a lower layer that is not freed is not freed by every other rule,
+  // since R7 judges a stack by the run it would land, which cannot land then.
+  // A greatest fixed point over the heads (README, "The queue cap and the read gap").
   pure def capLands(f: Facts, cx: Ctx, cands: Set[int]): Set[int] =
     HEADS.fold(cands, (acc, _) => acc.filter(h => capBelow(f, cx, h).forall(x => {
       val hx = f.prs.get(x).head
@@ -1390,7 +1389,7 @@ module merge_window {
     HEADS.fold(Set(g), (acc, _) =>
       acc.union(acc.map(y => capBelow(f, cx, y).map(x => f.prs.get(x).head)).flatten().intersect(cands)))
   // The rank pairs head h's entry is ordered by, as #7693's capOrder orders capCandidate.sources by
-  // deliveryrank.CompareRanked (INFRA-6648, R1): for each source of h's places, a layer h takes places at (capLayersAt)
+  // deliveryrank.CompareRanked: for each source of h's places, a layer h takes places at (capLayersAt)
   // or a ready upper layer that lends one of them its rank (lendersOf), one pair of its effective rank as a source
   // (capSourceRanks) and its own rank. The property orders these pairs itself (entryAbove); it reads no cap order.
   pure def capEntryOf(f: Facts, cx: Ctx, h: int): Set[(DeliveryRank, DeliveryRank)] = {
@@ -1408,8 +1407,7 @@ module merge_window {
     })
   // Head x goes ahead of head g in the order the cap gives places, the code's (queuecap.go, capOrder and admit), at
   // the entries given: a head with a ready request before one with none; then by R1's total order of their entries,
-  // effective rank, then own rank (entryAbove; the architect's decision,
-  // dispatch://INFRA-6540/comment/99dd1842-977b-4292-b7b1-beec5fa77840); between two heads neither is above, the one
+  // effective rank, then own rank (entryAbove); between two heads neither is above, the one
   // that became ready first, then the lower number. The model records no time of readiness, so the number orders
   // them, and only where every head of cands above x is above g too: a head above x alone goes before x and may let g
   // go before both.
@@ -1421,7 +1419,7 @@ module merge_window {
         implies entryAbove(entries.get(y), entries.get(g))),
     }
   // R26, outside a give-way: free places go by effective rank, then own rank, then the earliest ready, then the
-  // number, and the first head that does not fit stops every head after it (the architect's decision, (b)). So no
+  // number, and the first head that does not fit stops every head after it. So no
   // request is freed by the cap while a request ahead of it in that order (capAhead), which every other rule frees,
   // waits for the cap. A request is freed by the cap at a head the cap judges (capCandidate: every other rule frees
   // each request at it, by the definitions' verdict for the current facts, evaluateHeadIn, which applies no cap), with

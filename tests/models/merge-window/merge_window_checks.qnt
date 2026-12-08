@@ -103,7 +103,7 @@ module merge_window_checks {
   // so 3 holds neither request, and 3 waits for 2. 1's change also conflicts with 2's head, which the
   // layers of one stack ignore: the no-stacks fault, which does not. The per-layer-rank fault, the rule
   // before the run-rank decision, and the no-inheritance fault, the rule before the inheritance decision,
-  // each hold 1 by 3, and nothing enters: finding 1 of the findings report. The
+  // each hold 1 by 3, and nothing enters. The
   // environment dismisses 1's approval, the row with the lower layer unapproved; in `stack-unready`
   // it dismisses 2's, so 1 returns to its own rank and waits for 3.
   pure val stackRankFacts = { ...W::initialFacts,
@@ -113,7 +113,7 @@ module merge_window_checks {
       .setBy(2, p => { ...p, baseRef: "p1", stack: 1, rank: { ...p.rank, project: "A", priority: 0, boardRank: "B" } })
       .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", priority: 1, boardRank: "U" } })
       .setBy(4, p => { ...p, status: "closed" }) }
-  // Finding 2 of the findings report, with request 1 closed:
+  // The shared-layer deadlock control, with request 1 closed:
   // 3 and 4 share head 4, 3 is the layer under 2, and 4 is ready and conflicts with 2, which ranks above it.
   // 2 is in 3's stack, so it holds nothing at head 4, and 2's run and 4 can each enter. The same-stack-alias
   // fault, the rule before R7 (version 19), names 2 at head 4, and nothing enters. The environment moves 2

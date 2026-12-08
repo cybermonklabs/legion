@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -76,7 +77,7 @@ var sequenceScenarios = []sequenceScenario{
 
 // TestWindowSequenceAgreesWithTheModel drives the merge window end to end in the harness
 // (mergewindowtest.Harness, on a test database) through the steps of the merge-window model's
-// traces, in order (dispatch://INFRA-6540/spec R10): GitHub's events through the intake, lost where
+// traces, in order: GitHub's events through the intake, lost where
 // the model loses them; the reconcile; the evaluator, whose conflict questions a stand-in worker
 // answers from the model's conflict facts (newModelWorker); and the merge queue. A queue move that
 // reaches Dispatch is driven in two parts, its event and the refresh it wakes: before the refresh,
@@ -94,12 +95,12 @@ var sequenceScenarios = []sequenceScenario{
 // pinned Quint or Postgres.
 //
 // Verification v33, c-sequence and c-conformance: a check run that differs from the model's verdict because of one of
-// the window's code's four rank gaps until INFRA-6648's change to CompareRank (it ranks two projects' issues of one
+// the retained old comparator's four rank gaps (it ranks two projects' issues of one
 // priority equal, orders by priority first, ranks two issues at one board place equal, and ranks no blocked_by
 // prerequisite up), is a known failure of the rank: the window posts there the check run of the rank control, the
 // model's own rule under the code's rank (merge_window.qnt, rankControlAt). The replay counts each gap's apart
 // (rankCause), never as agreement, logs each, and goes on through the step and the trace; its log states that full
-// conformance stays FAIL while one remains. On a base whose CompareRank has INFRA-6648's one rank (rankProbe) none is
+// conformance stays FAIL while one remains. On a base whose CompareRank has the one board order (rankProbe) none is
 // a known failure: each fails as any other difference does (classify). Any other difference fails the trace at its
 // step, a step that holds a known failure too. A malformed record fails the trace.
 // Each issue the replay writes is created at its place in the model's order of creation (modelCreatedAt),
@@ -187,7 +188,7 @@ var capturedSteps = []sequenceTaken{
 }
 
 // TestCapturedTraceIsAcceptedByTheModel is the other direction of TestWindowSequenceAgreesWithTheModel
-// (dispatch://INFRA-6540/spec R10). The merge window runs capturedSteps in the harness, and what it
+// through the reverse comparison. The merge window runs capturedSteps in the harness, and what it
 // shows before the first step and after each, the check run at each head it posted at and GitHub's
 // merge queue, makes a Quint module, testdata/captured_trace.qnt, in which the model takes the same
 // steps and must show the same. Quint runs the module first: the model accepts the run the module
@@ -196,7 +197,7 @@ var capturedSteps = []sequenceTaken{
 // -update-captured writes it from the window's run, and Quint then checks what it wrote. It fails,
 // never skips, without the pinned Quint, and fails without Postgres once Quint has checked the module.
 // It counts no known failure of the rank, so the run starts where no gap of the window's code's rank
-// applies (sequence_actions.qnt, capturedStart), on a base with INFRA-6648's one rank or without it.
+// applies (sequence_actions.qnt, capturedStart), on a base with the one board order or without it.
 func TestCapturedTraceIsAcceptedByTheModel(t *testing.T) {
 	t.Parallel()
 	quint := modelreplay.Quint(t)
@@ -859,7 +860,7 @@ func (d *windowDriver) queuePlaces() (map[int]queuePlace, error) {
 }
 
 // posted is the window's latest check run at each model head as GitHub shows it: the conclusion and
-// title of its last create, with the title of a later patch.
+// title of its last create, with the title of a later patch of that same run.
 func (d *windowDriver) posted() map[int]mergewindowtest.PostedCheckRun {
 	latest := map[int]mergewindowtest.PostedCheckRun{}
 	for _, run := range d.h.Posted() {
@@ -871,11 +872,56 @@ func (d *windowDriver) posted() map[int]mergewindowtest.PostedCheckRun {
 			latest[head] = run
 			continue
 		}
-		last := latest[head]
-		last.Title = run.Title
-		latest[head] = last
+		if last, ok := latest[head]; ok && last.ID == run.ID {
+			last.Title = run.Title
+			latest[head] = last
+		}
 	}
 	return latest
+}
+
+// The observation consumer must not apply an old run's output to a newer run at the same head.
+func TestSequenceObservationIgnoresAnOlderRunsPatch(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	client := h.GitHubClient()
+	token, _, err := client.RepositoryChecksToken(t.Context(), "o", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(conclusion, title string) int64 {
+		t.Helper()
+		id, err := client.CreateCheckRun(t.Context(), token, "o", "r", githubapp.CheckRunPost{
+			Name: mergewindow.CheckRunName, HeadSHA: sequenceCommit(2), Conclusion: conclusion, Title: title,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	older := create("success", freeTitle(2))
+	newer := create("failure", "Held by #1")
+	patch := func(id int64, title string) {
+		t.Helper()
+		if err := client.UpdateCheckRunOutput(t.Context(), token, "o", "r", id, title, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &windowDriver{t: t, h: h, heads: map[int]int{2: 2}}
+	requireHeld := func() {
+		t.Helper()
+		want := windowObservation{heads: []windowSeen{{head: 2, check: windowCheck{kind: "held", holders: []int{3}}}}}
+		if got := d.observe(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the captured observation is %+v; want the newer run's %+v", got, want)
+		}
+		if err := d.step(sequenceTaken{kind: "enter", n: 2}); err == nil {
+			t.Fatal("the newer failing run admitted a queue entry")
+		}
+	}
+	patch(newer, "Held by #3")
+	requireHeld()
+	patch(older, freeTitle(2))
+	requireHeld()
 }
 
 // compare runs every step assertion, including verdict comparisons after a queue or record error.
@@ -1020,8 +1066,8 @@ func (d *windowDriver) comparePull(p mergewindow.PullRequest, m, g modelPull) er
 		return fmt.Errorf("approved at %v, and the model's records at %v", approvals, m.approvals)
 	}
 	// Ready reads every required check's result at the head once an approval stands outside the queue.
-	// The loader joins checks on that head, so a record at another head is no checks fact there
-	// (the model's readiness, dispatch://INFRA-6540/comment/f3f1c606-e963-497c-8329-0643381cb442).
+	// The loader joins checks on that head, so a record at another head is no checks fact there,
+	// as in the model's readiness predicate.
 	if slices.Contains(m.approvals, m.head) && !m.queued {
 		none := p.ChecksHead == "" || slices.Contains(p.Unread, mergewindow.UnreadChecks)
 		modelNone := m.checksHead != m.head || slices.Contains(m.unread, "checks")
@@ -1255,8 +1301,8 @@ func codeCheck(run mergewindowtest.PostedCheckRun) (windowCheck, error) {
 
 // compareSequenceEntry checks the actual latest check at the entry boundary against the preceding
 // model post, never against facts after entry. Only an exact rank-control refusal permits continuing
-// the model-directed external queue input, and only on a base whose CompareRank lacks INFRA-6648's one
-// rank (base, classify); it is not evidence that real GitHub would admit it.
+// the model-directed external queue input, and only on a base whose CompareRank lacks the one board
+// order (base, classify); it is not evidence that real GitHub would admit it.
 func compareSequenceEntry(number, head int, posts []modelPost, control *modelControl, latest map[int]mergewindowtest.PostedCheckRun, base rankBase) (rankGap, string, error) {
 	for _, p := range posts {
 		if p.head != head {

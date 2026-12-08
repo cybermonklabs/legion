@@ -1,6 +1,6 @@
 --- a/tests/models/merge-window/merge_window.qnt
 +++ b/tests/models/merge-window/merge_window.qnt
-@@ -585,6 +585,4 @@
+@@ -585,7 +585,5 @@
      val hi = if (faults.capLowestFirst) b else a
      val lo = if (faults.capLowestFirst) a else b
 -    ranksAbove(rule, ranks.get(hi), ranks.get(lo)) or and {

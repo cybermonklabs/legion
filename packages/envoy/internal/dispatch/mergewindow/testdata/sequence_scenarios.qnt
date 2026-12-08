@@ -94,8 +94,8 @@ module rankChangeReleasesHolder {
 }
 
 /// #3's issue (P1, project B) moves to board place `V`, and a pass holds #3 by ready #2 (P1, project A, board `U`),
-/// which ranks above it in one board order across projects: a check run the window's code gives otherwise until
-/// INFRA-6648's change to CompareRank (Verification v33, c-sequence). #2's required check then fails, and the next
+/// which ranks above it in one board order across projects: a check run the old comparator gives otherwise
+/// (Verification v33, c-sequence). #2's required check then fails, and the next
 /// pass frees #3: a step after the known failure that the replay must still drive and compare.
 module crossProjectRankGap {
   import windowActions(SCRIPT = [

@@ -15,7 +15,7 @@ module merge_window_test {
     assert(compareRank(noIssue, noIssue) == 0),
   }
 
-  // The window's spec at version 37, R1 (INFRA-6534, #r-rank), which version 41 keeps: one board order across all
+  // R1 orders board ranks across all
   // projects, and a pull request with no issue ranks lowest. Each case below fails on the rule before version 37,
   // which compared board ranks within one project only and ranked two projects' issues of one priority equal.
 
@@ -84,7 +84,7 @@ module merge_window_test {
     }
   }
 
-  // R1 at version 41 (INFRA-6648, R1): an issue's own rank is its board rank, then its creation time, then its key.
+  // An issue's own rank is its board rank, then its creation time, then its key (R1).
   // Two issues at one board place rank by creation, the one created first above, whatever their priorities and
   // projects; two pull requests of one issue rank equal. Each issue's creation time follows its key's byte order, so
   // ACME-2 was created before EXAMPLE-1, and A before B. In the model's start, ready 2 (ACME-2, board U) holds 3
@@ -209,9 +209,8 @@ module merge_window_test {
 
   // R2 (version 41): outside the queue every required check must have passed at the head. A required check still
   // running, or not run (missing, or not named at all), leaves the pull request not ready, and nothing is unread: the
-  // checks fact was read at the head. Checks read only at an older head say nothing of this one (INFRA-8208, R5: "A
-  // view of an older head says nothing of the current one"), so the checks at the head are unread, as with no checks
-  // fact. A queued pull request stays ready.
+  // checks fact was read at the head. Checks read only at an older head say nothing of this one, so
+  // the checks at the head are unread, as with no checks fact. A queued pull request stays ready.
   run requiredCheckRunningOrMissingTest = {
     val p = initialPR(2)
     all {
@@ -226,7 +225,7 @@ module merge_window_test {
   }
   // GitHub runs a pushed head's required check. Until it passes there, the pull request is not ready. GitHub's facts
   // hold the check running at the pushed head, with nothing unread. Dispatch's records hold only the older head's
-  // checks until a checks event or the reconcile, so the checks at the pushed head are unread there (INFRA-8208, R5).
+  // checks until a checks event or the reconcile, so the checks at the pushed head are unread there.
   // The reconcile reads the running check at the pushed head, and a passing check makes the pull request ready.
   run pushedHeadWaitsForItsChecksTest = init
     .then(push(2, true, false, 6, true))
@@ -330,8 +329,7 @@ module merge_window_test {
       assert(readiness(moved) == { ready: false, unread: "" }),
       assert(readiness({ ...p, checkResults: Map("ci-ok" -> "failed") }) == { ready: false, unread: "" }),
       // Checks read only at an older head say nothing of this one, whether they passed or failed there, and checks
-      // read at a head other than the one Dispatch holds say nothing of it either: the checks are unread (INFRA-8208,
-      // R5: "A view of an older head says nothing of the current one").
+      // read at a head other than the one Dispatch holds say nothing of it either: the checks are unread.
       assert(readiness({ ...moved, approvals: Set(6), checksHead: 2, checkResults: Map("ci-ok" -> "failed") }) == { ready: false, unread: "checks" }),
       assert(readiness({ ...moved, approvals: Set(6), checksHead: 2 }) == { ready: false, unread: "checks" }),
       assert(readiness({ ...p, checksHead: 6 }) == { ready: false, unread: "checks" }),
@@ -783,7 +781,7 @@ module merge_window_test {
     }
   }
 
-  // Control: the saved state of finding 1 (the findings report)
+  // Control: the lower-layer rank deadlock
   // under the rule before the native-stack inheritance decision
   // (noInheritance). The lower layer's own merge lands only itself, so that rule judges it at its own rank and 3
   // holds it. GitHub merges a layer only when every layer below it also meets the stack base's rules
@@ -864,7 +862,7 @@ module merge_window_test {
       current(state, 2), state.posted.get(2).verdict.members.get(2).holders == Set(),
     }))
 
-  // Control: the saved state of finding 2 (the findings report)
+  // Control: the shared-layer deadlock
   // under the rule before R7 (version 19) (sameStackAlias): a head that a stack layer shares with another pull
   // request. 4 and 3 share head 4; 4 is ready and 2, which ranks above it and conflicts with it, holds it; 3 is
   // the layer under 2 and is not ready, so R6 gives it 4's verdict, which names 2 — a holder in 3's own stack.
@@ -1028,7 +1026,7 @@ module merge_window_test {
       current(state, 3), state.posted.get(3).verdict.members.get(3).kind == "free",
     }))
 
-  // Finding 2 answered: at head 4, which 3 (the layer under 2) and 4 share, 2 is in 3's stack, so
+  // At head 4, which 3 (the layer under 2) and 4 share, 2 is in 3's stack, so
   // it holds nothing there, and the head passes. A genuine holder outside the stack, 1 made ready
   // at board place B with a conflict from head 4, still holds the head, and is the only holder named.
   run sharedHeadLayerNamesNoStackHolderTest = {
@@ -1107,7 +1105,9 @@ module merge_window_test {
     }))
   // Control for the strong property: the exact same held alias cannot make a known queued stay's check fail.
   // Fault injection changes only the posted conclusion, not the inputs or member diagnostics the property reads.
+  pure def queuedStayConclusion(f: Facts, h: int, v: HeadVerdict): bool = queuedAt(f, h) implies v.passes
   action failQueuedConclusion = all {
+    assert(queuedStayConclusion(state.facts, 2, state.posted.get(2).verdict)),
     state' = { ...state, posted: state.posted.setBy(2, p => { ...p, verdict: { ...p.verdict, passes: false } }) },
   }
   run queuedSharedConclusionPropertyControlTest = queuedConflictAliasInit
@@ -1115,6 +1115,7 @@ module merge_window_test {
     .then(inspect(and {
       current(state, 2), state.posted.get(2).verdict.members.get(4).kind == "queued",
       state.posted.get(2).verdict.members.get(2).holders == Set(1), not(state.posted.get(2).verdict.passes),
+      not(queuedStayConclusion(state.facts, 2, state.posted.get(2).verdict)),
     }))
 
 
@@ -1424,10 +1425,8 @@ module merge_window_test {
   }
 
   // R8 keeps unread member #2's own verdict at shared head 2: holder #3 ranks above #2, but not above queued top #1.
-  // Reproduce the finding's nine actions without replacing their nondet choices:
-  // dispatch://INFRA-6540/comment/ec081a89-40a0-4f43-aa47-2d14d8910765, item 1.
-  // The holder properties must judge #2 at its own ranks, as the architect decided:
-  // dispatch://INFRA-6540/comment/49dd3acb-8b4e-4d0f-be6c-63944e95ffd5, item 1, choice A.
+  // Take the nine actions without replacing their nondet choices.
+  // The holder properties must judge #2 at its own ranks.
   // mainMoves picks its conflict answer: assert the held/queued state only for its all-distinct-pairs answer,
   // identified by (2, 3), but assert the three properties for every answer.
   run unreadMemberJudgedAtOwnRankTest = init
@@ -1504,8 +1503,8 @@ module merge_window_test {
     }
   }
 
-  // Cap entry follows R1's total order, effective rank then own rank, and conflict holds the effective rank alone (the
-  // architect's decision, dispatch://INFRA-6540/comment/99dd1842-977b-4292-b7b1-beec5fa77840). 3 (EXAMPLE-1, board a)
+  // Cap entry follows R1's total order, effective rank then own rank, and conflict holds the effective rank alone.
+  // 3 (EXAMPLE-1, board a)
   // is an unfinished blocked_by prerequisite of 4 (ACME-3, board B), so the two have one effective rank. With one free
   // place, 4's higher own rank goes before 3's lower number.
   pure val capInheritedTieFacts: Facts = { ...capFacts(1, false), prs: capFacts(1, false).prs
@@ -1592,7 +1591,7 @@ module merge_window_test {
   // 4's prerequisite. Under the code's rule and the two rules after it (code, oneOrder, ownBoard) they are one rank, so
   // 3, the lower number, takes the place; the rule that orders one board place by creation (ownRank) gives it to 4, as
   // the model does. So a replay counts that difference as a known failure of the tie at one board place (rankCause),
-  // which the allowance closes on a base with INFRA-6648's one rank (README, "The allowance closes itself").
+  // which the allowance closes on a base with the one board order (README, "The allowance closes itself").
   run capInheritedTieRankControlTest = {
     val f = { ...capInheritedTieFacts, prs: capInheritedTieFacts.prs.setBy(3, p => {
       ...p, rank: { ...p.rank, priority: 0, project: "A", boardRank: "B" },
@@ -1704,7 +1703,7 @@ module merge_window_test {
       state.posted.get(1).verdict.members.get(1).kind == "not-judged",
       not(state.posted.get(1).verdict.passes), capRespected,
     }))
-  // The architect's decision on R26 (README, "The queue cap and the read gap"), (a): a layer whose run waits for a
+  // R26 (README, "The queue cap and the read gap"): a layer whose run waits for a
   // lower layer that is not freed is not freed by every other rule, since its run cannot land (root R7), so it takes
   // no place and counts above no one. 1 (board B) is approved and stacked on 4, whose approval is dismissed; 3 (board U),
   // a pull request of 2's issue, is ready, and the cap of 1 has one free place: 1 waits for its layer 4, and 3 takes the

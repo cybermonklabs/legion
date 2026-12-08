@@ -5,8 +5,8 @@
 /// actions, in order, and adds no rule. `phase` orders the actions, so each run takes exactly one path.
 ///
 /// `rankControl` records the replay's rank control (merge_window.qnt, rankControlAt; Verification v33, c-conformance):
-/// in each state, the verdicts the model's own definitions give under the window's code's rank until INFRA-6648's
-/// change to CompareRank, and under the three rules between it and the model's, on the facts an evaluation of the state
+/// in each state, the verdicts the model's own definitions give under the retained old comparator,
+/// and under the three rules between it and the model's, on the facts an evaluation of the state
 /// before posts (rankControlOf), and at the start on the start's facts. A state's posts are the last evaluation's, so
 /// the replay reads the control whose facts are the posts' facts: the state's own where its posts are new, and the
 /// last one where they are not. It is test metadata: no rule, start or property of the model reads it.
@@ -301,8 +301,8 @@ module sharedHeadOwnUnreadRank {
   action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
-/// Board rank before priority within one project (R1 at version 41), which the window's code cannot give until
-/// INFRA-6648's change to CompareRank (Verification v33, c-conformance): #1 (P0 A V), approved at its head, ranks
+/// Board rank before priority within one project (R1 at version 41), which the old comparator does not give
+/// (Verification v33, c-conformance): #1 (P0 A V), approved at its head, ranks
 /// below #2 (P1 A U) by board rank, though above it by priority, and #2's change conflicts with #1's head, so #2 is
 /// free. The code orders by priority first, holds #2 by #1, and gives the rank control's verdict.
 module boardBeforePriority {
@@ -337,8 +337,8 @@ module boardOrderInProject {
   action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
-/// Two projects' issues of one priority ranked apart by board rank, which the window's code cannot do until
-/// INFRA-6648's change to CompareRank (Verification v33, c-conformance): from the model's start, #3's issue (P1 B)
+/// Two projects' issues of one priority ranked apart by board rank, which the old comparator cannot do
+/// (Verification v33, c-conformance): from the model's start, #3's issue (P1 B)
 /// moves to board place `V`, and the evaluator runs. #3's change conflicts with ready #2 (P1 A U), which ranks above
 /// it in one board order across projects (R1), so #3 is held by #2, where the code ranks the two equal and frees #3,
 /// the rank control's verdict. Then #2's required check fails and the evaluator runs again: #2 is no longer ready, and
@@ -361,8 +361,8 @@ module crossProjectRankGap {
   }
 }
 
-/// An unfinished blocked_by prerequisite ranked up to the issue it blocks (R19 at version 41), which the window's
-/// code cannot do until INFRA-6648's change to CompareRank (Verification v33, c-conformance): from the model's start,
+/// An unfinished blocked_by prerequisite ranked up to the issue it blocks (R19 at version 41), which the old
+/// comparator cannot do (Verification v33, c-conformance): from the model's start,
 /// #4's issue (ACME-3, board a) becomes a start prerequisite of #1's issue (ACME-1, board B), #4 is approved at its
 /// head, and the evaluator runs. #4 ranks at #1's board place, above #2 (board U), so #2, whose head #4's change
 /// conflicts with, holds nothing of it, and #4 is free; the code ranks #4 at its own board place, holds it by #2,
@@ -549,8 +549,7 @@ module baseConflictSettlesReadiness {
   action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
-/// Checks read only at an older head are unread (the architect's decision,
-/// dispatch://INFRA-6540/comment/f3f1c606-e963-497c-8329-0643381cb442; pushedHeadUnreadChecksNotJudgedTest). #3 is
+/// Checks read only at an older head are unread (pushedHeadUnreadChecksNotJudgedTest). #3 is
 /// closed at head 6, so a push there keeps head 6's answers (merge_window.qnt, push), among them that #4's change
 /// conflicts with head 6. From that start, #2 takes a forward merge of the base to head 6, which carries its approval at
 /// head 2, and the evaluator runs before any checks event or reconcile: Dispatch holds only head 2's checks, so #2's

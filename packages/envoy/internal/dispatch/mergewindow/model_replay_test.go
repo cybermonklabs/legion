@@ -301,7 +301,7 @@ var modelScenarios = []modelScenario{
 }
 
 // TestVerdictAgreesWithTheModel replays the merge-window model's traces (tests/models/merge-window)
-// against the window's verdict function (dispatch://INFRA-6540/spec R7). In every state, each head
+// against the window's verdict function. In every state, each head
 // the model posts a verdict for is judged again by Needed and Evaluate on the facts that verdict was
 // computed from, with the conflict worker's answers taken from those facts, and the two must agree:
 // the same heads, the same pull requests at each, each one's kind, conflict holders, unread facts,
@@ -310,7 +310,7 @@ var modelScenarios = []modelScenario{
 // (conflictOnlyWindow), which TestConflictOnlySampleTakesEveryNonOrderEvent holds to the model.
 //
 // Verification v33, c-conformance: every comparison of every state runs. A difference the window's code gives
-// because of one of its four rank gaps is a known failure of the rank until INFRA-6648's change to CompareRank is on
+// because of one of its four retained old-rank gaps is a known failure of the rank while those gaps remain on
 // the base: it ranks two projects' issues of one priority equal, it orders by priority before board rank, it ranks two
 // issues at one board place equal where the one board order ranks them by creation time, then key, and it ranks an
 // unfinished blocked_by prerequisite at its own board rank. The code gives there the verdict of the rank control, the
@@ -318,7 +318,7 @@ var modelScenarios = []modelScenario{
 // code's and the model's name the gap (rankCause). The replay counts each gap's failures apart, never as agreement,
 // logs each, goes on through the state and the trace, and states in its log that full conformance stays FAIL while
 // one remains. Any other difference fails the trace at its state, a state that holds a known failure too. The
-// allowance closes itself: a probe of the base's CompareRank (rankProbe) finds whether it has INFRA-6648's one rank,
+// allowance closes itself: a probe of the base's CompareRank (rankProbe) finds whether it has the one board order,
 // and on a base that has it every difference the code's rank causes fails as any other does (classify, allowance).
 // The queue cap's and the read gap's states are compared as every other: the replay maps the model's cap, read age
 // and repository never read into the code's inputs (modelSnapshot), and its verdicts of the cap, the layer wait and
@@ -329,8 +329,7 @@ var modelScenarios = []modelScenario{
 // (modelSnapshot). The code on the base reads no blocked_by fact, so the replay does not map it.
 // Checks the model holds read at a head other than the pull request's head are compared as every other fact:
 // the loader joins the checks record on the head, so the replay maps them to no checks fact at the head (modelSnapshot),
-// and Ready and the model's readiness alike leave the checks unread (the architect's decision,
-// dispatch://INFRA-6540/comment/f3f1c606-e963-497c-8329-0643381cb442). At the head, the replay maps each check's
+// and Ready and the model's readiness alike leave the checks unread. At the head, the replay maps each check's
 // result and each approval's clean-carry proof, including running or missing checks and resolving merges.
 //
 // The scripted runs and the saved race run at once, beside the sample's Quint run (replayGroup), and the sampled
@@ -1146,7 +1145,7 @@ const (
 	agreed rankOutcome = iota
 	// knownRankFailure: the code gives the rank control's answer, the model's own rule under the code's rank, where
 	// the model's answer differs: a failure that one of the code's four rank gaps causes, and never an agreement. It
-	// is one only on a base whose CompareRank lacks INFRA-6648's one rank (rankBase).
+	// is one only on a base whose CompareRank lacks the one board order (rankBase).
 	knownRankFailure
 	// differs: the code gives another answer, which fails the replay.
 	differs
@@ -1172,7 +1171,7 @@ func answersOf[T any](c controlVerdicts, view func(modelVerdict) (T, bool)) (ran
 // where there is one (hasControl), and the gap of a known failure (rankCause). A difference is a known failure only
 // where the code gives the code rule's answer, and the control differs from the model only by the rank, so a
 // difference the rank does not cause, where the control's answer is the model's, always differs, also in a head or a
-// state that holds a known failure. On a base whose CompareRank has INFRA-6648's one rank (base.oneRank), a
+// state that holds a known failure. On a base whose CompareRank has the one board order (base.oneRank), a
 // difference the code's old rank would cause differs too, with the gap it would have been a known failure of: the
 // allowance of known failures holds only while the base keeps the old rank.
 func classify[T any](model, code T, control rankAnswers[T], hasControl bool, equal func(a, b T) bool, base rankBase) (rankOutcome, rankGap) {
@@ -1226,7 +1225,7 @@ var rankGaps = []rankGap{crossProjectGap, priorityGap, boardTieGap, blockedByGap
 // known failure logged, so stale posts compared again in later states log it once. A tally that keeps its known
 // failures (keep), one replay's among replays that run at once, logs none: kept holds each in the order the replay
 // met it, and merge logs them, so a test logs each known failure once, where a run of its replays one after another
-// would. base is the base's CompareRank as the probe found it (rankBase): on a base with INFRA-6648's one rank no
+// would. base is the base's CompareRank as the probe found it (rankBase): on a base with the one board order no
 // difference is a known failure (classify, allowance).
 type rankTally struct {
 	compared, agreed, differed int
@@ -1312,7 +1311,7 @@ func knownByGap(known map[rankGap]int) string {
 // report logs what's denominators (Verification v33): every comparison, those that agreed, the known failures, a line
 // for each rank gap's, and the comparisons that differed otherwise; the base the probe found; and the full result,
 // which stays FAIL while a known failure remains, since a PASS of the test covers every comparison but the known
-// failures, and claims no more. On a base with INFRA-6648's one rank a known failure fails the test (allowance).
+// failures, and claims no more. On a base with the one board order a known failure fails the test (allowance).
 func (r *rankTally) report(t *testing.T, what string) {
 	t.Helper()
 	t.Logf("%s: %d comparisons: %d agree with the model; %d are known failures of the rank, none of them counted as agreement (%s); %d differ otherwise",
@@ -1326,7 +1325,7 @@ func (r *rankTally) report(t *testing.T, what string) {
 		return
 	}
 	if n := r.knownFailures(); n > 0 {
-		t.Logf("%s, full conformance: FAIL: %d comparisons give the rank control's verdict, not the model's, until INFRA-6648's change to CompareRank is on the base; this test's result covers every other comparison and claims no full conformance (Verification v33)",
+		t.Logf("%s, full conformance: FAIL: %d comparisons give the rank control's verdict, not the model's, while the base's CompareRank keeps the old rank; this test's result covers every other comparison and claims no full conformance (Verification v33)",
 			what, n)
 		return
 	}
@@ -1334,29 +1333,29 @@ func (r *rankTally) report(t *testing.T, what string) {
 }
 
 // allowance is an error where the tally counts a known failure of the rank on a base whose CompareRank has
-// INFRA-6648's one rank: the allowance of known failures holds only while the base keeps the old rank, so there each
+// the one board order: the allowance of known failures holds only while the base keeps the old rank, so there each
 // is a failure. classify gives none there; this holds every tally to it, however its known failures were counted.
 func (r *rankTally) allowance() error {
 	if n := r.knownFailures(); n > 0 && r.base.oneRank {
-		return fmt.Errorf("%d comparisons are counted as known failures of the rank (%s), and the base's CompareRank has INFRA-6648's one rank, so each is a failure", n, knownByGap(r.known))
+		return fmt.Errorf("%d comparisons are counted as known failures of the rank (%s), and the base's CompareRank has the one board order, so each is a failure", n, knownByGap(r.known))
 	}
 	return nil
 }
 
-// closedGap is what a difference adds where the code gives the rank control's answer on a base with INFRA-6648's one
-// rank (classify): the gap it would be a known failure of on a base with the old rank, and that it is a failure here.
+// closedGap is what a difference adds where the code gives the rank control's answer on a base with the one board
+// order (classify): the gap it would be a known failure of on a base with the old rank, and that it is a failure here.
 func closedGap(gap rankGap) string {
 	if gap == "" {
 		return ""
 	}
-	return fmt.Sprintf("; the code gives the rank control's answer, a known failure of the rank (%s) on the old rank, and a failure on this base, whose CompareRank has INFRA-6648's one rank", gap)
+	return fmt.Sprintf("; the code gives the rank control's answer, a known failure of the rank (%s) on the old rank, and a failure on this base, whose CompareRank has the one board order", gap)
 }
 
-// rankBase is the base's CompareRank as rankProbe found it when the test ran: whether it has INFRA-6648's one rank
-// (INFRA-6648, R1), ordering two issues at one board place by creation time, the earlier above, then by key (oneRank),
+// rankBase is the base's CompareRank as rankProbe found it when the test ran: whether it has the one board order,
+// ordering two issues at one board place by creation time, the earlier above, then by key (oneRank),
 // and what the probe wrote and found, for the log (found). The replays' allowance of known rank failures holds only
-// on a base without it, so it closes itself on whichever base first has both INFRA-6648's change and this test
-// (INFRA-6648, R7): there a difference the code's old rank would cause is a failure (classify, allowance).
+// on a base without it. On a base with that order a difference the code's old rank would cause is a failure
+// (classify, allowance).
 type rankBase struct {
 	oneRank bool
 	found   string
@@ -1369,7 +1368,7 @@ var baseRank = sync.OnceValue(rankProbe)
 // one created an hour before another whose key is earlier in byte order, and two created at one time. The base has the
 // one rank where the one created first ranks above, and, created at one time, the earlier key does, each both ways
 // round. It builds each DeliveryRank by reflection (writeOwnRank), so it compiles against a DeliveryRank that holds
-// the board rank alone (the base before INFRA-6648's change) and against one that holds an own rank with its creation
+// the board rank alone (a base with the old comparator) and against one that holds an own rank with its creation
 // time too (after it, Ranked): the key, the board rank and the creation time go into whichever fields the base has.
 func rankProbe() rankBase {
 	early := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
@@ -1388,7 +1387,7 @@ func rankProbe() rankBase {
 	b := rankBase{oneRank: byCreation && byKey}
 	rank := "the old rank, so a difference its rank gaps cause is a known failure of the rank"
 	if b.oneRank {
-		rank = "INFRA-6648's one rank, so no difference is a known failure of the rank"
+		rank = "the one board order, so no difference is a known failure of the rank"
 	}
 	b.found = fmt.Sprintf("the probe wrote DeliveryRank's %s for two issues of one project and priority at one board place; CompareRank ranks the one created first above one with an earlier key: %t, and of two created at one time the earlier key above: %t; the base's CompareRank has %s",
 		strings.Join(wrote, ", "), byCreation, byKey, rank)
@@ -1523,7 +1522,7 @@ const modelNoPriority = 5
 const modelReadGap = 1
 
 // The results a check can have at the model's checks head (merge_window.qnt, CHECK_RESULTS; the window's spec at
-// version 41, R2). The code on the base reads only a failure: a check running or missing is not failed to it.
+// version 41, R2). Ready requires every required check passed; a running or missing check is not passed.
 const (
 	modelPassed  = "passed"
 	modelFailed  = "failed"
@@ -1561,9 +1560,9 @@ var modelNow = time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 var modelIssueKeys = []string{"", "A", "ACME-1", "ACME-2", "ACME-3", "B", "EXAMPLE-1"}
 
 // modelCreatedAt is when the model's issue key was created: an hour apart, in modelIssueKeys' order, before
-// modelNow. So two issues at one board place rank in the model's order of creation, the one board order's
-// (INFRA-6648, R1), wherever the code's snapshot holds a creation time, and their keys never decide. A key the model's
-// CREATED does not order has none.
+// modelNow. Two issues at one board place rank by creation time, then key, wherever the code's snapshot
+// holds a creation time. Their keys never decide because each creation time is distinct.
+// A key the model's CREATED does not order has none.
 func modelCreatedAt(key string) (time.Time, error) {
 	i := slices.Index(modelIssueKeys, key)
 	if i < 0 {
@@ -1608,7 +1607,7 @@ var modelPullUnread = map[string]string{"reviews": mergewindow.UnreadReviews, "c
 // and base GitHub answered for (delivery/window_facts.go).
 //
 // Each issue is created at its place in the model's order of creation (modelCreatedAt), written into whichever field
-// of IssueFacts holds a creation time (writeOwnRank): the base before INFRA-6648's change holds none, so its
+// of IssueFacts holds a creation time (writeOwnRank): a base with the old comparator holds none, so its
 // CompareRank ranks two issues at one board place equal, a known failure of the rank.
 //
 // The queue cap is the repository's setting (QueueCaps.Apply), none where the model's is 0. The model's
@@ -1920,7 +1919,7 @@ func (c *modelReplayCount) summary(t *testing.T, what string) {
 	t.Logf("%s, the admission list: %d heads compared: %d agree with the entries the model's verdict implies; %d where the model's verdict cannot say whether the cap judged the head, each Not judged on a rank alone, and the code lists all or none of them; %d are known failures of the rank (%s); %d differ otherwise",
 		what, a.compared, a.agreed, a.undecided, a.knownFailures(), knownByGap(a.known), a.differed)
 	if n := a.knownFailures(); n > 0 && c.rank.base.oneRank {
-		t.Errorf("%s, the admission list: %d heads are counted as known failures of the rank (%s), and the base's CompareRank has INFRA-6648's one rank, so each is a failure",
+		t.Errorf("%s, the admission list: %d heads are counted as known failures of the rank (%s), and the base's CompareRank has the one board order, so each is a failure",
 			what, n, knownByGap(a.known))
 	}
 	c.rank.report(t, what)
@@ -2027,8 +2026,8 @@ type (
 		facts                             modelFacts
 		code, oneOrder, ownBoard, ownRank map[int]modelVerdict
 	}
-	// controlVerdicts is a head's verdict under each rule of the rank control: the window's code's rank until
-	// INFRA-6648's change to CompareRank (code), the code's with two projects' issues of one priority in one board order
+	// controlVerdicts is a head's verdict under each rule of the rank control: the retained old comparator
+	// (code), the code's with two projects' issues of one priority in one board order
 	// (oneOrder), the model's rule with no blocked_by rule and two issues at one board place equal (ownBoard), and the
 	// model's rule with no blocked_by rule (ownRank).
 	controlVerdicts struct{ code, oneOrder, ownBoard, ownRank modelVerdict }

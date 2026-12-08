@@ -8,7 +8,7 @@ the trace it writes (ITF). In the copy, each literal the fast modules import is 
 (`Set().chooseSome()`) that no run evaluates, so the copy typechecks whatever the committed literals hold. The output
 is deterministic: record fields, set members and map entries are sorted.
 
-Run it with the pinned Quint as $QUINT, or on PATH, and its QUINT_HOME exported (tests/models/README.md, "Tools"):
+Run it with the pinned Quint as $QUINT, or on PATH, and its QUINT_HOME exported (tests/models/README.md, "Run a model"):
 
     python3 tests/models/merge-window/generate_fast_starts.py
 

@@ -4,7 +4,7 @@ package api
 // POST /api/v1/projects/{key}/results, and the read beside it (R12 of the spec). The job holds one
 // of two credentials, and this route is the one route either reaches (routeDecl.ResultsScope): a
 // results token the secrets broker minted for its run (ciphertoken.Caller.ResultsOnly), or its own
-// GitHub Actions OIDC token (actions_token.go, R5 of INFRA-6586's spec). Dispatch takes who wrote
+// GitHub Actions OIDC token (actions_token.go). Dispatch takes who wrote
 // the result and what it is for from that credential, from GitHub and from the spec files at the
 // result's commit; the body says only what the job observed. The recorder of a result is the run,
 // and no person: the broker's result entry names a person, whom nobody authenticated for this
@@ -179,7 +179,7 @@ const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
 const actionsDeepWorkflow = ".github/workflows/formal-models-deep-jobs.yaml"
 
 // recordActionsTokenResult judges and writes input, the result a CI job's own GitHub Actions token
-// of run wrote (R5 of INFRA-6586's spec). An ordinary run writes at its check run's head_sha. A deep
+// of run wrote. An ordinary run writes at its check run's head_sha. A deep
 // run is narrower: a schedule or workflow_dispatch run whose workflow_ref and job_workflow_ref both
 // name actionsDeepWorkflow may write the result of a commit that its own commit contains, because
 // its build Job finished after the default branch advanced. The checks run in this order, each

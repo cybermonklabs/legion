@@ -434,3 +434,40 @@ func TestApprovalCarry(t *testing.T) {
 		}
 	})
 }
+
+// DismissAll revokes the exact standing reviews, not an earlier review by the same account.
+// The reconcile reads their history through the fake GitHub before the snapshot consumes it.
+func TestAllActiveDismissalsRevokeOnlyTheirApprovalHistoryReads(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	first := h.Origin.SHA("main")
+	head := h.Commit(first, "change after the first approval", map[string]string{"approval-history.txt": "a newer head\n"})
+	h.Issue("ACME-1", "ACME", 2, "A")
+	h.Open(1, "ACME-1", head, "b1", "main")
+	h.ApproveAs(1, "alice", first) // Review 1 stays in history, but is no longer the latest opinion.
+	h.ApproveAs(1, "alice", head)  // Review 2 is already dismissed before DismissAll.
+	h.Dismiss(1)
+	h.ApproveAs(1, "bill", head) // Review 3 is the only active opinion DismissAll selects.
+	h.DismissAll(1)
+	h.DismissAll(1)
+	h.ApproveAs(1, "carol", head) // Review 4 makes the pull request a subject of the history read.
+	h.Reconcile()
+	snapshot, err := h.Evaluator.Load(t.Context(), mergewindowtest.Repo, h.Clock.Now())
+	if err != nil || len(snapshot.PullRequests) != 1 {
+		t.Fatalf("read the reconciled approval history: %+v (%v)", snapshot, err)
+	}
+	p := snapshot.PullRequests[0]
+	if len(p.Approvals) != 1 || p.Approvals[0].Reviewer != "carol" || p.Approvals[0].ReviewID != 4 {
+		t.Fatalf("standing approvals after all-active dismissal = %+v; want only carol's new review 4", p.Approvals)
+	}
+	if len(p.ApprovalReads) != 2 ||
+		!slices.ContainsFunc(p.ApprovalReads, func(r mergewindow.Approval) bool {
+			return r.Reviewer == "alice" && r.ReviewID == 1 && r.Commit == first
+		}) ||
+		!slices.ContainsFunc(p.ApprovalReads, func(r mergewindow.Approval) bool { return r.Reviewer == "carol" && r.ReviewID == 4 && r.Commit == head }) {
+		t.Fatalf("historical independent reads = %+v; want unselected review 1 and new review 4, never dismissed reviews 2 or 3", p.ApprovalReads)
+	}
+	if p.FirstApproved != first {
+		t.Fatalf("the historical first-approved boundary = %q; want %s, not the newer head %s", p.FirstApproved, first, head)
+	}
+}
