@@ -163,6 +163,11 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	}
 	back := client.Connection().StatusChanged(natsgo.CONNECTED)
 	hub.Restore()
+	// nats.go waits its ReconnectWait (1 s, bus's connect.go) between dials of a connection that
+	// is reconnecting; the row ends that wait so the main connection dials the restored proxy now.
+	if err := client.Connection().ForceReconnect(); err != nil {
+		t.Fatalf("have nats.go reconnect the main connection: %v", err)
+	}
 	testwait.Receive(t, "the main connection to reconnect after the proxy's restore", back)
 	// Nothing advances the retry clock, so even relayRetryFirst would prevent this exact
 	// frame from arriving. Receipt without any advance proves the restart took no backoff.

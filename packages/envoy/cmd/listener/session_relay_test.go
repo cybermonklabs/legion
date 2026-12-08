@@ -1441,6 +1441,10 @@ func TestARelayWhosePullFailedBeforeItFoundItsSessionGoneStillSaysItsHandOver(t 
 	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
 	// it holds, before the row takes the session away. It is set before the relay starts.
 	rig.relays.receiptWait = 30 * time.Second
+	// The relay's retry waits are on a fake clock the row moves, so the run waits out the retry
+	// after its failed restart only once the row has lapsed the session's record.
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock = fake
 	rig.relays.setOwned(true)
 	sessionID := "ses_relay_failed_pull_gone_" + id.New()
 	// A nil answer leaves the stand-in silent, so the frame stays outstanding and its message
@@ -1453,17 +1457,22 @@ func TestARelayWhosePullFailedBeforeItFoundItsSessionGoneStillSaysItsHandOver(t 
 
 	// Closing the listener's own session-consumer connection ends the relay's pull, and leaves the
 	// hand-over nothing to reach the server with. The relay logs the pull's end before it
-	// restarts, so the record is lapsed only once that line names it; the restart then fails on the
-	// closed connection and the run keeps the pull and its frame.
+	// restarts; the restart then fails on the closed connection, and the run keeps the pull and its
+	// frame and waits out its retry, relayRetryFirst on the fake clock. That wait armed is the run
+	// past its restart's failure and past the lookup before that restart, which read the session
+	// there, so the record is lapsed only then.
 	rig.deps.consumers.close()
 	const pullLost = "session relay pull lost with its connection; restarting at the ack floor at once"
 	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+pullLost, func() bool {
 		return len(linesIn(rig.harness.logs.String(), pullLost, map[string]any{"session_id": sessionID})) > 0
 	})
+	retry := fake.Now().Add(relayRetryFirst)
+	fake.AwaitArmedAt(t, "the relay's retry wait after its restart failed on the closed connection", retry)
 	// Moving the clock past the record's age lapses it out of the cache with no watch event, so the
-	// run's own lookup reads the session gone while its context is still live and the loop has not
-	// cancelled it.
+	// run's own lookup after its retry wait reads the session gone while its context is still live
+	// and the loop has not cancelled it.
 	clock.advance(3 * session.GoneHorizon)
+	fake.Set(retry)
 
 	const failed = "session relay stopped; it could not give the server back every message it held, and the session has no record, so nothing relays it; the messages it held stand on the session's consumer, those it could not give back only once their ack wait passes, and nobody is delivered them where a stop or a reap deleted that consumer with the record"
 	awaitLogLine(t, rig, failed)
@@ -1585,6 +1594,10 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
 	// it holds, before the row takes the session away. It is set before the relay starts.
 	rig.relays.receiptWait = 10 * time.Minute
+	// The relay's retry waits are on a fake clock the row moves, so the retry after the pull that
+	// ends below is waited out only when the row ends it. It is set before the relay starts too.
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock = fake
 	sessionID := "ses_relay_pull_down_handover_" + id.New()
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	agent := contracts.LegacyAgentSubject(sessionID)
@@ -1674,12 +1687,23 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 	if failure, _ := ended[0]["error"].(string); !strings.Contains(failure, bus.ErrReconnecting.Error()) {
 		t.Fatalf("the pull of session %s ended with error %q, want the publish of its next pull request refused while its connection reconnects (%q):\n%v", sessionID, failure, bus.ErrReconnecting, ended[0])
 	}
+	// The ended pull's retry wait, relayRetryFirst on the relay's fake clock, comes first; the row
+	// ends it, and the restart after it waits for the main connection.
+	retry := fake.Now().Add(relayRetryFirst)
+	fake.AwaitArmedAt(t, "the relay's retry wait after its pull ended", retry)
+	fake.Set(retry)
 	// The restart holds its turn (relayRestartLimit) while it waits for the main connection, and
 	// takes it only once relayNATS has returned: the run has dealt with the ended pull, a detach of
 	// it included, while the session-consumer connection was still down.
 	waitFor(t, "the relay's restart to be under way", func() bool { return len(rig.relays.restarts) == 1 })
 
 	link.Restore()
+	// nats.go waits its ReconnectWait (1 s, bus's connect.go) between dials of a connection that
+	// is reconnecting; the row ends that wait so the session-consumer connection dials the
+	// restored proxy now.
+	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
+		t.Fatalf("have nats.go reconnect the session-consumer connection: %v", err)
+	}
 	waitFor(t, "the listener's session-consumer connection to reconnect", func() bool { return consumerCall() == nil })
 	if client.Connected() {
 		t.Fatal("the main connection is back while its proxy is cut, so a restart could have started the next pull")
