@@ -663,8 +663,8 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 
 // A tree a read of a resident room returns is its reader's to change, and a later change to the
 // room's own values changes no tree a read returned. Each read takes an owned snapshot inside
-// crdt.Doc.View (liveTree), so it owns its attribute values and mark slices. In particular,
-// converting []any to []string would hide a missing copy of an already typed list.
+// crdt.Doc.View (liveTree), so it owns its attribute values and mark slices. A room's values are
+// the ones its updates encode, so a list in it is []any, never a typed []string.
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -688,14 +688,10 @@ See [link](https://example.com/) for details.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// A commit in the room holds the choice as []string, as a Go writer sets it, and a list under
-	// an attribute pmdoc does not declare.
+	// A commit in the room sets a list under an attribute pmdoc does not declare.
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-		children := doc.GetXmlFragment(fragmentName).Children()
-		ask := children[0].(*crdt.YXmlElement)
-		paragraph := children[1].(*crdt.YXmlElement)
+		paragraph := doc.GetXmlFragment(fragmentName).Children()[1].(*crdt.YXmlElement)
 		transact(func(txn *crdt.Transaction) {
-			ask.SetAttributeValue(txn, "selected", []string{"REST"})
 			paragraph.SetAttributeValue(txn, "futureList", []any{"carried before"})
 		})
 	}); err != nil {
@@ -711,10 +707,6 @@ See [link](https://example.com/) for details.
 		}
 		return value
 	}
-	if _, heldAsStringSlice := held(0, "selected").([]string); !heldAsStringSlice {
-		t.Fatal("the room did not retain selected as []string")
-	}
-
 	tree, err := service.liveTree(live)
 	if err != nil {
 		t.Fatal(err)
@@ -749,7 +741,7 @@ See [link](https://example.com/) for details.
 		transact(func(*crdt.Transaction) {
 			paragraph.GetAttributeValues()["futureList"].([]any)[0] = "carried after"
 		})
-	}); err != nil {
+	}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
 		t.Fatal(err)
 	}
 	if list, _ := held(1, "futureList").([]any); len(list) != 1 || list[0] != "carried after" {

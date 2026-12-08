@@ -1282,6 +1282,32 @@ func liveCommitRows() []liveCommitRow {
 				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}},
 				both:    func(t *testing.T) { room.stream.requireOrigins(t, from, originPeer) }}
 		}},
+		{name: "a browser edit followed by a decision id change with a nested reading", run: func(t *testing.T) classifiedRow {
+			fixture := identifiedFixture(t, classifiedProse+"\n"+classifiedAsk+"\n"+
+				"::::decision{#d1}\nWe chose Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n")
+			ids := topBlockIDs(fixture)
+			room := newClassifiedRoom(t, fixture)
+			room.load(t)
+			peer := room.connect(t, "alice")
+			from, touchesFrom := room.marks(t)
+			typeAsPeer(t, peer, typeInto("Typed ", ids[2]))
+			room.stream.awaitEntries(t, from+1)
+			// Rereading the renamed decision must replace its cached id and keep its nested reading.
+			typeAsPeer(t, peer, renameBlock("d1", "d2"))
+			room.stream.awaitEntries(t, from+2)
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
+				touches: []touchExpect{{blocks: []string{ids[2]}}, {blocks: []string{"d2"}}},
+				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}, {{ID: "d2", Kind: "changed"}}},
+				both: func(t *testing.T) {
+					room.stream.requireOrigins(t, from, originPeer, originPeer)
+					for index, want := range [][]string{{"d1", "r1", "scope"}, {"d2", "r1", "scope"}} {
+						entry := room.stream.entries[from+index]
+						if !slices.Equal(entry.rendering.asks, want) || entry.rendering.verdict != "inside" {
+							t.Errorf("%s, want the credited ids %q inside the schema", describeEntry(from+index, entry), want)
+						}
+					}
+				}}
+		}},
 		{name: "the apply of a published agent edit", exercises: publishedWriteRows, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
@@ -1734,6 +1760,36 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
+		{name: "InjectEmptiedTaskForTest", exercises: []string{"Service.InjectEmptiedTaskForTest"}, run: func(t *testing.T) classifiedRow {
+			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
+			room.load(t)
+			from, _ := room.marks(t)
+			if err := room.service.InjectEmptiedTaskForTest(context.Background(), room.artifactID); err != nil {
+				t.Fatalf("inject the emptied task: %v", err)
+			}
+			room.stream.awaitEntries(t, from+1)
+			// The hook appends one task list after the fixture's blocks, with a block id it mints:
+			// read from the room's last top-level block.
+			live := room.live(t)
+			fragment := live.GetXmlFragment(fragmentName)
+			var appended string
+			live.View(func(view *crdt.ApplyView) {
+				children := view.XMLChildren(fragment)
+				if last, ok := children[len(children)-1].(*crdt.YXmlElement); ok {
+					value, _ := view.XMLAttribute(last, pmdoc.BlockIDAttr)
+					appended, _ = value.(string)
+				}
+			})
+			if appended == "" {
+				t.Fatal("the room's last top-level block carries no block id after the hook appended its task list")
+			}
+			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: appended, Kind: "inserted"}}}, both: func(t *testing.T) {
+				room.stream.requireOrigins(t, from, originApply)
+				if entry := room.stream.entries[from]; !entry.changed || entry.rendering.verdict != "inside" {
+					t.Errorf("%s, want a content change inside the schema", describeEntry(from, entry))
+				}
+			}}
+		}},
 		{name: "the bootstrap from the store", exercises: []string{"decodeStoredState", "Service.onLoadDocument"}, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
@@ -2080,28 +2136,33 @@ var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", 
 // that is no room's, with the document and where it comes from. A function named here that the
 // tree lacks is no failure: the production commits change the list.
 var nonRoomCommitSites = map[string]string{
-	"storedHistoryHolds":                           "a document of the stored history it folds",
-	"stateTree":                                    "a fresh copy of a read point's encoded state",
-	"refuseUndecodable":                            "a fresh copy of the write's fork's encoded state",
-	"Service.rebuildFork":                          "the write's fork it rebuilds",
-	"lostWithSharedUpdates":                        "a scratch document of the write's base and the answers",
-	"Service.mergedSinceRead":                      "a scratch document merging the write's fork with the stored state",
-	"Service.applyLiveOperation":                   "the write's fork",
-	"Service.applyMargin":                          "the margin write's fork",
-	"Service.ReplaceText":                          "a scratch document of the replacement",
-	"Service.storedWithUpdates":                    "a stored document's decode with the room's unstored updates",
-	"refuseUpdateItemCap":                          "a fresh copy of the update it checks",
-	"roomShadow.applyLocked":                       "a write's shadow, a fork of the room",
-	"renderedReplica.takeLocked":                   "the base's rendered replica, a copy of the room (the base tree only)",
-	"renderedReplica.start":                        "the base's rendered replica, a copy of the room (the base tree only)",
-	"snapshotDocument":                             "a copy of the room (the base tree only)",
-	"Service.lostAtStoredHead":                     "a stored document's decode",
-	"AppendRenderOnlySchemaViolationForTest":       "a fresh document whose update it appends to the store",
-	"AppendStoredChangeForTest":                    "a stored document's decode, written back to the store",
-	"appendSchemaInvalidUpdate":                    "a fresh document whose update it appends to the store",
-	"appendTextEmbed":                              "a stored document's decode, written back to the store",
-	"encodeDocumentTreeHolding":                    "a fresh document it encodes a tree from",
-	"servicePersistenceAdapter.StoreUpdateContext": "a fresh copy of the update it checks",
+	"storedHistoryHolds":         "a document of the stored history it folds",
+	"stateTree":                  "a fresh copy of a read point's encoded state",
+	"refuseUndecodable":          "a fresh copy of the write's fork's encoded state",
+	"Service.rebuildFork":        "the write's fork it rebuilds",
+	"lostWithSharedUpdates":      "a scratch document of the write's base and the answers",
+	"Service.mergedSinceRead":    "a scratch document merging the write's fork with the stored state",
+	"Service.applyLiveOperation": "the write's fork",
+	"Service.applyMargin":        "the margin write's fork",
+	// The decisions step's three writes rewrite the fork applyDecisionsStep's applyLiveOperation
+	// hands their callback; the room takes the write's publish (publishLiveWrite).
+	"issueRestore.writeDecisionsDocument":         "the decisions step's write's fork (applyDecisionsStep)",
+	"issueRestore.writeSpec":                      "the decisions step's write's fork (applyDecisionsStep)",
+	"issueRestore.writePresentDocuments":          "the decisions step's write's fork (applyDecisionsStep)",
+	"Service.ReplaceText":                         "a scratch document of the replacement",
+	"Service.storedWithUpdates":                   "a stored document's decode with the room's unstored updates",
+	"refuseUpdateItemCap":                         "a fresh copy of the update it checks",
+	"roomShadow.applyLocked":                      "a write's shadow, a fork of the room",
+	"renderedReplica.takeLocked":                  "the base's rendered replica, a copy of the room (the base tree only)",
+	"renderedReplica.start":                       "the base's rendered replica, a copy of the room (the base tree only)",
+	"snapshotDocument":                            "a copy of the room (the base tree only)",
+	"Service.lostAtStoredHead":                    "a stored document's decode",
+	"AppendRenderOnlySchemaViolationForTest":      "a fresh document whose update it appends to the store",
+	"AppendStoredChangeForTest":                   "a stored document's decode, written back to the store",
+	"appendSchemaInvalidUpdate":                   "a fresh document whose update it appends to the store",
+	"appendTextEmbed":                             "a stored document's decode, written back to the store",
+	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
+	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
 }
 
 // commitNothingApplies are the functions whose Server.Apply commits nothing to the room: each
