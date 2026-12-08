@@ -182,6 +182,17 @@ func TestDispatchMakesAPrivateDatabase(t *testing.T) {
 	require.Equal(t, "aurora-postgresql", children["dispatch-db"].Inputs["engine"].StringValue())
 }
 
+// The bootstrap signs in as the master and sends the login's password in its CREATE and ALTER
+// ROLE, so on a server the component holds no CA for it still refuses plain text, which psql's
+// own default, sslmode=prefer, falls back to. The oracle holds the verified form on an RDS host.
+func TestDispatchBootstrapRefusesPlainTextOutsideRDS(t *testing.T) {
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+	script := children["dispatch-bootstrap-task"].Inputs["containerDefinitions"].StringValue()
+	require.Contains(t, script, `export PGSSLMODE=require\n`)
+	require.NotContains(t, script, "BEGIN CERTIFICATE", "a host outside RDS gets no RDS root")
+}
+
 // Each child of an adopted component takes over the root-level resource of its own name and type,
 // which is what moves a deployment onto the component with no change in AWS.
 func TestDispatchAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {

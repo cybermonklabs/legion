@@ -4029,6 +4029,15 @@ names are unique across the whole partition, so with no `namePrefix` each bucket
 `-<account id>-<region>` (`dispatch-files-000000000000-us-west-2`); with a `namePrefix` the names are
 exactly `<namePrefix><N>-<part>`.
 
+The bootstrap signs in as the master and sends the login's password in its `CREATE ROLE` and
+`ALTER ROLE`, so it never connects in plain text, which psql's own default, `sslmode=prefer`, falls
+back to: on a server whose endpoint is under `.rds.amazonaws.com` it verifies the server against
+that region's RDS roots, which the component writes into the task (`sslmode=verify-full`), and on
+any other server, for which the component holds no CA, it requires an encrypted connection
+(`sslmode=require`). Every other task reads `DATABASE_URL`, which requires an encrypted connection
+and verifies no server: the restore and the backup's dump run a `postgres` image, which ships no RDS
+root to verify one with.
+
 On the tailnet, the sidecar keeps its node's state on an EFS file system of its own and joins once
 as a node that outlives its task, and the service runs one task at a time (maximum 100%, minimum
 healthy 0%), so a deploy never starts a second node that would take a suffixed name and leave
@@ -4147,6 +4156,13 @@ refusals, its 5xx answers, its targets, the store's capacity and a missing dump.
 child is `<N>-<part>`; physical names are `<namePrefix><N>[-<part>]`. It needs an `aws` and a
 `command` provider. Given only `image` and `tailnet` it makes its own VPC, ECS cluster, store, keys,
 roles and alarm topic, with sign-in off and no Kubernetes callers.
+
+The default bootstrap gives the dump's login, `agent_secrets_backup`, `SELECT` on what the broker
+keeps in `public` of `agent_secrets`, now and through default privileges later, and takes
+`pg_read_all_data` away from it: that role reads every database on the server, and the login's
+`rds-db:connect` names the server and the user rather than a database, so on a server that also
+holds another application's database (`existingDatabase`) the dump's login would read that one
+too.
 
 ### Inputs
 

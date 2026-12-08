@@ -67,6 +67,10 @@ func percentEncode(s string) string {
 	return out.String()
 }
 
+// rdsHostSuffix is the domain every RDS endpoint is under, which is how the bootstrap knows a host
+// the RDS CA bundle holds a root for.
+const rdsHostSuffix = ".rds.amazonaws.com"
+
 // dispatchBootstrapTemplate is the bootstrap task's shell, kept in a file of its own: it is
 // production's database bootstrap, not a Go test's database, so the module's textcheck rules for
 // a database a Go test creates do not read it.
@@ -81,8 +85,10 @@ var dispatchBootstrapTemplate = template.Must(template.New("dispatch_bootstrap.s
 // enabling pgvector in it. Each role is a psql variable named by its index, never by the role's own
 // name: a role named dispatch_password, dispatch_username or dispatch_database would otherwise take
 // the variable the template sets after it, and the GRANT would name the login's password as a role,
-// which PostgreSQL prints back in the error the bootstrap's log keeps.
-func bootstrapScript(connectRoles []string) string {
+// which PostgreSQL prints back in the error the bootstrap's log keeps. bundle, the RDS roots of the
+// task's region, is empty for a host outside RDS, which the component holds no CA for: the session
+// is then encrypted and unverified, as it was, rather than refused.
+func bootstrapScript(bundle string, connectRoles []string) string {
 	sets, vars, places := "", make([]string, len(connectRoles)), make([]string, len(connectRoles))
 	for i, r := range connectRoles {
 		name := "connect_role_" + strconv.Itoa(i)
@@ -94,9 +100,17 @@ func bootstrapScript(connectRoles []string) string {
 		grant = "SELECT format('GRANT CONNECT ON DATABASE %I TO " + strings.Join(places, ", ") + "', :'dispatch_database', " +
 			strings.Join(vars, ", ") + ") \\gexec\n"
 	}
+	// psql's default, sslmode=prefer, falls back to plain text, and this session sends the login's
+	// password in its CREATE and ALTER ROLE: it is encrypted on every server, and verified on one
+	// whose roots the component holds.
+	tls := "export PGSSLMODE=require\n"
+	if bundle != "" {
+		tls = "cat > " + rdsCABundleFile + " <<'PEM'\n" + bundle + "\nPEM\n" +
+			"export PGSSLMODE=verify-full PGSSLROOTCERT=" + rdsCABundleFile + "\n"
+	}
 	var out strings.Builder
-	if err := dispatchBootstrapTemplate.Execute(&out, struct{ Sets, Grant string }{sets, grant}); err != nil {
-		panic(err) // the template takes two strings and calls nothing, so it cannot fail
+	if err := dispatchBootstrapTemplate.Execute(&out, struct{ Bundle, Sets, Grant string }{tls, sets, grant}); err != nil {
+		panic(err) // the template takes three strings and calls nothing, so it cannot fail
 	}
 	return out.String()
 }
@@ -165,12 +179,22 @@ func (b *dispatchBuild) newBootstrap() error {
 					return "", fmt.Errorf("%s %s: existingDatabaseServer.connectRoles holds %q, which is not a PostgreSQL role name", dispatchType, s.name, r)
 				}
 			}
+			// The bootstrap signs in as the master, so its session carries that password: on an RDS
+			// host it verifies the server with that region's roots, which this task's image, a
+			// plain postgres image, does not ship.
+			bundle := ""
+			if strings.HasSuffix(v[0].(string), rdsHostSuffix) {
+				var err error
+				if bundle, err = regionCABundle(v[5].(string)); err != nil {
+					return "", err
+				}
+			}
 			return core.PyJSON([]core.Object{{
 				{Key: "name", Value: container},
 				{Key: "image", Value: postgresImage},
 				{Key: "essential", Value: true},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-				{Key: "command", Value: []string{bootstrapScript(roles)}},
+				{Key: "command", Value: []string{bootstrapScript(bundle, roles)}},
 				{Key: "environment", Value: []core.Object{
 					environment("DISPATCH_DB_HOST", v[0].(string)),
 					environment("DISPATCH_DATABASE", s.databaseName),
