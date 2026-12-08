@@ -855,6 +855,14 @@ const cases: {
     source,
     hits: ["outside-the-set status"],
   })),
+  // A reducer's dispatch writes the state the member draws, as a useState setter does.
+  {
+    name: "status words a status member draws through a useReducer dispatch fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useEffect, useReducer} from "react"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [label, send] = useReducer((_, next) => next, ""); useEffect(() => { send(statusLabel(status)); }, [status]); return <span>{label}</span>; }',
+    hits: ["outside-the-set status"],
+  },
   // What the status words rule accepts, and the transfers it cannot read, which it names.
   {
     name: "a status member's status words in a TruncatedText inside StatusPill are no hit",
