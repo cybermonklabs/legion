@@ -892,7 +892,7 @@ func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testin
 	if err != nil || !ok {
 		t.Fatalf("claim initial settlement = (%+v, %t, %v), want claimed state", claimed, ok, err)
 	}
-	released, err := s.ReleaseClaim(key, claimed.Generation)
+	released, err := s.ReleaseClaim(key, claimed.Generation, claimed.Claim.ClaimedAt)
 	if err != nil || !released {
 		t.Fatalf("release settlement claim = (%t, %v), want released", released, err)
 	}

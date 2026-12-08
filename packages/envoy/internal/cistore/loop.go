@@ -797,7 +797,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	}
 	if err := env.Validate(); err != nil {
 		logger.Error("checks invalid envelope", slog.String("error", err.Error()))
-		if _, releaseErr := store.ReleaseClaim(key, state.Generation); releaseErr != nil {
+		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
 		return publishEnded
@@ -821,7 +821,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			slog.String("topic", env.Topic),
 			slog.String("sha", state.SHA),
 		)
-		if _, releaseErr := store.ReleaseClaim(key, state.Generation); releaseErr != nil {
+		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
 		return publishEnded

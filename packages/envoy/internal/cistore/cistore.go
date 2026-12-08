@@ -1704,13 +1704,12 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, claim
 // request, where the bucket holds one, still stands for it (ask). It keeps the record's
 // Generation and the claim's generation, hash and Verify, and writes a ClaimedAt of this store's
 // clock, past the one it replaces whatever the two clocks read, so the two never compare equal.
-// The earlier holder's reads then refuse the claim (ClaimStillHeld, refreshClaim, stopVerify), and
-// only one listener publishes the episode. A verify answer authorizes only a claim with more than
-// claimMargin of its life left (claimLive), and a takeover comes only once the whole window has
-// run out, so a publication of the earlier holder's that passed the authorization point is made
-// before the takeover. It answers the record as written, and false where the record no longer
-// carries such a claim: one its holder refreshed meanwhile, one another listener took over first,
-// or one of a record that has moved on.
+// The earlier holder's later reads refuse the claim (ClaimStillHeld, refreshClaim, stopVerify).
+// A publication already authorized can still finish after the takeover; ReleaseClaim and
+// MarkSettled also compare ClaimedAt, so its delayed completion cannot change the successor's
+// claim. It answers the record as written, and false where the record no longer carries such a
+// claim: one its holder refreshed meanwhile, one another listener took over first, or one of a
+// record that has moved on.
 func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
 	state, taken, err := s.casState(key, func(state *State) (bool, error) {
 		claim := state.Claim
@@ -1753,10 +1752,12 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 	return reclaimed, err
 }
 
-// ReleaseClaim clears this generation's claim after a failed publication.
-func (s *Store) ReleaseClaim(key string, generation uint64) (bool, error) {
+// ReleaseClaim clears the claim of generation as its caller last wrote it at claimedAt, after a
+// failed publication or a record overflow. A takeover or refresh changes ClaimedAt, so a delayed
+// release leaves that claim unchanged.
+func (s *Store) ReleaseClaim(key string, generation uint64, claimedAt int64) (bool, error) {
 	_, released, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.Generation != generation {
+		if state.Claim == nil || state.Claim.Generation != generation || state.Claim.ClaimedAt != claimedAt {
 			return false, nil
 		}
 		state.Claim = nil
@@ -1766,19 +1767,23 @@ func (s *Store) ReleaseClaim(key string, generation uint64) (bool, error) {
 	return released, err
 }
 
-// MarkSettled records a successfully published claim without changing its
-// generation. A re-arm that happened after publication keeps its newer snapshot
-// unsettled, but it must not erase the fact that the obsolete snapshot emitted.
-// published is the record the settlement was built from (ClaimStillHeld's read),
-// whose Generation is the claim's. A record it marks settled keeps the
+// MarkSettled records a successfully published claim only while the durable claim still matches
+// published's claim generation and ClaimedAt. If published has no claim, or the durable claim
+// belongs to another holder, it leaves the record unchanged. An observation that re-armed the
+// record without replacing its holder keeps its newer snapshot unsettled, but does not erase the
+// fact that the obsolete snapshot emitted. published is the record the settlement was built from
+// (ClaimStillHeld's read), whose Generation is the claim's. A record it marks settled keeps the
 // settlement's snapshot as SettledHash. A merge window run that landed after that
 // read moved no generation (applyCheckRun), so the settlement does not name it:
 // the mark then re-arms the record as such a run on a settled head does, and the
 // head settles again naming it, with no verify request (resettles).
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
+	if published.Claim == nil || published.Claim.Generation != generation {
+		return false, nil
+	}
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.Generation != generation {
+		if state.Claim == nil || state.Claim.Generation != generation || state.Claim.ClaimedAt != published.Claim.ClaimedAt {
 			return false, nil
 		}
 		state.EmittedCount++

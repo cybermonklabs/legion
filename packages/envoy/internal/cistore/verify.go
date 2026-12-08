@@ -556,7 +556,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 		// The record overflowed under the claim, which moves no snapshot: it never settles, so
 		// the claim is let go rather than asked about for ever.
 		z.dropWait(key, wait)
-		if _, err := z.store.ReleaseClaim(key, wait.generation); err != nil {
+		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimedAt); err != nil {
 			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
 		}
 		return

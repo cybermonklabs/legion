@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -173,4 +174,67 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 			t.Fatalf("on the answer to the episode's request %d the first listener published %d settlements and the second %d; want the second alone, once", h.request, h.pub.count(), pubB.count())
 		}
 	})
+}
+
+// A delayed completion belongs to the holder that started it, not a listener that took the same
+// generation over. Neither a failed publication's release nor a successful publication's mark
+// may change the successor's claim or its episode's one outstanding request.
+func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
+	for _, completion := range []string{"release", "mark"} {
+		t.Run(completion, func(t *testing.T) {
+			h := claimThatRunsOut(t)
+			b := openVerifyingStore(t, h.conn, h.fake)
+			waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
+			zb, pubB := testSummarizer(b, 0), &recPub{}
+			h.fake.Set(h.lapse)
+			now := h.lapse.UnixMilli()
+			zb.pass(pubB, logging.New("b"), now)
+			h.requireTakenAgain(t, zb, b, "B's takeover")
+			before, beforeRevision := recordRunsStored(t, b)
+			if before.Claim.ClaimedAt == h.claimed.Claim.ClaimedAt || before.SettledEmitted || pubB.count() != 0 {
+				t.Fatalf("B's takeover left claim %+v, settled %v and %d publications; want a different holder, unsettled and unpublished",
+					before.Claim, before.SettledEmitted, pubB.count())
+			}
+
+			var changed bool
+			var err error
+			switch completion {
+			case "release":
+				changed, err = h.s.ReleaseClaim(verifyRecordKey, h.claimed.Generation, h.claimed.Claim.ClaimedAt)
+			case "mark":
+				withoutClaim := h.claimed
+				withoutClaim.Claim = nil
+				if marked, err := h.s.MarkSettled(verifyRecordKey, withoutClaim); err != nil || marked {
+					t.Errorf("a publication with no claim marked B's record: %v, %v; want false, nil", marked, err)
+				}
+				changed, err = h.s.MarkSettled(verifyRecordKey, h.claimed)
+			}
+			if err != nil || changed {
+				t.Errorf("A's late %s = %v, %v; want false, nil after B took the claim over", completion, changed, err)
+			}
+			after, afterRevision := recordRunsStored(t, b)
+			if afterRevision != beforeRevision || !reflect.DeepEqual(after, before) {
+				t.Errorf("A's late %s changed B's record from revision %d to %d: before %+v (claim %+v), after %+v (claim %+v)",
+					completion, beforeRevision, afterRevision, before, before.Claim, after, after.Claim)
+			}
+			if request := storedRequest(t, b); request != h.request {
+				t.Errorf("A's late %s changed the outstanding request from %d to %d", completion, h.request, request)
+			}
+
+			answer(t, h.writer, h.request, h.s, b)
+			h.z.pass(h.pub, logging.New("a"), now)
+			zb.pass(pubB, logging.New("b"), now)
+			zb.pass(pubB, logging.New("b"), now)
+			if h.pub.count() != 0 || pubB.count() != 1 {
+				t.Errorf("on the original request %d's answer A published %d settlements and B %d; want B alone, once",
+					h.request, h.pub.count(), pubB.count())
+			}
+			settled, _ := recordRunsStored(t, b)
+			if settled.Claim != nil || settled.Generation != before.Generation || !settled.SettledEmitted ||
+				settled.EmittedCount != before.EmittedCount+1 || settled.SettledHash != before.Claim.Hash {
+				t.Errorf("B's publication left record %+v (claim %+v); want its generation %d settled once with no claim and snapshot %s",
+					settled, settled.Claim, before.Generation, before.Claim.Hash)
+			}
+		})
+	}
 }
