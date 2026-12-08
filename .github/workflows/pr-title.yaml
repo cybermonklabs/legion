@@ -117,7 +117,7 @@ jobs:
   pr-title:
     # The name's condition is the `if:` word for word (check-workflow-files.sh, rule 9). Without its
     # parentheses `&&` binds first, and a title-only edit's name would be the `changes.title` object.
-    name: ${{ (github.event.changes.title || github.event.changes.body) && 'pr-title' || 'pr-title (not run)' }}
+    name: pr-title
     if: (github.event.changes.title || github.event.changes.body)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
