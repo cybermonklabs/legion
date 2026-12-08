@@ -514,25 +514,15 @@ func rewriteGo(src []byte, pairs []renamePair, clause *renamePair) []byte {
 		if err != nil {
 			continue
 		}
-		for _, p := range pairs {
-			if p.oldImport == "" {
-				continue
-			}
-			var text string
-			switch {
-			case imported == p.oldImport:
-				text = strconv.Quote(p.newImport)
-				if p.oldName != "" && spec.Name == nil {
-					text = p.oldName + " " + text
-				}
-			case strings.HasPrefix(imported, p.oldImport+"/"):
-				text = strconv.Quote(p.newImport + strings.TrimPrefix(imported, p.oldImport))
-			default:
-				continue
-			}
-			replacements = append(replacements, replacement{fset.Position(spec.Path.Pos()).Offset, fset.Position(spec.Path.End()).Offset, text})
-			break
+		rewritten, p := rewriteImportPath(imported, pairs)
+		if p == nil {
+			continue
 		}
+		text := strconv.Quote(rewritten)
+		if imported == p.oldImport && p.oldName != "" && spec.Name == nil {
+			text = p.oldName + " " + text
+		}
+		replacements = append(replacements, replacement{fset.Position(spec.Path.Pos()).Offset, fset.Position(spec.Path.End()).Offset, text})
 	}
 	if len(replacements) == 0 {
 		return src
@@ -548,6 +538,18 @@ func rewriteGo(src []byte, pairs []renamePair, clause *renamePair) []byte {
 		}
 	}
 	return out
+}
+
+// rewriteImportPath uses the first matching module/package prefix. Callers with nested
+// prefixes put the longest first, so imports and tool directives use the same mapping.
+func rewriteImportPath(imported string, pairs []renamePair) (string, *renamePair) {
+	for i := range pairs {
+		p := &pairs[i]
+		if p.oldImport != "" && (imported == p.oldImport || strings.HasPrefix(imported, p.oldImport+"/")) {
+			return p.newImport + strings.TrimPrefix(imported, p.oldImport), p
+		}
+	}
+	return imported, nil
 }
 
 // nameByte is a byte that continues a path element; a needle matches only where the bytes on

@@ -1,0 +1,53 @@
+[
+  {
+    "path": "example.com/outside", "version": "v1.2.0",
+    "files": {
+      "go.mod": "module example.com/outside\n\ngo 1.24.0\n",
+      "outside.go": "package outside\n\nconst Version = \"v1.2.0\"\n"
+    }
+  },
+  {
+    "path": "example.com/outside", "version": "v1.9.0",
+    "files": {
+      "go.mod": "module example.com/outside\n\ngo 1.24.0\n",
+      "outside.go": "package outside\n\nconst Version = \"v1.9.0\"\n"
+    }
+  },
+  {
+    "path": "example.com/outside", "version": "v1.10.0",
+    "files": {
+      "go.mod": "module example.com/outside\n\ngo 1.24.0\n",
+      "outside.go": "package outside\n\nconst Version = \"v1.10.0\"\n"
+    }
+  },
+  {
+    "path": "example.com/tools", "version": "v1.0.0",
+    "files": {
+      "go.mod": "module example.com/tools\n\ngo 1.24.0\n",
+      "cmd/one/main.go": "package main\n\nfunc main() {}\n",
+      "cmd/two/main.go": "package main\n\nfunc main() {}\n",
+      "cmd/branch/main.go": "package main\n\nfunc main() {}\n"
+    }
+  },
+  {
+    "path": "example.com/fork", "version": "v1.1.0",
+    "files": {
+      "go.mod": "module example.com/fork\n\ngo 1.24.0\n",
+      "fork.go": "package replaced\n\nconst Value = 1\n"
+    }
+  },
+  {
+    "path": "example.com/mapfork", "version": "v1.0.0",
+    "files": {
+      "go.mod": "module example.com/mapfork\n\ngo 1.24.0\n",
+      "fork.go": "package mapreplaced\n\nconst Value = 2\n"
+    }
+  },
+  {
+    "path": "example.com/unused", "version": "v1.0.0",
+    "files": {
+      "go.mod": "module example.com/unused\n\ngo 1.24.0\n",
+      "unused.go": "package unused\n\nconst Value = 0\n"
+    }
+  }
+]

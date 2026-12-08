@@ -1,13 +1,15 @@
 # Structural moves and `legion-carry`
 
-A structural move renames files, splits a file into one file per entry, or extracts declarations into a new Go package, and changes no behaviour.
+A structural move renames files, splits a file into one file per entry, extracts declarations into a new Go package, or folds Go modules into a root module.
+A rename, a split or an extraction changes no behaviour.
+A module fold combines the folded modules' build lists and selects one version of each dependency, so code that built against a lower version of a dependency builds against the higher one.
 Each move ships a map, `tools/moves/registry/<id>/manifest.json`, and lands through the merge queue like any other pull request: no queue pause.
 Every open pull request then crosses the move with one local command, `legion-carry`, in its owner's own git checkout or jj workspace.
 
 The carry applies every map the target added since the branch's merge base B to B and to the branch head H, and merges the target U with T(H) over T(B) in one `git merge-tree`.
 The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
 
-This build handles `file_rename`, `file_split` and `go_decl_extract`.
+This build handles `file_rename`, `file_split`, `go_decl_extract` and `module_merge`.
 A build older than a kind's transform refuses that kind's maps as an `unsupported-kind` ("Build `legion-carry`", below).
 
 ## Build `legion-carry`
@@ -33,6 +35,7 @@ Remove the temporary directory when the merge attempt finishes or you stop.
 
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
+A `module_merge` also needs `go` on `PATH`, with support for the folded modules' Go versions and the `go mod edit -tool` and `-ignore` flags.
 A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 Its first run installs TypeScript from the `bun.lock` embedded in the binary into `legion-carry/` under your user cache directory, with `bun install --frozen-lockfile`, which checks it against the hash the lock records and reads npm's registry once.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
@@ -60,7 +63,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   The registry directory has the same name.
   Maps apply in the order of `main`'s first-parent history, never by ID; maps one merge brings at once (a stacked parent's carry merge) keep the order of that merge's second parent's history, and one commit that adds two maps is refused (`unordered-move-map`).
 
-- `kind` is `file_rename`, `file_split` or `go_decl_extract`; anything else is refused.
+- `kind` is `file_rename`, `file_split`, `go_decl_extract` or `module_merge`; anything else is refused.
 
 - A `file_rename` pairs each source (a file, or a directory and everything under it) with the destination at the same index.
   It moves every tracked path under the source, rewrites Go imports of the moved package and of the packages below it (the import path comes from the nearest `go.mod`), and, where the directory's last element changes, renames the package clause and names the import in each importer, so qualified references still compile.
@@ -76,8 +79,8 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   Files that land on one path with the same mode and the same bytes are the move already made.
   `legion-carry specifiers` prints what it reads and resolves ("See what the specifier pass reads", below).
 
-- `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
-  `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
+- `non_go_targets` selects the other files whose text it rewrites: each old import path, and for `file_rename` each source path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
+  `symbols` is for a `file_rename`'s references written relative to a module, as in `.github/go-legs.yaml`.
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
 
 - `reads`, `writes` and `non_go_targets` use [Git's pathspec dialect](https://git-scm.com/docs/gitglossary#def_pathspec).
@@ -90,7 +93,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   `writes` is the move's whole write set: the map test refuses any change outside it.
 
 - Paths are repository-relative, clean, and never leave the tree.
-  A destination under its own source, overlapping sources and an unknown field are refused.
+  A `file_rename` refuses a destination under its own source or overlapping sources; an unknown field is refused for every kind.
 
 ### A file split
 
@@ -187,6 +190,58 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
   With `aliases: false` every reference to a moved name, in the source package and in every Go file importing it, is rewritten to the destination package.
 
 - A tree whose source package holds none of the names, or only the forwarders a move left, is returned as it is: the move is made, or the tree predates the names.
+
+### A `module_merge` map
+
+```json
+{
+  "id": "20261210120000-root-module",
+  "kind": "module_merge",
+  "sources": ["a", "b"],
+  "module": "example.com/root",
+  "replace": ["example.com/dependency=example.com/fork@v1.0.0"],
+  "ignore": ["node_modules"],
+  "non_go_targets": ["BUILD.bazel"],
+  "writes": ["a", "b", "go.mod", "go.sum", "go.work", "go.work.sum", "BUILD.bazel"]
+}
+```
+
+- `sources` names the module-root directories to fold.
+  Nested module roots are allowed.
+  Files stay in their directories: module `example.com/old` in `a` becomes `example.com/root/a`.
+  Go imports throughout the tree and references in `non_go_targets` get the new module prefix.
+  Where old module paths overlap, the longest prefix wins.
+  Go strings that are not imports stay unchanged.
+
+- `module` is the new repository-root module path.
+  A `module_merge` has no `destinations`.
+  Only `module_merge` accepts `module`, `replace` and `ignore`.
+
+- `replace` holds arguments in the exact dialect of `go mod edit -replace`, `old[@version]=new[@version]`.
+  Go validates them.
+  These apply after the folded modules' remote, version-target replacements.
+  Folded modules that disagree on the target of one `old[@version]` are refused, unless an entry here replaces that `old[@version]` or every version of `old`.
+  Local-directory replacements from the folded modules are dropped.
+  To keep a directory replacement in the root, list its new root-relative form here.
+
+- `ignore` holds paths in the exact dialect of `go mod edit -ignore`.
+  These tell Go which directories to ignore when it finds packages.
+
+The transform deletes `go.mod`, `go.sum`, `go.work` and `go.work.sum` at each folded root, and deletes the repository-root `go.work` and `go.work.sum`.
+Modules not listed in `sources` keep their module and workspace files.
+The new root `go.mod` comes from `go mod edit`, with the highest folded Go and toolchain versions, the maximum required version of each outside module, and no requirement of a folded module.
+The union of the folded `tool` directives survives; tool paths inside a folded module get the same prefix rewrite as imports.
+A tool a branch adds is included when that branch is carried.
+
+`go mod tidy` then writes the final requirements and `go.sum`; old checksum files are not combined.
+The carry uses the caller's module proxy, module cache and checksum settings, so populate the cache first for an offline carry or supply a reachable proxy.
+A proxy/cache miss or checksum failure stops the carry with Go's diagnostics before writing the checkout.
+An enclosing or explicitly selected `go.work` does not affect this operation.
+The Go commands also ignore `GOFLAGS`, so an outside `-modfile` cannot redirect their writes.
+
+Include every rewritten Go or non-Go path in `writes`, even an importer outside the folded directories.
+A tree with no remaining source `go.mod` is returned unchanged, so applying the same map to its folded result makes no further change.
+When source modules remain, an existing root `go.mod` is refused rather than overwritten.
 
 ## Make a move
 

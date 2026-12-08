@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/module"
+
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
@@ -26,11 +28,12 @@ const RegistryDir = "tools/moves/registry"
 // Kind is a move's operation.
 type Kind string
 
-// The three operations a map may name; Parse refuses any other.
+// The operations a map may name; Parse refuses any other.
 const (
 	FileRename    Kind = "file_rename"
 	FileSplit     Kind = "file_split"
 	GoDeclExtract Kind = "go_decl_extract"
+	ModuleMerge   Kind = "module_merge"
 )
 
 // Manifest is one move's map. Paths are repository-relative slash paths. Reads, Writes and
@@ -43,9 +46,14 @@ type Manifest struct {
 	// Sources and Destinations pair up: for file_rename each source path (a file, or a
 	// directory and everything under it) moves to the destination at the same index.
 	Sources      []string `json:"sources"`
-	Destinations []string `json:"destinations"`
-	// NonGoTargets selects the non-Go files whose text a file_rename rewrites: each source
-	// path, each old import path and each key of Symbols, matched at path boundaries.
+	Destinations []string `json:"destinations,omitempty"`
+	// ModuleMerge folds Sources into the repository-root Module. Replace and Ignore are
+	// arguments to go mod edit -replace and -ignore, respectively.
+	Module  string   `json:"module,omitempty"`
+	Replace []string `json:"replace,omitempty"`
+	Ignore  []string `json:"ignore,omitempty"`
+	// NonGoTargets selects the non-Go files whose text a file_rename or module_merge rewrites:
+	// old import paths, and for file_rename each source path and each key of Symbols.
 	NonGoTargets []string `json:"non_go_targets,omitempty"`
 	// Symbols maps an old name to its new one. A file_rename rewrites each key in its
 	// NonGoTargets as it rewrites a source path, for references written relative to a module,
@@ -75,9 +83,9 @@ type Manifest struct {
 var idPattern = regexp.MustCompile(`^([0-9]{14})-[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // Parse reads one map and refuses: an unknown field, an unknown kind, an ID that is not 14 UTC
-// digits naming a real second, a dash and a slug, an empty writes, an empty sources or
-// destinations, a path that is empty, absolute, unclean or leaves the tree, and a file_rename
-// whose sources and destinations differ in length.
+// digits naming a real second, a dash and a slug, an empty writes or sources, missing destinations
+// except for module_merge, a path that is empty, absolute, unclean or leaves the tree, and a
+// file_rename whose sources and destinations differ in length.
 func Parse(data []byte) (Manifest, error) {
 	var m Manifest
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -96,15 +104,36 @@ func Parse(data []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("id %q: %s is no UTC second: %w", m.ID, stamp[1], err)
 	}
 	switch m.Kind {
-	case FileRename, FileSplit, GoDeclExtract:
+	case FileRename, FileSplit, GoDeclExtract, ModuleMerge:
 	default:
-		return Manifest{}, fmt.Errorf("kind %q is none of %s, %s and %s", m.Kind, FileRename, FileSplit, GoDeclExtract)
+		return Manifest{}, fmt.Errorf("kind %q is none of %s, %s, %s and %s", m.Kind, FileRename, FileSplit, GoDeclExtract, ModuleMerge)
+	}
+	if m.Kind == ModuleMerge {
+		if len(m.Destinations) != 0 {
+			return Manifest{}, errors.New("a module_merge has no destinations: its module is at the repository root")
+		}
+		if m.Module == "" {
+			return Manifest{}, errors.New("a module_merge requires module")
+		}
+		if err := module.CheckImportPath(m.Module); err != nil {
+			return Manifest{}, fmt.Errorf("module: %w", err)
+		}
+	} else {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return Manifest{}, err
+		}
+		for _, field := range []string{"module", "replace", "ignore"} {
+			if _, present := fields[field]; present {
+				return Manifest{}, fmt.Errorf("%s is only accepted by module_merge", field)
+			}
+		}
 	}
 	if len(m.Writes) == 0 {
 		return Manifest{}, errors.New("writes is empty: a move names every path it writes")
 	}
 	for field, paths := range map[string][]string{"sources": m.Sources, "destinations": m.Destinations} {
-		if len(paths) == 0 {
+		if len(paths) == 0 && !(field == "destinations" && m.Kind == ModuleMerge) {
 			return Manifest{}, fmt.Errorf("%s is empty", field)
 		}
 		for _, p := range paths {

@@ -476,6 +476,22 @@ func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string,
 	return strings.TrimSpace(string(out)), err
 }
 
+// CheckoutTree materializes tree in an empty directory through a temporary index. Neither
+// the checkout's own index nor its work tree is read or written.
+func (r *Repo) CheckoutTree(ctx context.Context, tree, dir string) error {
+	scratch, err := os.MkdirTemp("", "legion-carry-checkout-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index"), "GIT_WORK_TREE=" + dir}
+	if _, err := r.exec(ctx, env, nil, "read-tree", tree); err != nil {
+		return err
+	}
+	_, err = r.exec(ctx, env, nil, "checkout-index", "-a", "--prefix="+dir+string(filepath.Separator))
+	return err
+}
+
 // SelectPaths returns the paths selected by git's pathspecs, using temporary indexes and the
 // empty blob without reading or writing the checkout's index or files. Paths are split into
 // layers by the number of their ancestors also in paths: update-index --index-info replaces a
