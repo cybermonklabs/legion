@@ -215,7 +215,7 @@ on:
       - 'packages/envoy/internal/cipher/store/*'
       - 'packages/envoy/internal/cipher/store/migrations/**'
       - 'packages/envoy/internal/cipher/wake/**'
-      - 'packages/envoy/internal/cipher/wire/**'
+      - 'packages/envoy/cipherwire/**'
       - 'packages/envoy/internal/cipherclient/*'
       - 'packages/envoy/internal/ciphertoken/*'
       - 'packages/envoy/internal/cistore/**'

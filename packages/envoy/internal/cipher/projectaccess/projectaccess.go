@@ -93,7 +93,7 @@ const KeptAnswerTTL = time.Hour
 const RelayedReadBound = 2 * time.Second
 
 // ReadContext is ctx for one read of Dispatch made under a bounded route (the bounds of
-// internal/cipher/wire: ReleaseDeadline, RelayedDeadline, OAuthDeadline), when what the request
+// cipherwire: ReleaseDeadline, RelayedDeadline, OAuthDeadline), when what the request
 // does after the read needs time of its own: the answer kept while Dispatch cannot be asked, and
 // the step that rests on it, a transaction most often. It ends limit after now, or reserve before
 // ctx's own deadline, whichever comes first (ReadDeadline): a zero limit ends it at the reserve

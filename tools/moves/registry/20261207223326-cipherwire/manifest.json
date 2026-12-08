@@ -1,0 +1,18 @@
+{
+  "id": "20261207223326-cipherwire",
+  "kind": "file_rename",
+  "sources": ["packages/envoy/internal/cipher/wire"],
+  "destinations": ["packages/envoy/cipherwire"],
+  "non_go_targets": [
+    ".github/go-legs.yaml",
+    ".github/workflows/docs-pages.yaml",
+    "packages/envoy/internal/textcheck/broker_route_callers_test.go",
+    "packages/envoy/internal/cipher/projectaccess/projectaccess.go",
+    "packages/envoy/internal/dispatch/api/route_api_v1_credential-requests+get.go",
+    "packages/envoy/.golangci-boundaries.yml",
+    "packages/envoy/cmd/dispatch-modules/baseline.txt"
+  ],
+  "symbols": { "internal/cipher/wire": "cipherwire" },
+  "reads": ["packages/envoy/internal/cipher/wire"],
+  "writes": ["packages/envoy", ".github/go-legs.yaml", ".github/workflows/docs-pages.yaml"]
+}

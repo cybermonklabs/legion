@@ -2559,7 +2559,7 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/cipher/record' is not allowed from list 'dispatch-cipher-published-only'
       - linters: [depguard]
         path: ^internal/dispatch/api/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/cipher/wire' is not allowed from list 'dispatch-cipher-published-only'
+        text: ^import 'github\.com/sjawhar/envoy/cipherwire' is not allowed from list 'dispatch-cipher-published-only'
       - linters: [depguard]
         path: ^internal/dispatch/api/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/ciphertoken' is not allowed from list 'dispatch-cipher-published-only'
@@ -2583,7 +2583,7 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/cipher/oauthwire' is not allowed from list 'dispatch-cipher-published-only'
       - linters: [depguard]
         path: ^internal/dispatch/cipher/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/cipher/wire' is not allowed from list 'dispatch-cipher-published-only'
+        text: ^import 'github\.com/sjawhar/envoy/cipherwire' is not allowed from list 'dispatch-cipher-published-only'
       - linters: [depguard]
         path: ^internal/dispatch/cipher/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/ciphertoken' is not allowed from list 'dispatch-cipher-published-only'

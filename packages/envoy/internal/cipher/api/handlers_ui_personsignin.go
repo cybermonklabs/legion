@@ -10,9 +10,9 @@ import (
 	"log/slog"
 	"net/http"
 
+	wire "github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // personSignInsResponse is GET /v1/person-signins's answer: wire.PersonSignInsResponse itself,

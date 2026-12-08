@@ -5,7 +5,7 @@ internal/dispatch/accesslog internal/dispatch/auth dispatch-module-order-platfor
 internal/dispatch/answerswindow internal/dispatch/model dispatch-module-order-asks INFRA-7506
 internal/dispatch/api internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/api internal/cipher/record dispatch-cipher-published-only INFRA-6724
-internal/dispatch/api internal/cipher/wire dispatch-cipher-published-only INFRA-6724
+internal/dispatch/api cipherwire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/api internal/ciphertoken dispatch-cipher-published-only INFRA-6724
 internal/dispatch/architecture internal/dispatch/model dispatch-module-order-architecture INFRA-7502
 internal/dispatch/architecture internal/dispatch/texttrees dispatch-module-order-architecture INFRA-7502
@@ -13,7 +13,7 @@ internal/dispatch/asks internal/dispatch/model dispatch-module-order-asks INFRA-
 internal/dispatch/auth internal/cipher/netaddr dispatch-cipher-published-only INFRA-6724
 internal/dispatch/benchtime internal/dispatch/answerswindow dispatch-module-order-platform INFRA-7487
 internal/dispatch/cipher internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
-internal/dispatch/cipher internal/cipher/wire dispatch-cipher-published-only INFRA-6724
+internal/dispatch/cipher cipherwire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/cipher internal/ciphertoken dispatch-cipher-published-only INFRA-6724
 internal/dispatch/cireconcile internal/dispatch/delivery dispatch-module-order-checks INFRA-7508
 internal/dispatch/decisionread internal/dispatch/model dispatch-module-order-graph INFRA-7499

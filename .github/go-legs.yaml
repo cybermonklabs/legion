@@ -288,7 +288,7 @@ packages/envoy:
       - internal/cipher/placeholder
       - internal/cipher/policy/policytest
       - internal/cipher/projectaccess/projectaccesstest
-      - internal/cipher/wire
+      - cipherwire
       - internal/ciphertoken/ciphertokentest
       - internal/holdrecord/holdrecordtest
       - internal/cipher/api/unreadablekeysettest
