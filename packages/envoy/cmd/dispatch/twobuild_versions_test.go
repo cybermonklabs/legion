@@ -307,12 +307,17 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 
 // servedDocument is one artifact a test reads back: its id, name and slug, the artifacts path of
 // its owner that its slug routes read under (twin) and that path as the route table writes it
-// (twinRoute), whether it is a file, and the number of each of its versions.
+// (twinRoute), whether it is a file, the number of each of its versions, and, of a document, the
+// number of each version that stores document text (textNumbers): each the artifact's list of
+// versions gives no sha256, the hash a version stored as bytes carries (model.Version.SHA256), so
+// a former file version of a document, one an older upload stored as a file
+// (seedFileUnderRoleName), is not among them.
 type servedDocument struct {
 	id, name, slug  string
 	twin, twinRoute string
 	file            bool
 	numbers         []int
+	textNumbers     []int
 }
 
 // readServedDocument is the artifact as p serves it (GET /api/v1/artifacts/{id}), read under the
@@ -324,17 +329,25 @@ func readServedDocument(t *testing.T, p *dispatchProcess, artifactID, twin, twin
 		Slug     string `json:"slug"`
 		Kind     string `json:"kind"`
 		Versions []struct {
-			Number int `json:"number"`
+			Number int     `json:"number"`
+			SHA256 *string `json:"sha256"`
 		} `json:"versions"`
 	}
 	getJSON(t, p, "/api/v1/artifacts/"+artifactID, &artifact)
 	document := &servedDocument{id: artifactID, name: artifact.Name, slug: artifact.Slug, twin: twin, twinRoute: twinRoute, file: artifact.Kind != "doc"}
 	for _, version := range artifact.Versions {
 		document.numbers = append(document.numbers, version.Number)
+		if !document.file && version.SHA256 == nil {
+			document.textNumbers = append(document.textNumbers, version.Number)
+		}
 	}
 	slices.Sort(document.numbers)
+	slices.Sort(document.textNumbers)
 	if len(document.numbers) == 0 || document.slug == "" {
 		t.Fatalf("artifact %s reads with slug %q and no version", artifactID, document.slug)
+	}
+	if !document.file && len(document.textNumbers) == 0 {
+		t.Fatalf("document %s lists no version that stores document text among %v", artifactID, document.numbers)
 	}
 	return document
 }
@@ -348,10 +361,11 @@ func (d *servedDocument) downloadRead(number int) versionRead {
 }
 
 // reads is every read of the routes that return version text that names the document: its reads
-// with their version lists; its text now; its changes from its first version to its last; its
-// events, a named version's diff among them; and of each version, the JSON, the raw bytes, the
-// blocks and the display trees by id and under its owner's slug, and the /api/v2 version with and
-// without its blocks. A file has no text, changes or events of a document.
+// with their version lists; its text now; its changes from its first version that stores document
+// text to its last (a change set compares two such versions, so a former file version is no
+// endpoint of one); its events, a named version's diff among them; and of each version, the JSON,
+// the raw bytes, the blocks and the display trees by id and under its owner's slug, and the
+// /api/v2 version with and without its blocks. A file has no text, changes or events of a document.
 func (d *servedDocument) reads() []versionRead {
 	var reads []versionRead
 	add := func(subject, route, target string, trees bool) {
@@ -364,7 +378,7 @@ func (d *servedDocument) reads() []versionRead {
 	if d.file {
 		add(d.name, "GET /api/v2/artifacts/{id}", "/api/v2/artifacts/"+d.id, false)
 	} else {
-		first, last := strconv.Itoa(d.numbers[0]), strconv.Itoa(d.numbers[len(d.numbers)-1])
+		first, last := strconv.Itoa(d.textNumbers[0]), strconv.Itoa(d.textNumbers[len(d.textNumbers)-1])
 		add(d.name, "GET /api/v2/artifacts/{id}", "/api/v2/artifacts/"+d.id+"?include=text", false)
 		add(d.name, "GET /api/v1/artifacts/{id}/text", byID+"/text", false)
 		add(d.name, "GET "+d.twinRoute+"/{slug}/text", bySlug+"/text", false)
@@ -667,7 +681,10 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // which still serves beside it, where a member one answer holds and the other lacks differs; each
 // version keeps its id and raw SHA-256 and each approval its content hash; no row holds a delta,
 // and none the previous build wrote before the record holds a schema version. A difference names
-// the build, the version or list, the route and the request. Last, this build approves each version
+// the build, the version or list, the route and the request. Outside that comparison, this build
+// answers a change set from a former file version of a document, on both APIs, with 400
+// NOT_DOCUMENT naming that version: a change set compares two versions that store document text,
+// and the previous release can answer that one otherwise. Last, this build approves each version
 // the previous build approved, and its approval's content hash is the one the previous build's
 // holds. Each control first finds this build's answer to its read equal to the manifest's, then
 // changes one answer and must fail the comparison with a line naming that version and route.
@@ -793,6 +810,44 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	if len(problems) > 0 {
 		t.Errorf("%d answers and facts differ from the manifest the previous build (%s) answered at its own schema:\n%s",
 			len(problems), builds.build.commit, strings.Join(problems, "\n"))
+	}
+
+	// A change set compares two versions that store document text, so one from a former file
+	// version of a document is the refusal this build answers on purpose, 400 NOT_DOCUMENT naming
+	// that version. The comparison above does not hold it, since the previous release can answer it
+	// otherwise: the plan's version 1, stored as a file before a Markdown upload made the plan a
+	// document (seedFileUnderRoleName), is such a version.
+	formerFiles := 0
+	for _, document := range world.documents {
+		if document.file {
+			continue
+		}
+		last := strconv.Itoa(document.textNumbers[len(document.textNumbers)-1])
+		for _, number := range document.numbers {
+			if slices.Contains(document.textNumbers, number) {
+				continue
+			}
+			formerFiles++
+			from := strconv.Itoa(number)
+			for _, target := range []string{
+				"/api/v1/artifacts/" + document.id + "/changes?" + url.Values{"from": {from}, "to": {last}}.Encode(),
+				"/api/v2/artifacts/" + document.id + "/changes?" + url.Values{"version_from": {from}, "version_to": {last}}.Encode(),
+			} {
+				answer := current.send(t, http.MethodGet, target, "", asUser(dispatchTestLogin))
+				var refusal struct {
+					Code  string `json:"code"`
+					Error string `json:"error"`
+				}
+				if err := json.Unmarshal(answer.body, &refusal); err != nil || answer.status != http.StatusBadRequest ||
+					refusal.Code != "NOT_DOCUMENT" || !strings.Contains(refusal.Error, "version "+from) {
+					t.Errorf("the %s answers GET %s, a change set from %s version %s, which stores a file, with %d %s; want 400 NOT_DOCUMENT naming version %s",
+						builds.currentName(), target, document.name, from, answer.status, abbreviatedBody(answer.body), from)
+				}
+			}
+		}
+	}
+	if formerFiles == 0 {
+		t.Error("no document of the read-back holds a former file version, so the change set's refusal of one is not held")
 	}
 
 	for _, approval := range world.approvals {

@@ -1762,8 +1762,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 // no document text (versions.Stored.File), stores a file's bytes, in its row or by its hash in the
 // file store: one a document holds from before a Markdown upload made the file or the image it
 // was that document (storeArtifact). A row that holds neither names no type. It reads whether the
-// row holds bytes or a hash and never the bytes, which are a whole file's. The change set reads it
-// for a version that stores no document text (twoVersions).
+// row holds bytes or a hash and never the bytes, which are a whole file's.
 func (s *server) versionHoldsBytes(ctx context.Context, artifactID string, number int) (bool, error) {
 	var holds bool
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
