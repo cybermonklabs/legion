@@ -373,7 +373,7 @@ func (b *rankBoardRig) beside(binary string, env ...string) *scratchDispatch {
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(d.stop)
+	t.Cleanup(func() { d.stop() })
 	d.start()
 	b.note("started %s beside it on the same database at %s", binary, d.base)
 	return d
