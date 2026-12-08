@@ -185,3 +185,34 @@ func RequireNoSettleFailure(t testing.TB, records *logtest.Recorder, what string
 		t.Fatalf("%s did not complete: its watcher logged %q (%s), so it removes nothing and is read again", what, record.Message, cause)
 	}
 }
+
+// RequireNoEviction fails t for each WARN record in records holding key, revision and error
+// attributes: the shape a kvwatch cache logs when its Apply evicts a malformed record.
+// A test whose records are valid defers this check, so it reports every eviction, including one
+// followed by a successful reapplication. what names the read, as the failure says it
+// ("the relay's read").
+func RequireNoEviction(t testing.TB, records *logtest.Recorder, what string) {
+	t.Helper()
+	for _, record := range records.Records() {
+		if record.Level != slog.LevelWarn {
+			continue
+		}
+		var key, cause string
+		var revision uint64
+		var hasKey, hasRevision, hasError bool
+		record.Attrs(func(attr slog.Attr) bool {
+			switch attr.Key {
+			case "key":
+				key, hasKey = attr.Value.String(), true
+			case "revision":
+				revision, hasRevision = attr.Value.Uint64(), true
+			case "error":
+				cause, hasError = attr.Value.String(), true
+			}
+			return true
+		})
+		if hasKey && hasRevision && hasError {
+			t.Errorf("%s evicted a malformed record at %s revision %d: %s", what, key, revision, cause)
+		}
+	}
+}

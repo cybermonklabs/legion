@@ -29,9 +29,11 @@ var windowWriteTests = map[string][]string{
 	},
 	"cache session.knownCache": {
 		"internal/session.TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
+		"internal/session.TestAKnownSessionReplacedAfterTheKeyListIsHeldWholeFromTheLeader",
 	},
 	"cache store.interestCache": {
 		"internal/store.TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
+		"internal/store.TestAnInterestReplacedAfterTheKeyListIsHeldWholeFromTheLeader",
 	},
 	"cache store.roleCache": {
 		"internal/store.TestARoleClaimAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadCompletes",
@@ -50,20 +52,26 @@ var windowWriteTests = map[string][]string{
 	"copy sweep kvchunk.Chunks.CompleteRead: c.copy": {
 		"internal/session.TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
 		"internal/store.TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
+		"internal/session.TestAKnownSessionReplacedAfterTheKeyListIsHeldWholeFromTheLeader",
+		"internal/store.TestAnInterestReplacedAfterTheKeyListIsHeldWholeFromTheLeader",
 		"internal/session.TestKnownSessionsUnmarkedNamesEachCopysOwnKeys",
 		"internal/store.TestInterestsUnmarkedNamesEachCopysOwnKeys",
 	},
 	"copy sweep session.knownCache.CompleteRead: c.s.records": {
 		"internal/session.TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
+		"internal/session.TestAKnownSessionReplacedAfterTheKeyListIsHeldWholeFromTheLeader",
 	},
 	"copy sweep session.knownCache.CompleteRead: c.s.chunks": {
 		"internal/session.TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
+		"internal/session.TestAKnownSessionReplacedAfterTheKeyListIsHeldWholeFromTheLeader",
 	},
 	"copy sweep store.interestCache.CompleteRead: r.cache": {
 		"internal/store.TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
+		"internal/store.TestAnInterestReplacedAfterTheKeyListIsHeldWholeFromTheLeader",
 	},
 	"copy sweep store.interestCache.CompleteRead: r.chunks": {
 		"internal/store.TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes",
+		"internal/store.TestAnInterestReplacedAfterTheKeyListIsHeldWholeFromTheLeader",
 	},
 	"copy sweep store.roleClaimRepair.sweep: holders": {
 		"internal/store.TestARoleClaimAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadCompletes",
