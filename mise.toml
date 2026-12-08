@@ -139,7 +139,7 @@ esac
 cd packages/envoy
 check_status=0
 go run ./cmd/dispatch-modules ${mode:-check} || check_status=$?
-printf 'go run ./cmd/dispatch-modules check status: %s\n' "$check_status"
+printf 'go run ./cmd/dispatch-modules %s status: %s\n' "${mode:-check}" "$check_status"
 prove_status=0
 go run ./cmd/dispatch-modules prove --golangci-lint "$(command -v golangci-lint)" || prove_status=$?
 printf 'go run ./cmd/dispatch-modules prove status: %s\n' "$prove_status"

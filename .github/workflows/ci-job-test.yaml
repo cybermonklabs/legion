@@ -4,52 +4,19 @@ name: CI job test
 # ci.yaml's job of each id calls this file and passes its own id as `job`, and the job of this
 # file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
 # whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
-# that is. The two share a file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# that is (.github/ci-notes/ci.md#two-jobs-that-call-one-file). What each job runs and why:
+# .github/ci-notes/ci.md#what-the-test-job-runs-and-how-each-harness-step-is-gated and
+# .github/ci-notes/ci.md#what-the-tooling-checks-job-runs.
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Each gated step of the test job reads its filters out of the input `matched-filters`, and its
+# whole `if:` is `inputs.changes-result != 'success' || inputs.matched-filters == 'all' ||
+# contains(inputs.matched-filters, '"<filter>"')`, with one `|| contains(...)` more per other
+# filter, the shape .github/scripts/check-ci-filters.sh holds (its rule 23). A gated step added
+# here takes all three terms
+# (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates).
 #
-# The two are the halves of what was one job, and no step of either reads the event or a label:
-# each step runs wherever its job runs, but those gated on their own filter below.
-# tooling-checks builds and checks this repository's own tooling: the Claude Code plugin build and
-# its build-input list, the changelog fold, and the lint and typecheck of the
-# script directories that are no workspace. Those are build, lint and typecheck checks, which run
-# on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
-# script under .github/scripts (and of scripts/daemon-contract-order.sh and scripts/red-at-base.sh),
-# the Bun suites of scripts/ and the live proofs' libraries. Its `test` output is held back on a
-# pull request without the label lane:test, so it runs in the merge queue
-# (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
-#
-# The daemon's Go tests, which the test job used to carry, are
-# .github/workflows/ci-job-daemon-go.yaml's; the session message-wait suite, the one step here
-# that needed a database, is .github/workflows/ci-job-sessions-script.yaml's, and no step of
-# either job needs one now; and check-private-names-port.test.sh, the one harness here that built
-# a binary of this head - so the only one whose reads were a whole Go closure on the test filter -
-# is .github/workflows/ci-job-private-names-port.yaml's.
-#
-# Each harness step of the test job runs behind a filter of its own, which names that harness
-# and the script it tests: so a change to one script runs one harness instead of all of them.
-# A step of a called workflow cannot read
-# `needs.changes.outputs.<name>` - inside a reusable workflow the only context carrying a caller's
-# value is `inputs` - so each calling job of ci.yaml hands this file one input,
-# `matched-filters`: the paths filter's own list of the filters that matched, or `all` on a run
-# that selects every job and on one whose filters fell open. Each gated step reads its own filter
-# out of it,
-# `inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"<filter>"')`, the quotes
-# matching one whole name of the list, and `.github/scripts/check-ci-filters.sh` resolves that
-# through the caller's `with:` and holds the step to that shape (its rule 23). A gate added here
-# costs ci.yaml nothing (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates).
-#
-# ci.yaml keeps both jobs running when `changes` did not succeed, "so this buys signal", and the
-# list is empty then. So each gated step reads `changes-result` too and runs whenever `changes`
-# failed, which is what the job did before the gates were written; lint spells the same term for
-# its own two steps. A gated step added here takes all three terms.
-#
-# Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# Each job's last step reports ci-ok for its caller (.github/actions/ci-ok-report), as every job
+# of ci.yaml ends.
 on:
   workflow_call:
     inputs:
@@ -81,13 +48,8 @@ on:
         type: string
         required: true
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
 env:
+  # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
@@ -250,7 +212,10 @@ jobs:
       # Conftest, and the fallback rig's runs real mise; each refuses to run without its tools.
       # install-mise prepares them as every other job prepares its tools, with mise.lock's
       # checksums and the rows' copies behind them. The steps before the first two harnesses
-      # put their tools on PATH; install-mise already puts mise itself there.
+      # put their tools on PATH; install-mise already puts mise itself there. The rig needs mise
+      # alone but gets the rows too: rule 23 of check-ci-filters.sh refuses a `with:` that reads
+      # `matched-filters` (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates), so
+      # `tools` cannot follow which harness matched.
       - name: Install mise and the tools for the tool harnesses
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"mirror_ci_tools_test"') || contains(inputs.matched-filters, '"check_ci_tools_test"') || contains(inputs.matched-filters, '"ci_tools_proof_test"')
         uses: ./.github/actions/install-mise
@@ -275,7 +240,8 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_ci_tools_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-ci-tools.test.sh .github/scripts/check-ci-tools.test.sh
 
-      - name: Test the tool fallback rig
+      - id: ci-tools-proof
+        name: Test the tool fallback rig
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_tools_proof_test"')
         env:
           # These owned tmpfs/read-only fixtures need the hosted VM, never a developer's pod.
@@ -737,9 +703,11 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
 
       # Native aqua commands, raw output, source/credential classes and install/lock observations
-      # stay separate from the harness-times record, including when the harness refuses.
+      # stay separate from the harness-times record, including when the harness refuses. It runs
+      # whenever step ci-tools-proof ran, after a failure too (`always()`), and with no
+      # `continue-on-error`: this is the proof's evidence, so a failed upload fails the job.
       - name: Keep the native mise boundary evidence
-        if: always()
+        if: always() && steps.ci-tools-proof.outcome != 'skipped'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: native-mise-boundary-${{ job.check_run_id }}

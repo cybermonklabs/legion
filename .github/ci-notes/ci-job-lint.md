@@ -30,8 +30,11 @@ Both ci:lint and check:fast depend on these nine tasks.
 The lint job uses `mise run --continue-on-error ci:lint`, and a prepared checkout uses `mise run check:fast`.
 No workflow step holds a copy of a task's command.
 
-check:golangci-boundaries reports the statuses of `go run ./cmd/dispatch-modules check`, `go run ./cmd/dispatch-modules prove` and `golangci-lint` (`not run` if pattern lookup fails or is empty), then a final aggregate status of zero only if every required part succeeds.
-The first two are `go run` statuses, not necessarily the compiled program's exit codes.
+check:golangci-boundaries reports the `go run ./cmd/dispatch-modules` status for `check` or `check --exact`.
+The status line names the mode.
+It also reports `prove` and `golangci-lint`, with `not run` when pattern lookup fails or is empty.
+Its final aggregate status is zero only if every required part succeeds.
+The `check` and `prove` statuses are `go run` statuses, not necessarily the compiled program's exit codes.
 
 mise.toml pins six aqua tools: golangci-lint 2.15.0, ShellCheck 0.11.0, actionlint 1.7.12, Conftest 0.71.1, ORAS 1.4.0 and jv 6.0.3.
 mise.lock holds the release tarball of each, with its URL and checksum, for linux-x64, linux-arm64, macos-x64 and macos-arm64, so no tool is built from its Go module and the install needs no Go.

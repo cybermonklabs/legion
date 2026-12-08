@@ -249,12 +249,10 @@ runs:
             echo "::error::install-mise: $row: mise could not extract the archive it downloaded for $spec, in its words: $said; this step reads no copy" >&2
             exit 1
           fi
-          # Directory creation names its operation: `failed create_dir_all`, captured with a
-          # file where the download directory goes. A denied invocation-private download
-          # target reports bare EACCES; a 256 KiB file-size limit reports bare EFBIG.
-          # Match only whole native install errors for this spec and errnos 13, 27, 28 and 30.
-          # The native CI mount cases require ENOSPC and EROFS to stop here too; they do not
-          # classify generic system words or transport errnos as local filesystem failures.
+          # Directory-creation failures carry the operation marker `failed create_dir_all`.
+          # Other supported local failures require mise's whole install-error line for this spec.
+          # A filesystem word alone does not classify transport errors or remote prose.
+          # All other failures continue to the row's sources below.
           if said=$(grep -F 'failed create_dir_all' "$words" | tail -n 1) ||
             said=$(grep -Fx \
               -e "mise ERROR Failed to install $spec: Permission denied (os error 13)" \
