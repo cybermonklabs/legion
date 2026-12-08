@@ -25,5 +25,9 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "The cancel App's private key, as a PEM or the base64 of a PEM, read as `DISPATCH_APP_PEM_B64` is: a key that does not parse refuses startup, naming the variable and never the key. With `DISPATCH_DEV_SIGNIN=1` it must be a throwaway, and `DISPATCH_GITHUB_API_BASE` must name a loopback host."},
 		{Name: "DISPATCH_GITHUB_API_BASE", Default: "`https://api.github.com`", Required: "no",
 			Description: "GitHub API origin the App calls, an absolute http(s) URL with a host (a GitHub Enterprise base keeps its path, such as `/api/v3`); tests point it at a fake. `redeliver-webhooks` reads it too. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone; any other value that is no absolute http(s) URL with a host is refused too, printed only as the URL rule prints a URL."},
+		{Name: "DISPATCH_GITHUB_WEB_ORIGIN", Default: "`https://github.com`", Required: "no",
+			Description: "GitHub web origin whose `/login/oauth/authorize` a GitHub account link start (`POST /auth/github/start`) sends a browser to; tests point it at a fake. An absolute http(s) origin, with no path, user, query or fragment: any other value refuses startup, naming the setting alone."},
+		{Name: "DISPATCH_GITHUB_LINK_CALLBACK_URL", Required: "when people link their GitHub accounts; unset, a link start answers `503 GITHUB_LINK_UNCONFIGURED`",
+			Description: "The one callback URL the GitHub App registers, which every GitHub account link names as its `redirect_uri` from whichever origin it starts at: `<DISPATCH_SERVER_URL>/auth/github/callback`. An absolute http(s) URL with no user, query or fragment: any other value refuses startup, naming the setting alone. Unset, a link start answers `503 GITHUB_LINK_UNCONFIGURED` and links nothing; the rest of Dispatch serves as before."},
 	},
 })

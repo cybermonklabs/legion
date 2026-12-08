@@ -619,6 +619,15 @@ var (
 	BrokerRefusalUndeclared = Condition{"secrets broker refusal undeclared"}
 )
 
+// The condition of the routes that read a person's linked GitHub account, which belongs to the
+// immutable account a verified browser sign-in named.
+var (
+	// BrowserPrincipalMissing is a request whose credential names no verified browser principal: a
+	// machine credential (a personal or broker-issued token, the shared token), a header identity,
+	// or a session cookie no verified sign-in bound a principal to.
+	BrowserPrincipalMissing = Condition{"no verified browser principal"}
+)
+
 // The conditions of the refusals the secrets broker answers on the routes Dispatch's credential
 // routes call. Its
 // 404 NOT_FOUND is the condition of the object the route's path names.

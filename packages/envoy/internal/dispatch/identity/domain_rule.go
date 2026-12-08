@@ -111,6 +111,12 @@ func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, em
 	return people.SignInSubject(ctx, email, subject, refreshToken)
 }
 
+// WriteVerifiedSignIn records a verified sign-in for the Workspace domain and binds its principal
+// (auth.PrincipalStore.SignInSubjectPrincipal).
+func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken string, principal auth.Principal) (string, error) {
+	return people.SignInSubjectPrincipal(ctx, email, subject, refreshToken, principal)
+}
+
 // WriteConfirm records a refresh that confirmed email's domain-mode membership
 // (auth.PeopleStore.ConfirmSubject).
 func (r DomainRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {

@@ -220,6 +220,10 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/inbox": {target: "/api/v1/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`),
 		alsoStatement: gateVersionProbe},
 	"GET /api/v1/me/answers": {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
+	// Every credential the drive sends is a token, which names no verified browser principal, so
+	// the route refuses it before it reads anything of the account.
+	"GET /api/v1/me/github-account": {target: "/api/v1/me/github-account", status: http.StatusForbidden,
+		fromMemory: "a token names no verified browser principal, so the route refuses it 403 BROWSER_SIGN_IN_REQUIRED having read no account"},
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
 		alsoStatement: gateVersionProbe,
 		volatile:      []volatileMember{{"as_of", readTime}}},

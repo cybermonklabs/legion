@@ -180,20 +180,21 @@ func purposeMAC(purpose, payload, key string) []byte {
 // by email, signed with keys' current key, Secure when secure is true (cmd/dispatch:
 // DISPATCH_INSECURE_COOKIE unset). keys must not be empty.
 func IssueSessionCookie(email string, generation int64, keys SigningKeys, secure bool) string {
+	return sessionCookieHeader(sessionCookieValue(email, generation, keys), secure)
+}
+
+// sessionCookieValue is the value of a 30-day session cookie of email at generation, signed with
+// keys' current key: the same v2 shape every build reads, which a principal cookie binds by its
+// exact bytes (IssuePrincipalSession).
+func sessionCookieValue(email string, generation int64, keys SigningKeys) string {
 	expiry := time.Now().Add(time.Duration(sessionMaxAgeSeconds) * time.Second).UnixMilli()
 	payload := sessionPayload(base64.RawURLEncoding.EncodeToString([]byte(email)), strconv.FormatInt(generation, 10), strconv.FormatInt(expiry, 10))
-	value := fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
-	attrs := []string{
-		fmt.Sprintf("%s=%s", sessionCookieName, value),
-		"HttpOnly",
-		"Path=/",
-		"SameSite=Strict",
-		fmt.Sprintf("Max-Age=%d", sessionMaxAgeSeconds),
-	}
-	if secure {
-		attrs = append(attrs, "Secure")
-	}
-	return strings.Join(attrs, "; ")
+	return fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
+}
+
+// sessionCookieHeader is the Set-Cookie header value that sets the session cookie to value.
+func sessionCookieHeader(value string, secure bool) string {
+	return cookieHeader(sessionCookieName, value, sessionMaxAgeSeconds, secure)
 }
 
 func sessionPayload(encodedEmail, generation, expiry string) string {
@@ -203,17 +204,7 @@ func sessionPayload(encodedEmail, generation, expiry string) string {
 // ClearSessionCookie returns a Set-Cookie header value that immediately
 // invalidates the dsession cookie, Secure when secure is true.
 func ClearSessionCookie(secure bool) string {
-	attrs := []string{
-		fmt.Sprintf("%s=", sessionCookieName),
-		"HttpOnly",
-		"Path=/",
-		"SameSite=Strict",
-		"Max-Age=0",
-	}
-	if secure {
-		attrs = append(attrs, "Secure")
-	}
-	return strings.Join(attrs, "; ")
+	return cookieHeader(sessionCookieName, "", 0, secure)
 }
 
 // Session is the signed browser session identity, the person's email, and its server-revocable

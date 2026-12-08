@@ -13,11 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -71,6 +73,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
 	var err error
+	if boot.GitHubLink, err = readGitHubLink(env); err != nil {
+		return bootConfig{}, err
+	}
 	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
 			return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
@@ -175,6 +180,44 @@ func gitHubAPIBaseRefusal(raw string) error {
 		return fmt.Errorf("DISPATCH_GITHUB_API_BASE=%q (expected an absolute http(s) URL with a host)", redact.URL(raw))
 	}
 	return nil
+}
+
+// defaultGitHubWebOrigin is GitHub's own web origin, where a link start sends a browser unless
+// DISPATCH_GITHUB_WEB_ORIGIN names another.
+const defaultGitHubWebOrigin = "https://github.com"
+
+// readGitHubLink is how the boot takes the GitHub account link's settings (routes.GitHubLink): the
+// App's client id, DISPATCH_APP_CLIENT_ID trimmed, the one the App's JWT names; the GitHub web
+// origin, DISPATCH_GITHUB_WEB_ORIGIN as weborigin.Parse writes it, GitHub's own when unset or
+// blank; and the one callback the App registers, DISPATCH_GITHUB_LINK_CALLBACK_URL trimmed, empty
+// when unset. A web origin that is no origin, and a callback that is no absolute http(s) URL or
+// that holds a user, a query or a fragment, refuse the start, naming the setting and never quoting
+// a credential the value could hold. Neither the client secret nor anything else the link's
+// completion needs is read here.
+func readGitHubLink(env settingValues) (routes.GitHubLink, error) {
+	link := routes.GitHubLink{
+		ClientID:    strings.TrimSpace(env.get("DISPATCH_APP_CLIENT_ID")),
+		WebOrigin:   defaultGitHubWebOrigin,
+		CallbackURL: strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL")),
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_WEB_ORIGIN")); raw != "" {
+		origin, err := weborigin.Parse(raw)
+		if err != nil {
+			return routes.GitHubLink{}, fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err)
+		}
+		link.WebOrigin = origin.String()
+	}
+	if link.CallbackURL != "" {
+		const setting = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
+		if err := credentialURLRefusal(setting, "the GitHub App's callback", link.CallbackURL); err != nil {
+			return routes.GitHubLink{}, err
+		}
+		parsed, err := url.Parse(link.CallbackURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return routes.GitHubLink{}, fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(link.CallbackURL))
+		}
+	}
+	return link, nil
 }
 
 // parsePort reads the port a setting names: decimal digits alone, 1-65535. The error names the

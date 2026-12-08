@@ -56,6 +56,11 @@ type SignInRule interface {
 	// given the subject this rule's own Subject method already resolved; the store dates it by
 	// the database's clock.
 	WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error
+	// WriteVerifiedSignIn records a sign-in under this rule as WriteSignIn does and, in the same
+	// transaction, binds principal, the account the issuer's verified ID token names, to email's
+	// browsers (auth.PrincipalStore.SignInPrincipal or .SignInSubjectPrincipal), answering the
+	// binding's run for the browser's principal cookie.
+	WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken string, principal auth.Principal) (string, error)
 	// WriteConfirm records a refresh that confirmed email's membership under this rule
 	// (auth.PeopleStore.Confirm or .ConfirmSubject), given the subject this rule's own
 	// ConfirmSubject method already resolved; the store dates it by the database's clock.

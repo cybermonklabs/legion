@@ -23,7 +23,7 @@ func init() {
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps",
-		"/me/agent-tokens", "/me/answers", "/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture",
+		"/me/agent-tokens", "/me/answers", "/me/github-account", "/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture",
 		"/projects/{key}/architecture-sources", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/plans", "/reference-targets", "/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery",
 		"/settings/new-issue", "/users",

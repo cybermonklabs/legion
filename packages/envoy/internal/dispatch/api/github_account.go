@@ -1,0 +1,62 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+)
+
+// browserPrincipalMissingRefusal is the refusal of a read of a person's linked GitHub account by
+// a request that names no verified browser principal.
+var browserPrincipalMissingRefusal = apicode.Refusal{Condition: apicode.BrowserPrincipalMissing, Code: apicode.BrowserSignInRequired}
+
+// githubAccountUnlinked is the state of a principal's GitHub account that no link names.
+const githubAccountUnlinked = "unlinked"
+
+// gitHubAccountStatus is GET /api/v1/me/github-account's answer, and GET
+// /api/v2/me/github-account's, one body for both: the state of the link of the caller's verified
+// browser principal, the linked account's numeric GitHub id as a decimal string and its login, both
+// null while unlinked, and the connection generation, which an unlink, a relink and a revocation
+// advance, "0" for a principal that never linked one. It carries no token.
+type gitHubAccountStatus struct {
+	State                string  `json:"state" enum:"connected,reconnect_required,unlinked"`
+	GitHubUserID         *string `json:"github_user_id"`
+	GitHubLogin          *string `json:"github_login"`
+	ConnectionGeneration string  `json:"connection_generation"`
+}
+
+// getGitHubAccount answers GET /api/v1/me/github-account and GET /api/v2/me/github-account: the
+// link of the caller's verified browser principal (identity.PrincipalIdentity), which a verified
+// sign-in or a verified Identity-Aware Proxy assertion names, and never an email, a header or a
+// bearer token's owner. A request that proves no person is refused as every route refuses one (401
+// NO_IDENTITY). A credential that is no browser's (a personal or broker-issued token, the shared
+// token, a service-account token, beside a cookie or not) and a person whose request carries no
+// verified principal (a header identity, a session cookie no verified sign-in bound one to, or one
+// whose binding a later sign-in replaced) are refused 403 BROWSER_SIGN_IN_REQUIRED, which tells the
+// page to ask for a verified sign-in. A principal that linked no account is answered unlinked.
+func (s *server) getGitHubAccount(w http.ResponseWriter, r *http.Request) {
+	principals, browser := s.deps.Identity.(identity.PrincipalIdentity)
+	if presented, _ := s.credentialOf(r); presented != credentialSignIn || !browser {
+		if _, _, err := s.optionalActor(r); err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		writeError(w, r, apicode.BrowserSignInRequired,
+			"a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in")
+		return
+	}
+	email, _, verified, err := principals.Principal(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	accesslog.Note(r.Context(), accesslog.KindUser, email)
+	if !verified {
+		writeError(w, r, apicode.BrowserSignInRequired,
+			"this browser's sign-in names no verified account: sign in again to link or read a GitHub account")
+		return
+	}
+	WriteJSON(w, http.StatusOK, gitHubAccountStatus{State: githubAccountUnlinked, ConnectionGeneration: "0"})
+}

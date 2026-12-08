@@ -309,8 +309,11 @@ func TestAnOldBuildSignInWithAnUnchangedTimestampLeavesNoPrincipal(t *testing.T)
 	for name, statement := range map[string]string{
 		// The very timestamp it held: no clock comparison can see this sign-in.
 		"same timestamp": `update people set signed_in_at = signed_in_at where email = $1`,
-		// The older build's own statement (PgPeopleStore.SignIn before principals).
-		"older SignIn": `insert into people (email, refresh_token, confirmed_at) values ($1, null, now())
+		// The older build's own statement (PgPeopleStore.SignIn before principals), with the
+		// refresh token it passes sealed: the sealed token the row holds, which opens as the one an
+		// older build seals does, so people's check pairing it with confirmed_at holds and the
+		// membership stays confirmed.
+		"older SignIn": `insert into people (email, refresh_token, confirmed_at) values ($1, (select refresh_token from people where email = $1), now())
 			on conflict (email) do update set signed_in_at = now(), refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at`,
 	} {
 		t.Run(name, func(t *testing.T) {

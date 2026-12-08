@@ -85,6 +85,12 @@ func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, ema
 	return people.SignIn(ctx, email, refreshToken)
 }
 
+// WriteVerifiedSignIn records a verified sign-in through the Cognito sign-in pool and binds its
+// principal (auth.PrincipalStore.SignInPrincipal); subject, always empty under a group, is unused.
+func (r GroupRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken string, principal auth.Principal) (string, error) {
+	return people.SignInPrincipal(ctx, email, refreshToken, principal)
+}
+
 // WriteConfirm records a refresh that confirmed email's membership (auth.PeopleStore.Confirm);
 // subject, always empty under a group, is unused.
 func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {

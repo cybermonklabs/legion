@@ -39,6 +39,11 @@ type bootConfig struct {
 	SpecRoots     string
 	EnvoyURL      string
 	GitHubAPIBase string
+	// GitHubLink is the GitHub account link's settings (readGitHubLink): the App's client id
+	// (DISPATCH_APP_CLIENT_ID), the GitHub web origin (DISPATCH_GITHUB_WEB_ORIGIN) and the one
+	// callback the App registers (DISPATCH_GITHUB_LINK_CALLBACK_URL), which the router's link start
+	// reads (routes.AppContextOptions.GitHubLink).
+	GitHubLink routes.GitHubLink
 	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
 	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
 	// Set or empty, the CI reconcile pass records only the suites whose App can hold a head

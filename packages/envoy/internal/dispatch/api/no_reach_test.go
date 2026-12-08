@@ -729,6 +729,10 @@ var routesNoSeedAnswers = map[string]string{
 	// Served at both versions by one row each.
 	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
 	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+
+	// Served at both versions by one row; every caller of the probe is a header identity.
+	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
+	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each

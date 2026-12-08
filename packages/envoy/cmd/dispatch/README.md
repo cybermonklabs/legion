@@ -655,6 +655,22 @@ Each item below names a variable, then its purpose.
   With `DISPATCH_DEV_SIGNIN=1` and an App private key loaded, it must name `127.0.0.1`, `[::1]` or `localhost`.
   That checks the host, not what listens there: every App call hands a signed App JWT to whatever owns the port, so the key must be a throwaway.
 
+- `DISPATCH_GITHUB_WEB_ORIGIN`
+
+  The GitHub web origin that a GitHub account link start (`POST /auth/github/start`) sends the browser to, for `/login/oauth/authorize`; empty means `https://github.com`.
+  Tests and e2e point it at a fake.
+  It must be an absolute http(s) origin with no path, user, query or fragment.
+  The server refuses any other value before anything connects, and names the setting alone.
+
+- `DISPATCH_GITHUB_LINK_CALLBACK_URL`
+
+  The one callback URL that the GitHub App registers: `<DISPATCH_SERVER_URL>/auth/github/callback`.
+  Each GitHub account link names it as its `redirect_uri`, from each origin where a link can start.
+  It must be an absolute http(s) URL with no user, query or fragment.
+  The server refuses any other value before anything connects, and names the setting alone.
+  When it is empty, a link start answers `503 GITHUB_LINK_UNCONFIGURED` and links nothing; the other routes serve as before.
+  The link uses the App's client ID: `DISPATCH_APP_CLIENT_ID`, or the `clientId` of `app.json` when that setting is empty.
+
 When no GitHub App credentials are configured, the server still starts, but the GitHub proxy answers `503 GITHUB_TOKEN_UNAVAILABLE`, and saving a project's architecture source answers `409 SOURCE_ACCESS` naming the missing key.
 
 For a Google Cloud deployment, use `envoy-infra:gcp:Dispatch` from `packages/envoy/infra`.
@@ -8004,6 +8020,10 @@ Each item below names a path with its method and identity, then its purpose.
   under a group, named by the email in their pool username, anyone outside the group refused with a 403 page naming them;
   under a domain, named by the verified `email` of a Google account whose `hd` is the domain, anyone else refused with a 403 page giving the reason.
   Record the person and the refresh token (and, under a domain, the account's `sub`, ending the address's sessions when another account held it), issue the cookie.
+  Where the people store keeps principals, the same transaction binds the browser principal (the issuer and the subject of the verified ID token) in `browser_principals`, and the answer sets the `dprincipal` cookie beside the session cookie.
+  That cookie binds the exact session cookie to the principal's run and gives no access alone; the session cookie keeps the shape that older builds read.
+  A second verified sign-in of the same account keeps the run, so each browser of that account keeps its principal.
+  A sign-in under another subject or issuer, and the first verified sign-in after a sign-in that wrote `people.signed_in_at` without a principal (an older build's), draw a new run, so no earlier principal cookie binds again.
   Any process holding a key of the set completes a sign-in another process started.
   The code exchange names the callback URL of the address the request came to, the one `/auth/start` sent the issuer from that address.
   At a former address's host, at any port, it answers the `404` a path no route serves answers.
@@ -8016,10 +8036,26 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/auth/logout` (POST; cookie or trusted header)
 
-  End the person's Dispatch sessions, forget their refresh token, and clear the session cookie.
+  End the person's Dispatch sessions, forget their refresh token, and clear the session cookie and the principal cookie.
+  The person's principal binding stays, so their next verified sign-in of the same account finds it again.
   The caller lookup (`identity.WriteError`) answers `401 NO_IDENTITY` for a caller who is not signed in, `503 SIGNIN_UNAVAILABLE` when confirming the caller needs the sign-in issuer and it cannot be reached, and `500 IDENTITY_ERROR` when the caller cannot be looked up;
   `500 SESSION_FAILED` when the sessions cannot be ended.
   From another origin it is `403 ORIGIN_REFUSED` (`enforceCookieOrigin`).
+
+- `/auth/github/start` (POST; cookie, or an IAP assertion)
+
+  Start to link the caller's GitHub account to their verified browser principal.
+  The request must come from the same origin: from another origin it is `403 ORIGIN_REFUSED` (`enforceCookieOrigin`), and an `Authorization` header does not skip that check.
+  A `GET` starts nothing.
+  A verified principal gets `303` to `<DISPATCH_GITHUB_WEB_ORIGIN>/login/oauth/authorize` with the App's `client_id`, `redirect_uri` set to `DISPATCH_GITHUB_LINK_CALLBACK_URL`, a signed `state` and an S256 `code_challenge`.
+  The `state` holds the origin where the link started, a digest of the principal and of the session generation, a nonce and an expiry ten minutes after the start; it names no person.
+  The response sets the `dispatch_github_link` cookie (HttpOnly, SameSite=Strict, path `/auth/github`, ten minutes), signed for its own purpose: the nonce, the PKCE verifier, the person, the principal, the session generation and the origin.
+  No process keeps the flow, and the start writes nothing to the database.
+  `401 NO_IDENTITY` for a caller who is not signed in (under IAP, the refusal of the assertion);
+  `403 BROWSER_SIGN_IN_REQUIRED` for a request that carries an `Authorization` header, with or without a cookie;
+  for a person whose request holds no verified principal, `303` to `/auth/start?next=/settings` where this server runs a sign-in, and `403 BROWSER_SIGN_IN_REQUIRED` where it runs none (IAP, dev sign-in, header identity);
+  `503 GITHUB_LINK_UNCONFIGURED` when the App's client ID, `DISPATCH_GITHUB_WEB_ORIGIN` or `DISPATCH_GITHUB_LINK_CALLBACK_URL` is empty;
+  `500 GITHUB_LINK_START_FAILED` when the random values cannot be drawn or the state or the flow cannot be signed.
 
 - `/auth/whoami` (GET; cookie or trusted header)
 
@@ -8684,6 +8720,20 @@ Each item below names a path with its method and identity, then its purpose.
   Rename a session group, add sessions to it or remove them `{name?, add?, remove?}`, with the create route's refusals and `400 SESSION_GROUP_INPUT` for an edit that would leave it empty;
   or delete it, its sessions showing as themselves again.
   `400 SESSION_GROUP_ID_INPUT` for an id that is not a UUID, `404 NOT_FOUND` for one no group has.
+
+- `/api/v1/me/github-account` (GET; cookie, or an IAP assertion)
+
+  The GitHub account of the caller's verified browser principal: `200 {state, github_user_id, github_login, connection_generation}`.
+  The principal is the immutable account (the issuer and its subject) that the browser's verified sign-in named, or that the current verified IAP assertion names.
+  The route never reads a principal from an email, a header or a token's owner.
+  `state` is `connected`, `reconnect_required` or `unlinked`.
+  `github_user_id` is the numeric GitHub id as a decimal string, and `github_login` the login; both are `null` while `state` is `unlinked`.
+  `connection_generation` is a decimal string; it is `"0"` for a principal that never linked an account.
+  This release links no account, so each principal reads `unlinked`.
+  No answer holds a token.
+  `401 NO_IDENTITY` for a caller who is not signed in.
+  `403 BROWSER_SIGN_IN_REQUIRED` for a credential that is no verified browser sign-in (a personal token, a broker-issued token or the shared token, with or without a cookie), for a header identity, and for a session cookie with no principal cookie that binds it: a session that an older build signed in, or one that a later sign-in of the address replaced.
+  Its `/api/v2` path is `GET /api/v2/me/github-account`, with the same answer.
 
 - `/api/v1/me/agent-tokens` (GET, POST; cookie, trusted header, or bearer; GET needs the `person` scope, POST `person` and `approve`)
 

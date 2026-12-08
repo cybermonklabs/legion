@@ -372,6 +372,12 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
 	built.GitHubAPIBase = boot.GitHubAPIBase
+	// The link names the App main loaded: DISPATCH_APP_CLIENT_ID's client id where it is set,
+	// which the App's own client id then is, and app.json's where only that file names the App.
+	built.GitHubLink = boot.GitHubLink
+	if built.GitHubLink.ClientID == "" && built.App != nil {
+		built.GitHubLink.ClientID = built.App.ClientID
+	}
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
