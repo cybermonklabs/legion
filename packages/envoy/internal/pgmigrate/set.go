@@ -43,9 +43,12 @@ type Migration struct {
 	// accepted, and its row left as it is, so the release that recorded it still boots (Reconcile).
 	Replaces []Identity
 	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
-	// execution outside a transaction. Load and ExecNonTransactional check that the statement is a
-	// single idempotent, non-unique CREATE INDEX CONCURRENTLY; LoadBuilt reads the marker alone.
-	// Runners without that execution mode must refuse it before applying anything.
+	// execution outside a transaction. Load checks that the statement is a single idempotent
+	// concurrent index statement, a non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS or a DROP
+	// INDEX CONCURRENTLY IF EXISTS of one index (concurrentIndex); ExecNonTransactional reads it
+	// with scanConcurrentIndex, and LoadBuilt
+	// reads the marker alone. Runners without that execution mode must refuse it before applying
+	// anything.
 	NonTransactional bool
 	// Census is the text of <version>_<name>.census.sql when the migration declares one: one
 	// select answering one integer, the number of existing rows the migration would refuse or
@@ -81,9 +84,10 @@ type Migration struct {
 //     would apply the first, pass over the rest as already applied, and report success;
 //   - an entry is named any other way: a runner reading only *.up.sql would never see it, while
 //     whoever wrote it believes it runs;
-//   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one
-//     non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS statement (concurrentIndex), or the
-//     marker stands, as a comment of its own, on any other line (misplacedMarker);
+//   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one statement,
+//     a non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
+//     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
+//     own, on any other line (misplacedMarker);
 //   - a rollback script or a census has no forward migration of its name;
 //   - a census is not one select, holds a Unicode escape, or names pg_terminate_backend,
 //     pg_cancel_backend, pg_sleep, an advisory-lock function or a function that runs a query
@@ -117,11 +121,11 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 // times that time under -race, which Load would pay at every start of the runner, whether or not
 // the database owes a migration. Nor does the runner parse the statement when it applies it:
 // ExecNonTransactional reads it then with this package's own scanner (scanConcurrentIndex), which
-// compiles nothing and reads the statement's head alone. Before the statement runs, the scanner
-// refuses a text that holds no statement, a statement whose head is not CREATE INDEX
-// CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>, and every second statement; the rest of
-// what Load refuses, what Postgres's grammar refuses after that head, Postgres refuses when it
-// runs the statement, after ExecNonTransactional's leftover check and before anything is built.
+// compiles nothing and reads a build's head or a concurrent drop of one index. Before the
+// statement runs, the scanner refuses a text that holds no statement, a statement whose head is
+// neither CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table> nor DROP INDEX
+// CONCURRENTLY IF EXISTS <one index> [RESTRICT], and every second statement; Postgres refuses the
+// rest of what Load refuses when it runs the statement, after a build's leftover check.
 // TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the scanner's reading of each
 // marked migration of Dispatch's set to libpg_query's. What a runner gives up is Load's refusal of
 // the whole set before it applies anything: a bad marked migration is refused at its turn, after
