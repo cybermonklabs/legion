@@ -7385,6 +7385,37 @@ Each item below names a field of the line, then what it holds.
   `live-view` on a direct send's line if the request carries exactly one `Dispatch-Message-Source` value equal to `live-view`.
   A replay logs it only if both the original request and the retry carry that value.
 
+- `inbox_dismissed`
+
+  How many Inbox threads the request dismissed, on a signed-in person's successful (`2xx`) request whose handler set it.
+  The five `inbox_` fields come after every field above, in the order listed here; a failed, refused, aborted or client-closed (`499`) request names none of them.
+  `POST /api/v1/me/inbox/dismiss` carries it, and so does `PATCH /api/v2/me/marks` (its named items and its filter form) and `PATCH /api/v2/me/marks/{kind}/{id}` where the request dismisses or restores a thread.
+  So does a write that dismisses its writer's own thread: an answer to an ask, an approval review that answers an approval request, a comment reply or an answer comment, an issue message reply, and a reply under an Agent row.
+  One of those own writes that dismissed none names `0`: its thread was not in the Inbox, or the writer had already dismissed it, as a reply sent from the Dismissed view has.
+  An own write that waited for a restore of its thread to commit, and then dismissed the thread that restore put back, names `1`.
+  A dismissal or a marks request that dismissed none names `0`, and so does a restore, which dismisses none whatever it put back; a marks request that only moves read marks or snoozes names none.
+  A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by the person's own reply that committed first, names `0`, though its answer counts that thread as changed.
+  A keyed replay names none: it runs no handler.
+
+- `inbox_state`
+
+  The state a `GET /api/v1/me/replies` read: `unread` (also where the request names no state), `inbox` or `dismissed`.
+  Only on a signed-in person's successful (`2xx`) read; `GET /api/v2/me/threads` names none.
+
+- `inbox_page`
+
+  The page that read answered: `next` where the request carried a `cursor` or an `offset` above 0, and `first` otherwise, an empty `cursor=` included.
+  Only on a signed-in person's successful (`2xx`) read, beside `inbox_state`.
+
+- `inbox_gated`
+
+  How many of the rows an Inbox read answered carry an approval gate, on a signed-in person's successful (`2xx`) `GET /api/v1/inbox` or `GET /api/v1/me/replies`; `0` is written.
+
+- `inbox_quoted`
+
+  How many of the rows that read answered are comments anchored to document text, orphaned or not, on the same requests as `inbox_gated`; `0` is written.
+  `GET /api/v1/inbox` answers open asks alone, so its line always names `0`.
+
 - `aborted`
 
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
@@ -7392,7 +7423,8 @@ Each item below names a field of the line, then what it holds.
 
 The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
-The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
+`inbox_state` and `inbox_page` are words the route chose from its parsed query, never the query's text.
+The text in the line a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 
 A websocket resolves its caller again on every heartbeat, and that resolution does not change the line: it names the caller the connection was admitted as.
 

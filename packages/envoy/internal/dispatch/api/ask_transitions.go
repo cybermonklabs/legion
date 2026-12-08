@@ -631,7 +631,10 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if transition.EventType == "ask.answered" && ask.Answer != nil {
 		login := directPersonLogin(actor)
 		if login != "" && login == model.CanonicalLogin(ask.Answer.User) {
-			if err := queueExec(ledger, ownReplyDismissal, login, ask.ID, ask.Answer.At); err != nil {
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				queueOwnReplyDismissal(ctx, b, "", login, ask.ID, ask.Answer.At)
+				return nil
+			}); err != nil {
 				return model.Ask{}, nil, err
 			}
 		}
