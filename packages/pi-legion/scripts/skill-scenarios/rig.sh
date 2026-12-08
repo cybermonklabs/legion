@@ -1633,11 +1633,16 @@ listener_answers() {
 # the server serves on it, and the server reports it (`msg="dispatch: listening"
 # addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
 # and the log is emptied first, so the line read is this run's own start.
+# Build before the readiness wait: a cold Go build is not a running server, and can take longer
+# than a short scenario's service bound. run-server.sh executes this label's completed build.
 start_dispatch() {
-  local url=$1 log=$evidence/logs/dispatch.log
+  local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log
   : >"$log"
+  (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch) >>"$log" 2>&1 ||
+    fail "Dispatch's build failed; see $log"
   DATABASE_URL=$url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
-    start_process dispatch bash "${2:-$root}/packages/dispatch/e2e/run-server.sh"
+    DISPATCH_E2E_SERVER_BIN="$checkout/packages/envoy/dispatch-e2e" \
+    start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
     report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
   dispatch_port=$(report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:')
@@ -1846,10 +1851,10 @@ services_up() {
     # A unix socket's path holds at most 107 bytes, and a TMPDIR can be longer than that (a test's
     # or a session's own), so the directory is a new one of /tmp's.
     pg_socket=$(mktemp -d /tmp/rig-pg.XXXXXX)
-    # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+    # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
-      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2 \
+      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
       -c max_connections="$needs" >>"$S/containers"
     # The hub's nats-server (lib/nats-image.sh reads testnats.HubImage): the listener and the daemon
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
