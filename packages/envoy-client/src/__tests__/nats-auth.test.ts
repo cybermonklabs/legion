@@ -127,7 +127,6 @@ function containerAbsent(read: ContainerRead): boolean {
   return read.exit === 1 && read.stderr.includes("No such container");
 }
 
-/** A captured stop again as a promise for the row's rejection and fulfillment assertions. */
 function outcome(stop: StopOutcome): Promise<void> {
   return stop.ok ? Promise.resolve() : Promise.reject(new Error(stop.message));
 }
@@ -176,7 +175,6 @@ async function removeProbe(state: string, end: number): Promise<void> {
   }
 }
 
-/** Runs one server's two stops in this row, then removes by name whatever a failed probe left. */
 async function stopProbe(scenario: StopProbeScenario): Promise<StopProbeResult> {
   const deadline = natsHookDeadline(LEAK_CONTROL_ROW_MS);
   const state = makeStopProbeDirectory(scenario);
@@ -201,12 +199,10 @@ async function stopProbe(scenario: StopProbeScenario): Promise<StopProbeResult> 
     console.log(`stop probe ${scenario}: ${JSON.stringify(report)}`);
   } finally {
     try {
-      const last = report?.afterLater ?? report?.afterFirst;
       if (
         report === undefined ||
         report.failure !== undefined ||
-        last === undefined ||
-        !containerAbsent(last.container)
+        !containerAbsent(report.afterLater.container)
       ) {
         await removeProbe(state, deadline);
       }

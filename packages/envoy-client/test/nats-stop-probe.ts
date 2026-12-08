@@ -9,10 +9,8 @@ import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline, natsServer } f
 
 export type StopProbeScenario = "leak" | "read-error" | "remove-error";
 
-/** What the front answers: the real monitor's answer, a 503, or another server's /connz. */
 type FrontPhase = "real" | "error503" | "foreign";
 
-/** A stop's promise, settled: `ok` when it resolved, else the message of what it threw. */
 export type StopOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string };
 
 /**
@@ -26,21 +24,17 @@ export interface ContainerRead {
   readonly stderr: string;
 }
 
-/** The container and its configuration file, read after a stop. */
 interface AfterStop {
   readonly container: ContainerRead;
   readonly configExists: boolean;
 }
 
-/** What a probe that ran to its end saw. */
 export interface StopProbeResult {
   /** The container's name, also written to `<state>/target` before the start. */
   name: string;
-  /** The server's configuration file. */
   config: string;
   first: StopOutcome;
   later: StopOutcome;
-  /** The requests the front took in each phase. */
   requests: Record<FrontPhase, number>;
   /** What the real `docker port <name> 8222/tcp` printed, as the wrapper recorded it, or null. */
   monitor: string | null;
@@ -62,17 +56,14 @@ export type StopProbeReport =
   | (StopProbeResult & { readonly failure?: undefined })
   | (Partial<StopProbeResult> & { readonly failure: string });
 
-/** The client a scenario leaves connected, which the first stop is told was left open. */
 const LEFTOVER = "leftover-client";
 
-/** The client another server's monitor lists. */
 const FOREIGN = "foreign-client";
 
 function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** The outcome of a stop, which this never throws. */
 async function settle(stop: Promise<void>): Promise<StopOutcome> {
   try {
     await stop;
@@ -82,11 +73,9 @@ async function settle(stop: Promise<void>): Promise<StopOutcome> {
   }
 }
 
-/** The front the stops read, bound once for the whole row on a port the kernel chose. */
 interface Front {
   readonly requests: Readonly<Record<FrontPhase, number>>;
   connz(): string | null;
-  /** Answers every later request as another server's monitor would. */
   answerForeign(): void;
   stop(): Promise<void>;
 }
@@ -137,7 +126,6 @@ function startFront(state: string, phase: FrontPhase): Front {
   };
 }
 
-/** Reads the container with the real docker, killed at `deadline`, and whether `config` exists. */
 async function readAfterStop(
   docker: string,
   name: string,
@@ -162,7 +150,6 @@ async function readAfterStop(
   };
 }
 
-/** What the wrapper recorded of the real monitor's `docker port`, or null. */
 function recordedMonitor(state: string): string | null {
   const file = path.join(state, "monitor");
   return existsSync(file) ? readFileSync(file, "utf8") : null;
