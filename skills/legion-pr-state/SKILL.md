@@ -71,20 +71,97 @@ An approval carries to the new head only where the merge adds nothing of its own
 
 ## 5. Read and record check results
 
-1. Read `dispatch results` for every required head.
-   Its standing-pass answer decides each check.
+1. **Read the applicable heads** with `dispatch results --issue <issue>`, without `--at`.
+   A `branches` entry names a branch in every repository, or `<owner>/<repo>:<branch>` in that repository only.
+   A scoped check needs a standing pass at every matching open head.
+   With none open, use the final head of the last matching pull request to merge.
+   An unscoped check needs passes at every open head across its repositories.
+   With none open, use the final head of the last pull request to merge.
+   Defer an unscoped check while a pull request on a branch another check names remains open.
+   A check that reads `not_yet_due` is not part of this round.
+   An unordered merged set leaves the answer unknown.
+   A result decides nothing outside its repository or at a head the check does not require.
+   A child's result against this issue's check proves nothing at this issue's head.
+   Read `after_merge` and `default_branch` checks only when they are due.
+   Use `--at` only to diagnose one commit's history.
+   It bypasses branch scope and deferral, so it is not a decision read.
+
+2. **Qualify the evidence** before a tester decision, a reviewer decision or architect acceptance.
+   Read each result's recorder session in `dispatch results --issue <issue> --json`.
+   Read the change's commit trailers:
+
+   ```sh
+   git log --format='%h %(trailers:key=Legion-Role,valueonly) %(trailers:key=Omp-Session,valueonly)' <merge base>..<head>
+   ```
+
+   `Legion-Role: implementer` marks an implementation commit.
+   Exclude every pass from a session that made an implementation commit for this change.
+   An implementation author's pass is not independent evidence, even when its recorded role differs.
+   If your session made such a commit, decide no check or review at that head.
+   Tell the architect instead.
+   For these decisions, a qualifying pass also needs current check words, the required repository and no retraction.
+   A pass and a fail at one required head leave the answer unknown until one is retracted.
+   Use the standing-pass answer only after this qualification.
    A CI-derived pass counts for both implementer and tester.
-   Neither role records a result for a `ci_check`.
-   Copy each head's printed `Pull request line` into that head's own pull request body.
+   No role runs or records a result for a `ci_check`.
 
-2. Record observed values from the tested head's own output, never an external expected list or file.
+3. **Record a real run** with `dispatch result` at the head it tested.
+   For an unpushed parent integration check, use the result commit that the architect's final-round instructions name.
+   Name the surface, exact command or run id, observation, commit and negative control.
+   Record observed values from that head's output, never an external expected list or file.
    Expected values can come from outside the head.
-   A negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse.
+   A negative control breaks the behaviour proved.
+   Remove its rule or property, or give an input that rule must refuse.
    Merely wrong, empty or missing input is insufficient.
+   Record a failure with its evidence, whatever another role recorded.
+   A unit or integration test is not a result of a non-CI surface check.
 
-3. After a changed head, rerun each check the change can affect.
-   Carry an unchanged-input pass to the new head with the earlier commit, evidence, control and reason it still holds.
+4. **Use the check owner for the round.**
+   The tester owns applicable non-CI `before_merge` checks.
+   At its first tested head, it runs every such check with its control, whoever ran it before.
+   At later heads, it follows step 5.
+   A reviewer with no tester step runs every applicable non-CI check with its control at the reviewed head.
+   This includes the reviewer's own cleanup head.
+   With a tester step, the reviewer uses qualifying tester passes or its own qualifying results at that head.
+   If the tester never tested that head, or supplies no qualifying evidence there, the reviewer decides each check.
+   It carries only unaffected qualifying tester passes.
+   It runs every other applicable non-CI check with its control and records the result as reviewer.
+   An implementer's results remain its own required proof, not evidence that replaces these independent decisions.
+
+5. **Decide run or carry before checking a later head.**
+   List each applicable non-CI check as `run` or `carry`.
+   Give its reason from the diff since that check's qualifying pass: `git diff <earlier head> <new head>`.
+   Mark a check `run` if it lacks a qualifying pass or the change can affect its surface.
    A live-system check runs again.
+   For a base merge, inspect its remerge diff and the files the base adds.
+   A check that those files or the resolution can affect runs again.
+   The check that required the merge has no pass to carry.
+   The tester gives its list, each diff and each check's words to a subagent of its own.
+   It uses `wait` to read the report before execution.
+   It changes each affected `carry` to `run`.
+   Run exactly the checks marked `run`, with their controls.
+   Record the others without rerunning them or their controls.
+   Preserve each carried pass's repository scope and evidence.
+   Copy its `negative_control` verbatim from `dispatch results --issue <issue> --json` into `--negative-control`.
+   Use `--observed` to name the earlier pass, its commit and why the diff cannot affect it.
+   A real rerun is a new result, never a carry.
+
+6. **Review your own cleanup before passing its head.**
+   A tester or reviewer may make every behaviour-neutral cleanup, including a misspelled code name.
+   Put the round's cleanup fixes in one commit.
+   Keep your role's order for the push and the review below.
+   Give a subagent of your own its SHA, `git show <sha>` and the applicable non-CI `before_merge` checks.
+   Ask whether the commit changes behaviour and which checks it can affect.
+   Use `wait` to read its report.
+   A commit that can affect such a check changes behaviour.
+   For uncertainty, disagreement or changed behaviour, send the change to the implementer.
+   Run no check on that rejected cleanup commit.
+   The cleanup must reach GitHub through your role's normal push route before you decide its head.
+   Decide its head under steps 2, 4 and 5 without an implementer-answer wait.
+   Each carry's `--observed` names the earlier qualifying pass, the cleanup commit and the subagent report.
+   Read CI at the cleanup head.
+
+7. **Copy each head's printed `Pull request line`** into that head's own pull request body.
 
 Read a committed file with `git show <commit>:<path>`.
 Use a checkout when you need to run the code, not merely read that file.

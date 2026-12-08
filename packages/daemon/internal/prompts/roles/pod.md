@@ -30,6 +30,10 @@ Legion runs each role of an issue in one pod. The roles share its memory, its `$
   - **Finishing a development branch** is your handoff. The merger takes the work to its base.
 - **Scratch under `mktemp -d`, on the issue's volume.** Keep scratch and caches under `$TMPDIR`, because jj records each file of the workspace. Your home and `/tmp` are on the node's small disk. Delete only the paths that you made, each by its exact path.
 - **Commands in the workspace that you mean.** The shell's directory can be another role's. Give jj the workspace with `-R`, and give every other command an absolute path.
+
+- **Before your turn's first commit,** follow `skill://legion-pr-state/references/merge-the-base.md#before-the-first-commit`.
+  Preserve both issue heads and existing edits.
+
 - **The pod's `git` and `jj` wrappers.** Go around neither. They run the pod's pre-push hook, which checks each push for a leak. A refused push is a finding for your architect.
 - **An isolated database for each test:** `$LEGION_TEST_PG_DSN`, or a database that you made on its server. The URL in `OMP_SESSION_SQL_DSN_FILE` is the sessions database that every pod shares. Never give it to a test, a migration or a `createdb`.
 - **A test service on ports that no other role of the issue holds.**

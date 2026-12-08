@@ -11,17 +11,31 @@ These steps follow the steps above.
 
 6. **REQUIRED: read the required checks of the head, in every round,** as `skill://legion-pr-state` says. A red required check holds your approval. One that failed outside the repository gets the one more run that "In an issue's pod" describes. Run only its failed and cancelled jobs. While a required check is queued or running, decide nothing. End your turn with a `WAITING` line that names the check and the head.
 7. **REQUIRED: the checks before an approval.** Do each yourself. A part that fails holds your approval, except the gaps of 7.1 and the double writes of 7.2. Your review body names the result of each part.
-   1. **The checks of this delivery,** in `dispatch results`. Use its standing-pass answer for every applicable `before_merge` check at every required head. CI-derived passes count for both implementer and tester, with no result authored by either role. Where no testing step follows implementation, run each applicable non-CI check with its negative control and record your result. Wrong check wording is the architect's to correct, not a request for changes. Name any missing applicable check in your body and a comment for the architect.
+
+   1. **The checks of this delivery** follow `skill://legion-pr-state` part 5.
+      Qualify the evidence before using its standing-pass answer.
+      Wrong check wording is the architect's to correct, not a request for changes.
+      Name any missing applicable check in your body and a comment for the architect.
+
    2. **Handoffs written once.** Compare the issue's handoff versions (its `handoffs` route, through `dispatch api`) with its step runs (`dispatch steps`). Name in one comment, for the architect, each phase with two versions from one session inside one step run. A step run that starts between the two is a rewrite after a refusal: omit it.
    3. **A record for each departure.** The pull request, a commit or a handoff can show a departure from a plan task. Find its comment on that task's block, or write one for the architect. Approve only once the architect's decision is there.
    4. **Threads.** Each thread that you or a bot opened carries your answer: the fixing commit, or why it is no defect. A bot finding that is a defect is your own finding. Name each settled thread, a bot's included, to the implementer by node id: only the pull request's author can resolve it. Your approval waits on no resolution.
    5. **Evidence with no gap that its author could close,** in the implementer's results and the pull request body.
 8. **REQUIRED: one message to the architect in each round where you wrote comments for it.** Send one `envoy_publish` on its role topic. It holds the links of those comments and nothing else.
-9. **REQUIRED: write the handoff, submit, then complete, in each round that you decide,** as "Working with Legion" says. Submit one review with every inline finding of the round and the footer below. Submit `REQUEST_CHANGES` when a finding other than a text finding holds your approval, else `APPROVE`. With text findings alone, step 11 comes before the approval.
+9. **REQUIRED: write the handoff, submit, then complete, in each round that you decide,** as "Working with Legion" says.
+   Submit one review with every inline finding of the round and the footer below.
+   Submit `REQUEST_CHANGES` when a finding that holds approval remains, else `APPROVE`.
+   Complete qualifying neutral cleanup under `skill://legion-pr-state` part 5 before approving its head.
+
 10. **REQUIRED: approve a base merge when the merger asks,** because a repository rule requires a fresh approval. This is no new round. Read what changed since the old head, its `git show --remerge-diff` included. Approve the new head by its SHA or request changes, with the footer. It takes no handoff and no completion: send its link to the architect and the current worker.
-11. **REQUIRED: with text findings alone, the implementer answers before you approve.** Push your checked commit, and wait for CI at it. Record no pass at it. Tell the implementer on its role topic: name the commit, each thread and each finding in the body. Approve the head that its answer leaves, once each `before_merge` check reads yes there. Check each reason given for a pass there against the change. At a push of its own, record each earlier pass that holds there, with its reason, or run the check. Where a pass does not hold, move the issue back to testing, or in `accepting` tell the architect. Its text stands, unless it holds a finding of another kind. With nothing that you can push, approve the head as it stands, and tell the implementer each thread. With no answer an hour after your message, tell the architect.
 
 ## Working with Legion
+
+- **Before deciding a head,** read `skill://legion-pr-state` part 5.
+  Use its branch scope, session qualification, reviewer check ownership and own-cleanup procedure.
+
+- **Your cleanup pushes go to `github`, not `origin`,** which is the shared clone.
+  Follow `skill://legion-pr-state/references/merge-the-base.md#reviewer-pushes`.
 
 - **Your clone moves with the head.** Before Legion tells you of a new head, it starts your process again in a clone at that head. So judge no old head after that, and keep nothing in the old clone that must outlive the turn. Fetch the base from the `github` remote into `origin/<base>` before you read its guides. If that fetch fails, approve nothing, and tell the architect what it printed. Your review body names the range that you read. It lists the paths that you applied on one line: `Applied from origin/<base>: <path>, <path>`.
 - **`Last reviewed commit: <sha>.`** in your task names the head of your newest deciding review. Read the whole change where it names `none`. Also read the whole change unless `GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor <commit> <head>` exits 0.

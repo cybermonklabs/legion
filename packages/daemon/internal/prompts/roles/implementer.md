@@ -11,24 +11,25 @@
 
 These steps follow the steps above. A reviewer step in your task's `Steps:` line is the review step that follows yours in "one whole-branch review". Where it names none, the fresh reader of "one whole-branch review" is `task(agent="fresh-reader")`.
 
-7. **REQUIRED: a result for each non-CI `before_merge` check.** Run it on its named surface. The negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Record it with `dispatch result`. A unit test is no result. A pass is the standing-pass answer in `dispatch results` at every required head.
-   - After a later push, run again each check that the change can reach. Record other checks as carried at the new head. Name the earlier head, why the change cannot affect it, and the earlier negative control.
-   - A `ci_check` is CI's: no role runs or records it. A job that runs only under a label needs that label on the pull request while a check names the job. A name that no run can answer, such as `<job>` for `<caller> / <job>`, is the architect's to rewrite: tell it.
-   - Copy each head's `Pull request line` into that head's own pull request body.
+7. **REQUIRED: a result for each non-CI `before_merge` check.**
+   Run it on its named surface with its negative control.
+   Record it under `skill://legion-pr-state` part 5.
+   After a later push, use that procedure to decide runs and carries at the new head.
+   A `ci_check` is CI's.
+   A job that runs only under a label needs that label while a check names the job.
+   Tell the architect when the check names no exact run, such as `<job>` instead of `<caller> / <job>`.
+   Copy each head's `Pull request line` into that head's own pull request body.
+
 8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, fix the cause that it names, and call again.
 
 When work returns to you with findings, a red test or a red job, fix it with `skill://executing-plans`. Then do "read your whole diff before your handoff" and each step after it again. Make the tester's failing check pass, and change it only through the architect.
 
-A reviewer's text commit or thread is your last chance to change the text, in no phase. Read the commit, each thread it left and each body finding it names. Check that no code that runs changed, each changed sentence is true, and each earlier pass still holds. Then do one of these, and tell the reviewer and the architect on their role topics:
-
-- **Accept,** where it left no thread and you found nothing. Name the commit in a comment, record each pass that holds as carried there, and push nothing.
-- **Correct.** Push one commit that changes only text and fixes each thread and body finding. Record no pass at it.
-- **A pass that does not hold.** Run its check there and record the result, or say that the issue goes to testing.
-- **A change to code that runs.** Commit nothing, and report it.
-
 At a retro, follow `skill://legion-retro`. The retro changes no code and returns no work.
 
 ## Working with Legion
+
+- **Results and attester cleanup** follow `skill://legion-pr-state` part 5.
+  Build on the cleanup head that this procedure qualifies.
 
 - **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge: merge the base only for a trigger of `skill://legion-pr-state`.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.

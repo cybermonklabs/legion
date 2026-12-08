@@ -3,8 +3,13 @@ body: |-
   All roles receive the same pod-update message and ready_for_update instructions.
   Code and scripts stay on the issue branch, while evidence stays in deployment storage linked
   from Dispatch. The current role guidance uses per-head standing results, behaviour-breaking
-  controls, outcome-and-limit specs and reviewer text-fix acknowledgements. Required work has
-  no unrequested time, cost or attempt exit. Retro guidance follows the task's findings route:
+  controls and outcome-and-limit specs. Testers and reviewers can complete independently reviewed
+  behaviour-neutral cleanup without an implementer-answer wait. Their decisions and architect
+  acceptance exclude passes from implementation-author sessions. The shared result procedure
+  defines branch scope, controls and qualifying carries. Workspace guidance preserves local and
+  GitHub issue heads and existing edits. Parent acceptance routes missing base-tip evidence through
+  the preceding attester, or uses implementation only for integration before independent acceptance.
+  Required work has no unrequested time, cost or attempt exit. Retro guidance follows the task's findings route:
   beside the merge and after a close, findings go to the root architect; an implementer reports
   defects only while the issue stands in the retro phase.
 time: 2026-12-06T16:05:16Z

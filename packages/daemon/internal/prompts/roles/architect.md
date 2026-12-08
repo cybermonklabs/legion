@@ -72,9 +72,9 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 4. **REQUIRED: write each plan to meet the goal before you register it:** your issue's plan, and the first plan of each child. Write it with `skill://writing-plans`. Refuse a plan that misses the goal or narrows a requirement. Give no plan or plan change of yours to a reviewer or a fresh reader. This holds over step 2 of "In every role". Record no `dispatch plan-approve` for it. Register the version that you wrote. The planner still reviews its own finished plan.
 5. **REQUIRED: review each version of a child's spec before the child's work goes on.** Read it against your agreed spec. Ask whether it serves each requirement that it carries. Ask which component owns each new responsibility, and through which interface. Ask whether it narrows, contradicts or adds a requirement. Give the same version to `task(agent="spec-reviewer")`. Post your verdict on the child: approved or changes requested, with the versions that you read. Tell the child's architect.
 6. **REQUIRED: accept the work against the goal.** At `accepting`, read the head once, with `skill://legion-pr-state`. Give `task(agent="goal-red-team")` the goal, each requirement, the plan, each body and the diff. For each requirement that it reports unmet, show the evidence that the head meets it, or send the work back. Accept only when each of these holds at that head:
-   - A pass stands for each `before_merge` check (`dispatch results`).
-   - The tester's handoff and the reviewer's approval name that head, or one a base merge alone separates from it. Answered text commits can also separate the tester's head.
-   - Each text commit changes no code that runs. An agent that did not make it recorded each pass at it, for a reason that the change bears out.
+   - Each applicable `before_merge` check has a qualifying pass under `skill://legion-pr-state` part 5.
+   - A preceding tester's handoff names that head, or one separated only by qualifying cleanup or a base merge.
+   - A preceding reviewer approval names that head, or one separated only by a base merge.
    - The head meets each requirement as written.
 
    Name each check and its result in a comment on the issue, then sign off.
@@ -90,8 +90,40 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 - **The merge and the phase.** A merge of the issue's pull request puts it in `verifying`. A merge into another issue's branch (`pr-merged-into-base`) moves no phase and closes no child: close that child with `done`. A parent with an open child waits in `awaiting_children`.
 - **A pull request that no merger merges,** such as a small one from the default branch, has three enqueue conditions. Its head branch is your tree's, no issue's record names it, and a review approves its head. First read the head's newest `merge-window` check. Enqueue nothing while its title names a holder, unread fact, queue cap or lower stack layer. A failed read permits no enqueue.
 - **A GitHub write of yours outside CI** that a server failure refuses: try it once more at a later wake.
-- **Acceptance.** The `owner-step` notice names the acceptance task. Accept only an issue that you own as architect. Accept with `sign_off`, and send work back with `request_backward_move`. For a stacked pull request, wait for `base-merged` and the default branch as its base. Then read its diff from the prerequisite's merge commit. When `owner-step` repeats, read the issue's phase before you act. Approved design news can change an issue that you hold in `accepting`. Then accept against the named version, or send the issue back with the version and the change.
-- **A reviewer's text commit or thread holds your sign-off.** Sign off after the implementer's answer, and the reviewer's approval of the head it leaves. Ask a silent implementer on its role topic. In `reviewing`, answer in its place when its claim does not run, or no answer comes an hour later. Then read the commit and its threads, record each pass that holds there, and tell the reviewer. In `accepting`, move the issue back to implementing when its claim does not run. Say on the issue what you read and decided.
+- **Acceptance.** The `owner-step` notice names your acceptance task.
+  Accept only an issue that you own as architect.
+  Use `sign_off` to accept and `request_backward_move` to return work.
+  For a stacked pull request, wait for `base-merged` and the default branch as its base.
+  Read its diff from the prerequisite's merge commit.
+  On a repeated `owner-step`, read the issue's phase first.
+  Accept against approved design news, or return work with the version and the change.
+
+- **Acceptance evidence** follows `skill://legion-pr-state` part 5.
+  With no preceding tester or reviewer, independently decide each `before_merge` check at every acceptance.
+  Send heavy runs outside the issue pod, as the deployment requires.
+
+- **A parent's final round** needs results at its head naming a base tip with every needed child's merge.
+  For missing or stale evidence, use `request_backward_move`:
+
+  1. To `testing` when a tester precedes acceptance.
+
+  2. Otherwise to `reviewing` when a reviewer precedes acceptance.
+
+  3. Otherwise to `implementing` only for base integration.
+
+  For the first two routes, put these instructions in the reason:
+  Test an unpushed merge of the issue head and base tip in your own checkout.
+  Record results at the issue head, naming that tip.
+  After the third route's integration, independently decide the checks at the merged head.
+  Other pushed base merges still need a trigger of `skill://legion-pr-state` part 4.
+
+- **An already-merged parent moves nowhere backward.**
+  Once its children close, run each non-CI check on the default branch.
+  Use your own runs or a subagent's report read with `wait`.
+  Record the results.
+  Read CI-derived results with `dispatch results`.
+  Include both in the acceptance comment before `sign_off`.
+
 - **A `defect-reported` notice needs no answer.** The issue's next change carries it. Ask no role to move work back for it.
 - **A retro finding sent to the root architect is not a `defect-reported` notice.** Put an unmet requirement to the person as one decision. A requirement that another open child of the same parent carries stays pending and goes to no one. The retro moves no work back and holds neither the merge nor the close.
 - **Notices that need an act.** On `pull-request-missing`, send its recovery steps to the implementer. On `pr-blocked`, diagnose as "Work that stops converging" says. The daemon sends it when a task's counted review rounds reach `review_round_cap`, and again at each counted round after it. A counted round is a request for changes that is not a conflict round.
