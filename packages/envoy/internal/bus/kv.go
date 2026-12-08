@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -628,6 +631,12 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // that are ready, so the answer is read once more before either ends the wait. ctx wins over a
 // loss seen at the same moment, and the abandoned call runs on to its own end, as Bounded's does.
 // A watch on no connection follows none, and call is then waited for as Bounded waits.
+//
+// A panic in call reaches the caller as a panic of its own while the caller still waits, so a
+// caller that recovers it still does. The wait logs the stack of call's goroutine at ERROR once
+// before panicking again with the value call panicked with; the caller's own trace does not show
+// that stack. Once the wait has ended without call's answer (ctx's end, or the loss), a panic in
+// call stays on call's own goroutine and ends the process.
 func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
@@ -636,11 +645,37 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 	type answer struct {
 		value T
 		err   error
+		// panicked is what call panicked with, and stack the stack of call's goroutine at the
+		// panic; panicked is nil for an answer call returned.
+		panicked any
+		stack    []byte
 	}
 	answers := make(chan answer, 1)
 	watches := make(chan connWatch, 1)
 	go func() { watches <- watch() }()
+	// left is set, under mu, once the wait has ended without call's answer: a panic of call's after
+	// it is call's goroutine's own.
+	var (
+		mu   sync.Mutex
+		left bool
+	)
 	go func() {
+		defer func() {
+			panicked := recover()
+			if panicked == nil {
+				return
+			}
+			stack := debug.Stack()
+			mu.Lock()
+			gone := left
+			if !gone {
+				answers <- answer{panicked: panicked, stack: stack}
+			}
+			mu.Unlock()
+			if gone {
+				panic(panicked)
+			}
+		}()
 		value, err := call()
 		answers <- answer{value: value, err: err}
 	}()
@@ -658,15 +693,37 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			return answer{}, false
 		}
 	}
+	// settle returns call's answer, or panics again in the caller with the value call panicked
+	// with, once the stack of call's own goroutine is logged.
+	settle := func(got answer) (T, bool, error) {
+		if got.panicked != nil {
+			slog.Error("envoy a call bound to its connection's loss panicked",
+				slog.String("panic", fmt.Sprint(got.panicked)),
+				slog.String("stack", string(got.stack)))
+			panic(got.panicked)
+		}
+		return got.value, true, got.err
+	}
+	// unanswered ends the wait without call's answer, with err: a panic of call's that came
+	// before the end still reaches the caller, and one after it is call's goroutine's own.
+	unanswered := func(err error) (T, bool, error) {
+		mu.Lock()
+		left = true
+		mu.Unlock()
+		if got, ok := ready(); ok && got.panicked != nil {
+			return settle(got)
+		}
+		return zero, false, err
+	}
 	for {
 		select {
 		case got := <-answers:
-			return got.value, true, got.err
+			return settle(got)
 		case <-ctx.Done():
 			if got, ok := ready(); ok {
-				return got.value, true, got.err
+				return settle(got)
 			}
-			return zero, false, ctx.Err()
+			return unanswered(ctx.Err())
 		case taken := <-watches:
 			if taken.conn == nil {
 				continue
@@ -676,13 +733,13 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			lost = bounded.Done()
 		case <-lost:
 			if got, ok := ready(); ok {
-				return got.value, true, got.err
+				return settle(got)
 			}
 			// bounded ends with ctx too, and ctx wins over a loss seen at the same moment.
 			if err := ctx.Err(); err != nil {
-				return zero, false, err
+				return unanswered(err)
 			}
-			return zero, false, fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
+			return unanswered(fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection))
 		}
 	}
 }
