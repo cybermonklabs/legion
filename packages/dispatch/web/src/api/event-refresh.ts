@@ -1339,11 +1339,11 @@ function changesSteps(event: DispatchEvent): boolean {
  * change: its comments, its ask list, whose threads hold the comment, and every other read under
  * the prefix, but not the document's own read (`["artifact", id]`), its live text
  * (`["artifact", id, "text"]`), its blocks (`["artifact", id, "blocks"]`) or their combined read
- * (`["artifact", id, "text-with-blocks"]`). The comments and the
- * ask list, the two the edit changes, are plain targets, so a fetch of either already out at the
- * event is moved to a targeted read at once, and pays the refresh where it has composed nothing of
- * its answer yet (`retargetFetchOut`), rather than waiting for a test of the answer it brings. The
- * server's edit (`editCommentAs`) writes the comment's body and edit time, the comment's own index
+ * (`["artifact", id, "text-with-blocks"]`). The comments and the ask list, the two the edit changes,
+ * are plain targets, so a fetch of either already out at the event is moved to a targeted read at
+ * once, and pays the refresh where it has composed nothing of its answer yet (`retargetFetchOut`),
+ * rather than waiting for a test of the answer it brings.
+ * The server's edit (`editCommentAs`) writes the comment's body and edit time, the comment's own index
  * and references, and its thread's margin record, which the document holds in its marks map beside
  * its tree and never in it (`docs.Service.applyMargin`); it writes no row, version, review or ask
  * of the document. The document's own read answers its row, its versions and its approval; its
@@ -1378,20 +1378,23 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     throw new Error("document event is missing its project");
   }
   const id = event.artifact_id;
+  const edited = event.type === "comment.edited";
   const targets: RefreshTarget[] = [
-    // A comment's edit changes none of the document's own read, its text and its blocks
-    // (`readsACommentEditCanChange`).
-    ...(event.type === "comment.edited"
-      ? readsACommentEditCanChange(id)
-      : [{ queryKey: ["artifact", id] }]),
+    // A comment's edit changes none of the document's own read, its text, its blocks or their
+    // combined read (`readsACommentEditCanChange`).
+    ...(edited ? readsACommentEditCanChange(id) : [{ queryKey: ["artifact", id] }]),
     { queryKey: ["project", event.project, "artifacts"] },
-    // The document page reads the document by `project/slug`, which the event does not name; its
-    // id is the one the event does.
-    {
+  ];
+  // The document page reads the document by `project/slug`, which the event does not name; its
+  // id is the one the event does.
+  // This `["artifact-ref", …]` read is the same handler's answer as the read by id (`getArtifact`),
+  // so a comment edit leaves it out too.
+  if (!edited) {
+    targets.push({
       queryKey: ["artifact-ref"],
       when: (data) => data === undefined || (data as Artifact).id === id,
-    },
-  ];
+    });
+  }
   // A reference to the document shows its name, kind and latest version. A correction moves the
   // name it shows. A new document can be the one a reference that found nothing named (no data
   // to test), so it refreshes those too.
