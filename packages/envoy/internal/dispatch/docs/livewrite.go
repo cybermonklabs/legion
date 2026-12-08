@@ -247,15 +247,14 @@ type liveWriteOrigin struct {
 }
 
 // publishedRendering is one operation's rendering of the fork it left, kept for the room's update
-// observer (renderedReplica.changedBy): rendered, the markdown and the pmdoc.Layout the same
-// render recorded of it (replicaRendering), which the replica takes whole when it takes it, nil
-// for a cold operation and for a margin write, which record none (applyMargin); and askBlocks,
-// the ids of the ask blocks the operation's rendered tree held, walked only when the operation
+// observer (renderedReplica.changedBy): rendered, the markdown, block offsets and layout of the
+// same render (replicaRendering), nil for a cold operation and for a margin write (applyMargin).
+// askBlocks lists the ask block ids in the operation's tree and is computed only when the operation
 // changed the rendered markdown, since only then does the observer record them. askBlocks is
 // never nil for an operation that changed the content (askBlockIDs), so a nil askBlocks is what
-// tells changedBy the operation saw no content change: the observer then takes no rendering from
-// it and measures the update itself (renderedReplica.updateChangesMarkdown), unless the replica's
-// markdown already equals the rendered one.
+// tells changedBy the operation saw no content change: the observer measures the update itself
+// (renderedReplica.updateChangesMarkdown) unless the replica's markdown already equals the
+// rendered one. In that case it takes the rendering without crediting a content change.
 // The embedded forkReadMark is the room replica's epoch and foreign count as the operation's own
 // fork read found them; the rendering is the replica's after the update only while the replica
 // still stands at both (renderedReplica says why). Its warm says the operation forked warm: the

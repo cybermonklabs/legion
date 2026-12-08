@@ -228,6 +228,11 @@ type bootConfig struct {
 	// its jittered first tick; only DISPATCH_TEST_RECONCILE_AT_START=1, under the test hooks, sets
 	// it.
 	ReconcileAtStart bool
+	// PoolBudget is how many connections this process may open to Postgres in all, which its pools
+	// scale to (store.OpenWithin), zero for production's sizes; only DISPATCH_TEST_POOL_BUDGET,
+	// under the test hooks, sets it, which cmd/dispatch's test harness sets
+	// (startDispatchProcessWith).
+	PoolBudget int
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.

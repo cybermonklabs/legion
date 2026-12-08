@@ -658,7 +658,8 @@ type myRepliesRead struct {
 // offset+limit of its own order cannot be inside the merged page, and the total is then counted by
 // a statement of its own. An unpaged read needs neither: in the same snapshot over the same filter
 // it reads every matching row, so what it read is the total. The Agent rows' sessions are named
-// after the cut (nameAgentSessions), so a row the page throws away costs no title.
+// after the cut (delivery.QueueSessionTitles, on the page's batch below), so a row the page throws
+// away costs no title.
 //
 // The two kinds' blocks below stay two blocks. They share a shape - count when the read is
 // paged, then read the rows - but every line of it differs: a pair of queries each, a login

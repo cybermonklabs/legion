@@ -18,7 +18,7 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
     # The browser stack's connection limit, read before it starts its own Postgres.
     pinned_step(TWO_BUILDS_JOB, TWO_BUILDS_CONNECTIONS_STEP, ENVOY, BROWSER_CONNECTIONS_SCRIPT, [
         (ENVOY, ["./internal/dispatch/store/cmd/connections"],
-         "go run ./internal/dispatch/store/cmd/connections, which prints testlimits.ServerConnections",
+         "go run ./internal/dispatch/store/cmd/connections, which prints testlimits.FullSizeServerConnections",
          {"mode": "build"}),
     ]),
 ], reads=reads(
