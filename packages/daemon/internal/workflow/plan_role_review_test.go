@@ -184,12 +184,12 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			key, generation := root.Key, root.Generation
-			give := func(version int, steps ...string) {
-				given := ownersPlan(t, key, generation, version, givenTask(t, "Build and review.", steps...))
+			give := func(version int, text string, steps ...string) {
+				given := ownersPlan(t, key, generation, version, givenTask(t, text, steps...))
 				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "Review the change."}}
 				mustTake(t, "the critic plan", applyFacts(t, pool, engine)(planID(key, generation, version), given))
 			}
-			give(1, "implementer", "critic:one")
+			give(1, "Build and review.", "implementer", "critic:one")
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-first", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
 			first := roleRowOf(t, pool, engine, key, "critic")
@@ -199,7 +199,7 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 			if tc.moved {
 				steps = []string{"implementer", "tester", "critic:" + tc.key}
 			}
-			give(2, steps...)
+			give(2, "Build and review the updated change.", steps...)
 			reportsAtEntry(t, pool, engine, "impl-again", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 			if tc.moved {
 				tester := roleRowOf(t, pool, engine, key, claim.RoleTester)
@@ -249,12 +249,12 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
-			give := func(version int, key string) {
+			give := func(version int, key, text string) {
 				given := ownersPlan(t, root.Key, root.Generation, version,
-					givenTask(t, "Build and review.", "implementer", "reviewer:"+key))
+					givenTask(t, text, "implementer", "reviewer:"+key))
 				mustTake(t, "reviewer plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given))
 			}
-			give(1, "one")
+			give(1, "one", "Build and review.")
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 				Branch: claim.IssueBranch(root.Key), HeadSHA: stepCommitX, Failing: []string{}})
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -266,7 +266,7 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 				t.Fatalf("the first review did not leave implicit-own history: %+v", first)
 			}
 			mustTake(t, "stop", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
-			give(2, agent)
+			give(2, agent, "Build and review the updated change.")
 			reportsAtEntry(t, pool, engine, "impl-two", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 			next := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
 			want := ""
