@@ -139,6 +139,7 @@ go_test(
         "branch_refused_test.go",
         "claims_compact_test.go",
         "claims_fresh_session_test.go",
+        "claims_paging_test.go",
         "claims_suspend_test.go",
         "claims_test.go",
         "claims_wait_test.go",
