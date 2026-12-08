@@ -7,7 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 )
 
 // SessionFrom is Session's credential on a token source of the test's own, which a test of the

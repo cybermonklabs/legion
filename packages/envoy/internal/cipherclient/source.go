@@ -8,9 +8,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/googleidentity"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/googleidentity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // Source is one platform identity this process can prove, read fresh each time it is asked: the

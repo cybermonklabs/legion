@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 )
 
 // OutermostContainers is, for each of blocks that another block of its document holds, its

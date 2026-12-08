@@ -16,9 +16,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
-	"github.com/sjawhar/envoy/internal/oidc/idtoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/settingsfields"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/idtoken"
 )
 
 // KeysFunc reads an issuer's published key set: idtoken.NewKeys in production, a seam for a test

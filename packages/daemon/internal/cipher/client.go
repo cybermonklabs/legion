@@ -37,12 +37,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/tlsalert"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clock"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/tlsalert"
 )
 
 // launcherService is the authorization_details "service" this daemon's token logins always

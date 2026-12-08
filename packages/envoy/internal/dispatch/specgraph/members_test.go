@@ -25,7 +25,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // memberMark is the mark of one member of an input type, as its tag input writes it: the marks and

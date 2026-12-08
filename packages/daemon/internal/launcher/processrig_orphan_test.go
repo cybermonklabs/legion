@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // orphanHelperEnv marks the child run of TestALauncherWhoseTestBinaryIsKilledEndsAndDialsNoMore,

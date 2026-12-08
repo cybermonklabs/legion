@@ -7,7 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specform/ste"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specform/ste"
 )
 
 // ruleStopNoSpace is the rule of a stop that an upper-case letter follows with no space, as in

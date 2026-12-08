@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sessionanswers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // TestSessionAnswersReadsWhatThePublisherRecorded publishes real events through the outbox's own
@@ -97,7 +97,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	}
 
 	since := at.Add(-72 * time.Hour)
-	items, err := sessionanswers.List(ctx, database.Pool, asker.ID, since)
+	items, err := sessionanswers.List(ctx, database.Pool, asker.ID, since, false)
 	if err != nil {
 		t.Fatalf("read the asker's answers: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	if want := "dispatch://T-1/ask/" + askID; current.Ref == nil || *current.Ref != want || current.Href != "/issues/T-1/asks/"+askID {
 		t.Fatalf("answer place = %v %q, want %s", current.Ref, current.Href, want)
 	}
-	if other, err := sessionanswers.List(ctx, database.Pool, "session-nobody", since); err != nil || len(other) != 0 || other == nil {
+	if other, err := sessionanswers.List(ctx, database.Pool, "session-nobody", since, false); err != nil || len(other) != 0 || other == nil {
 		t.Fatalf("a session nothing reached = %#v, %v; want an empty list", other, err)
 	}
 }

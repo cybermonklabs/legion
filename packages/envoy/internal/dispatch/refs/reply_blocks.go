@@ -8,10 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // IndexItemIfOwed indexes comment, message or ask itemID in the caller's transaction when its
@@ -239,9 +239,11 @@ func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind,
 		return nil, fmt.Errorf("read reply blocks of %s: not an item kind", kind)
 	}
 	replies, _ := repliesFrom(kind).tables()
-	owner, joins := `coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, '')`, `
-			left join issues i on i.key = r.issue_key
-			left join artifacts a on a.id = r.artifact_id`
+	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, '')`, `
+			left join lateral (
+				select a.project_key, a.slug from artifacts a
+				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
+			) a on true`
 	if repliesFrom(kind) == ItemMessage {
 		owner, joins = `'', ''`, ``
 	}

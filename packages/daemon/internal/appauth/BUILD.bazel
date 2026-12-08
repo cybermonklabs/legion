@@ -12,7 +12,7 @@ go_library(
         "permissions.go",
         "tokencommand.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/appauth",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/appauth",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
