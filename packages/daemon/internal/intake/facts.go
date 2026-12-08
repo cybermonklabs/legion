@@ -80,6 +80,21 @@ type DispatchIssue struct {
 	// event naming no actor, and for a view or listing, which no one event wrote. Only a person may
 	// confirm never-merged work, so a door reads it, never ActorSession or DaemonActor.
 	PersonActor string
+	// WriteID is the UUID of the marked status write that made the event: the `write_id` that
+	// Dispatch's POST /api/v2/issues/{key}/status-writes stores on the issue of its own event and
+	// of no other. The daemon sends that write for the todo that starts a next change
+	// (record.NextChangeStatusRow), so the workflow tells the event of that todo by it from any
+	// other. Empty for an event of any other write, of a Dispatch that does not store it, and for
+	// a fact no event made.
+	WriteID string
+	// WriteSeq is the sequence of the status event that carried WriteID: a decoded event's own
+	// sequence, and for a listed fact the sequence of the status change the boot listing's
+	// preparation took WriteID from (the daemon's listedWrite), which a comment after that change
+	// moves the listing's own sequence (Seq) past. Seq stays the observation's sequence, which the
+	// fences and freshness of the engine and admission read; the workflow tells the write's own
+	// event by WriteSeq and records its match at it (record.StatusWriteID.MatchedSeq). Zero where
+	// WriteID is empty.
+	WriteSeq int64
 	// Requester is who asked for the status a route's own write made (OwnStatusWrite): the
 	// controller's set_status, an architect's rerun_child or release_children, or a person's,
 	// the operator's legion issue status among them. A request for new work on a merged issue
