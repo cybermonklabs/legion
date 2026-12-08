@@ -782,52 +782,46 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                  and `+searchAsOfVisibleItem("artifact", "a.ref_key", seen)+
 				project("p.key")+searchRowFilters(searchAsOfIssueStatusOf("a.issue_key", cut), "a.created_by", "v.created_at", searchSince), searchWindowLimit)) + `,
 ` + searchMeaningDocumentProjection
-	// Filter the comment before reading its version at the cut. The written CTE applies the
-	// author and updated_since filters, after one probe of the state events answers whether the
-	// comment existed at the cut and whether its present edited_at still holds there
-	// (asof.CommentCreatedAndUnchanged, searchAsOfMeaningCommentEditedAt). It is MATERIALIZED so a
-	// comment those filters drop reads neither its issue nor its text version. The filtered CTE
-	// then applies the project and status filters and carries the document's shown columns. It is
-	// MATERIALIZED too, so the version lookup cannot run before those filters. A version-first
-	// test reads a version for every window checked, including each one updated_since drops.
-	//
-	// The issue's present row is read once for its immutable project (searchAsOfIssueProject) and
-	// its status at the cut (searchAsOfIssueStatus), only where either filter needs it. The gate
-	// names no column of the arm's rows, so PostgreSQL makes it a one-time filter above the scan
-	// of issues_pkey; OFFSET 0 keeps it from becoming a join condition. With the gate false, the
-	// project and status filters pass whatever present_issue holds. Owner, author and creation
-	// time never change; the page reads the shown anchor.
+	// Compare text before reading state. One probe of the comment's state events then answers both
+	// of the arm's tests of them (asof.CommentCreatedAndUnchanged, the lateral s): a creating event
+	// at or before the cut is required (s.created), since a seeded or retained comment can get an
+	// edit version without one, and the updated_since filter takes the present row's edited_at
+	// where no state event of the comment is after the cut (s.unchanged,
+	// searchAsOfMeaningCommentEditedAt). The issue's present row is read once, for both its project,
+	// which no write changes (searchAsOfIssueProject), and its status at the cut
+	// (searchAsOfIssueStatus), and only where the project test or the status filter needs it: the
+	// lateral present_issue is gated on the search naming a project ($2) or a status. The gate names
+	// no column of the arm's rows, so PostgreSQL plans it as a one-time filter above the scan of
+	// issues_pkey; OFFSET 0 keeps the subquery from being flattened into the join, where the gate
+	// would be a join condition and no one-time filter. The answers stay the same: where the gate is
+	// false, present_issue is null, and $2 = '' passes the project test and status_filter = '' the
+	// status filter whatever present_issue holds. Owner, author and creation time never change; the
+	// page reads the shown anchor.
 	comment := searchAsOfKeptIssues("comment", cut, `w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
          w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
          w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
 		searchAsOfWindows("comment_block", cut, windowItemUUID, scope, "", searchAsOfVisibleItem("comment", windowItemUUID+"::text", seen),
-			`jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', c.owner_project,
-                   'owner_slug', c.owner_slug, 'owner_name', c.owner_name, 'created_at', c.created_at)`, `
-                from lateral (
-                  with written as materialized (
-                    select c.id, c.issue_key, c.artifact_id, c.anchor, c.created_at, c.body
-                      from public.comments c
-                      cross join lateral (`+asof.CommentCreatedAndUnchanged("c", cut)+`) s, q
-                     where c.id = `+windowItemUUID+` and c.deleted_at is null and s.created`+
-				searchAuthorFilter("c.author")+searchAsOfWrittenSince(searchAsOfMeaningCommentEditedAt, "c.created_at")+`
-                  ),
-                  filtered as materialized (
-                    select c.*, p.key as owner_project, a.slug as owner_slug, a.name as owner_name
-                      from written c
-                      left join lateral (
-                        select present_issue.key, present_issue.project_key, present_issue.status, present_issue.updated_at
-                          from public.issues present_issue
-                         where present_issue.key = c.issue_key and ($2 <> '' or (select q.status_filter from q) <> '')
-                        offset 0
-                      ) present_issue on true
-                      left join artifacts a on a.id = c.artifact_id
-                      left join meaning_projects p on p.key = a.project_key, q
-                     where true`+
-				project("coalesce(present_issue.project_key, p.key)")+searchStatusFilter(searchAsOfIssueStatus("present_issue", cut))+`
-                  )
-                  select c.* from filtered c
+			`jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', p.key,
+                   'owner_slug', a.slug, 'owner_name', a.name, 'created_at', c.created_at)`, `
+                from (
+                  select present_comment.*
+                    from public.comments present_comment
+                    join `+searchAsOfVersionThen("comment", "present_comment", cut)+` on v.body = present_comment.body
+                   where present_comment.id = `+windowItemUUID+` and present_comment.deleted_at is null
+                  offset 0
                 ) c
-                join `+searchAsOfVersionThen("comment", "c", cut)+` on v.body = c.body`, searchWindowLimit)) + `,
+                cross join lateral (`+asof.CommentCreatedAndUnchanged("c", cut)+`) s
+                left join lateral (
+                  select present_issue.key, present_issue.project_key, present_issue.status, present_issue.updated_at
+                    from public.issues present_issue
+                   where present_issue.key = c.issue_key and ($2 <> '' or (select q.status_filter from q) <> '')
+                  offset 0
+                ) present_issue on true
+                left join artifacts a on a.id = c.artifact_id
+                left join meaning_projects p on p.key = a.project_key, q
+               where s.created`+
+				project("coalesce(present_issue.project_key, p.key)")+
+				searchAsOfPostRowFilters(searchAsOfIssueStatus("present_issue", cut), "c", searchAsOfMeaningCommentEditedAt), searchWindowLimit)) + `,
 ` + searchMeaningCommentJoinedProjection + ",\n"
 	askProject := " and " + searchAsOfAsksOfEveryProject
 	messageProject := project(searchAsOfIssueProject("m.issue_key"))
