@@ -17,8 +17,11 @@ body: |-
   presented. A device code the replaced key signed is still approved and redeemed, for tokens the
   new key signs. A request that finds its broker's copy of the ring 30 s old starts a new read,
   no request uses a copy 60 s past the start of its read, and an idle broker reads nothing; an
-  unreadable ring is answered 503, never an inactive token. Activate only once every
-  serving broker runs this build, and roll back only to a build that reads the ring.
+  unreadable ring is answered 503, never an inactive token. Dispatch's
+  `PUT /api/v2/credential-requests/{id}/state` relays this refusal as
+  `503 DATABASE_UNAVAILABLE`; the decision changes no state.
+  Activate only once every serving broker runs this build, and roll back only to a build
+  that reads the ring.
 time: 2026-12-06T23:30:39Z
 custom:
     Issue: broker-token-validity

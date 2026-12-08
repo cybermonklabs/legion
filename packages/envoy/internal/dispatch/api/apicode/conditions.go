@@ -605,6 +605,7 @@ var (
 	BrokerCodeMismatch             = Condition{"CODE_MISMATCH relayed from the secrets broker"}
 	BrokerCodeRequired             = Condition{"CODE_REQUIRED relayed from the secrets broker"}
 	BrokerCredentialIDInput        = Condition{"CREDENTIAL_ID_INPUT relayed from the secrets broker"}
+	BrokerDatabaseUnavailable      = Condition{"DATABASE_UNAVAILABLE relayed from the secrets broker"}
 	BrokerDecideOnBrokerPage       = Condition{"DECIDE_ON_BROKER_PAGE relayed from the secrets broker"}
 	BrokerDispatchSigninOff        = Condition{"DISPATCH_SIGNIN_OFF relayed from the secrets broker"}
 	BrokerGrantIDInput             = Condition{"GRANT_ID_INPUT relayed from the secrets broker"}
