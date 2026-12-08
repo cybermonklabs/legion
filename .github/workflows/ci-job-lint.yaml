@@ -445,6 +445,8 @@ jobs:
       # scripts/e2e/lib leaves this file out. It runs `go build` of natsversion's natsfloor
       # (nats-image.test.ts), so it stays after the go-notices restore above.
       - name: Check every NATS server a script starts or installs is one the floor takes
+        env:
+          GOFLAGS: -p=1
         run: .github/scripts/harness-pool.sh start nats-image-test .github/scripts/bun_test_run.py scripts-e2e-lib-nats-image bun test scripts/e2e/lib/nats-image.test.ts
 
       # A citation under .github is one token, a path and a name, never a line: a line number
