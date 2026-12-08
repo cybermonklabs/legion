@@ -419,6 +419,14 @@ target_status() {
     2> /dev/null | tail -n 1 || true
 }
 
+# target_passed <status>: whether a target's testSummary overallStatus is a pass, PASSED or FLAKY.
+target_passed() {
+  case $1 in
+    PASSED | FLAKY) return 0 ;;
+  esac
+  return 1
+}
+
 # newest_complete <entry>: in a replacement's family, the entry's newest complete source: of each
 # run ci-replacement-family.sh took, the highest run id first, its newest attempt's
 # browser-rows-<entry>-<a>, complete where it holds both lists of each of the entry's targets. The
@@ -468,9 +476,9 @@ own_absence_fails() {
     return
   fi
   for n in ${targets_of[$ENTRY]}; do
-    case $(target_status "$n") in
-      PASSED | FLAKY) return 0 ;;
-    esac
+    if target_passed "$(target_status "$n")"; then
+      return 0
+    fi
   done
   return 1
 }
@@ -507,14 +515,14 @@ read_family() {
       "so this step has no owed set to compare"
     exit 1
   fi
-  replaced_plan="$family/$REPLACES_RUN/shard-plan/shard-plan.json"
+  local replaced_plan="$family/$REPLACES_RUN/shard-plan/shard-plan.json"
   if ! jq -e --slurpfile own "$plan" '.head == $own[0].head and .ci_base_sha == $own[0].ci_base_sha
       and .registry_mode == $own[0].registry_mode' "$replaced_plan" > /dev/null 2>&1; then
     echo "::error::run $REPLACES_RUN, which this run replaces, holds no shard plan of this run's" \
       "head, base and registry mode ($replaced_plan), so this step has no owed set to compare"
     exit 1
   fi
-  own_targets=${targets_of[$ENTRY]}
+  local own_targets=${targets_of[$ENTRY]}
   read_groups "$replaced_plan"
   owe "$replaced_plan"
   if [ "${targets_of[$ENTRY]:-}" != "$own_targets" ]; then
@@ -559,26 +567,23 @@ if [ "$mode" = rows ]; then
     fi
     status=$(target_status "$n")
     unseen+=("$ENTRY the row lists of $label (this job, whose target's result is ${status:-not in its results})")
-    case $status in
-      PASSED | FLAKY)
-        echo "::error::$label passed ($status in this job's results), and its row lists" \
-          "shard-$n.selection.jsonl and shard-$n.ran.jsonl cannot be read from this job's upload:" \
-          "$why. A target that passes owes them to the comparison of the full-lane shard targets'" \
-          "row ids"
-        own_failed=$((own_failed + 1))
-        ;;
-      *)
-        echo "::notice::the row lists of $label cannot be read from this job's upload ($why)," \
-          "and the target did not pass (${status:-no result in the BEP}): its own" \
-          "result decides the run, so this step does not fail for it"
-        ;;
-    esac
+    if target_passed "$status"; then
+      echo "::error::$label passed ($status in this job's results), and its row lists" \
+        "shard-$n.selection.jsonl and shard-$n.ran.jsonl cannot be read from this job's upload:" \
+        "$why. A target that passes owes them to the comparison of the full-lane shard targets'" \
+        "row ids"
+      own_failed=$((own_failed + 1))
+    else
+      echo "::notice::the row lists of $label cannot be read from this job's upload ($why)," \
+        "and the target did not pass (${status:-no result in the BEP}): its own" \
+        "result decides the run, so this step does not fail for it"
+    fi
   done
 elif [ -n "$own_item" ]; then
   echo "shard ($ENTRY): the run lists its skip count item, $own_name"
 else
   unseen+=("$ENTRY the skip count item $own_name (this job; its run's outcome $RUN_OUTCOME)")
-  if [ "$RUN_OUTCOME" = success ]; then
+  if own_absence_fails; then
     echo "::error::shard ($ENTRY) ran its configuration groups with the outcome success, and" \
       "$own_absent: $own_name is the item of its counted invocations it owes to the count of the" \
       "arm64 shards' database skips"

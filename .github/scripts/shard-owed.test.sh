@@ -380,14 +380,20 @@ all_rows; run_step rows x86-64-1
 check "one-target repeats fail" "$(is "$status" 1)"
 check "repeat names its target and rows" "$(contains "$out" 'more than once on one leg: .*first.spec.ts.*on shard-1')"
 
-echo "case: an absent own list fails a cached passing target even though local lists are whole"
+echo "case: an absent own list fails a cached passing target even though local lists are whole, after the whole wait schedule"
 new_case; rows_plan; job x86-64-2; job x86-64-3
 run_step rows x86-64-1
 check "fails own absent upload" "$(is "$status" 1)"
-check "names passed target and attempt's upload" "$(contains "$out" '::error:://packages/dispatch:e2e_full_shard_1 passed (PASSED.*browser-rows-x86-64-1-1')"
+check "the waits are the schedule" "$(is "$(sleeps)" '2 4 8 16 30')"
+check "reads the run's artifacts six times" "$(is "$(artifact_reads)" 6)"
+check "one line for each wait" \
+  "$(is "$(grep -c "^the run does not list browser-rows-x86-64-1-1 yet; reading the run's artifacts again in [0-9]* s (read [2-6] of 6)$" <<<"$out" || true)" 5)"
+check "the last names 30 s and read 6 of 6" "$(contains "$out" 'again in 30 s (read 6 of 6)$')"
+check "names passed target, the attempt's upload, the reads and the wait" \
+  "$(contains "$out" '::error:://packages/dispatch:e2e_full_shard_1 passed (PASSED.*: the run lists no browser-rows-x86-64-1-1 after 6 reads over 60 s\. A target')"
 no_act
 
-echo "case: an absent own list whose target failed leaves the result to that target"
+echo "case: an absent own list whose target failed leaves the result to that target, with no wait"
 new_case; rows_plan
 jq -c '.testSummary.overallStatus = "FAILED"' \
   "$CASE/temp/bazel-results/x86-64-browser-full-0000/bep.json" > "$CASE/bep.failed"
@@ -395,7 +401,10 @@ mv "$CASE/bep.failed" "$CASE/temp/bazel-results/x86-64-browser-full-0000/bep.jso
 job x86-64-2; job x86-64-3
 run_step rows x86-64-1
 check "exits 0" "$(is "$status" 0)"
-check "names missing target and own result" "$(contains "$out" '::notice::.*e2e_full_shard_1.*cannot be read.*browser-rows-x86-64-1-1')"
+check "no wait" "$(is "$(test -e "$CASE/sleep.calls" && echo yes || echo no)" no)"
+check "one read of the run's artifacts" "$(is "$(artifact_reads)" 1)"
+check "names missing target and the unlisted upload" \
+  "$(contains "$out" "^::notice::the row lists of //packages/dispatch:e2e_full_shard_1 cannot be read from this job's upload (the run lists no browser-rows-x86-64-1-1), and the target did not pass (FAILED)")"
 check "target decides" "$(contains "$out" 'its own result decides the run')"; no_act
 
 echo "case: a carried job completed success without its lists (S16)"
@@ -547,11 +556,13 @@ for stored in counted stored; do
   check "stored outputs handed to report" "$(is "$(cat "$CASE/reported/bazel-results-shard-arm64-2-1/arm64-envoy-0000/testlogs/d000001/test.outputs/stored")" stored-output)"
 done
 
-echo "case: successful own entry without its skip-count upload fails by name"
+echo "case: successful own entry without its skip-count upload fails by name after the whole wait schedule"
 new_case; skips_plan; job arm64-2
 run_step skips arm64-1
 check "absent own item fails" "$(is "$status" 1)"
-check "names own item" "$(contains "$out" '::error::shard (arm64-1).*success.*no skip-count-arm64-1-1')"; no_act
+check "the waits are the schedule, over six reads" "$(is "$(sleeps):$(artifact_reads)" '2 4 8 16 30:6')"
+check "names own item, the reads and the wait" \
+  "$(contains "$out" '^::error::shard (arm64-1) ran its configuration groups with the outcome success, and the run lists no skip-count-arm64-1-1 after 6 reads over 60 s: skip-count-arm64-1-1 is the item')"; no_act
 outcome=failure
 run_step skips arm64-1
 check "failed entry only notices own absence" "$(is "$status" 0)"
@@ -872,34 +883,6 @@ check "the other entry's from the same second read" "$(provenance x86-64-2 'brow
 check "and compares all six" "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
 acted rows-0000 x86-64-3
 
-echo "case: the run never lists this job's upload and its target passed: the step fails after the whole schedule"
-new_case; rows_plan; job x86-64-2; job x86-64-3
-run_step rows x86-64-1
-check "fails" "$(is "$status" 1)"
-check "the waits are the schedule" "$(is "$(sleeps)" '2 4 8 16 30')"
-check "reads the run's artifacts six times" "$(is "$(artifact_reads)" 6)"
-check "one line for each wait" \
-  "$(is "$(grep -c "^the run does not list browser-rows-x86-64-1-1 yet; reading the run's artifacts again in [0-9]* s (read [2-6] of 6)$" <<<"$out" || true)" 5)"
-check "the last names 30 s and read 6 of 6" "$(contains "$out" 'again in 30 s (read 6 of 6)$')"
-check "names the item, the reads and the wait" \
-  "$(contains "$out" '::error:://packages/dispatch:e2e_full_shard_1 passed (PASSED.*: the run lists no browser-rows-x86-64-1-1 after 6 reads over 60 s\. A target')"
-no_act
-
-echo "case: the run does not list this job's upload yet and its target did not pass: no wait, the notice"
-new_case; rows_plan
-jq -c '.testSummary.overallStatus = "FAILED"' \
-  "$CASE/temp/bazel-results/x86-64-browser-full-0000/bep.json" > "$CASE/bep.failed"
-mv "$CASE/bep.failed" "$CASE/temp/bazel-results/x86-64-browser-full-0000/bep.json"
-job x86-64-2; job x86-64-3; upload_rows x86-64-1
-lag browser-rows-x86-64-1-1 2
-run_step rows x86-64-1
-check "exits 0" "$(is "$status" 0)"
-check "no wait" "$(is "$(test -e "$CASE/sleep.calls" && echo yes || echo no)" no)"
-check "one read of the run's artifacts" "$(is "$(artifact_reads)" 1)"
-check "the notice names the unlisted upload" \
-  "$(contains "$out" "^::notice::the row lists of //packages/dispatch:e2e_full_shard_1 cannot be read from this job's upload (the run lists no browser-rows-x86-64-1-1), and the target did not pass (FAILED)")"
-no_act
-
 echo "case: skips: the run lists this job's item only from its second read, with RUN_OUTCOME success: the step waits once, then goes on"
 new_case; skips_plan; skip_local arm64-1
 job arm64-2; upload_skips arm64-1; upload_skips arm64-2
@@ -920,12 +903,6 @@ check "with RUN_OUTCOME failure: exits 0" "$(is "$status" 0)"
 check "with RUN_OUTCOME failure: no wait and one read" "$(is "$(sleeps):$(artifact_reads)" :1)"
 check "with RUN_OUTCOME failure: the notice" \
   "$(contains "$out" '^::notice::the run lists no skip-count-arm64-1-1, and shard (arm64-1) ran its configuration groups with the outcome failure')"
-no_act
-new_case; skips_plan; job arm64-2
-run_step skips arm64-1
-check "never listed: fails after the whole schedule" "$(is "$status:$(sleeps):$(artifact_reads)" '1:2 4 8 16 30:6')"
-check "naming the item, the reads and the wait" \
-  "$(contains "$out" '^::error::shard (arm64-1) ran its configuration groups with the outcome success, and the run lists no skip-count-arm64-1-1 after 6 reads over 60 s: skip-count-arm64-1-1 is the item')"
 no_act
 
 echo "case: two replacements' uploads land within the lag: the last reads its family once its own upload is listed, and compares all six"
