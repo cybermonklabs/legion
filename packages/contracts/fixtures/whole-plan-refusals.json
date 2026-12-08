@@ -103,7 +103,11 @@
     {
       "name": "a task id that starts with a digit, as a minted id does",
       "blocks": [
-        { "id": "0b9e5c2a-7f43-4d1e-9a6b-3c4d5e6f7a8b", "type": "plan_task", "steps": "implementer" }
+        {
+          "id": "0b9e5c2a-7f43-4d1e-9a6b-3c4d5e6f7a8b",
+          "type": "plan_task",
+          "steps": "implementer"
+        }
       ],
       "refused": null
     },

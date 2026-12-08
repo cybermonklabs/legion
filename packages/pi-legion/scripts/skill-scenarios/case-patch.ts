@@ -77,7 +77,7 @@ export async function applyRebuildPatch(
  * pinned `gitEnvironment` by default. */
 type CommitSource = { origin?: string; env?: Readonly<Record<string, string | undefined>> };
 
-const PUBLIC_ORIGIN = `https://github.com/${REPOSITORY}.git`;
+export const PUBLIC_ORIGIN = `https://github.com/${REPOSITORY}.git`;
 
 export async function fetchPublic(
   commits: readonly string[],

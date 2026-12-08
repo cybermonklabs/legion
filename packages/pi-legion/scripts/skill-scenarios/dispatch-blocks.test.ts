@@ -12,9 +12,13 @@ import os from "node:os";
 import path from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { spawnWithin, spawnWithinAsync } from "@legion/test-fixtures/row-clock";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { blockSchemaRead } from "./block-schema";
+import { gitEnvironment } from "./case-patch";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
@@ -55,11 +59,21 @@ import {
   WRITTEN_ASK_GLUE,
   writtenAskGlue,
 } from "./dispatch-blocks-glue";
-import { capturedAnswer, dispatchIssue, repositoryParser, send } from "./dispatch-fixtures";
+import {
+  capturedAnswer,
+  checkoutServed,
+  dispatchIssue,
+  parserCheckoutKey,
+  repositoryParser,
+  send,
+} from "./dispatch-fixtures";
 import { ReplayWrites } from "./replay-writes";
-import { SCRIPT_RUN } from "./test-limit";
+import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
+const servedCheckouts = temporaryDirectory("skill-scenarios-served-checkouts", {
+  removeInBackground: true,
+});
 
 /** The import path of Dispatch's packages in a planted module. */
 const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
@@ -69,6 +83,114 @@ const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
 /** The tests' parser, built from this repository's envoy module, or opened where a build is kept
  *  or where SKILL_SCENARIOS_DISPATCH_BLOCKS names one (repositoryParser). */
 const built = repositoryParser();
+
+// The source starts as a depth-1 copy of this repository too. Adding a child with the same tree
+// gives the next depth-1 clone a missing commit even when the suite itself runs in CI's shallow
+// checkout. The full source stands in for the public origin; no network is used.
+for (const holds of [false, true]) {
+  test(
+    holds
+      ? "a served commit held by the repository is checked out without reaching the fallback"
+      : "a served commit absent from a depth-1 repository is checked out from the fallback",
+    ...rowWithLimit(() => {
+      const directory = path.join(servedCheckouts, holds ? "held" : "missing");
+      mkdirSync(directory);
+      const env = {
+        ...gitEnvironment,
+        GIT_ALLOW_PROTOCOL: "file",
+        GIT_AUTHOR_NAME: "Fixture Author",
+        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+        GIT_COMMITTER_NAME: "Fixture Committer",
+        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+      };
+      const git = (...args: string[]) => {
+        const result = spawnWithin(
+          VCS_COMMAND,
+          ["git", "-c", "core.hooksPath=/dev/null", ...args],
+          { cwd: directory, env }
+        );
+        expect(result.exitCode, result.stderr.toString()).toBe(0);
+        return result.stdout.toString().trim();
+      };
+      const source = path.join(directory, "source");
+      git(
+        "clone",
+        "--quiet",
+        "--depth=1",
+        "--no-checkout",
+        `file://${path.resolve(ENVOY_MODULE, "../..")}`,
+        source
+      );
+      const commit = git("-C", source, "rev-parse", "HEAD");
+      const tree = git("-C", source, "rev-parse", "HEAD^{tree}");
+      const child = git("-C", source, "commit-tree", tree, "-p", commit, "-m", "Fixture child");
+      git("-C", source, "update-ref", "refs/heads/fixture", child);
+      git("-C", source, "symbolic-ref", "HEAD", "refs/heads/fixture");
+      const shallow = path.join(directory, "shallow");
+      git("clone", "--quiet", "--depth=1", "--no-checkout", `file://${source}`, shallow);
+      expect(git("-C", shallow, "rev-parse", "--is-shallow-repository")).toBe("true");
+      const missing = spawnWithin(
+        VCS_COMMAND,
+        ["git", "-C", shallow, "cat-file", "-e", `${commit}^{commit}`],
+        { cwd: directory, env }
+      );
+      expect(missing.exitCode).not.toBe(0);
+      const checkout = path.join(directory, "checkout");
+      checkoutServed(
+        commit,
+        checkout,
+        holds ? source : shallow,
+        holds ? path.join(directory, "no-fallback") : source
+      );
+      expect(git("-C", checkout, "rev-parse", "HEAD")).toBe(commit);
+    }, PARSER_BUILD)
+  );
+}
+
+test("uncommitted parser sources have distinct stable kept-build keys", () => {
+  const directory = fresh();
+  const env = {
+    ...gitEnvironment,
+    GIT_AUTHOR_NAME: "Fixture Author",
+    GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+    GIT_COMMITTER_NAME: "Fixture Committer",
+    GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+  };
+  const git = (...args: string[]) => {
+    const result = spawnWithin(VCS_COMMAND, ["git", "-c", "core.hooksPath=/dev/null", ...args], {
+      cwd: directory,
+      env,
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  };
+  const module = path.join(directory, "envoy");
+  mkdirSync(module);
+  const source = path.join(directory, "glue.go");
+  const tracked = path.join(module, "parser.go");
+  writeFileSync(tracked, "package parser\n");
+  writeFileSync(source, "package glue\n");
+  git("init", "--quiet", "--template=");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "Fixture sources");
+  const clean = parserCheckoutKey(module, [source]);
+  expect(clean.key).toBe(clean.commit);
+  writeFileSync(tracked, "package changed\n");
+  const changed = parserCheckoutKey(module, [source]);
+  expect(changed.commit).toBe(clean.commit);
+  expect(changed.key).not.toBe(clean.key);
+  expect(parserCheckoutKey(module, [source])).toEqual(changed);
+  git("add", ".");
+  expect(parserCheckoutKey(module, [source])).toEqual(changed);
+  const untracked = path.join(module, "extra.go");
+  writeFileSync(untracked, "package extra\n");
+  const added = parserCheckoutKey(module, [source]);
+  expect(added.key).not.toBe(changed.key);
+  writeFileSync(untracked, "package different\n");
+  const revised = parserCheckoutKey(module, [source]);
+  expect(revised.key).not.toBe(added.key);
+  writeFileSync(source, "package anotherglue\n");
+  expect(parserCheckoutKey(module, [source]).key).not.toBe(revised.key);
+});
 
 /** A module of Dispatch's name whose api package holds `declarations`, one Go file of them. */
 function apiModule(...declarations: string[]): string {
@@ -98,31 +220,36 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // a package that declares none of it, so the selector chooses a form of each and Go runs. The
 // control is this repository's envoy module, which the tests build the program in and which
 // declares writeHandlerError with the request and the four names DOCS_NAMES lists.
-test("a module the program does not build against is a rig error naming the build's error", () => {
-  const module = apiModule(WITH_REQUEST);
-  const docs = path.join(module, "internal/dispatch/docs");
-  mkdirSync(docs, { recursive: true });
-  writeFileSync(
-    path.join(docs, "ask.go"),
-    "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\n"
-  );
-  const pmdoc = path.join(module, "internal/dispatch/pmdoc");
-  mkdirSync(pmdoc, { recursive: true });
-  writeFileSync(path.join(pmdoc, "node.go"), "package pmdoc\ntype Attrs map[string]any\n");
-  const commit = "b".repeat(40);
-  expect(() => buildDispatchBlocks(module, commit, path.join(fresh(), "dispatch-blocks"))).toThrow(
-    new RegExp(
-      `^dispatch-blocks\\.go does not build against ${module} at ${commit} with the glue's form writeHandlerError\\(w, r, err\\) and the docs glue's form SeedText's and ReplaceText's steps: .+`,
-      "s"
-    )
-  );
-  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
-  expect([built.commit, built.glue, built.docsGlue]).toEqual([
-    head.stdout.toString().trim(),
-    "writeHandlerError(w, r, err)",
-    "SeedRendering and ReplacementRendering",
-  ]);
-});
+test(
+  "a module the program does not build against is a rig error naming the build's error",
+  ...rowWithLimit(() => {
+    const module = apiModule(WITH_REQUEST);
+    const docs = path.join(module, "internal/dispatch/docs");
+    mkdirSync(docs, { recursive: true });
+    writeFileSync(
+      path.join(docs, "ask.go"),
+      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\n"
+    );
+    const pmdoc = path.join(module, "internal/dispatch/pmdoc");
+    mkdirSync(pmdoc, { recursive: true });
+    writeFileSync(path.join(pmdoc, "node.go"), "package pmdoc\ntype Attrs map[string]any\n");
+    const commit = "b".repeat(40);
+    expect(() =>
+      buildDispatchBlocks(module, commit, path.join(fresh(), "dispatch-blocks"))
+    ).toThrow(
+      new RegExp(
+        `^dispatch-blocks\\.go does not build against ${module} at ${commit} with the glue's form writeHandlerError\\(w, r, err\\) and the docs glue's form SeedText's and ReplaceText's steps: .+`,
+        "s"
+      )
+    );
+    const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
+    expect([built.commit, built.glue, built.docsGlue]).toEqual([
+      head.stdout.toString().trim(),
+      "writeHandlerError(w, r, err)",
+      "SeedRendering and ReplacementRendering",
+    ]);
+  }, PARSER_BUILD)
+);
 
 // Catches: a glue's form chosen by anything but the declaration of writeHandlerError the module's
 // api package holds, so a module that declares it without the request gets the call with the
@@ -700,6 +827,18 @@ function runProbe(module: string) {
 test("the role-name glue's selected forms build, and the declaring form requires its function", () => {
   const called = runProbe(roleNameModule(true));
   expect(called.exitCode, called.stderr).toBe(0);
+  expect(
+    z
+      .array(z.string())
+      .parse(JSON.parse(called.stdout))
+      .map((answer) => {
+        const target = JSON.parse(answer);
+        return [target.project, target.session];
+      })
+  ).toEqual([
+    ["", ""],
+    ["", ""],
+  ]);
 
   const none = runProbe(roleNameModule(false));
   expect(none.exitCode, none.stderr).toBe(0);
@@ -759,6 +898,7 @@ function uploadPreconditionModule(
 test("the upload-precondition glue's selected forms build, and the declaring form requires its member", () => {
   const called = runProbe(uploadPreconditionModule(true));
   expect(called.exitCode, called.stderr).toBe(0);
+  expect(JSON.parse(called.stdout)).toEqual([null, { document: "current" }]);
 
   const none = runProbe(uploadPreconditionModule(false));
   expect(none.exitCode, none.stderr).toBe(0);
@@ -824,6 +964,8 @@ function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): 
 test("the version-blocks glue's selected forms build, and the declaring form requires VersionBlocks", () => {
   const called = runProbe(versionBlocksProbeModule(true));
   expect(called.exitCode, called.stderr).toBe(0);
+  expect(JSON.parse(called.stdout)[2]).toBe(true);
+  expect(JSON.parse(called.stdout)[0]).toStartWith("rendered ");
 
   const none = runProbe(versionBlocksProbeModule(false));
   expect(none.exitCode, none.stderr).toBe(0);
@@ -968,8 +1110,8 @@ function writtenAskModule(...names: (keyof typeof WRITTEN_ASK_DECLARATIONS)[]): 
   });
 }
 
-// Every supported declaration set selects a form that builds; a mixed set is refused and the
-// declaring form cannot build without its functions.
+// Each form routes changed asks, seed asks and parse refusals to its declared rules or fallback.
+// A mixed set is refused, and the declaring form cannot build without its functions.
 test("the written-ask glue selects buildable forms and refuses a mix", () => {
   const commit = "a".repeat(40);
   const { reads, blocks, contentErrors } = WRITTEN_ASK_GLUE.forms;
@@ -991,9 +1133,21 @@ test("the written-ask glue selects buildable forms and refuses a mix", () => {
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[WRITTEN_ASK_GLUE.placed, source]], "docs"));
-  for (const module of [all, validating, none]) {
+  for (const [module, answered] of [
+    [
+      all,
+      [
+        "readWrittenAskBlockStrictly ask",
+        "validateWrittenAskBlocks ask",
+        "askRefusalInstead markdown parse",
+      ],
+    ],
+    [validating, ["readAskBlockStrictly ask", "validateWrittenAskBlocks ask", "parse"]],
+    [none, ["AskContentError ask", "AskContentError ask", "parse"]],
+  ] as const) {
     const called = probe(module, writtenAskGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
   }
   const mismatched = probe(writtenAskModule(), reads.source);
   expect(mismatched.exitCode).not.toBe(0);
@@ -1052,8 +1206,8 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
   });
 }
 
-// Both refuseCICheckBlocks signatures select a buildable form; a mixed declaration set is refused
-// and the declaring form cannot build without its functions.
+// Both refuseCICheckBlocks signatures select the layout render, precondition advice and check
+// rule; the undeclared form uses the plain render and refusal and answers no check rule.
 test("the layout glue selects buildable forms and refuses a mix", () => {
   const commit = "b".repeat(40);
   const { declared, undeclared } = LAYOUT_GLUE.forms;
@@ -1079,9 +1233,14 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[LAYOUT_GLUE.placed, source]], "docs"));
-  for (const module of [withTrees, withIntroduced, none]) {
+  for (const [module, answered] of [
+    [withTrees, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
+    [withIntroduced, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
+    [none, ["renderTree doc", true, "stale", false]],
+  ] as const) {
     const called = probe(module, layoutGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
   }
   const mismatched = probe(layoutModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
@@ -1172,6 +1331,11 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
     const called = probe(module, readBackGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
     if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", false, true]);
+    else {
+      const answered = JSON.parse(called.stdout);
+      expect(answered[0]).toStartWith("read back ");
+      expect(answered[1]).toBe(true);
+    }
   }
   const mismatched = probe(readBackModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
@@ -1249,6 +1413,7 @@ test("the schema glue selects buildable forms and refuses another signature", ()
     const called = probe(module, schemaGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
     if (module === none) expect(JSON.parse(called.stdout)).toBe("");
+    else expect(JSON.parse(called.stdout)).toStartWith("installed ");
   }
   const mismatched = probe(schemaModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
@@ -1355,16 +1520,17 @@ test("the input glue's form is the one the api package's input types choose, bui
     expect(called.exitCode, called.stderr).toBe(0);
     const answered = JSON.parse(called.stdout) as unknown[];
     if (module === typed) {
-      // Decoding refusals distinguish the typed reader without asserting forwarded values.
-      expect([
-        answered[0],
-        answered[1],
-        answered[2],
-        answered[5],
-        answered[6],
-        answered[7],
-        answered[8],
-      ]).toEqual([true, false, 'refused: json: unknown field "other"', false, "", mistyped, false]);
+      expect(answered).toEqual([
+        true,
+        false,
+        'refused: json: unknown field "other"',
+        ops,
+        { document: "d" },
+        false,
+        "",
+        mistyped,
+        false,
+      ]);
     } else {
       expect(answered).toEqual([true, true, "", ops, { document: "d" }, true, "", mistyped, false]);
     }
@@ -1444,6 +1610,7 @@ test("the JSON-body glue selects buildable forms and refuses a mix", () => {
     const called = probe(module, jsonBodyGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
     if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", "", 1, ""]);
+    else expect(JSON.parse(called.stdout)[3]).toStartWith("replace fields of ");
   }
   const mismatched = probe(jsonBodyModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
@@ -1513,6 +1680,11 @@ test("the blank-upload glue selects buildable forms and refuses a mix", () => {
     const called = probe(module, blankUploadGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
     if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", ""]);
+    else {
+      const answered = JSON.parse(called.stdout) as string[];
+      expect(answered[0]).toStartWith("createRoleNameRefusal ");
+      expect(answered[1]).toStartWith("blankWriteToADocumentThatExists ");
+    }
   }
   const mismatched = probe(blankUploadModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
@@ -1587,6 +1759,9 @@ test("the document-text glue selects buildable forms, detects handler refusal co
     runProbe(probedModule(module, [[DOCUMENT_TEXT_GLUE.placed, source]], "api"));
   const declaredProbe = probe(declaring, documentTextGlue(declaring, commit));
   expect(declaredProbe.exitCode, declaredProbe.stderr).toBe(0);
+  expect(
+    (JSON.parse(declaredProbe.stdout) as [boolean, string][]).map(([inHandler]) => inHandler)
+  ).toEqual(Array(8).fill(false));
   const noneProbe = probe(none, documentTextGlue(none, commit));
   expect(noneProbe.exitCode, noneProbe.stderr).toBe(0);
   expect(JSON.parse(noneProbe.stdout)).toEqual([
@@ -1656,8 +1831,8 @@ function blockIdModule(form: keyof typeof BLOCK_ID_DECLARATIONS): string {
   });
 }
 
-// Both selected forms build; another Attrs declaration is refused, and the struct form cannot
-// build without its methods.
+// Both forms read and replace block ids through their chosen key or methods. Another Attrs
+// declaration is refused, and the struct form cannot build without its methods.
 test("the block-id glue selects buildable forms and refuses another declaration", () => {
   const commit = "7".repeat(40);
   const { map, struct } = BLOCK_ID_GLUE.forms;
@@ -1674,9 +1849,13 @@ test("the block-id glue selects buildable forms and refuses another declaration"
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[BLOCK_ID_GLUE.placed, source]], "pmdoc"));
-  for (const module of [mapped, structured]) {
+  for (const [module, answered] of [
+    [mapped, ["parsed", "named"]],
+    [structured, ["ID parsed", "ID SetID named"]],
+  ] as const) {
     const called = probe(module, blockIdGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
   }
   const mismatched = probe(blockIdModule("map"), struct.source);
   expect(mismatched.exitCode).not.toBe(0);
@@ -1781,8 +1960,8 @@ function coverageModule(form: keyof typeof COVERAGE_DECLARATIONS): string {
   });
 }
 
-// Both selected forms build; another signature is refused and the unguarded form cannot build
-// without the outcome member.
+// The unguarded form puts returned blocks on the outcome, using the replay's tokens; the
+// refusal-only form leaves out that member. Unsupported signatures and missing members fail.
 test("the coverage glue selects buildable forms and refuses another signature", () => {
   const commit = "6".repeat(40);
   const { unguarded, refusalOnly } = COVERAGE_GLUE.forms;
@@ -1799,9 +1978,21 @@ test("the coverage glue selects buildable forms and refuses another signature", 
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[COVERAGE_GLUE.placed, source]], "docs"));
-  for (const module of [answering, refusing]) {
+  for (const [module, answered] of [
+    [
+      answering,
+      [
+        "requirePreconditionCoverage refused replace",
+        { Applied: 1, UnguardedBlocks: null },
+        "",
+        { Applied: 1, UnguardedBlocks: [{ ID: "replace", Token: "" }] },
+      ],
+    ],
+    [refusing, ["requirePreconditionCoverage refused replace", { Applied: 1 }, "", { Applied: 1 }]],
+  ] as const) {
     const called = probe(module, coverageGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
   }
   const mismatched = probe(coverageModule("refusalOnly"), unguarded.source);
   expect(mismatched.exitCode).not.toBe(0);

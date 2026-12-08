@@ -1,7 +1,7 @@
 // register_plan of daemon-standin.ts as the rig runs it: a real process on a port of its own, with a
 // stub Dispatch and a planted label checkout whose `label-texts.sh` is a stub of the entry. Each row
 // starts its own stand-in and reads what it answered and what it wrote to its log.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -25,15 +25,30 @@ import {
   type Standin,
   withStandin,
 } from "./daemon-standin-harness";
-import { isRefusal } from "./dispatch-blocks";
+import { type DispatchBlocks, isRefusal } from "./dispatch-blocks";
 import { capturedAnswer, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import type { StandInFault } from "./owner-cases-contracts";
 import { ReplayWrites } from "./replay-writes";
 import { worldIssueKey } from "./rig-world";
 import { PlanRequest } from "./scored-runs-contracts";
+import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 setDefaultTimeout(60_000);
+
+/** The tests' parser (repositoryParser), built or opened in this file's beforeAll under two
+ *  PARSER_BUILD waits: a wait for another process's kept build, then a cold Go build where that
+ *  holder died. A run that selects no row of this file builds nothing. */
+let parser: DispatchBlocks;
+beforeAll(
+  ...rowWithLimit(
+    () => {
+      parser = repositoryParser();
+    },
+    PARSER_BUILD,
+    PARSER_BUILD
+  )
+);
 
 const freshDir = temporaryDirectories("daemon-standin-plan");
 
@@ -239,7 +254,6 @@ test("register_plan of a plan the run wrote through the replay's Dispatch is ans
   };
   writeFileSync(path.join(entryDir, "planted-answer.json"), JSON.stringify(planted));
   const at = "2026-01-01T00:00:00Z";
-  const parser = repositoryParser();
   const reads = [
     capturedAnswer(
       `/api/v1/issues/${worldIssueKey(8)}`,

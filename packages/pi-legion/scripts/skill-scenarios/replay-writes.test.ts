@@ -12,7 +12,10 @@ import {
   instance,
   routeOf,
 } from "@legion/envoy-client/test/route-answers";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import repositoryFile from "../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import {
@@ -53,18 +56,22 @@ import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
 import { OWNER_CASES } from "./run-names";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
+import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
+const servedDirectory = temporaryDirectory("skill-scenarios-replay-writes-served", {
+  removeInBackground: true,
+});
 
 /** The replay's Dispatch parser's build in these tests: dispatch-blocks.go built once, from this
  *  repository's packages/envoy at its commit (dispatch-fixtures.ts repositoryParser). */
 const parser = repositoryParser();
-// This real served build inserts beside the document-level list; the current build inserts
-// beside the anchor inside its list item. Both read changed root blocks back through readBack.
-// Each era row awaits its build inside its own test, under the test command's guard, so a fetch
-// or a build that hangs fails that row, and a run that filters the era rows out builds nothing.
+// The served build inserts beside the document-level list; the current build inserts inside its
+// anchor's list item. Each era row opens its build under its own guard. A filtered run that selects
+// no era row neither fetches nor builds the served commit.
 const current = async () => parser;
-const historical = () => servedParser("36267ca7f326fe9dc622d65c27a76e24c028df27");
+const historical = async () =>
+  servedParser("36267ca7f326fe9dc622d65c27a76e24c028df27", servedDirectory);
 /** The read of Dispatch's schema route a run of a case that stages no schema of its own holds:
  *  the schema the build embeds, as runStagedCase adds it (rebuild.ts). */
 const embeddedSchema = blockSchemaRead(parser.embeddedSchema());
@@ -1285,8 +1292,8 @@ test("the blocks of a written text are the blocks Dispatch's parser reads in it"
 
 // Both served eras accept id="t1", report the unchanged replace, and read back a removed task.
 // At 36267ca7 docs.applyOperation and ValidDocument.BlockBoundary put paragraph inserts beside
-// the whole list. Current applyOperation uses the anchor's innermost parent instead, and
-// editBatch.readBack reads that changed root-level list back whole in both eras.
+// the whole list, so readBack answers only "After the task." and "After the list." Current
+// applyOperation inserts inside the anchor's list item; readBack includes the changed whole list.
 for (const [era, build, list, written] of [
   [
     "current",
@@ -1301,41 +1308,48 @@ for (const [era, build, list, written] of [
     "After the task.\n\nAfter the list.",
   ],
 ] as const) {
-  test(`an edit is applied and answered as ${era} Dispatch applies and answers it`, async () => {
-    const writes = replay(capture, { at }, await build());
-    const plan = await uploaded(
-      writes,
-      '# Plan\n\n:::plan_task{id="t1" steps="implementer reviewer"}\nOn Claude.\n:::\n\n- One.\n\n- Two.\n'
-    );
-    const edits = `/api/v1/artifacts/${plan.id}/edits`;
-    const edited = await send(writes, "POST", edits, {
-      ops: [
-        { op: "insert", after: "block:t1", markdown: "After the task." },
-        { op: "insert", after: "Two.", markdown: "After the list." },
-        { op: "replace", find: "On Claude.", with: "On Claude." },
-      ],
-      actor,
-    });
-    expect(edited).toMatchObject({
-      status: 200,
-      body: { applied: 3, changed: true, unchanged_ops: [2], written },
-    });
-    expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
-      markdown: `# Plan\n\n:::plan_task{#t1 steps="implementer reviewer"}\nOn Claude.\n:::\n\nAfter the task.\n\n${list}`,
-      version: 2,
-    });
-    const deleted = await send(writes, "POST", edits, {
-      ops: [{ op: "delete", block: "t1" }],
-      actor,
-    });
-    expect(deleted).toMatchObject({
-      status: 200,
-      body: { applied: 1, changed: true, written: "t1 plan_task: removed" },
-    });
-    expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
-      markdown: `# Plan\n\nAfter the task.\n\n${list}`,
-    });
-  });
+  test(
+    `an edit is applied and answered as ${era} Dispatch applies and answers it`,
+    ...rowWithLimit(
+      async () => {
+        const writes = replay(capture, { at }, await build());
+        const plan = await uploaded(
+          writes,
+          '# Plan\n\n:::plan_task{id="t1" steps="implementer reviewer"}\nOn Claude.\n:::\n\n- One.\n\n- Two.\n'
+        );
+        const edits = `/api/v1/artifacts/${plan.id}/edits`;
+        const edited = await send(writes, "POST", edits, {
+          ops: [
+            { op: "insert", after: "block:t1", markdown: "After the task." },
+            { op: "insert", after: "Two.", markdown: "After the list." },
+            { op: "replace", find: "On Claude.", with: "On Claude." },
+          ],
+          actor,
+        });
+        expect(edited).toMatchObject({
+          status: 200,
+          body: { applied: 3, changed: true, unchanged_ops: [2], written },
+        });
+        expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
+          markdown: `# Plan\n\n:::plan_task{#t1 steps="implementer reviewer"}\nOn Claude.\n:::\n\nAfter the task.\n\n${list}`,
+          version: 2,
+        });
+        const deleted = await send(writes, "POST", edits, {
+          ops: [{ op: "delete", block: "t1" }],
+          actor,
+        });
+        expect(deleted).toMatchObject({
+          status: 200,
+          body: { applied: 1, changed: true, written: "t1 plan_task: removed" },
+        });
+        expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
+          markdown: `# Plan\n\nAfter the task.\n\n${list}`,
+        });
+      },
+      PARSER_BUILD,
+      PARSER_BUILD
+    )
+  );
 }
 
 // listSessionAnswers accepts one untrimmed command_outcomes=true/false. A fresh session has

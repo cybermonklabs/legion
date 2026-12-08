@@ -43,6 +43,18 @@ export function fileRowLimit(...waits: readonly Wait[]): number {
 }
 
 /**
+ * A parser-build phase: fetching from this repository or the public one, checking out the commit
+ * and building Go from an empty cache; also the wait for another process's kept build of that
+ * commit (dispatch-blocks.ts KEPT_BUILD_WAIT_MS). A kept-build row counts this twice: a holder can
+ * die after the wait starts, leaving this row to fetch, check out and build after that wait.
+ * A row that builds more than one program counts each build separately.
+ */
+export const PARSER_BUILD: Wait = {
+  part: "a parser checkout, kept-build wait or cold Go build",
+  boundMs: 900_000,
+};
+
+/**
  * A step of rig.sh run as a process of its own (a `bash -c` of its functions, or `rig.sh
  * <command>`). The slowest step measured, a build of a run's fixture, took 22 to 59 s in 18 of 20
  * runs at 1-minute loads of 436 to 621 on the devbox, and passed 60 s in the other two; it took
