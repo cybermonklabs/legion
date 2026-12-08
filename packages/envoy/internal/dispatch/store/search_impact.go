@@ -376,3 +376,79 @@ func BuildImpactO5bExtras(ctx context.Context, conn *pgx.Conn) (report ImpactO5b
 	report.ElapsedMS = float64(time.Since(started).Nanoseconds()) / 1e6
 	return report, nil
 }
+
+// ImpactTriggerWriteReport measures search_items UPDATEs with O5b's postings trigger enabled,
+// not direct calls to o5_refresh. The source vector changes inside the rolled-back transaction;
+// the source text never changes. The elapsed time per kind includes the UPDATE and its trigger,
+// but excludes the before/after measurements.
+type ImpactTriggerWriteReport struct {
+	ImpactWriteReport
+	Trigger             string `json:"trigger"`
+	SourceVectorChanged bool   `json:"source_vector_changed"`
+}
+
+func ProbeImpactTriggerWrites(ctx context.Context, conn *pgx.Conn) (report ImpactTriggerWriteReport, err error) {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return report, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var enabled bool
+	if err = tx.QueryRow(ctx, `select exists(select from pg_trigger
+	  where tgrelid = 'public.search_items'::regclass and tgname = 'o5b_postings_upkeep'
+	    and tgenabled in ('O', 'A'))`).Scan(&enabled); err != nil {
+		return report, err
+	}
+	if !enabled {
+		return report, fmt.Errorf("o5b_postings_upkeep must be enabled for the trigger write probe")
+	}
+	if _, err = tx.Exec(ctx, `create temporary table o5c_probe_before on commit drop as
+	  select lexeme, project_key, impact from public.o5_impact_postings where false`); err != nil {
+		return report, err
+	}
+	report.Kinds = make(map[string]ImpactWriteProbe, 5)
+	for _, kind := range []string{"issue", "document", "comment", "ask", "message"} {
+		var id, vector string
+		var lexemes int64
+		if err = tx.QueryRow(ctx, `select s.id, length(s.search),
+		  (ts_delete(s.search, (tsvector_to_array(s.search))[1]) ||
+		    to_tsvector('simple', 'o5writeprobe o5writeprobetwo'))::text
+		  from public.search_items s where s.kind = $1 and length(s.search) > 1
+		    and exists(select from public.o5_impact_postings p where p.kind = s.kind and p.item = s.id)
+		  order by s.id limit 1`, kind).Scan(&id, &lexemes, &vector); err != nil {
+			return report, fmt.Errorf("select %s trigger probe: %w", kind, err)
+		}
+		if _, err = tx.Exec(ctx, `truncate pg_temp.o5c_probe_before`); err != nil {
+			return report, err
+		}
+		if _, err = tx.Exec(ctx, `insert into pg_temp.o5c_probe_before
+		  select lexeme, project_key, impact from public.o5_impact_postings where kind = $1 and item = $2`, kind, id); err != nil {
+			return report, err
+		}
+		started := time.Now()
+		if _, err = tx.Exec(ctx, `update public.search_items set search = $3::tsvector where kind = $1 and id = $2`,
+			kind, id, vector); err != nil {
+			return report, fmt.Errorf("write %s trigger probe: %w", kind, err)
+		}
+		elapsed := float64(time.Since(started).Nanoseconds()) / 1e6
+		var counts ImpactWriteCounts
+		if err = tx.QueryRow(ctx, `select
+		    count(*) filter(where b.lexeme is null),
+		    count(*) filter(where b.lexeme is not null and a.lexeme is not null
+		      and (b.project_key, b.impact) is distinct from (a.project_key, a.impact)),
+		    count(*) filter(where a.lexeme is null)
+		  from pg_temp.o5c_probe_before b full join
+		    (select lexeme, project_key, impact from public.o5_impact_postings where kind = $1 and item = $2) a
+		  using(lexeme)`, kind, id).Scan(&counts.Inserted, &counts.Updated, &counts.Deleted); err != nil {
+			return report, err
+		}
+		report.Kinds[kind] = ImpactWriteProbe{Kind: kind, Item: id, Lexemes: lexemes,
+			ImpactWriteCounts: counts, ElapsedMS: elapsed}
+	}
+	if err = tx.Rollback(ctx); err != nil {
+		return report, err
+	}
+	report.Stage, report.Rollback, report.Sample = "impact-trigger-write-probes", true, ImpactWriteSample
+	report.Trigger, report.SourceVectorChanged = "o5b_postings_upkeep", true
+	return report, nil
+}

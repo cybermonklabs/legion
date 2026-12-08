@@ -29,14 +29,19 @@ func main() {
 
 func run(ctx context.Context, args []string, dsn string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "build" && args[0] != "probe-writes" {
-		fmt.Fprintln(stderr, "usage: seedspeed-impact build --reader-role ROLE | probe-writes (DATABASE_URL required)")
+		fmt.Fprintln(stderr, "usage: seedspeed-impact build --reader-role ROLE | probe-writes [--with-trigger] (DATABASE_URL required)")
 		return 2
 	}
 	flags := flag.NewFlagSet("seedspeed-impact", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // A refused argument can be a secret URL; never echo it.
 	readerRole := flags.String("reader-role", "", "existing measured server database role")
+	withTrigger := flags.Bool("with-trigger", false, "measure search_items writes through the enabled postings trigger")
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
 		fmt.Fprintln(stderr, "invalid seedspeed-impact arguments")
+		return 2
+	}
+	if args[0] == "build" && *withTrigger {
+		fmt.Fprintln(stderr, "--with-trigger applies only to probe-writes")
 		return 2
 	}
 	if (args[0] == "build" || *readerRole != "") && !readerRolePattern.MatchString(*readerRole) {
@@ -67,6 +72,8 @@ func run(ctx context.Context, args []string, dsn string, stdout, stderr io.Write
 			// run as their owner, so the role gets no write grant.
 			_, err = conn.Exec(ctx, `grant select on public.o5b_unposted to `+pgx.Identifier{*readerRole}.Sanitize())
 		}
+	} else if *withTrigger {
+		report, err = store.ProbeImpactTriggerWrites(ctx, conn)
 	} else {
 		report, err = store.ProbeImpactWrites(ctx, conn)
 	}

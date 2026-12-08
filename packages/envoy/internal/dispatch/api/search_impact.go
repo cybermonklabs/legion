@@ -340,6 +340,11 @@ func (s *server) runImpactSearch(ctx context.Context, p searchParameters, bound 
 	started := time.Now()
 	ctx, cancel := context.WithDeadlineCause(ctx, started.Add(bound), errSearchTimedOut)
 	defer cancel()
+	var work *o5cWork
+	if s.o5c != 0 {
+		work = &o5cWork{}
+		defer work.note(ctx, s.o5c)
+	}
 	scan := searchKeywordScan
 	if vector != nil {
 		scan = searchMeaningScan
@@ -349,10 +354,24 @@ func (s *server) runImpactSearch(ctx context.Context, p searchParameters, bound 
 		return model.SearchResponse{}, impactSearchError(err, ctx, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	response, err := s.readImpactSearch(ctx, tx, p, vector, work)
+	if err != nil {
+		return model.SearchResponse{}, impactSearchError(err, ctx, bound)
+	}
+	response.TookMS = time.Since(started).Milliseconds()
+	return response, nil
+}
+
+// readImpactSearch answers one present search in the caller's transaction and context:
+// it takes the live snapshot, reads the meaning scope when given a vector, prepares the
+// query, selects candidates under the server's O5, O5b or O5c settings, and reads the
+// final page. The caller owns the transaction's scan settings and timeout policy,
+// translates the errors this returns, and times the response.
+func (s *server) readImpactSearch(ctx context.Context, tx pgx.Tx, p searchParameters, vector []float32, work *o5cWork) (model.SearchResponse, error) {
 	// The walk and the final page must read one live snapshot, as the original
 	// single SQL statement did, even while another transaction changes access.
 	if _, err := tx.Exec(ctx, impactSnapshotSQL); err != nil {
-		return model.SearchResponse{}, impactSearchError(err, ctx, bound)
+		return model.SearchResponse{}, err
 	}
 	scope := meaningEveryProject
 	if vector != nil {
@@ -362,12 +381,17 @@ func (s *server) runImpactSearch(ctx context.Context, p searchParameters, bound 
 	}
 	read, err := newImpactRead(ctx, tx, p)
 	if err != nil {
-		return model.SearchResponse{}, impactSearchError(err, ctx, bound)
+		return model.SearchResponse{}, err
 	}
 	read.changes = s.o5b.changes
-	selection, err := read.selectImpactCandidates(ctx, tx)
+	var selection impactSelection
+	if s.o5c != 0 {
+		selection, err = read.selectCandidatesO5c(ctx, tx, s.o5c, work)
+	} else {
+		selection, err = read.selectImpactCandidates(ctx, tx)
+	}
 	if err != nil {
-		return model.SearchResponse{}, impactSearchError(err, ctx, bound)
+		return model.SearchResponse{}, err
 	}
 	identity := ""
 	if vector != nil {
@@ -376,17 +400,16 @@ func (s *server) runImpactSearch(ctx context.Context, p searchParameters, bound 
 	statement, args := impactPageStatement(p, selection, vector, identity, scope)
 	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
-		return model.SearchResponse{}, impactSearchError(err, ctx, bound)
+		return model.SearchResponse{}, err
 	}
 	defer rows.Close()
 	response, err := scanSearchRows(rows, p.text, p.limit, p.offset, p.trees)
 	if err != nil {
-		return model.SearchResponse{}, impactSearchError(err, ctx, bound)
+		return model.SearchResponse{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return model.SearchResponse{}, impactSearchError(err, ctx, bound)
+		return model.SearchResponse{}, err
 	}
-	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }
 

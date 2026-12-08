@@ -120,6 +120,9 @@ type recorder struct {
 	written        int64
 	// The create's steps (NoteCreateSteps): the near-copy gate's and the related-item check's.
 	nearCopy, relatedCheck notedStep
+	// O5c's measurement work is request-owned, including failed or broadened executions.
+	impactO5c      ImpactO5cWork
+	impactO5cNoted bool
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -393,6 +396,44 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+// ImpactO5cWork is one execution's work in the seeded O5c search prototype. The API notes it
+// when that execution ends, including on timeout/error; broadening and concurrent executions
+// add their work to the same request. Lookups includes absent primary-key probes. RowsChecked
+// covers check and tied statements; CountRowsChecked covers only the native count statement.
+type ImpactO5cWork struct {
+	Changes          string
+	PostingsRead     int64
+	Lookups          int64
+	RowsChecked      int64
+	Rounds           int64
+	Statements       int64
+	TiedGroup        int64
+	CountRowsChecked int64
+	CountFallback    bool
+}
+
+// NoteImpactO5c adds an execution's counters to its request line. A zero execution is still
+// noted, so every counter and false fallback are emitted. Detached and non-request contexts
+// do nothing. No caller-owned slice or map is retained.
+func NoteImpactO5c(ctx context.Context, work ImpactO5cWork) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.impactO5cNoted = true
+	rec.impactO5c.Changes = work.Changes
+	rec.impactO5c.PostingsRead += work.PostingsRead
+	rec.impactO5c.Lookups += work.Lookups
+	rec.impactO5c.RowsChecked += work.RowsChecked
+	rec.impactO5c.Rounds += work.Rounds
+	rec.impactO5c.Statements += work.Statements
+	rec.impactO5c.TiedGroup += work.TiedGroup
+	rec.impactO5c.CountRowsChecked += work.CountRowsChecked
+	rec.impactO5c.CountFallback = rec.impactO5c.CountFallback || work.CountFallback
+	rec.mu.Unlock()
+}
+
 // The words an issue create's line names its steps by (NoteCreateSteps). The near-copy gate is
 // CreateStepRan for a read that answered, CreateStepBound for one its bound ended (or whose
 // request went away under it), CreateStepFailed for one that failed, and CreateStepExternal for an
@@ -523,6 +564,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
 	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
+	impactO5c, impactO5cNoted := rec.impactO5c, rec.impactO5cNoted
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -570,6 +612,18 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
+	}
+	if impactO5cNoted {
+		attrs = append(attrs,
+			"o5c_changes", Clip(impactO5c.Changes),
+			"o5c_postings_read", impactO5c.PostingsRead,
+			"o5c_lookups", impactO5c.Lookups,
+			"o5c_rows_checked", impactO5c.RowsChecked,
+			"o5c_rounds", impactO5c.Rounds,
+			"o5c_statements", impactO5c.Statements,
+			"o5c_tied_group", impactO5c.TiedGroup,
+			"o5c_count_rows_checked", impactO5c.CountRowsChecked,
+			"o5c_count_fallback", impactO5c.CountFallback)
 	}
 	attrs = nearCopy.attrs(attrs, "near_copy")
 	attrs = relatedCheck.attrs(attrs, "related_check")

@@ -74,6 +74,83 @@ These cases stay on O5's path:
 - The filter change leaves a request with no status or time filter, or with more than 5,000 rows passing every filter it tried, to the other changes.
 - The author and batch changes have no such case.
 
+## O5c: merged walks and a rarest-word driver
+
+`DISPATCH_O5C_CHANGES` is a comma list of `walk`, `driver`, `count` or `all`.
+Unset or empty leaves O5 and O5b unchanged.
+When O5c is on, its base is O5b with `author` and `filter` on and `batch` and `count` off.
+`api.NewDeps` reads this once, refuses unknown tokens, and refuses both change variables set together.
+The O5b reference bound still works with neither change variable set; it cannot be combined with O5c.
+The startup INFO line gains `o5c_changes`, sorted and comma-joined (`count,driver,walk` for `all`), or `none`.
+An O5c server also names its effective O5b base as `o5b_changes=author,filter`.
+
+- **walk:** one score-ordered walk per kind merges each positive word's lists across the readable projects.
+  A round reads the next 128 postings of each merged word/kind list, and one check statement checks the candidates of every kind.
+  The unseen-score bound is the sum of the merged frontiers, in the scorer's lexeme order.
+
+- **driver:** a conjunction walks only its rarest required positive word.
+  Exact postings counts over the readable projects and requested kinds choose that word, not its position in C order; equal counts choose the first word in C order.
+  The statement also reads each other word's greatest impact per kind.
+  A one-positive-word query skips this aggregate: there is no driver choice or other-word maximum to discover.
+  The unseen-score bound substitutes the driver frontier for that word's greatest impact and adds the other words' greatest impacts, in the scorer's lexeme order.
+  This driver walk is merged across projects even when `walk` is off.
+  It also handles conjunctions below O5's GIN cutover; it keeps O5's treatment of rows outside the posting lists on that branch.
+  Driver selection and its cached counts remain over readable projects.
+  If the GIN-compatible walk also reaches stored projects outside that cache, it extends a copy of the non-driver maxima with the first ordered posting per extra project, word and requested kind, without counting those lists.
+  A row stored in an unreadable project can be visible through its moved live issue, so those extra maxima are required for a safe bound.
+
+- **count:** one lazy statement walks that same driver word's postings and checks every candidate's complete match, filters, visibility and live access.
+  It stops at the 10,001st visible row, rather than at the end of a bitmap or a fixed batch.
+  It reads O5b's disjoint outside-list source once: no-project rows, rows author-only now, and the remaining unposted rows.
+  The independent own-key arm is counted once.
+  The count walks every stored project in the request's scope, then checks the live issue's access, so a stale stored project cannot grant access after an issue moves.
+
+The new check statement keeps every kind's match and predicates but computes no `o5_score`.
+It joins each candidate to `search_items` by primary key behind `OFFSET 0`, so the planner cannot replace that lookup with a full-word GIN bitmap.
+It reads an issue-owned item's project directly from the joined live issue.
+Rows without an issue keep the existing project/document/conversation access rule.
+The author leg still computes author-only scores on demand; the posting check excludes those rows even for their author.
+
+Primary-key lookups read the other positive and negated lexemes; the driver impact already returned by `drive` is reused.
+With one positive word and no negated word, the driver path needs no lookup statement.
+Positive stored impacts, including zeros for absent terms, are added left to right in C lexeme order.
+The complete tsquery is still checked: finding a negated phrase's words alone does not decide whether their positions exclude the row.
+Both bounds stop strictly below the 100th visible score.
+The complete candidate group tied at that score is checked together, including hidden rows, before the unchanged page statement applies PostgreSQL's recency/id ordering and depth cut.
+The walker drops retained rows below a rising cutoff, but keeps the complete boundary group; a large tied group can therefore require a large read.
+
+O5b's filter-first path runs before these walks.
+With no required positive word, an OR, or a tsquery modifier that `o5bEveryWordRequired` refuses, the driver is not used and the count is O5's own count.
+Without `driver`, a multiword query at O5's GIN cutover still takes O5's GIN ranking path.
+Without `walk` or an applicable `driver`, ranking retains O5's project/kind walks.
+No O5 statement, O5b switch behavior or `store.ImpactSchema` changes.
+
+### O5c request counters
+
+Only a noted O5c search adds these fields to the existing `dispatch: request` INFO line; O5, O5b and unrelated requests add none.
+The API notes work on return, including error/timeout, and a broadened run adds its work to the same request.
+Both search handlers initialize a noted zero before authentication and validation, so a stop-word answer or a handler error has the same fields.
+Middleware refusals that never reach these handlers retain their old output: they ran no O5c work and are not benchmark answers.
+The recorder copies typed values under its mutex; there is no generic attribute hook or per-posting logging.
+Zero values and false fallback are emitted.
+
+| Attribute | What it counts |
+| --- | --- |
+| `o5c_changes` | The sorted set for the request |
+| `o5c_postings_read` | Rows returned by the drive statement's index seeks, before the per-kind merge cuts to 128; not the terms aggregate or count statement |
+| `o5c_lookups` | Completed primary-key probes returned by `lookup`, including absent keys but not the carried driver impact |
+| `o5c_rows_checked` | Input candidate rows of `check` and `tied`, including rejected rows and a tied row checked again |
+| `o5c_rounds` | Ranking rounds, shared across active kinds |
+| `o5c_statements` | O5c terms, drive, lookup, check, tied and count statements sent; retained O5/O5b statements are not included |
+| `o5c_tied_group` | Sum over kinds of the full candidate groups tied at the 100th visible score, including hidden rows; zero for a kind with fewer than 100 visible rows |
+| `o5c_count_rows_checked` | Candidates examined by the native count, including rejected and outside-list rows; no fallback/filter count rows |
+| `o5c_count_fallback` | True if this request took O5's own count; false for the native count or O5b filter-first count |
+
+For cost per lookup, divide `lookup` time by `o5c_lookups`.
+For cost per row, divide the combined `check` and `tied` time by `o5c_rows_checked`.
+Those two statements differ only in their marker, so `pg_stat_statements` can combine their query ids; a duration-logged trace can distinguish their individual executions.
+Keep terms preparation time separate: it reads exact posting counts and, when the walk needs extra stored projects, index-ordered maxima without recounting those projects.
+
 ## The helper's commands
 
 Run this helper only against the Job-owned restored measurement database, after the driver verifies its snapshot and before it times HTTP requests.
@@ -83,6 +160,7 @@ The measured server keeps its separate non-superuser reader role.
 ```sh
 seedspeed-impact build --reader-role "$APP_ROLE"
 seedspeed-impact probe-writes
+seedspeed-impact probe-writes --with-trigger
 ```
 
 `build` accepts only an existing role spelled with 1–63 ASCII letters, digits or underscores, starting with a letter or underscore.
@@ -105,7 +183,8 @@ Every object is named `o5b_*`; none changes an O5 object.
 - `o5b_search_items_written (written_at)`, `o5b_issues_updated (updated_at)`, `o5b_issues_status (status)`, `o5b_comments_written`, `o5b_asks_written` and `o5b_messages_written` (each on `coalesce(edited_at, created_at)`) and `o5b_comments_issue (issue_key)` serve the filter change.
 
 Both trigger functions run as the role that ran `build`, so the reader role gets no posting-write grant.
-The trigger is the prototype's upkeep for the isolation tests, not this issue's upkeep design, and its write cost is not measured.
+The trigger is the prototype's upkeep for the isolation tests, not this issue's upkeep design.
+The `probe-writes --with-trigger` command measures its write cost separately.
 A change of `graph_nodes.visibility` alone writes no `search_items` row, so it moves no posting; every read checks the live visibility, as O5's reads do.
 O5's statements test each filter inside an OR over a column of their materialized `q`, which an index cannot serve, so the filter indexes are not expected to change O5's plans; O5's EXPLAIN plans on this database show whether one did.
 
@@ -143,6 +222,15 @@ These example values are also illustrative.
 A kind with no such item is an error, not a silently omitted probe.
 These are rollback posting-refresh measurements, not production write-path measurements or evidence of online upkeep.
 
+`probe-writes --with-trigger` calls `store.ProbeImpactTriggerWrites`.
+It refuses a missing or disabled `o5b_postings_upkeep` trigger, changes the same deterministic samples' vectors through `search_items`, and measures the UPDATE plus its trigger per kind.
+A before/after posting comparison measures inserted, updated and deleted rows outside that timing.
+It rolls back the source vectors, postings and unposted entries before reporting.
+Its report keeps the per-kind `kinds` map and adds `trigger=o5b_postings_upkeep` and `source_vector_changed=true`, with `stage=impact-trigger-write-probes`, `rollback=true` and `source_text_changed=false`.
+This measures prototype trigger upkeep, not a proposed production upkeep protocol.
+Ordinary `probe-writes` remains O5's direct-refresh probe with its original report.
+
+
 ## Retrieval and exactness
 
 Only items with a project whose graph node is not author-only enter postings.
@@ -170,6 +258,18 @@ Meaning-only matches are counted once, even when the keyword match falls below c
 The walk, count and final page share one repeatable-read transaction's live snapshot and one request deadline, at most the existing 15-second bound.
 Cancellation is an error, never a successful partial exact answer.
 
+The O5c native equality tests have one test-only exception for the expected answer, not for a candidate or a regular server call.
+`impactO5cAnswer` first runs the zero-change O5 control with the normal 15-second bound.
+Only a search-timeout error permits one further execution of O5's own statements with `statement_timeout = 0` and no added request deadline.
+That reference runs `readImpactSearch`, the pipeline the bounded path runs, with the same repeatable-read live snapshot semantics.
+It keeps the test context's cancellation and the native Job's bound, and runs outside the candidate's timed assertion.
+Any reference error fails the step; an unfinished control leaves the step unmet, never an empty or partial expected answer.
+Every O5c candidate setting keeps 15 seconds and is never retried after a timeout.
+The test logs the bounded timeout and the actual untimed control elapsed time with the test name and query.
+Only the untimed reference opens a traced pool on the same database, and it closes that pool when it returns; the original pool and every candidate remain unchanged.
+For each executed `seedspeed-impact:<stage>` marker, it logs `ended` (every statement that ended, failed ones included), `elapsed_sum`, `elapsed_max`, `errors` (the failed subset) and `err` (the last error), without SQL text or arguments.
+These are pgx/client statement spans, including preparation, row reading and scanning, not pure server execution durations.
+
 O5's own build leaves the postings static; O5b's build adds the upkeep trigger above, so the postings and `o5b_unposted` follow every later write of `search_items`.
 Live visibility revocations are enforced at read time.
 The full dynamic hidden-rows qualification has observer controls that add public items after setup; this prototype does not claim that qualification or D1 qualification.
@@ -188,6 +288,8 @@ go vet -p 1 ./internal/dispatch/api ./internal/dispatch/store ./cmd/seedspeed-im
 go vet -p 1 -tags seedspeedimpact ./internal/dispatch/api
 go test -p 1 -count=1 -parallel=2 -timeout 30m -v -run '^TestImpact' ./internal/dispatch/api
 go test -p 1 -count=1 -parallel=2 -timeout 30m -v -run '^TestImpact' ./cmd/seedspeed-impact
+go vet -p 1 ./internal/dispatch/accesslog
+go test -race -p 1 -count=1 -timeout 10m -v -run '^TestImpactO5c' ./internal/dispatch/accesslog
 ```
 
 The threshold tests compare against exhaustive scoring of the same float8 postings, not the main `ts_rank_cd` oracle.
@@ -196,6 +298,17 @@ Their controls include a balanced winner missed by an unsafe stop, a summation-o
 The `TestImpactO5b...` tests run under the same two `-run '^TestImpact'` commands.
 On those fixtures and controls, and on a narrow status and time filter, each change alone and all four together answer as O5 does, and the batch change's walks equal O5's walks.
 They also check that with no change on the runtime sends O5's statements as O5's builders make them, that `store.ImpactSchema` is the text of `aca2a8e`, that an unknown change and a reference bound with a change on fail `api.NewDeps`, that a row made author-only after the build is found by `author` for its author alone, and that after inserts, updates and deletes through `search_items` the upkept postings equal a fresh build's.
+
+`TestImpactO5c...` adds each O5c setting to the answer checks, exact stored-impact scoring, rarest-word selection, native/uncapped counts, fallback request counters, cross-project threshold and ties, and trigger-on write probes.
+`TestImpactO5cHiddenRows` reuses the same two carried hidden-row bodies as `TestImpactO5bHiddenRows`.
+Each setting also runs hidden greatest-impact rows, 10,001 hidden rows first in key order, a hidden boundary tie, and an issue moved to an inaccessible project, with an after-index observer control for each.
+
+The untimed reference rule above preserves the expected-answer checks without weakening a candidate's bound or changing any hidden-row fixture, assertion, observer control or step.
+
+The four request-recorder race tests are `TestImpactO5cRequestCounters`, `TestImpactO5cZeroAndFailedRequestCounters`, `TestImpactO5cUnrelatedAndDetachedRequests` and `TestImpactO5cConcurrentRequestCounters`.
+`TestImpactO5cEarlySearchResponsesNoteZeroCounters` checks stop-word and validation responses through both actual handlers, and checks that ordinary, O5 and O5b request lines keep their old output.
+`TestImpactO5cGINDriverBoundsStoredProjectsAfterAnIssueMovesIn` keeps readable-project driver selection while a stale posting's unreadable stored project supplies a moved visible winner and boundary tie on O5's GIN branch.
+
 
 ## Component plan export
 
@@ -230,6 +343,14 @@ The runtime components, the marker each executed statement opens with, and their
 | `o5b-filter-candidates` | `/* seedspeed-impact-o5b:filter-candidates */` | `r.o5bFilterCandidatesStatement(driver)` | `r.args` | `filter` on and a status or time filter set; once for each filter tried, time first |
 | `o5b-filter-count` | `/* seedspeed-impact-o5b:filter-count */` | `r.o5bFilterCountStatement(driver)` | `r.args` | Filter path, in place of `count` |
 | `o5b-filter-best` | `/* seedspeed-impact-o5b:filter-best */` | `r.o5bFilterBestStatement(driver, postings)` | `r.bestArguments()` on O5's GIN branch; `r.bestArguments(r.words, projects)` on its posting branch | Filter path with a nonzero count, in place of `gin`, or of `author-gin` and the walks |
+| `o5c:terms` | `/* seedspeed-impact-o5c:terms */` | `o5cTermsSQL`; `o5cMaximaSQL` for extra walk projects | `[r.words, readable_projects]`; `[r.words, extra_projects, requested_kinds, driver_word]` for maxima | Exact readable-project driver counts and cached per-kind maxima; extra stored-project maxima use first ordered entries, not counts; skipped for one positive word |
+| `o5c:drive` | `/* seedspeed-impact-o5c:drive */` | `o5cDriveSQL` | `[words, kinds, frontiers, last_items, projects, 128]` | One merged ranking read per round for every active word/kind list |
+| `o5c:lookup` | `/* seedspeed-impact-o5c:lookup */` | `o5cLookupSQL` | `[kinds, ids, positive_then_negative_words, known_driver_or_empty, known_driver_impacts]` | Other stored impacts and absence checks for fresh candidates |
+| `o5c:check` | `/* seedspeed-impact-o5c:check */` | `r.o5cCheckStatement(o5cMarkCheck)` | `r.bestArguments(kinds, ids, scores)` | One live check per ranking round |
+| `o5c:count` | `/* seedspeed-impact-o5c:count */` | `r.o5cCountStatement()` | `append(slices.Clone(r.args), driver_word, scoped_projects)` | Native count switch with an applicable required word |
+| `o5c:tied` | `/* seedspeed-impact-o5c:tied */` | `r.o5cCheckStatement(o5cMarkTied)` | `r.bestArguments(kinds, ids, scores)` | Whole boundary tied group before the final depth cut |
+| `o5c:outside` | `/* seedspeed-impact-o5c:outside */` | `r.bestStatement(o5cMarkOutside, source)` | `r.bestArguments()` | Retained author/no-project leg; original GIN branch also includes public unposted rows |
+| `o5c:outside-count` | `/* seedspeed-impact-o5c:outside-count */` | `r.o5cOutsideCountStatement()` | `r.args` | Untimed reference diagnostic only |
 
 Each marker is the statement's first line, and each full token ends in ` */`, so no marker matches another as a prefix.
 A statement log of an untimed request (`log_statement = all` with unlimited parameter logging) therefore attributes every executed O5 statement, with its actual bound arguments, by marker, backend pid and order.
@@ -267,3 +388,33 @@ For JSON reports, credential/viewer byte slices represent JSON rather than base6
 Positive infinity also needs an explicit float8 representation, such as a typed `"Infinity"` value, because JSON has no infinity number.
 The adapter must restore those parameter types before binding an EXPLAIN.
 Component records must include their source symbol, branch condition, exact SQL, typed arguments, binding provenance and scan settings.
+
+### O5c exact reference export
+
+An injected exporter in `package api` can use the native builders without running a timed search.
+Its resolved `searchParameters` must have the same own keys, project scope, requested kinds, status/time/author filters, actor and viewer as the request.
+For a server `s`, `pool := s.deps.Store.Pool` supports `pool.Begin(ctx)` and `pool.QueryRow(ctx, sql, args...).Scan(...)`.
+Open a transaction, apply `impactSnapshotSQL`, and use `r, err := newImpactRead(ctx, tx, p)`.
+That helper runs only `impactPrepareSQL` with `impactPrepareArguments(p)` and then calls the pure `impactReadForQuery(p, tsq, words)` constructor.
+
+The following calls are untimed, on the same snapshot:
+
+```go
+var fullVisible, outside int64
+err = tx.QueryRow(ctx, r.o5cReferenceCountStatement(), r.args...).Scan(&fullVisible)
+err = tx.QueryRow(ctx, r.o5cOutsideCountStatement(), r.args...).Scan(&outside)
+projects, err := r.o5bReadableProjects(ctx, tx)
+work := &o5cWork{}
+terms, err := r.o5cTerms(ctx, tx, projects, work)
+driver := terms[o5cRarest(terms)].word // only when r.words is nonempty and the guard passes
+```
+
+Check each error before the next call.
+The first builder is O5's own count with only `limit 10001` removed, not an approximation of visibility.
+The second counts the exact disjoint outside-list candidates in request scope and requested kinds, before match/access filtering.
+That source includes newly author-only posted rows; counting `o5b_unposted` alone is insufficient.
+Terms return exact counts, never capped, and choose the driver over readable projects and requested kinds.
+For the count's work bound, count that driver's postings in the request's stored project scope without visibility filtering; the native count discovers those project keys through `r.o5bCountProjects(ctx, tx, driver)`.
+The readable and stored scope project sets agree on the seeded public snapshot.
+The reference helper statements do not change the server's fallback or switch settings.
+

@@ -328,6 +328,8 @@ type Deps struct {
 	// every Deps not built by NewDeps holds and NewDeps holds with both variables unset, is no
 	// change and no reference bound.
 	o5b o5bSettings
+	// o5c is read once beside o5b. A nonzero set fixes the O5b base at author+filter.
+	o5c o5cChanges
 }
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
@@ -462,6 +464,13 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if o5bErr != nil {
 		return Deps{}, o5bErr
 	}
+	o5c, err := o5cChangesFromEnvironment()
+	if err != nil {
+		return Deps{}, err
+	}
+	if o5c != 0 {
+		o5b.changes = o5bAuthor | o5bFilter
+	}
 	newIssue, problem := newIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
 	switch problem {
 	case "label":
@@ -565,6 +574,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Clock:                  input.Clock,
 		ParentStatusRule:       input.ParentStatusRule,
 		o5b:                    o5b,
+		o5c:                    o5c,
 	}
 	return deps, nil
 }
@@ -612,6 +622,7 @@ type server struct {
 	// environment), so they are fixed for the server's life; only a test sets them otherwise,
 	// before its first request. Zero runs O5's statements exactly.
 	o5b o5bSettings
+	o5c o5cChanges
 	// searchRecordFailures counts the search records that could not be stored
 	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
 	searchRecordFailures *metrics.Counter
@@ -1221,8 +1232,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 	s.impactSearch = impactSearchBuilt
 	s.o5b = deps.o5b
+	s.o5c = deps.o5c
 	if s.impactSearch {
-		attributes := []any{"scorer", "seedspeed-impact-o5", "build_tag", impactSearchBuildTag}
+		attributes := []any{"scorer", "seedspeed-impact-o5", "build_tag", impactSearchBuildTag, "o5c_changes", s.o5c.String()}
 		slog.Info(impactSearchEnabledMessage, append(attributes, s.o5b.logAttributes()...)...)
 	}
 	s.liveKinds = map[string]liveKind{

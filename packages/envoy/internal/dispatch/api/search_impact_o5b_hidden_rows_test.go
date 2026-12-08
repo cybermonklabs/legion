@@ -21,6 +21,8 @@ var impactO5bHiddenRowsSettings = []string{"none", "count", "author", "batch", "
 // its value of DISPATCH_O5B_CHANGES (o5bSettingsFrom), which every server of the setting runs.
 type impactO5bHiddenRowsSetting struct {
 	o5b o5bSettings
+	// O5c reuses the same two carried tests, changing only the server's scorer setting.
+	o5c o5cChanges
 }
 
 // impactO5bHiddenRowsSettingOf reads name as NewDeps reads DISPATCH_O5B_CHANGES set to name, and
@@ -50,6 +52,7 @@ func (s impactO5bHiddenRowsSetting) newRegisteredTestServer(t *testing.T, option
 	options.impactSearch = true
 	handler, database, deps, served := newRegisteredTestServer(t, options)
 	served.o5b = s.o5b
+	served.o5c = s.o5c
 	return handler, database, deps, served
 }
 

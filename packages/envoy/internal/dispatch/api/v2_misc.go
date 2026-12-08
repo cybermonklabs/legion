@@ -322,6 +322,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
 	w, r = &record.writer, record.request
+	s.noteImpactO5cStart(r.Context())
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
