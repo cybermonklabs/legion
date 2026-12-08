@@ -3927,6 +3927,8 @@ At the rollback, with every project's daemon on that database stopped and before
 Select required ways back with [Which ways back a rollback runs](rollbacks/README.md#which-ways-back-a-rollback-runs).
 Use the [rollback order](rollbacks/README.md#rollback-order).
 The following notes give session scope and prerequisites, not execution order.
+On a store that recorded `20261206053940_sign_off_wake`, run its required way back once in the first project's session.
+That way back is database-wide.
 On a store that recorded `20261203182606_release_suspends_claims`, run its required way back once in the first project's session.
 That way back is database-wide.
 On a store that recorded `20261203182604_pod_resume_claim`, run its required way back once in the first project's session.
@@ -13508,9 +13510,9 @@ each issue's pod (every role of it alike) and the image probe's.
   What the pacing holds at any moment is on the state's `wakesWaiting`, which `legion state` prints as its `wakes waiting:` line.
 
 - **The order those wakes go out in** is the daemon's: each paced wake waits in one of two queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
-  The first queue holds the wake of a role that has an Envoy message waiting and the relaunch of a role whose own process died.
+  The first queue holds the wake of a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue.
   The relaunch after an end from outside the pod charges no death, so it waits in the second queue, as the relaunch of a role whose pod was replaced under it does.
-  The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch and the catch-up that a start writes in place of a launch.
+  The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
@@ -13524,6 +13526,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A change to the queues can still move it earlier or later, so two reads can name two moments: a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins the first queue while it waits in the second moves it later.
   A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, naming its `queue`, `turnsAhead`, the `due` moment it was given, the `passes` a first-queue join made over waiting second-queue wakes, and both queues' lengths (`messageQueue`, `otherQueue`).
   The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's join to its let-out.
+  A wake the first queue let out also names its `reason`: `sign-off`, `message` or `death`; a wake of the second queue names none.
   For a wake that waited, it also names `dueAtJoin`, the due moment its join was given, `laterThanDue`, how much later than that the wake's work started, read from the daemon's clock as the work starts rather than at the pacing's let-out, and the two causes of the difference besides the jitter: `passedBy`, the wakes that went ahead of it after its join, and `leftAhead`, the wakes ahead of it that gave their place up.
   A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
   A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
@@ -13531,6 +13534,17 @@ each issue's pod (every role of it alike) and the image probe's.
   A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
   The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_suspend`, `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
   A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
+
+- **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
+  The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.
+  The outbox stores that mark on the merger's claim, tied to that start's outbox row and the merger's entry it was of (`claims.sign_off_mark_row`, `claims.sign_off_mark_at`, `claims.sign_off_mark_entry`), before it runs the start.
+  The mark stands until the merger's session is ready or takes a turn, until a later start row runs against the claim, or until the marked launch fails, its issue leaves the start or the claim retires; an ended mark keeps its row, so a retry of that row marks nothing.
+  So a restart keeps the merger in the first queue, and so does a pause: the end of a pause that held the launch, and the start a pause writes for the launch it stopped, which carries the mark on while it stands and while the issue still stands in `merging` on that entry.
+  A later start of the merger in `merging`, such as a held merge's retry or a move back into `merging` with no new sign-off, reads no mark.
+  A sign-off an earlier release made is read by the upgrade from the store's records alone: owed where they prove it outstanding, nothing where they prove a move into `merging` used it, and unproved where they prove neither (`step_starts.sign_off_unproved`, which names why).
+  The merger's start of an unproved sign-off carries no sign-off mark, so the sign-off gives it no priority; a waiting message or a charged death still puts its launch in the first queue, with that reason.
+  The daemon names such a start once its move into `merging` commits, at Warn: `workflow: the merger's start has no proved sign-off priority: ...`, with `issue`, `generation`, `claim`, `reason` and `sinceBoot`, the count of such starts since the daemon booted.
+  Each boot logs how many unproved sign-offs still stand (`sign-offs an earlier release made that the records prove neither owed nor used; ...`, with `count`, zero included), and a sign-off this release records in the same run ends one.
 
 - **AskGate's time limit** is the operator's too.
   Every pod loads pi-envoy, whose AskGate reviews each gated write that a role's main agent sends with a `dispatch` command, before the write posts (pi-envoy's README, "AskGate", lists the gated commands).
