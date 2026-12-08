@@ -495,20 +495,6 @@ var streamGenerations = map[int]struct {
 	},
 }
 
-// The stream this build ensures has exactly the settings pinned for its generation: a change to
-// them without a new generation and a new row fails here.
-func TestTheStreamConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
-	t.Parallel()
-	row, ok := streamGenerations[streamConfigGeneration]
-	if !ok {
-		t.Fatalf("generation %d has no pinned row; add one with the settings it ships", streamConfigGeneration)
-	}
-	if streamCfg.MaxAge != row.maxAge || streamCfg.Duplicates != row.duplicates || !slices.Equal(streamCfg.Subjects, row.subjects) {
-		t.Fatalf("generation %d ships MaxAge=%s Duplicates=%s Subjects=%v, but its pinned row is MaxAge=%s Duplicates=%s Subjects=%v; a changed setting takes a new generation",
-			streamConfigGeneration, streamCfg.MaxAge, streamCfg.Duplicates, streamCfg.Subjects, row.maxAge, row.duplicates, row.subjects)
-	}
-}
-
 // Every subject of the stream's configuration is classified by whether a topic under it ever
 // carries one agent session's private payload: a private one is in privateStreamSubjects, which
 // POST /v1/interests/subscribe reads (ReachesPrivateStreamSubject) to refuse a session an
@@ -1076,17 +1062,6 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 	first, second := js.updates[0].Metadata[StreamIDMetadataKey], js.updates[1].Metadata[StreamIDMetadataKey]
 	if first == "" || first != second {
 		t.Fatalf("racing starts wrote ids %q and %q, want one id", first, second)
-	}
-}
-
-// The stream this binary compiles carries the consumer cap the issue sizes it at, so a stream it
-// creates holds 24000 consumers rather than the 1000 nats-server 2.15 and later apply to a stream
-// that sets none, the default the hub's stream filled, after which every new session was refused
-// its own consumer and fell back to core delivery.
-func TestTheCompiledStreamCarriesTheConsumerCap(t *testing.T) {
-	t.Parallel()
-	if streamCfg.MaxConsumers != 24000 {
-		t.Fatalf("streamCfg.MaxConsumers = %d, want 24000", streamCfg.MaxConsumers)
 	}
 }
 

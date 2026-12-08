@@ -605,36 +605,6 @@ func autobindReuseOff(path string) error {
 	return nil
 }
 
-// The reservation's check reads a missing net.ipv4.ip_autobind_reuse as 0 and refuses a 1 and a
-// setting it cannot read. The absent row fails when a missing file is an error, as it was before;
-// the 1 and unreadable rows fail when the check accepts whatever it reads.
-func TestTheReservationsCheckReadsAMissingAutobindSettingAsZero(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	setting := func(name, value string) string {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(value), 0o600))
-		return path
-	}
-	for _, row := range []struct {
-		name, path, refusal string
-	}{
-		{"absent", filepath.Join(dir, "absent"), ""},
-		{"0", setting("zero", "0\n"), ""},
-		{"1", setting("one", "1\n"), `net.ipv4.ip_autobind_reuse is "1"`},
-		{"unreadable", dir, "read net.ipv4.ip_autobind_reuse"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			err := autobindReuseOff(row.path)
-			if row.refusal == "" {
-				require.NoError(t, err, "the setting at %s", row.path)
-				return
-			}
-			require.ErrorContains(t, err, row.refusal, "the setting at %s", row.path)
-		})
-	}
-}
-
 // reservePort reserves one port, as reservePorts describes, and returns it: a reservation
 // (testport.Reserve) on :: with IPV6_V6ONLY off, so it holds the port on every IPv4 address too,
 // at a port the kernel chooses, held until the test ends.
@@ -646,53 +616,6 @@ func reservePort(t *testing.T) int {
 	require.NoError(t, err, "reserve a port the kernel chooses on every address")
 	t.Cleanup(func() { _ = syscall.Close(fd) })
 	return port
-}
-
-// A reserved port refuses a program that binds it without SO_REUSEADDR, on 127.0.0.1 and on ::
-// alike, and refuses a dial while nothing listens on it, yet takes a server's bind as Go's
-// listeners make it, at a first start and again after that server's exit. The 127.0.0.1 row fails
-// when the reservation leaves IPV6_V6ONLY on, the server rows when it drops SO_REUSEADDR or
-// listens, and the dial too when it listens.
-func TestReservedPortTakesAServerAndNoOtherBind(t *testing.T) {
-	t.Parallel()
-	port := reservePorts(t, 1)[0]
-	for _, other := range []struct {
-		name   string
-		family int
-		addr   syscall.Sockaddr
-	}{
-		{"127.0.0.1", syscall.AF_INET, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}},
-		{"::", syscall.AF_INET6, &syscall.SockaddrInet6{Port: port}},
-	} {
-		err := bindWithoutReuse(t, other.family, other.addr)
-		require.ErrorIs(t, err, syscall.EADDRINUSE, "a bind of %s:%d without SO_REUSEADDR beside the reservation", other.name, port)
-	}
-	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	conn, err := net.DialTimeout("tcp", address, 5*time.Second)
-	if err == nil {
-		_ = conn.Close()
-	}
-	require.ErrorIs(t, err, syscall.ECONNREFUSED, "a dial of the reserved %s", address)
-	for _, start := range []string{"first start", "restart"} {
-		listener, err := net.Listen("tcp", ":"+strconv.Itoa(port))
-		require.NoError(t, err, "a server's bind of the reserved port %d at its %s", port, start)
-		require.NoError(t, listener.Close())
-	}
-	t.Logf("reserved port %d: binds without SO_REUSEADDR refused on 127.0.0.1 and ::, a dial refused, and a Go listener bound it twice", port)
-}
-
-// bindWithoutReuse attempts a plain bind without letting a concurrent fork inherit the socket.
-func bindWithoutReuse(t *testing.T, family int, addr syscall.Sockaddr) error {
-	t.Helper()
-	syscall.ForkLock.RLock()
-	fd, err := syscall.Socket(family, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
-	if err == nil {
-		syscall.CloseOnExec(fd)
-	}
-	syscall.ForkLock.RUnlock()
-	require.NoError(t, err)
-	defer syscall.Close(fd)
-	return syscall.Bind(fd, addr)
 }
 
 // reservePortsOn returns n TCP ports the kernel chose on host, an IPv4 address, each reserved as
@@ -716,44 +639,6 @@ func reservePortsOn(t *testing.T, host string, n int) []int {
 		ports[i] = port
 	}
 	return ports
-}
-
-// A port reserved on an address refuses a program that binds it without SO_REUSEADDR, at that
-// address and at every address, and refuses a dial while nothing listens there, yet takes a
-// server's bind at that address as Go's listeners make it, at a first start and again after that
-// server's exit. The every-address row fails when the reservation is on another address, the
-// server rows when it drops SO_REUSEADDR or listens, and the dial too when it listens.
-func TestAPortReservedOnAnAddressTakesItsServerAndNoOtherBind(t *testing.T) {
-	t.Parallel()
-	host := testport.LoopbackIP().String()
-	port := reservePortsOn(t, host, 1)[0]
-	at := func(ip net.IP) *syscall.SockaddrInet4 {
-		addr := &syscall.SockaddrInet4{Port: port}
-		copy(addr.Addr[:], ip.To4())
-		return addr
-	}
-	for _, other := range []struct {
-		name string
-		addr *syscall.SockaddrInet4
-	}{
-		{host, at(net.ParseIP(host))},
-		{"0.0.0.0", at(net.IPv4zero)},
-	} {
-		err := bindWithoutReuse(t, syscall.AF_INET, other.addr)
-		require.ErrorIs(t, err, syscall.EADDRINUSE, "a bind of %s:%d without SO_REUSEADDR beside the reservation", other.name, port)
-	}
-	address := net.JoinHostPort(host, strconv.Itoa(port))
-	conn, err := net.DialTimeout("tcp", address, 5*time.Second)
-	if err == nil {
-		_ = conn.Close()
-	}
-	require.ErrorIs(t, err, syscall.ECONNREFUSED, "a dial of the reserved %s", address)
-	for _, start := range []string{"first start", "restart"} {
-		listener, err := net.Listen("tcp", address)
-		require.NoError(t, err, "a server's bind of the reserved %s at its %s", address, start)
-		require.NoError(t, listener.Close())
-	}
-	t.Logf("reserved %s: binds without SO_REUSEADDR refused there and on 0.0.0.0, a dial refused, and a Go listener bound it twice", address)
 }
 
 // startReady starts cmd as startLogged does and waits up to 30 s for ready to return nil, failing

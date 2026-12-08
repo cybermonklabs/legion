@@ -63,7 +63,7 @@ type dispatchPair struct {
 	a, b     *dispatchProcess
 	database *store.Store
 	// natsServer is the server nats names, for a row that reads the server's own connection
-	// listing rather than a client's view; nil for a pair started without one (startHookPair).
+	// listing rather than a client's view; nil for a pair started without one.
 	natsServer *testnats.Server
 	nats       string
 	proxies    map[*dispatchProcess]*testnats.Proxy

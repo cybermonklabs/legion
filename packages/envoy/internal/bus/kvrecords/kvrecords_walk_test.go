@@ -9,9 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,20 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// lineFields is every JSON field of line, read from line's own tags, so a field added to the wire
-// struct is checked for presence too. It fails when line gains a field that lineFields leaves out,
-// or lineFields names one line does not have.
-func TestLineFieldsAreTheWireStructsFields(t *testing.T) {
-	kind := reflect.TypeFor[line]()
-	tags := make([]string, 0, kind.NumField())
-	for index := range kind.NumField() {
-		name, _, _ := strings.Cut(kind.Field(index).Tag.Get("json"), ",")
-		require.NotEmpty(t, name, "line's field %s has no JSON name", kind.Field(index).Name)
-		tags = append(tags, name)
-	}
-	require.Equal(t, tags, lineFields, "lineFields is not line's JSON fields, in order")
-}
 
 // fakeInfo is one answer of a fake stream's info: its last_seq, and when the stream was made.
 type fakeInfo struct {

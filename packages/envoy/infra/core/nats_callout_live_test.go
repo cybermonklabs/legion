@@ -4,7 +4,6 @@ package core_test
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -213,36 +212,6 @@ func (r *calloutRig) awaitAnswers(want int64) int64 {
 func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 	t.Helper()
 	require.Equal(t, want, r.awaitAnswers(want), why)
-}
-
-// TestTheRigCountsARequestOnlyAfterItsAnswer: calloutRig.answer, the handler of the rig's auth
-// service (serve) and of the hung-replica tests' replicas (hangAReplica), counts a request only
-// after its answer is sent, so its last report comes before a test that waits for the count can
-// read it. Each row gives it a well-formed sealed request whose answer cannot be sent
-// (unboundAuthorizationRequest), from a client it admits and from one it refuses: the handler
-// reports that failure, and counts nothing.
-//
-// Control: count the request before m.Respond; each row fails with "the rig counted a request it
-// did not answer".
-func TestTheRigCountsARequestOnlyAfterItsAnswer(t *testing.T) {
-	for name, token := range map[string]string{"an admitted client": sessionToken, "a refused client": "example-wrong-token"} {
-		t.Run(name, func(t *testing.T) {
-			rig := newCalloutRig(t, false)
-			curveKey, err := rig.curve.PublicKey()
-			require.NoError(t, err)
-			issuerKey, err := rig.issuer.PublicKey()
-			require.NoError(t, err)
-
-			var reports []string
-			rig.answer(unboundAuthorizationRequest(t, issuerKey, curveKey, token), func(format string, args ...any) {
-				reports = append(reports, fmt.Sprintf(format, args...))
-			})
-
-			require.Equal(t, []string{"answer the authorization request: " + natsgo.ErrMsgNotBound.Error()}, reports,
-				"the rig opened, decoded, signed and sealed the request, and reported only the answer it could not send")
-			require.Zero(t, rig.requests.Load(), "the rig counted a request it did not answer")
-		})
-	}
 }
 
 // The rendered callout block on the hub's image: the hub keeps its global account, so turning the

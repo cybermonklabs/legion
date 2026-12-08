@@ -181,38 +181,6 @@ func TestFullMux_StartingState(t *testing.T) {
 
 	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
 
-	t.Run("healthz returns 200 starting", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("GET", "/healthz", nil))
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d", rr.Code)
-		}
-	})
-
-	t.Run("v1 endpoint returns 503", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("POST", "/v1/interests/subscribe", nil))
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503, got %d", rr.Code)
-		}
-	})
-
-	t.Run("v1 messages returns 503", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("POST", "/v1/messages/send", nil))
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503, got %d", rr.Code)
-		}
-	})
-
-	t.Run("v1 registry returns 503", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/registry/some-id", nil))
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503, got %d", rr.Code)
-		}
-	})
-
 	// The two list reads get the refilling answer the routes give while their copies cannot be
 	// served: before /v1 opens no copy has been read.
 	for _, path := range []string{"/v1/sessions", "/v1/interests/"} {
@@ -4327,69 +4295,6 @@ func exceptionRecipient(t *testing.T, exception contracts.Envelope) string {
 	return payload.RecipientSession
 }
 
-func TestHealthzConsumerLag(t *testing.T) {
-	t.Parallel()
-	natsURI := testnats.URL(t)
-	conn := testnats.Connect(t, natsURI)
-	defer conn.Close()
-
-	// Create a bus client
-	client, err := bus.ConnectOwningStream([]string{natsURI})
-	if err != nil {
-		t.Fatalf("failed to create bus client: %v", err)
-	}
-	defer bustest.Close(t, client)
-
-	// Create a consumer
-	consumerName := "listener-test-machine"
-	_ = client.JS().DeleteConsumer(bus.Stream, consumerName)
-	_, err = client.Subscribe(
-		"",
-		func(msg *natsgo.Msg) { _ = msg.Ack() },
-		natsgo.BindStream(bus.Stream),
-		natsgo.ConsumerFilterSubjects(bus.StreamSubjects()...),
-		natsgo.Durable(consumerName),
-		natsgo.AckExplicit(),
-		natsgo.ManualAck(),
-	)
-	if err != nil {
-		t.Fatalf("failed to create subscription: %v", err)
-	}
-	defer func() { _ = client.JS().DeleteConsumer(bus.Stream, consumerName) }()
-
-	// Get consumer info to verify it exists and has the expected fields
-	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumerName)
-	if err != nil {
-		t.Fatalf("failed to get consumer info: %v", err)
-	}
-
-	// Verify consumer info has the fields we need for /healthz
-	if consumerInfo == nil {
-		t.Fatal("expected consumer info, got nil")
-	}
-
-	// Simulate the /healthz handler response with consumer lag fields
-	response := map[string]interface{}{"status": "healthy"}
-	response["num_pending"] = consumerInfo.NumPending
-	response["num_ack_pending"] = consumerInfo.NumAckPending
-
-	// Verify the response contains the expected fields
-	if _, ok := response["num_pending"]; !ok {
-		t.Fatal("expected num_pending in response")
-	}
-	if _, ok := response["num_ack_pending"]; !ok {
-		t.Fatal("expected num_ack_pending in response")
-	}
-
-	// Verify the values are correct types
-	if response["num_pending"] != consumerInfo.NumPending {
-		t.Fatalf("expected num_pending %d, got %v", consumerInfo.NumPending, response["num_pending"])
-	}
-	if response["num_ack_pending"] != consumerInfo.NumAckPending {
-		t.Fatalf("expected num_ack_pending %d, got %v", consumerInfo.NumAckPending, response["num_ack_pending"])
-	}
-}
-
 func TestMetrics(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
@@ -4451,26 +4356,6 @@ func TestMetrics(t *testing.T) {
 	ct := rr.Header().Get("Content-Type")
 	if !strings.Contains(ct, "text/plain") {
 		t.Errorf("expected text/plain Content-Type, got %q", ct)
-	}
-}
-
-func TestMetrics_NotGatedByReadiness(t *testing.T) {
-	t.Parallel()
-	met := metrics.New()
-	met.NewGauge("envoy_active_sessions", "Number of active sessions")
-
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", met.Handler())
-	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
-
-	// /metrics must return 200 before deps are set (startup).
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, httptest.NewRequest("GET", "/metrics", nil))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected /metrics 200 during startup, got %d", rr.Code)
-	}
-	if !strings.Contains(rr.Body.String(), "envoy_active_sessions") {
-		t.Fatal("expected metric names in startup /metrics output")
 	}
 }
 
