@@ -3119,8 +3119,11 @@ drains: every installation it knows at that point, under one bound of 10 seconds
 its own. It writes each installation's final line once every port has drained and before the
 broker closes its store, so a call the airlock answered during its drain is on it.
 A read that did not answer in time leaves `error` and the local counts.
-An installation first minted for or served after those
-reads started gets a final line without a quota read: `final` true, its local counts, `mints`
+An installation that a source names (an App of a `github-app` secret lists it, or a
+`github-installations` secret holds its token) is among those reads from the start, so it keeps
+its quota read even when the broker first uses it during the drain. An installation that no
+source names and that the broker first mints for or serves after those reads started is not
+among them, and gets a final line without a quota read: `final` true, its local counts, `mints`
 and pending ended windows, and `error` in place of the quota fields. That line can complete the
 installation's collection when its `seq` runs from 1 without a gap; the quota error does not make
 it incomplete. No extra quota read starts, so the 10-second bound is unchanged.

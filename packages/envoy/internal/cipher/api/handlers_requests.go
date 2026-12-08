@@ -183,9 +183,10 @@ type createRequestResponse struct {
 // project (requests.Machine.Create): a lower epoch is 409 STALE_EPOCH, a higher one, or
 // any where the account holds no fence row for the project, 409 EPOCH_NOT_RAISED
 // (writeEpochRefusal). Each is a refusal before any decision, as a malformed request's is: it
-// writes no row, its jti's included, mints no check token and reuses no grant, and the broker's
-// refusal line and broker_answers_total record it. A request with no header, and one under a login
-// that proved no ServiceAccount, are served as before.
+// writes no row, the request object's jti among them, mints no check token and reuses no grant
+// (authentication has already recorded the separate identifier of the call's Proof header), and
+// the broker's refusal line and broker_answers_total record it. A request with no header, and one
+// under a login that proved no ServiceAccount, are served as before.
 func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
 	epoch, ok := readEpoch(w, r)
 	if !ok {

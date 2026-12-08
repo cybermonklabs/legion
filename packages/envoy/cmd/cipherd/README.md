@@ -273,11 +273,13 @@ the highest epoch the account raised for that project, where the account is the
 `<namespace>/<name>` of the Kubernetes ServiceAccount the caller's login proved. Each of the five
 reads that row `FOR SHARE` in the transaction that makes the write, and refuses an epoch below it
 `409 STALE_EPOCH`, and one above it, or any epoch where the account holds no row,
-`409 EPOCH_NOT_RAISED`, changing nothing. A header that is not one field line of a project key, a
-slash and a decimal epoch from 1 to 2^63-1 (an empty value, two field lines, a comma list, a sign,
-a leading zero, a larger number) is `400 EPOCH_INPUT`, the rule Dispatch's fence keeps for the
-same header. A write with no header, and one whose login proved no ServiceAccount, are served as
-before, so the fence is off until a daemon raises.
+`409 EPOCH_NOT_RAISED`. A refusal leaves every row the handler writes unchanged, a credential
+request's request-object `jti` among them; authentication has already recorded the identifier of
+the call's own `Proof` header, which stays recorded. A header that is not one field line of a
+project key, a slash and a decimal epoch from 1 to 2^63-1 (an empty value, two field lines, a
+comma list, a sign, a leading zero, a larger number) is `400 EPOCH_INPUT`, the rule Dispatch's
+fence keeps for the same header. A write with no header, and one whose login proved no
+ServiceAccount, are served as before, so the fence is off until a daemon raises.
 
 `POST /v1/legion-epoch/raise`, under the daemon's own service login and its `Legion-Epoch` header,
 moves the row up to that epoch and, in the same transaction, revokes each live grant and ends each
@@ -312,8 +314,11 @@ windows that ended since then, and the `incarnation`, `seq` and `final` that sho
 The stop line, `final` true, is written once every port has drained, so a call the airlock
 answered during its drain is on it. For installations known when the stop reads start, quota
 reads run beside the ports' drains under one bound of 10 seconds.
-An installation first minted for or served after those reads started gets a final line with
-its local counts and `error` in place of quota, without a quota read.
+An installation that a source names is among those reads from the start, so it keeps its quota
+read even when the process first uses it during the drain.
+An installation that no source names and that the process first minted for or served after those
+reads started gets a final line with its local counts and `error` in place of quota, without a
+quota read.
 That line can still complete the installation's collection when its `seq` runs from 1 without
 a gap, and it does not extend the stop-read bound.
 The operate page's "GitHub rate readings" lists every field.

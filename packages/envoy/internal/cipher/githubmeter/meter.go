@@ -300,11 +300,12 @@ func (m *Meter) Run(ctx context.Context) {
 // to end and only then writes each installation's line, final, for every installation of the
 // last listing and every installation whose token the process minted or served, with error and
 // the local counts where a read did not answer, so the line holds every call answered before
-// finish runs. An installation the process first minted for or served after the reads started
-// gets its stop line too (late), with error in place of the quota: no read starts after the
-// reads did, so the stop pass still ends inside passBound. cipherd calls BeginLast when the
-// airlock's drain starts and finish once it has drained. A second call answers the first's
-// finish, and finish writes the lines once.
+// finish runs. An installation no source names that the process first minted for or served after
+// the reads started is in none of them, and gets its stop line too (late), with error in place of
+// the quota; an installation a source names is read from the start, even when first used during
+// the drain. No read starts after the reads did, so the stop pass still ends inside passBound.
+// cipherd calls BeginLast when the airlock's drain starts and finish once it has drained. A second
+// call answers the first's finish, and finish writes the lines once.
 func (m *Meter) BeginLast() (finish func()) {
 	m.runMu.Lock()
 	defer m.runMu.Unlock()
@@ -328,9 +329,9 @@ func (m *Meter) BeginLast() (finish func()) {
 }
 
 // late is the stop pass's reading of each installation the process minted or served a token of
-// (Register, Minted) that readings, the pass's own, hold none of: one first served after those
-// reads started. None of them is read, since no read that starts then fits the stop's bound, so
-// each is an error, and its line carries the local counts alone.
+// (Register, Minted) that readings, the pass's own, hold none of: one no source names, first
+// served after those reads started. None of them is read, since no read that starts then fits the
+// stop's bound, so each is an error, and its line carries the local counts alone.
 func (m *Meter) late(readings []githubrate.Reading) []githubrate.Reading {
 	inPass := make(map[string]bool, len(readings))
 	for _, r := range readings {
