@@ -1,36 +1,33 @@
-/** The picker's rows must keep the expected order, with each host row allowed at most once.
- *  Typing a query into a live document can autosave it before search, making the host match too. */
+/** The expected prefix is exact; the autosaved tail is either absent or complete and ordered. */
 export function doorRowsFault(
   rows: readonly string[],
   expected: readonly string[],
   autosaved: readonly string[]
 ): string | undefined {
-  const taken = new Set<string>();
-  let next = 0;
-  let fault: string | undefined;
-  for (let index = 0; index < rows.length; index++) {
-    const row = rows[index];
-    if (next < expected.length && row === expected[next]) {
-      next++;
-    } else if (autosaved.includes(row)) {
-      if (taken.has(row)) {
-        fault = `autosaved row ${JSON.stringify(row)} is listed twice`;
-        break;
-      }
-      taken.add(row);
-    } else {
-      if (!expected.includes(row)) {
-        fault = `row ${JSON.stringify(row)} is neither expected nor autosaved`;
-      } else if (next < expected.length && !rows.includes(expected[next], index)) {
-        fault = `expected row ${JSON.stringify(expected[next])} is missing`;
-      } else {
-        fault = `expected row ${JSON.stringify(row)} is out of order`;
-      }
-      break;
-    }
+  if (
+    (rows.length === expected.length || rows.length === expected.length + autosaved.length) &&
+    expected.every((row, index) => rows[index] === row) &&
+    (rows.length === expected.length ||
+      autosaved.every((row, index) => rows[expected.length + index] === row))
+  ) {
+    return undefined;
   }
-  if (fault === undefined && next < expected.length) {
-    fault = `expected row ${JSON.stringify(expected[next])} is missing`;
+  return `Picker rows ${JSON.stringify(rows)}: expected prefix ${JSON.stringify(expected)} with no tail or the complete autosaved tail ${JSON.stringify(autosaved)}.`;
+}
+
+/** Every candidate is present once, with each autosaved row allowed at most once, in any order. */
+export function unorderedDoorRowsFault(
+  rows: readonly string[],
+  expected: readonly string[],
+  autosaved: readonly string[]
+): string | undefined {
+  const unique = new Set(rows);
+  if (
+    unique.size === rows.length &&
+    expected.every((row) => unique.has(row)) &&
+    rows.every((row) => expected.includes(row) || autosaved.includes(row))
+  ) {
+    return undefined;
   }
-  return fault === undefined ? undefined : `Picker rows ${JSON.stringify(rows)}: ${fault}.`;
+  return `Picker rows ${JSON.stringify(rows)}: expected candidates ${JSON.stringify(expected)} once each and autosaved rows ${JSON.stringify(autosaved)} at most once each, in any order.`;
 }

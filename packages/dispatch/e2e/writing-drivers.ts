@@ -476,6 +476,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await clearLine();
       for (const door of ["[[", "@", "#"] as const) {
         await page.keyboard.type(`${door}${QUERY}`);
+        // Autosave can make this spec and its issue match; only the complete host tail may follow.
         await expect
           .poll(
             async () =>

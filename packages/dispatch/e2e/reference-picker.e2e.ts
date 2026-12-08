@@ -19,7 +19,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
-import { doorRowsFault } from "./door-rows";
+import { unorderedDoorRowsFault } from "./door-rows";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
@@ -913,7 +913,7 @@ for (const trigger of ["@", "#", "[["] as const) {
       );
     }
 
-    const expected = [...candidates.keys()].sort();
+    const expected = [...candidates.keys()];
     // Autosave can make the typed query find this spec and its own issue.
     const autosaved = new Map<string, string>();
     if (trigger !== "@") {
@@ -932,8 +932,9 @@ for (const trigger of ["@", "#", "[["] as const) {
     await page.keyboard.type(`${trigger}Keyboard`);
     const list = refPicker(page);
     const rows = list.getByRole("option");
+    // This row tests the second displayed option, not the order of the seeded candidates.
     await expect
-      .poll(async () => doorRowsFault((await pickerRows(list)).sort(), expected, autosavedRows), {
+      .poll(async () => unorderedDoorRowsFault(await pickerRows(list), expected, autosavedRows), {
         message: `the ${trigger} door's rows`,
       })
       .toBeUndefined();

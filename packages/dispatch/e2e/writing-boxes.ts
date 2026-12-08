@@ -73,7 +73,7 @@ export const OFF_ISSUE_PERSON = "bob";
 /** The paragraph the margin's boxes are anchored to, and the line a document pick is typed on. */
 export const ANCHOR = "The anchor paragraph sits here.";
 
-export const HOST_TITLE = "Where a person writes";
+const HOST_TITLE = "Where a person writes";
 
 /** The session the picker lists, which also writes on the host so its Agents row is in the open
  *  list rather than behind the quiet fold. It holds no role, so the picker draws no Roles row
@@ -230,7 +230,7 @@ export const DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
   "#": ["Issues: Zephyr rollout"],
 };
 
-/** The host rows a box writing into its spec can find once autosave stores the typed query. */
+/** The complete, ordered host tail a spec can find once autosave stores the typed query. */
 export const AUTOSAVED_DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
   "[[": [`Issues: ${HOST_TITLE}`, "Documents: spec.md"],
   "@": [],
