@@ -198,7 +198,6 @@ func (w *watcher) finish(t testing.TB, key any) {
 			b.timer = nil
 		}
 	}
-	candidate, ok := w.latest(now)
 	explicit := w.explicit
 	ended := w.endedBound(func(b *observedBound) bool { return !now.Before(b.End) })
 	w.mu.Unlock()
@@ -208,7 +207,16 @@ func (w *watcher) finish(t testing.TB, key any) {
 	// Neither can race testing's unlocked write of done after the cleanups.
 	failed := t.Failed()
 	watchers.CompareAndDelete(key, w)
-	if !failed || explicit || !ok {
+	if !failed || explicit {
+		return
+	}
+	// Only a failed cleanup that is not explicit prints a bound, so only it selects one. A timer
+	// that was running as the loop above stopped it can still set its bound's ended flag, so the
+	// bounds are read under w.mu.
+	w.mu.Lock()
+	candidate, ok := w.latest(now)
+	w.mu.Unlock()
+	if !ok {
 		return
 	}
 	spent := !candidate.Began.Before(candidate.End)
