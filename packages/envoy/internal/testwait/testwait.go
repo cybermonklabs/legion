@@ -54,8 +54,9 @@
 // the longest completed testwait wait recorded so far, or says none is recorded yet, and the stacks
 // after that line only where no give-up of the binary has printed them yet (shared.Diagnostics).
 // A wait with a failure text of its own that takes its bound from Bounded, Remaining, Left or
-// Context gets the same stacks, read at that bound's end and printed when its test fails
-// (shared.Watch).
+// Context gets the same stacks: its test's cleanup prints them, read as the test ended, when the
+// test has failed after that bound ended (shared.Watch). A watcher first made after its test's
+// body ended keeps no span, but still watches deadline bounds.
 //
 // # The waits
 //

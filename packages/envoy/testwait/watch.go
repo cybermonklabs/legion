@@ -46,15 +46,15 @@ func (b observedBound) String() string {
 func (b observedBound) ownWait() string { return "a wait of its own until the end of " + b.String() }
 
 // watcher is one test's bounds. Its cleanup runs in the test goroutine, so a span's failure stack
-// is read during FailNow's cleanup before its wait's frames have unwound. No timer goroutine reads
-// testing.T.Failed: testing deliberately writes its done field without a lock after cleanup. name
-// is its test's, for a give-up of another test to name a bound of this one (endedBounds).
-// afterBody says it was made once its test's body had ended, during the test's cleanups or after
-// its end, when testing has already canceled the test's Context: a goroutine the test left behind
-// can take a bound then, and its cleanup, registered after the end, never runs. deadlineEnds holds
-// the end of each deadline bound in bounds. A later deadline bound with the same end is never
-// chosen: latest keeps the first of equal ends, and endedBound the first of equal waits, and a
-// bound taken later to the same end waits no longer.
+// is read during FailNow's cleanup before its wait's frames have unwound. name is its test's, for
+// a give-up of another test to name a bound of this one (endedBounds). afterBody says its cleanup
+// was registered after testing canceled the test's Context, before the test's cleanups or after
+// its end. Such a watcher asks no Failed and keeps no span: a cleanup and a goroutine left behind
+// see the same canceled Context, but only the cleanup may safely ask Failed. It still watches
+// deadline bounds; its cleanup runs only if testing reaches it. deadlineEnds holds the end of each
+// deadline bound in bounds. A later deadline bound with the same end is never chosen: latest keeps
+// the first of equal ends, and endedBound the first of equal waits, and a bound taken later to the
+// same end waits no longer.
 type watcher struct {
 	mu           sync.Mutex
 	name         string
@@ -70,22 +70,35 @@ var watchers sync.Map
 // Watch records a bound handed to a wait, and skips a deadline bound with the end of one it holds
 // (deadlineEnds). A passing test has no stack read: only its cleanup, when failed, selects the
 // latest bound that ended. A span taken after t.Error is skipped, so an earlier assertion cannot
-// label a later held negative check as the cause. A deadline bound that ends while its test runs
-// is a completed wait from its end on, which a spent give-up of another test names (endedBounds)
-// and its test's cleanup records, whether the test failed or not.
+// label a later held negative check as the cause. A watcher first made after its test's body ended
+// keeps no span and asks no Failed; it still watches deadline bounds. A deadline bound that ends
+// while its test runs is a completed wait from its end on, which a spent give-up of another test
+// names (endedBounds) and its test's cleanup records, whether the test failed or not.
+//
+// A testing.TB whose Cleanup runs its function inside the call is not supported: Watch holds the
+// watcher's lock while registering its cleanup. A testing.TB whose cleanups run after its test has
+// ended, such as roomLoadFixtureTB or sharedTB, has its finish run when its own cleanups run.
 func Watch(t testing.TB, bound Bound) {
 	key := watcherKey(t)
 	value, loaded := watchers.Load(key)
 	if !loaded {
-		value, loaded = watchers.LoadOrStore(key, &watcher{name: t.Name(), afterBody: t.Context().Err() != nil, deadlineEnds: map[time.Time]bool{}})
+		fresh := &watcher{name: t.Name(), deadlineEnds: map[time.Time]bool{}}
+		fresh.mu.Lock()
+		value, loaded = watchers.LoadOrStore(key, fresh)
+		if loaded {
+			fresh.mu.Unlock()
+		}
 	}
 	w := value.(*watcher)
-	if !loaded {
+	if loaded {
+		w.mu.Lock()
+	} else {
 		t.Cleanup(func() { w.finish(t, key) })
+		ctx := t.Context()
+		w.afterBody = ctx != nil && ctx.Err() != nil
 	}
-	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.ended {
+	if w.ended || (w.afterBody && bound.Span) {
 		return
 	}
 	if !bound.Span {
@@ -100,10 +113,11 @@ func Watch(t testing.TB, bound Bound) {
 	if bound.Site == "" {
 		bound.Site = CallerSite(packagePrefix)
 	}
-	w.bounds = append(w.bounds, observedBound{
-		Bound:         bound,
-		startedFailed: t.Failed(),
-	})
+	startedFailed := false
+	if !w.afterBody {
+		startedFailed = t.Failed()
+	}
+	w.bounds = append(w.bounds, observedBound{Bound: bound, startedFailed: startedFailed})
 }
 
 // endedBounds is the longest completed wait among the deadline bounds that ended by now in tests
@@ -168,8 +182,9 @@ func (w *watcher) finish(t testing.TB, key any) {
 	ended := w.endedBound(now)
 	w.mu.Unlock()
 	record(ended)
-	// testing writes done without its lock after every cleanup. Watch holds w.mu while it asks
-	// Failed and returns once ended is set, so no Watch call can ask Failed beside that write.
+	// A loaded Watch holds w.mu and checks ended before asking Failed. A new watcher samples
+	// afterBody only after registering its cleanup, and asks no Failed once the body has ended.
+	// Neither can race testing's unlocked write of done after the cleanups.
 	failed := t.Failed()
 	watchers.CompareAndDelete(key, w)
 	if !failed || explicit || !ok {

@@ -26,8 +26,9 @@
 // carries the goroutine stacks as the wait gave up, the dump Go's alarm would print had the wait
 // not given up before it: the waiting goroutine's, then those its test started, bounded
 // (shared.Fail). A wait with a failure text of its own that takes its bound from Bounded,
-// Remaining or Context gets the same stacks, read at that bound's end and printed when its test
-// fails (shared.Watch).
+// Remaining or Context gets the same stacks: its test's cleanup prints them, read as the test
+// ended, when the test has failed after that bound ended (shared.Watch). A watcher first made
+// after its test's body ended keeps no span, but still watches deadline bounds.
 //
 // A wait whose fact never comes can hold its test binary until the deadline less the margin. A
 // later wait can then begin after its own end, ask once and fail. Its failure says it is collateral,
