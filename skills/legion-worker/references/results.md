@@ -20,9 +20,10 @@ A gap that a result lists, and that its author could close with the data and too
   A unit or integration test is no result, except as the job a `ci_check` names.
 
 - Record a result only after its commit is pushed (`400 RESULT_COMMIT_UNKNOWN`).
+  A result's observed values are the tested head's own output, never a list or file made outside it. An expected value may come from outside, and a carried pass follows the carry rule.
 
 - A check that cannot fail is not a result.
-  The negative control shows it failing on a deliberately wrong input.
+  The negative control shows the check failing when the behaviour it tests is broken: the rule the change adds removed, or an input that rule must refuse.
   A documented procedure counts only when it ran: reading it is not a run.
 
 - A `before_merge` result stands at a compared open or merged head in that result's repository.

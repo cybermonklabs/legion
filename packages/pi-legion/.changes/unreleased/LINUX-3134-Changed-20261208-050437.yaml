@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The legion-worker skill's results reference says a negative control shows the check failing when
+    the behaviour it tests is broken: the rule the change adds removed, or an input that rule must
+    refuse. A result's observed values are the tested head's own output, never a list or file made
+    outside it. An expected value may come from outside, and a carried pass follows the carry rule.
+time: 2026-12-08T05:04:37Z
+custom:
+    Issue: LINUX-3134

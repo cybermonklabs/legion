@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The tester role prompt asks for a negative control that breaks the behaviour under test, or uses
+    an input that behaviour must refuse, rather than any wrong, empty or missing input. Every architect
+    and phase-worker prompt says never to write a time or cost limit that ends required work. Work
+    past its estimate is planned again, and only a person narrows its scope.
+time: 2026-12-08T05:04:37Z
+custom:
+    Issue: LINUX-3134
