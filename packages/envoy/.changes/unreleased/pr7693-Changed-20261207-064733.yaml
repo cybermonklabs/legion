@@ -23,9 +23,9 @@ body: |-
 
   The first time every live Dispatch process serves this release, Dispatch makes the delivery-rank
   cutover, once: it stores `one_board_order` in every project's row of `project_rank_orders`, makes
-  it the column's default, and appends one `project.updated` to each project with a Legion setting,
-  so a Legion daemon discards a rank decision it read before. A process of the release before that
-  serves after the cutover answers no rank decision, and its merge window posts no verdict.
+  it the column's default, and appends one `project.updated` to every project, so a Legion daemon
+  discards a rank decision it read before. A process of the release before that serves after the
+  cutover answers no rank decision, and its merge window posts no verdict.
   Migration `20261207062052_project_rank_orders_one_board_order` widens the table's check to take
   that value; it takes no lock on `projects` and rewrites no row. Before rolling Dispatch back to
   the release before, run that migration's `.down.sql` by hand: it puts every project on

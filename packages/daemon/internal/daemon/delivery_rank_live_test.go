@@ -101,6 +101,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-no-setting-project", false, false, (*deliveryRankProof).noSettingProject},
 		{"c-no-setting-upgrade", false, false, (*deliveryRankProof).noSettingUpgrade},
 		{"c-no-setting-rolling", false, false, (*deliveryRankProof).noSettingRolling},
+		{"c-no-setting-no-legion-setting", false, false, (*deliveryRankProof).noSettingNoLegionSetting},
 		{"c-no-setting-early-read", false, false, (*deliveryRankProof).noSettingEarlyRead},
 		{"c-no-setting-commit-read", false, false, (*deliveryRankProof).noSettingCommitRead},
 		{"c-no-setting-lapse", false, false, (*deliveryRankProof).noSettingLapse},

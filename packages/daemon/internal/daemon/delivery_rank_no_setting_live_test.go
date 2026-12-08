@@ -340,6 +340,41 @@ func (p *deliveryRankProof) noSettingRolling() {
 	a.takesSlot(roots.n2, []scratchIssue{roots.n1})
 }
 
+// noSettingNoLegionSetting is c-no-setting's "No Legion setting": as the upgrade, for project U,
+// whose daemon is of the reader release's merge and which has no Legion setting in Dispatch (no
+// row of legion_settings). After the cutover, Dispatch has recorded one project.updated for U, and
+// with no change of U's line `legion state` of U's daemon shows N2 first and says board rank alone
+// before any slot frees. Then N2 takes the slot that frees. The step reads U's line before it
+// counts U's event, so a cutover that records the event only for a project with a Legion setting
+// fails the step on U's daemon keeping its priority bands.
+func (p *deliveryRankProof) noSettingNoLegionSetting() {
+	board := p.earlierBoard()
+	u := board.project("U", 1)
+	earlier := p.earlierDaemon()
+	p.startEarlierDaemon(u)
+	roots := u.newRoots()
+	u.priorityLine(roots.n1, roots.n2)
+	p.cliLineOf(earlier.legion, u, record.PriorityFirst, roots.n1, roots.n2)
+	var settings int
+	if err := board.pool.QueryRow(p.t.Context(), `select count(*) from legion_settings where project = $1`, u.cfg.Project).Scan(&settings); err != nil {
+		p.t.Fatal(err)
+	}
+	if settings != 0 {
+		p.t.Fatalf("%s has %d rows of legion_settings before the cutover, want none", u.cfg.Project, settings)
+	}
+	board.note("%s has no row of legion_settings before the cutover: no Legion setting in Dispatch", u.cfg.Project)
+	board.replace(p.branchStamped(), rankSigningKey)
+	board.cutover(u)
+	p.stillHeld(u.line(roots.n2, roots.n1), roots.holder)
+	p.cliLineOf(earlier.legion, u, record.BoardRankAlone, roots.n2, roots.n1)
+	if n := board.cutoverEvents(u.cfg.Project); n != 1 {
+		p.t.Fatalf("Dispatch recorded %d cutover events for %s, want one", n, u.cfg.Project)
+	}
+	board.note("Dispatch recorded one project.updated of the cutover for %s, which has no Legion setting", u.cfg.Project)
+	u.free(roots.holder, "backlog")
+	u.takesSlot(roots.n2, []scratchIssue{roots.n1})
+}
+
 // heldAnswer waits for the answer held hold took and holds that it is a decision of the earlier
 // process under priority first ordering order.
 func (p *deliveryRankProof) heldAnswer(hold *rankGate, order ...scratchIssue) rankDecisionWire {
@@ -714,9 +749,9 @@ type rankPrepared struct {
 // it posts. That pass has prepared runs for two heads, X (P1, place 40) and Y (P3, place 30) of A,
 // at each of which the earlier rule (priority first) and R1 (board order) differ. The cutover
 // commits while the pass is held, and then the hook lets it go: it posts no more runs than it
-// prepared, and its next pass, which the cutover's project.updated of A (A has a Legion setting)
-// wakes, posts nothing. The branch process's first pass after the cutover judges both heads again
-// and posts the verdict of R1 over each.
+// prepared, and its next pass, which the cutover's project.updated of A wakes, posts nothing. The
+// branch process's first pass after the cutover judges both heads again and posts the verdict of
+// R1 over each.
 func (p *deliveryRankProof) noSettingWindowInFlight() {
 	hold := p.t.TempDir()
 	board, win := p.windowBoardOf(p.earlierHeld(), []string{rankSigningKey})

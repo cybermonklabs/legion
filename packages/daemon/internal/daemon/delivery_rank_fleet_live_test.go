@@ -450,10 +450,10 @@ func (b *rankBoardRig) readCutover() rankCutoverRead {
 }
 
 // cutover waits for the cutover: one_board_order is the column's default and no row of
-// project_rank_orders holds another value or none, or each project of told, which has a Legion
-// setting, has a project.updated of the cutover's actor. Either is the cutover's own commit, which
-// writes both, so a step reads what each control leaves out of it (the rows, a project with no row,
-// the events) from the daemon and the processes, after this wait.
+// project_rank_orders holds another value or none, or each project of told has a project.updated
+// of the cutover's actor. Either is the cutover's own commit, which writes both, so a step reads
+// what each control leaves out of it (the rows, a project with no row, the events) from the daemon
+// and the processes, after this wait.
 func (b *rankBoardRig) cutover(told ...*rankProject) {
 	b.t.Helper()
 	var read rankCutoverRead

@@ -37,8 +37,9 @@ const cutoverDownMigration = "../store/migrations/20261207062052_project_rank_or
 // rankWorld is a database holding four projects as the release before leaves them, each with its
 // row of project_rank_orders - ALSO's holding priority_first, PLAIN's board_rank_alone, WIRED's
 // null, as that release's create writes it - but ELDER, created before that release, which has
-// none; of them ALSO and WIRED have a Legion setting. It holds too the broker the cutover's events
-// are handed to.
+// none; of them ALSO and WIRED have a Legion setting, and ELDER and PLAIN, with none, show that
+// the cutover's event goes to a project with no Legion setting too. It holds too the broker the
+// cutover's events are handed to.
 type rankWorld struct {
 	database *store.Store
 	broker   *events.Broker
@@ -159,7 +160,8 @@ func requireUntouched(t *testing.T, w rankWorld, what string) {
 
 // requireCutover fails t unless the cutover is made, as the state before it was: one_board_order
 // the default and in every project's row, ELDER's inserted, and, after the events of before, one
-// project.updated for each project with a Legion setting alone, as Dispatch's cutover actor, with
+// project.updated for each of the four projects in key order, ALSO, ELDER, PLAIN and WIRED, those
+// with no Legion setting (ELDER and PLAIN) as those with one, as Dispatch's cutover actor, with
 // the project as a project read gives it, with no rank_order, its sequence the project's next and
 // now its last_seq.
 func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
@@ -176,8 +178,8 @@ func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
 	for _, update := range added {
 		projects = append(projects, update.project)
 	}
-	if !slices.Equal(projects, []string{"ALSO", "WIRED"}) {
-		t.Fatalf("%s: the cutover appended project.updated for %v, want one for each project with a Legion setting, ALSO and WIRED", what, projects)
+	if !slices.Equal(projects, []string{"ALSO", "ELDER", "PLAIN", "WIRED"}) {
+		t.Fatalf("%s: the cutover appended project.updated for %v, want one for each project in key order, ALSO, ELDER, PLAIN and WIRED, whether or not it has a Legion setting", what, projects)
 	}
 	for _, update := range added {
 		if update.actor.Kind != model.DeliveryRankCutoverActor.Kind || update.actor.ID != model.DeliveryRankCutoverActor.ID {
@@ -191,11 +193,6 @@ func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
 		}
 		if want := before.lastSeq[update.project] + 1; update.seq != want || state.lastSeq[update.project] != want {
 			t.Errorf("%s: %s's project.updated has seq %d and the project's last_seq is %d, want both %d", what, update.project, update.seq, state.lastSeq[update.project], want)
-		}
-	}
-	for _, key := range []string{"ELDER", "PLAIN"} {
-		if state.lastSeq[key] != before.lastSeq[key] {
-			t.Errorf("%s: %s, which has no Legion setting, moved from last_seq %d to %d", what, key, before.lastSeq[key], state.lastSeq[key])
 		}
 	}
 }
@@ -216,12 +213,13 @@ func received(stream <-chan model.Event) []string {
 // While a process of the release before is live beside one of the cutover's release, no pass of
 // the latter makes the cutover. Once the release before's process goes, the next pass makes it,
 // once: it makes one_board_order the default of project_rank_orders.rank_order, stores it in every
-// row, inserts a row holding it for ELDER, which had none, appends one project.updated for each
-// project with a Legion setting, which moves that project's last_seq, and hands those events to
-// the broker once the transaction has committed. A project created after it, whose row names only
-// its key as every project create's does, takes the default. A later agreement, a restart on the
-// same build or a later build of the release, makes no second cutover: no row changes, no event
-// is appended and no sequence moves.
+// row, inserts a row holding it for ELDER, which had none, appends one project.updated for each of
+// the four projects in key order, ELDER and PLAIN, which have no Legion setting, as well as ALSO
+// and WIRED, which have one, each moving its project's last_seq, and hands those events to the
+// broker once the transaction has committed. A project created after it, whose row names only its
+// key as every project create's does, takes the default. A later agreement, a restart on the same
+// build or a later build of the release, makes no second cutover: no row changes, no event is
+// appended and no sequence moves.
 func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -239,8 +237,8 @@ func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) 
 	untouched := w.state(t)
 	first.pass(ctx)
 	requireCutover(t, w, untouched, "the pass that finds the cutover's release alone")
-	if got := received(stream); !slices.Equal(got, []string{"project.updated ALSO", "project.updated WIRED"}) {
-		t.Errorf("the broker was handed %v, want the cutover's two project.updated events", got)
+	if got := received(stream); !slices.Equal(got, []string{"project.updated ALSO", "project.updated ELDER", "project.updated PLAIN", "project.updated WIRED"}) {
+		t.Errorf("the broker was handed %v, want the cutover's four project.updated events, one for each project in key order", got)
 	}
 	if rows := announcements(t, w.database); len(rows) != 1 || rows[0].commit != rankFirst {
 		t.Errorf("the announcements are %+v, want the one of %s, made with the cutover", rows, rankFirst)
@@ -373,9 +371,10 @@ func TestNoDeliveryRankCutoverIsMadeOverTheNarrowedCheckOfAnEmptyDatabase(t *tes
 }
 
 // The cutover's writes and its events commit together. With every append of WIRED's project.updated
-// refused, the pass appends ALSO's first and then fails, and its transaction leaves nothing:
-// neither the default nor any value nor any event nor the announcement it would have made, and the
-// broker is handed nothing. The next pass, with the append allowed, makes the cutover.
+// refused, the pass appends the events of ALSO, ELDER and PLAIN first and then fails, and its
+// transaction leaves nothing: neither the default nor any value nor any event nor the announcement
+// it would have made, and the broker is handed nothing. The next pass, with the append allowed,
+// makes the cutover.
 func TestADeliveryRankCutoverWhoseEventAppendFailsChangesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
