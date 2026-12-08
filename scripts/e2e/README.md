@@ -5675,14 +5675,16 @@ python3 scripts/e2e/fork-drill/collect-journals.py --issue <report issue> \
 
 Collects the fork route's journal evidence of one window from the controller's report issue, through `dispatch api` as the caller's configured identity, into a directory the canonical `ci-reading.py --controller-journals` reads: the exact bytes of each file, and `manifest.json` last, with `schema_version` 1, `repository`, `files` and `registrations`.
 The window is half-open and in UTC, as the reader's is, and the reader reads the whole UTC hours it covers.
-Each day file `fork-route-journal-<YYYY-MM-DD>.jsonl` of the issue whose day is no later than the day of the reading's last hour is taken, at its newest version.
+Each day file `fork-route-journal-<YYYY-MM-DD>.jsonl` the issue lists when the collector reads its list is taken, whatever its day, at its newest version.
+A unit's lines go to the day file of their publication day, so a unit registered in the window can publish them on any later day; the reader keeps each record by its recorded times.
 Each registration `fork-route-unit-<unit>.jsonl` published before the end of the reading's last hour is taken, at version 1 alone, with `published_at` from version 1's `created_at` as Dispatch gives it, never the collector's clock.
-Nothing is left out for its age or its contents, and there is no cap: an earlier unit that may reach the window, its close kept or not, a subject's first change and the open line of a unit closed on a later day all reach the reader, which decides what of them the window holds.
+Nothing is left out for its age, its day or its contents, and there is no cap: an earlier unit that may reach the window, its close kept or not, a subject's first change, the open line of a unit closed on a later day and the lines of a unit published days after its registration all reach the reader, which decides what of them the window holds.
 Each file's bytes must have the sha256 of Dispatch's version metadata before anything is written.
 A refused, incomplete or mismatched read exits 1 and writes no `manifest.json`, so it never reads as an empty inventory; a usage error, or an output directory that is not empty, exits 2 and reads nothing.
 It reads nothing of the producer's home, local journal or transcripts, and prints references, counts and digests alone, no record's body and no credential.
 Python 3.9 or later, standard library only.
-`python3 scripts/e2e/fork-drill/collect-journals.test.py` (CJ1 to CJ9) runs it against a stand-in `dispatch` on `PATH` and checks the window's files and versions, the version-1 registrations and their `published_at`, a whole unit lost across midnight, every earlier day and registration (a unit with no close, a unit whose close is kept while an answer is missing, a subject's earlier units, a unit whose open line is a day before its other lines), a line that is no record kept byte for byte, and that a mismatched digest, a refused read, metadata with no fixed version and a usage error each write no manifest.
+`python3 scripts/e2e/fork-drill/collect_journals_test.py` (CJ1 to CJ11; from `scripts/e2e/fork-drill`, `python3 -m unittest -v collect_journals_test`) runs it against a stand-in `dispatch` on `PATH` and checks the window's files and versions, the version-1 registrations and their `published_at`, the day after the reading's last day taken, a whole unit lost across midnight, every earlier day and registration (a unit with no close, a unit whose close is kept while an answer is missing, a subject's earlier units, a unit whose open line is a day before its other lines), a line that is no record kept byte for byte, and that a mismatched digest, a refused read, metadata with no fixed version and a usage error each write no manifest.
+CJ10 and CJ11 launch it as the operator and as the controller's bash tool do, and check that a unit registered at 23:50 whose lines were published after midnight, or two UTC days later, is taken whole by both, with every later day file at its newest version.
 [`fork-route.sh`](#fork-routesh)'s row `c-api-input` runs it as the operator and as the daemon's controller.
 
 ## fork-drill/trace-metadata.py
@@ -5691,7 +5693,8 @@ Reads the stream `curl --trace-time --trace-ascii <fifo>` writes into a private 
 Every other header, `authorization`, `cookie` and `set-cookie` among them, and every body is discarded as it is read, so no raw byte of the trace reaches a regular file.
 `--input FIFO` takes a FIFO of the caller's with mode 0600, `--fifo PATH` makes one and removes it on exit, and `--output FILE` is created with mode 0600; the file's header says what each field holds and when it exits non-zero.
 Python 3.9 or later, standard library only.
-`python3 scripts/e2e/fork-drill/trace-metadata.test.py` (TR1 and its companion cases; it needs `curl` and `openssl`) passes authorization, cookie, set-cookie, body and query string canaries through real curl and a loopback server, and proves that none reaches the output or any regular file of its temporary directory.
+`python3 scripts/e2e/fork-drill/trace_metadata_test.py` (TR1 and its companion cases; from `scripts/e2e/fork-drill`, `python3 -m unittest -v trace_metadata_test`) passes authorization, cookie, set-cookie, body and query string canaries through real curl and a loopback server, and proves that none reaches the output or any regular file of its temporary directory.
+It needs `curl` and `openssl` on `PATH`, and fails without either, never skips.
 [`fork-route.sh`](#fork-routesh)'s step of the harness's recorded write runs it with `--fifo` on the curl of that write.
 
 ## lib/held-port.py

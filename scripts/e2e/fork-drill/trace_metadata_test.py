@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """TR1 and its companion cases: trace-metadata.py run on real curl traces of a loopback server.
 
-Run: python3 scripts/e2e/fork-drill/trace-metadata.test.py
+Run: python3 scripts/e2e/fork-drill/trace_metadata_test.py
+or, from scripts/e2e/fork-drill: python3 -m unittest -v trace_metadata_test
 Needs python3 (standard library only), curl and openssl on PATH, and no network beyond loopback.
+A missing curl or openssl fails the suite, never skips it.
 
 TR1 sends an authorization, a cookie, a request body and a query string canary through curl,
 answered with a set-cookie and a response body canary, and proves that none of the six reaches
@@ -151,7 +153,7 @@ class TraceMetadata(unittest.TestCase):
     def setUpClass(cls):
         missing = [tool for tool in ("curl", "openssl") if shutil.which(tool) is None]
         if missing:
-            raise RuntimeError(f"trace-metadata.test.py needs {' and '.join(missing)} on PATH")
+            raise RuntimeError(f"trace_metadata_test.py needs {' and '.join(missing)} on PATH")
         cls.server = serve()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
 
@@ -359,7 +361,7 @@ class TraceMetadata(unittest.TestCase):
 
     def test_output_write_failure_drains_the_fifo(self):
         # Import without writing a bytecode file beside the program.
-        namespace = {"__name__": "trace_metadata_test"}
+        namespace = {"__name__": "trace_metadata"}
         exec(compile(PROGRAM.read_bytes(), str(PROGRAM), "exec"), namespace)
 
         def failing_writer(_):

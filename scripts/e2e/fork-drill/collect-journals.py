@@ -18,10 +18,13 @@ hour --end - 1ns is in, and it decides itself what of the files reaches those ho
 
 What it collects, with no cap and nothing left out by its contents:
 
-- Day files: every fork-route-journal-<YYYY-MM-DD>.jsonl of the issue whose day is no later than
-  the day of the reading's last hour, each at its newest version. An earlier day holds the lines of
-  a unit that may still reach the window, the first unit of a subject's changes, or the start of a
-  unit whose close came on a later day; the reader decides which of them do.
+- Day files: every fork-route-journal-<YYYY-MM-DD>.jsonl the issue lists when the collector reads
+  its list, whatever its day, each at its newest version. An earlier day holds the lines of a unit
+  that may still reach the window, the first unit of a subject's changes, or the start of a unit
+  whose close came on a later day. A later day holds the lines of a unit registered in the window
+  that published them on that day: a unit's lines go to the file of their publication day, however
+  many days after its registration that is. The reader keeps each record by its recorded times, so
+  it decides which of them reach the window.
 - Registrations: every fork-route-unit-<unit>.jsonl published (version 1's created_at) before the
   end of the reading's last hour, each at version 1 alone. A later version of a registration is
   never read.
@@ -217,9 +220,11 @@ def collect(issue, start, end):
     and the lines this prints."""
     first_hour = start // HOUR * HOUR
     until = first_hour + -(-(end - first_hour) // HOUR) * HOUR  # the end of the reading's last hour
-    last_day = day_of(until - 1)
     days, registrations = listing(issue)
-    files = [days[d] for d in sorted(days) if d <= last_day]
+    # Every day file the list holds now, with no last day: a unit registered in the window publishes
+    # its lines in the file of its publication day, which can be any later day.
+    order = sorted(days)
+    files = [days[d] for d in order]
     kept = [registrations[u] for u in sorted(registrations) if registrations[u].created < until]
     manifest = {"schema_version": 1, "repository": REPOSITORY,
                 "files": [{"path": f.name, "day": DAY_FILE.fullmatch(f.name)[1], "artifact": f.ref,
@@ -229,8 +234,9 @@ def collect(issue, start, end):
                                    "published_at": g.created_at} for g in kept]}
     out = [(f.name, f.read()) for f in files] + [(g.name, g.read()) for g in kept]
     data = (json.dumps(manifest, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
-    said = [f"collect-journals: {issue}, hours [{clock(first_hour)}, {clock(until)}): {len(files)} day files through "
-            f"{last_day} and {len(kept)} registrations published before {clock(until)}"]
+    through = f" through {order[-1]}" if order else ""
+    said = [f"collect-journals: {issue}, hours [{clock(first_hour)}, {clock(until)}): {len(files)} day files{through} "
+            f"and {len(kept)} registrations published before {clock(until)}"]
     said += [f"file {f.name} {f.ref}@v{f.number} sha256:{f.sha}" for f in files]
     said += [f"registration {g.name} {g.ref}@v1 sha256:{g.sha} published {g.created_at}" for g in kept]
     said.append(f"manifest manifest.json sha256:{hashlib.sha256(data).hexdigest()}")
