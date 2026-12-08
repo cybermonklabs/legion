@@ -186,23 +186,22 @@ as $$
 			where seen.key = $1 and seen.visibility = 'public')), false)
 $$;
 
--- A going request (going_requests) whose project names a project passes the project rule
--- (dispatch_sees_project); one whose project is '' (a question about every project) or names no
--- project passes only its own author, by the test api's goingRunIsTheCallers applies to a run's
--- reader: the author names a credential (an id, an owner or a workload, as
--- graphstore.NamesCredential asks) and is the same credential as the viewer's caller
--- (dispatch_viewer_credential), as model.Actor.SameCredential compares them: the same kind; the
+-- Every non-empty going_requests.project passes the project rule (dispatch_sees_project),
+-- whether or not a project holds that key. A missing key and a hidden project both fail.
+-- Only project = '' (a question about every project) passes by its own author,
+-- by the test api's goingRunIsTheCallers applies to a run's reader: the author names a
+-- credential (an id, an owner or a workload, as graphstore.NamesCredential asks) and is the
+-- same credential as the viewer's caller (dispatch_viewer_credential), as model.Actor.SameCredential
+-- compares them: the same kind; the
 -- same id, in its canonical login form for kind user and byte for byte otherwise; owners both unset
 -- or the same canonical login; workloads both unset or the same bytes. A login is canonical by
 -- model.CanonicalLogin's rule (dispatch_canonical_login). A viewer with no caller set matches no
--- author. It reads projects as the owner, so whether a key names a hidden project is decided here
--- and never shown.
+-- author. The project rule reads projects as the owner and never reveals a hidden key.
 create function public.dispatch_going_request_visible(project text, author jsonb) returns boolean
 language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
 as $$
 	select coalesce(case
-		when $1 <> '' and exists (select 1 from public.projects named where named.key = $1)
-			then public.dispatch_sees_project($1)
+		when $1 <> '' then public.dispatch_sees_project($1)
 		else caller.credential is not null
 			and (coalesce($2->>'id', '') <> '' or coalesce($2->>'owner', '') <> '' or coalesce($2->>'service', '') <> '')
 			and coalesce($2->>'kind', '') = coalesce(caller.credential->>'kind', '')

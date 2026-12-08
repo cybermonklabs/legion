@@ -91,6 +91,16 @@ body: |-
   JSON containment parameter an explicit text type, so its body plans independently too.
   Pre-mortem conversion creates the destination lens before it appends the document-to-lens
   `moved_to` relation.
+  While any project is private, a person's new Going question of a missing project and one of a
+  hidden project both answer `404 NOT_FOUND`. A run of a missing project recorded while all
+  projects were public becomes unreadable after a private turn: its stream and a write under its
+  `Dispatch-Going-Run` header both answer `404 GOING_REQUEST_NOT_FOUND`, as for a run nobody
+  recorded. Before each emitted frame, including an ending, the answerer resolves the original
+  caller's viewer again on the system pool and stores the frame under that viewer on the request
+  pool. A refused frame stores nothing. Empty-project runs remain author-only, and all-public
+  answers, including creation of a question of a missing key, stay as before.
+  Block-index marking rule 2 versions the comment row-name update's fenced UUID-key input.
+  Rule 1's digest remains recorded, and each rule keeps its own cursors, horizons and marks.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168

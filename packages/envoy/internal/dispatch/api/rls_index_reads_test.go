@@ -440,6 +440,35 @@ func groupDOwnWords(statement string, arguments []any, candidates string, candid
 	return explain
 }
 
+// groupDReceipts is how many message deliveries each fixture session reports in
+// groupDFailedReceiptsFixture: the first failed, each other sent.
+const groupDReceipts = 6
+
+// groupDFailedReceiptsFixture is groupDFixture's rows and the message deliveries each fixture
+// session reported on REFX-1: groupDReceipts message.delivery events that the session of its
+// number wrote, the first with the state failed. So the failed deliveries of groupDSession are a
+// rare match among those of groupCRows sessions. events_session_actor_created_at_idx keys every
+// event a session wrote as events_session_failed_message_deliveries keys its failed deliveries,
+// and holds several times the entries for each session.
+var groupDFailedReceiptsFixture = append(slices.Clone(groupDFixture[:len(groupDFixture)-1]),
+	fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+		select '%[1]s', 100000 + (n - 1) * %[3]d + s, 'message.delivery', jsonb_build_object('kind', 'session', 'id', 'agent-' || n),
+		       jsonb_build_object('message_id', '00000000-0000-4000-e000-' || lpad(n::text, 12, '0'), 'attempt', s, 'delivery', 'steer',
+		                          'session_id', 'agent-' || n, 'state', case when s = 1 then 'failed' else 'sent' end), false
+		from generate_series(1, %[2]d) n cross join generate_series(1, %[3]d) s`, groupCIssue, groupCRows, groupDReceipts),
+	groupDFixture[len(groupDFixture)-1])
+
+// groupDFailedReceipts is the EXPLAIN of a read of a session's failed deliveries (F3) over
+// groupDFailedReceiptsFixture: statement bound to arguments, the session, the window's start and,
+// at a cut, the cut. The read binds its candidate function candidates to the same values, the
+// window's start an hour earlier.
+func groupDFailedReceipts(statement, candidates string, arguments ...any) *indexExplain {
+	candidateArguments := slices.Clone(arguments)
+	candidateArguments[1] = arguments[1].(time.Time).Add(-time.Hour)
+	return &indexExplain{fixture: groupDFailedReceiptsFixture, viewer: groupCViewer, statement: statement, arguments: arguments,
+		candidates: candidates, candidateArguments: candidateArguments}
+}
+
 // groupDAskList is the EXPLAIN of GET /api/v2/asks' count of the open asks of groupDSession.
 func groupDAskList() *indexExplain {
 	read := askV2Read{}
@@ -699,6 +728,19 @@ var indexDisposition = map[string]indexUse{
 					return err
 				},
 				candidates: "dispatch_ask_opened_event_ids", candidateArguments: []any{[]string{groupCAsk}}}},
+		// main's read of one ask resolves its opening event beside the ask's row (loadAsk), and a
+		// transition checks that its ask has one before it locks the ask's owner
+		// (loadAskOwnerForTransition): each gives the same lookup the id of the ask row it read
+		// under row security.
+		{at: "events/identity.go AskOpenedEventIDSQL (api/asks.go loadAsk)", form: indexFormOwnerLookup,
+			explain: &indexExplain{fixture: groupDFixture, viewer: groupCViewer, holding: "dispatch_ask_opened_event_ids",
+				record: func(ctx context.Context, q refs.Queryer) error {
+					_, err := (&server{}).loadAsk(ctx, q.(queryer), groupCAsk)
+					return err
+				},
+				candidates: "dispatch_ask_opened_event_ids", candidateArguments: []any{[]string{groupCAsk}}}},
+		{at: "events/identity.go const AskOpenedEventExistsSQL (api/ask_transitions.go const askOwnerForTransitionQuery, loadAskOwnerForTransition)", form: indexFormOwnerLookup,
+			explain: withLookup(groupDStatement(askOwnerForTransitionQuery, groupCAsk), "dispatch_ask_opened_event_ids", []string{groupCAsk})},
 		{at: "api/inbox_queries.go const askEditsStatement (loadAskEditsByAsk)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(askEditsStatement, []string{groupCAsk}), "dispatch_ask_edit_events", groupCAsk)},
 		{at: "api/asks.go var askAnswersStatement (loadAskAnswersByAsk)", form: indexFormOwnerLookup,
@@ -797,6 +839,16 @@ var indexDisposition = map[string]indexUse{
 			explain: groupDOwnWords(agentLastActivityQuery, []any{[]string{groupDSession}}, "dispatch_session_last_event", groupDSession)},
 		{at: "api/agents_known.go const knownSessionsStatement", form: indexFormOwnerCandidates,
 			explain: groupDOwnWords(knownSessionsStatement, []any{[]string{groupDSession}}, "dispatch_session_last_event", groupDSession)},
+	}},
+	// main's index of the failed message deliveries a session reported (20261203222218): the
+	// session answers read that lists command outcomes reads them by the session, a key no row
+	// gives, through an owner-run function that applies events' policy to each (F3,
+	// 20261207104620), and reads each event it answers by its id under row security.
+	"events_session_failed_message_deliveries": {group: "D", readers: []indexReader{
+		{at: "sessionanswers/sessionanswers.go failedReceiptEvents (commandQuery's failed_receipt_ids)", form: indexFormOwnerCandidates,
+			explain: groupDFailedReceipts(sessionAnswersFailedReceipts, "dispatch_session_failed_deliveries", groupDSession, groupASince)},
+		{at: "sessionanswers/sessionanswers.go failedReceiptEvents, at a cut (commandCutQuery's failed_receipt_ids)", form: indexFormOwnerCandidates,
+			explain: groupDFailedReceipts(sessionAnswersFailedReceiptsAtCut, "dispatch_session_failed_deliveries_at_cut", groupDSession, groupASince, groupACut)},
 	}},
 	"events_backlog_moves": {group: "D", readers: []indexReader{
 		{at: "api/priority_queries.go backlogMoveLateral", form: indexFormOwnerLookup,
@@ -1202,6 +1254,22 @@ var sessionAnswersDestinationArmAtCut = inventoryAtCut(`select e.type, e.payload
 const sessionAnswersAnswerEvents = `select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
 		from events e
 		where e.id in (select found.id from dispatch_ask_answered_events($1::text[]) found)`
+
+// sessionAnswersFailedReceipts is sessionanswers' failed_receipt_ids as its command-capable query
+// writes it (failedReceiptEvents, which this package cannot reach), $1 the session and $2 the
+// window's start: the events of the candidate function read by id under row security. That
+// package's own plan test explains the read's whole text
+// (TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex).
+const sessionAnswersFailedReceipts = `select distinct e.payload->>'message_id' as id
+		from events e
+		where e.id in (select found.id from dispatch_session_failed_deliveries($1::text, $2::timestamptz - interval '1 hour') found)`
+
+// sessionAnswersFailedReceiptsAtCut is that arm as the command-capable cutQuery writes it, $3 the
+// cut, as the store sends it at groupACut: the events of the cut's candidate function, bounded by
+// the cut too, read by id under row security in the events shadow.
+var sessionAnswersFailedReceiptsAtCut = inventoryAtCut(`select distinct e.payload->>'message_id' as id
+		from events e
+		where e.id in (select found.id from dispatch_session_failed_deliveries_at_cut($1::text, $2::timestamptz - interval '1 hour', $3::timestamptz) found)`, groupACut)
 
 // keywordCandidateReaders are the readers of one kind's GIN index that search's keyword arms
 // build (legs, searchKeywordLegs or searchDocumentKeywordLeg): search's keyword statement, the
@@ -1639,10 +1707,10 @@ func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *store.St
 	}{
 		{"priority_members_pkey", "priority_members", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
 		{"priority_members_pkey", "priority_members", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
-		{"issues_in_flight", "issues", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
-		{"issues_in_flight", "issues", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
-		{"issues_in_flight", "issues", "api/priority_queries.go var priorityReadWalkQuery", priorityReadWalkQuery, groupCViewer},
-		{"issues_in_flight", "issues", "api/priority_queries.go var prioritySummaryWalkQuery", prioritySummaryWalkQuery, groupCViewer},
+		{"issues_in_flight_projects", "issues", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
+		{"issues_in_flight_projects", "issues", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
+		{"issues_in_flight_projects", "issues", "api/priority_queries.go var priorityReadWalkQuery", priorityReadWalkQuery, groupCViewer},
+		{"issues_in_flight_projects", "issues", "api/priority_queries.go var prioritySummaryWalkQuery", prioritySummaryWalkQuery, groupCViewer},
 	} {
 		t.Run(read.index+"/"+read.at, func(t *testing.T) {
 			requireIndexKept(t, database, read.index, sensitiveIndex{table: read.table}, read.at, indexFormKept,

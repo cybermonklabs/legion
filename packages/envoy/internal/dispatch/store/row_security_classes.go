@@ -103,8 +103,8 @@ type RowSecurityTable struct {
 // states no more of.
 const (
 	reasonOwnProject    = "its own project column, through dispatch_sees_project"
-	reasonGoingRequests = "its own project column through dispatch_going_request_visible: a question about a project by the project rule, " +
-		"and one about every project ('') or about a key no project holds by its own author alone, the viewer's caller " +
+	reasonGoingRequests = "its own project column through dispatch_going_request_visible: every non-empty key by the project rule, " +
+		"whether or not a project holds it, and only a question about every project ('') by its own author alone, the viewer's caller " +
 		"(dispatch_viewer_credential) compared as model.Actor.SameCredential compares it"
 	reasonThroughIssue    = "the issue it names, under the row security of issues"
 	reasonIssueOrDocument = "the issue when issue_key is set, else the document it names"

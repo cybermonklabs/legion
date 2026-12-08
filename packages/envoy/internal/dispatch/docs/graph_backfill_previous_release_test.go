@@ -408,8 +408,14 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // word added, which are #4173's branch's with the word,
 // c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, with the supertag read added,
 // and nothing else.
+//
+// Rule 2 retains rule 1's digest and versions the row-name update of refs.CommentWrite.Queue:
+// its unnest now casts the batch's ids to uuid inside an OFFSET 0 fence before matching comments.
+// The request role therefore compares bare uuid keys rather than an unfenced cast of text.
+// The new rule isolates its cursors, horizons and marks from builds of rule 1.
 var markingStatementDigests = map[int]string{
 	1: "2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700",
+	2: "0f5134e2910dd003ac4dd61e124747b6f2e184dc19547d7a118b0a4962329cfe",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

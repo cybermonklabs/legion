@@ -40,15 +40,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -191,15 +197,17 @@ func requireTaken(t *testing.T, what string, response *httptest.ResponseRecorder
 //   - createIssue's check of the body's project, for an issue filed into the private project: 404
 //     NOT_FOUND, the answer for a project that does not exist. The check runs before the body's
 //     other fields are judged, so a create with no title gets the same 404 for both projects.
-//   - createGoingRequest's check of the body's project, for a question of the private project: 404
-//     PROJECT_NOT_FOUND, the answer for a project that does not exist, which a person still asks
-//     of as before.
+//   - createGoingRequest's scoped-token check answers 404 PROJECT_NOT_FOUND for a hidden or
+//     missing project. For a person, plan v159 requires 404 NOT_FOUND for both while any project
+//     is private; with every project public, a missing project is still recorded as on main.
 //
 // The same write with the token that names the private project is taken.
 func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	private := rig.issue(t, privateTestProject, "A private project's issue", nil)
+	requireTaken(t, "create the public control project", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": "PUBA", "name": "Public control"}), http.StatusCreated)
 	rig.makePrivate(t)
 
 	t.Run("withinProjectScope: a comment on the private project's issue", func(t *testing.T) {
@@ -229,6 +237,17 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		if issue := createdIssue(t, "the create of the token that names the private project", created); issue.Project != privateTestProject {
 			t.Fatalf("the create made %s of project %s, want an issue of %s", issue.Key, issue.Project, privateTestProject)
 		}
+		for _, target := range []string{"/api/v1/issues", "/api/v2/issues"} {
+			createPerson := func(project string) func() *httptest.ResponseRecorder {
+				return func() *httptest.ResponseRecorder {
+					return dispatchRequest(t, rig.handler, http.MethodPost, target, map[string]any{
+						"project": project, "title": "A person's issue", "force": true,
+					}, "bob")
+				}
+			}
+			rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "NOT_FOUND", privateTestProject, "NOPE",
+				createPerson(privateTestProject), createPerson("NOPE"))
+		}
 	})
 
 	t.Run("createGoingRequest: a question of the private project", func(t *testing.T) {
@@ -242,12 +261,176 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "PROJECT_NOT_FOUND", privateTestProject, missingProject,
 			ask(scopedToken, privateTestProject), ask(scopedToken, missingProject))
 		requireTaken(t, "the question of the token that names the private project", ask(namingToken, privateTestProject)(), http.StatusCreated)
-		// A credential that names no project is answered as before: its question of a project
-		// that does not exist is recorded.
-		requireTaken(t, "a person's question of a project that does not exist", rig.asPerson(t, http.MethodPost, "/api/v1/going/requests", map[string]any{
-			"words": "What is going on there?", "project": missingProject,
-		}), http.StatusCreated)
+		// Recorded ruling: dispatch://INFRA-6168/comment/1d4a2819-3098-4744-b3a6-6857bac97e35
+		// (plan v159). Missing and hidden project keys must not reveal which one exists.
+		for _, target := range []string{"/api/v1/going/requests", "/api/v2/going-requests"} {
+			askPerson := func(login, project string) func() *httptest.ResponseRecorder {
+				return func() *httptest.ResponseRecorder {
+					return dispatchRequest(t, rig.handler, http.MethodPost, target,
+						map[string]any{"words": "What is going on there?", "project": project}, login)
+				}
+			}
+			rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "NOT_FOUND", privateTestProject, "NOPE",
+				askPerson("bob", privateTestProject), askPerson("bob", "NOPE"))
+			before := rig.written(t, private)
+			aliceMissing, bobMissing := askPerson("alice", "NOPE")(), askPerson("bob", "NOPE")()
+			if aliceMissing.Code != http.StatusNotFound || aliceMissing.Code != bobMissing.Code || aliceMissing.Body.String() != bobMissing.Body.String() {
+				t.Fatalf("%s: alice's missing project answers %d %s; bob's %d %s, want the same 404",
+					target, aliceMissing.Code, aliceMissing.Body.String(), bobMissing.Code, bobMissing.Body.String())
+			}
+			if after := rig.written(t, private); after != before {
+				t.Fatalf("%s: missing-project questions changed %s to %s", target, before, after)
+			}
+			requireTaken(t, "alice's question of visible PRIV", askPerson("alice", privateTestProject)(), http.StatusCreated)
+			for _, login := range []string{"alice", "bob"} {
+				for _, project := range []string{"PUBA", ""} {
+					requireTaken(t, login+"'s public or every-project question on "+target, askPerson(login, project)(), http.StatusCreated)
+				}
+			}
+		}
+		requireTaken(t, "return PRIV to public", rig.asPerson(t, http.MethodPatch, "/api/v1/projects/"+privateTestProject+"/access",
+			map[string]any{"visibility": "public"}), http.StatusOK)
+		for _, target := range []string{"/api/v1/going/requests", "/api/v2/going-requests"} {
+			for _, login := range []string{"alice", "bob"} {
+				for _, project := range []string{"NOPE", privateTestProject, "PUBA", ""} {
+					requireTaken(t, login+"'s all-public question on "+target, dispatchRequest(t, rig.handler, http.MethodPost, target,
+						map[string]any{"words": "What is going on there?", "project": project}, login), http.StatusCreated)
+				}
+			}
+		}
 	})
+}
+
+// Plan v159: a NOPE run recorded on the all-public fast path becomes unreadable while PRIV is
+// private. Its actual detached answerer must store no later frame, even though its POST's viewer
+// predates the turn. After checking GoingRunWindow, the existing run-header fixture keeps the
+// database's window ahead, so expiry cannot stand in for the privacy refusal.
+func TestAGoingRunOfAMissingProjectStoresNoFrameAfterAPrivateTurn(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			answerer := &heldAnswerer{
+				searches: "zarquonmissingproject",
+				first:    going.Text("Before PRIV turned private."),
+				rest:     []going.Event{going.Text("After PRIV turned private."), going.End(2, 0)},
+				release:  make(chan struct{}),
+				stored:   make(chan error, 1),
+			}
+			release := sync.OnceFunc(func() { close(answerer.release) })
+			defer release()
+			rig := newPrivateProjectRig(t, testServerOptions{answerer: answerer, clock: clocktest.Held()})
+			requireTaken(t, "create PUBA", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+				map[string]any{"key": "PUBA", "name": "Public control"}), http.StatusCreated)
+			publicIssue := rig.issue(t, "PUBA", "The public control's write target", nil)
+			controls, _, controlDeps := newTestServer(t, testServerOptions{
+				store: rig.database, clock: clocktest.Held(), answerer: &fakeAnswerer{frames: []going.Event{going.End(0, 0)}},
+			})
+			ctx := context.Background()
+			controlRig := goingRoutesRig{handler: controls, server: directServer(controlDeps), database: rig.database,
+				asker: store.WithViewer(ctx, personViewer(t, rig.database, "bob"))}
+			create := "/api/v1/going/requests"
+			streamPrefix := "/api/v1/going/requests/"
+			comments := "/api/v1/issues/" + publicIssue + "/comments"
+			if version == "v2" {
+				create, streamPrefix = "/api/v2/going-requests", "/api/v2/going-requests/"
+				comments = "/api/v2/issues/" + publicIssue + "/comments"
+			}
+			ask := func(handler http.Handler, project string) askedRun {
+				t.Helper()
+				response := dispatchRequest(t, handler, http.MethodPost, create,
+					map[string]any{"words": "What is going on?", "project": project}, "bob")
+				requireTaken(t, "bob's all-public question of "+project, response, http.StatusCreated)
+				run := decodeBody[askedRun](t, response)
+				if window := run.EndsAt.Sub(run.CreatedAt); window != contracts.GoingRunWindow {
+					t.Fatalf("the run's window is %s, want %s", window, contracts.GoingRunWindow)
+				}
+				runWindowAhead(t, rig.database, run.ID)
+				return run
+			}
+			empty, public := ask(controls, ""), ask(controls, "PUBA")
+			controlRig.awaitTerminal(t, empty.ID)
+			controlRig.awaitTerminal(t, public.ID)
+			run := ask(rig.handler, "NOPE")
+			waitUntil(t, "the real answerer storing its first frame before the private turn", func() bool {
+				var count int
+				if err := rig.database.Pool.QueryRow(ctx, `select count(*) from going_events where request_id = $1::uuid`, run.ID).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				return count == 1
+			})
+			requireTaken(t, "bob's all-public header write", requestForRun(t, rig.handler, http.MethodPost, comments,
+				map[string]any{"body": "Before PRIV turned private."}, "bob", run.ID), http.StatusCreated)
+			snapshot := func() string {
+				t.Helper()
+				var stored string
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select coalesce((select jsonb_agg(to_jsonb(e) order by e.sequence) from going_events e where e.request_id = $1::text::uuid), '[]'::jsonb)::text
+						|| coalesce((select jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text) from graph_tuples t
+							where t.from_kind = 'interaction' and t.from_id = $1), '[]'::jsonb)::text
+				`, run.ID).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				return stored
+			}
+			before := snapshot()
+			rig.makePrivate(t)
+			var live bool
+			if err := rig.database.Pool.QueryRow(ctx, `select now() < ends_at from going_requests where id = $1::uuid`, run.ID).Scan(&live); err != nil || !live {
+				t.Fatalf("the held run must still be live at the private turn: live=%t, %v", live, err)
+			}
+			missing := uuid.NewString()
+			for _, login := range []string{"bob", "alice"} {
+				hidden := dispatchRequest(t, rig.handler, http.MethodGet, streamPrefix+run.ID+"/stream", nil, login)
+				absent := dispatchRequest(t, rig.handler, http.MethodGet, streamPrefix+missing+"/stream", nil, login)
+				if hidden.Code != http.StatusNotFound || decodeBody[errorBody](t, hidden).Code != apicode.GoingRequestNotFound.Name() ||
+					hidden.Code != absent.Code || hidden.Body.String() != absent.Body.String() {
+					t.Fatalf("%s's hidden stream is %d %s; missing is %d %s", login, hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+				}
+				written := rig.written(t, publicIssue)
+				body := map[string]any{"body": "A write for the hidden run."}
+				hidden = requestForRun(t, rig.handler, http.MethodPost, comments, body, login, run.ID)
+				absent = requestForRun(t, rig.handler, http.MethodPost, comments, body, login, missing)
+				if hidden.Code != http.StatusNotFound || decodeBody[errorBody](t, hidden).Code != apicode.GoingRequestNotFound.Name() ||
+					hidden.Code != absent.Code || hidden.Body.String() != absent.Body.String() {
+					t.Fatalf("%s's hidden header write is %d %s; missing is %d %s", login, hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+				}
+				if after := rig.written(t, publicIssue); after != written {
+					t.Fatalf("the refused header writes changed %s to %s", written, after)
+				}
+				viewed := store.WithViewer(ctx, personViewer(t, rig.database, login))
+				if _, err := appendGoingEvent(viewed, rig.deps.Store.Pool, run.ID, going.Text("A refused direct frame.")); !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("%s's frame after the turn answered %v, want no row", login, err)
+				}
+			}
+			release()
+			if err := testwait.Receive(t, "the actual detached answerer trying its post-turn pieces", answerer.stored); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("the post-turn answer stored its pieces: %v, want no row", err)
+			}
+			if after := snapshot(); after != before {
+				t.Fatalf("the private turn admitted a frame or tuple:\nbefore %s\nafter  %s", before, after)
+			}
+			for _, control := range []askedRun{empty, public} {
+				requireTaken(t, "bob's visible control stream", dispatchRequest(t, controls, http.MethodGet,
+					streamPrefix+control.ID+"/stream", nil, "bob"), http.StatusOK)
+				requireTaken(t, "bob's visible control header write", requestForRun(t, controls, http.MethodPost, comments,
+					map[string]any{"body": "A visible control's write."}, "bob", control.ID), http.StatusCreated)
+			}
+			requireTaken(t, "alice cannot read bob's empty-project run", dispatchRequest(t, controls, http.MethodGet,
+				streamPrefix+empty.ID+"/stream", nil, "alice"), http.StatusNotFound)
+			requireTaken(t, "alice cannot write for bob's empty-project run", requestForRun(t, controls, http.MethodPost, comments,
+				map[string]any{"body": "Not alice's run."}, "alice", empty.ID), http.StatusNotFound)
+			requireTaken(t, "return PRIV to public", rig.asPerson(t, http.MethodPatch, "/api/v1/projects/"+privateTestProject+"/access",
+				map[string]any{"visibility": "public"}), http.StatusOK)
+			viewed := store.WithViewer(ctx, personViewer(t, rig.database, "bob"))
+			if _, err := endGoingRun(viewed, rig.deps.Store.Pool, run.ID, going.End(1, 0)); err != nil {
+				t.Fatalf("end the readable run after returning to public: %v", err)
+			}
+			requireTaken(t, "bob's restored stream", dispatchRequest(t, rig.handler, http.MethodGet,
+				streamPrefix+run.ID+"/stream", nil, "bob"), http.StatusOK)
+			requireTaken(t, "bob's restored header write", requestForRun(t, rig.handler, http.MethodPost, comments,
+				map[string]any{"body": "The run is readable again."}, "bob", run.ID), http.StatusCreated)
+		})
+	}
 }
 
 // TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsToken: a token that

@@ -227,7 +227,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"session_clause_visible":                definer("SessionClause, which policies call, asks it: it reads a session's pairs, its listener record and the private projects, which the caller reads under row security, and no policy may recurse"),
 	"session_content_visible":               definer("SessionContentClause and PartyClause, which policies call, ask it: it reads a session's pairs, ties, reached projects and listener record, which the caller reads under row security"),
 	"dispatch_sees_project":                 definer("every policy but projects' asks it: it probes projects by its primary key as the owner, so no policy reads projects under row security and none recurses (D4)"),
-	"dispatch_going_request_visible":        definer("going_requests' policy asks it: a question about a project passes the project rule, and one about every project ('') or about a key no project holds passes only its own author, the viewer's caller (dispatch_viewer_credential) compared as model.Actor.SameCredential compares it; it reads projects as the owner to tell the two apart, so no policy reads projects under row security"),
+	"dispatch_going_request_visible":        definer("going_requests' policy asks it: every non-empty project key passes the project rule, whether or not a project holds it; only a question about every project ('') passes by its own author, the viewer's caller (dispatch_viewer_credential) compared as model.Actor.SameCredential compares it; dispatch_sees_project reads projects as the owner, so no policy reads projects under row security"),
 	"dispatch_repo_visible":                 definer("the repository rule of class R-repo and the GitHub proxy: it reads which issues of every project resolve to a repository, and answers only whether the viewer may read it (D11)"),
 	"record_project_made_private":           definer("the trigger of a switch to private: it writes session_reached_projects for every session whose listener list names the project, rows of sessions the writer does not see"),
 	"sync_route_roster_session_projects":    definer("route_roster's trigger: it rewrites the projection of every session's listed projects and records reached projects, rows of sessions the writer does not see"),
@@ -285,6 +285,10 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_open_approval_asks":     definer("the open approval requests naming a document: jsonb_exists_any (?|) is not leakproof, so only the owner reads asks_open_approval_documents; it answers the ids of the requests asks' policy passes (dispatch_issue_or_document_visible), which the statement reads by key under row security"),
 	"dispatch_person_words_to":        definer("a session's answers: arraycontains (@>) and the predicate's ->> are not leakproof, so only the owner reads events_person_words_destinations; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
 	"dispatch_person_words_to_at_cut": definer("a session's answers at a past time: dispatch_person_words_to's read bounded by the cut too, which the events shadow cannot give a function that reads public.events; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
+	// The candidate reads of the failed receipts that main's command outcomes list (form F3,
+	// 20261207104620), through main's events_session_failed_message_deliveries (20261203222218).
+	"dispatch_session_failed_deliveries":        definer("a session's answers with command outcomes (sessionanswers' failedReceiptEvents): the actor's ->> and the predicate's ->> are not leakproof, so only the owner reads events_session_failed_message_deliveries by the session and the window's start; it answers the ids of the failed deliveries the session reported that events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
+	"dispatch_session_failed_deliveries_at_cut": definer("a session's answers with command outcomes at a past time: dispatch_session_failed_deliveries' read bounded by the cut too, which the events shadow cannot give a function that reads public.events; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
 
 	// Plan D6's owner lookups by visible keys (form F2, 20261129015910, 20261129152640,
 	// 20261129165558 and 20261129170856): each is given only keys of rows the caller read under row
@@ -803,6 +807,10 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_open_approval_asks":     readsOnly("the ids of the open approval requests that name a document and that asks' policy passes"),
 	"dispatch_person_words_to":        readsOnly("the ids of a session's answers that events' policy passes"),
 	"dispatch_person_words_to_at_cut": readsOnly("the ids of a session's answers at a cut that events' policy passes"),
+	// The candidate reads of the failed receipts that main's command outcomes list (form F3,
+	// 20261207104620).
+	"dispatch_session_failed_deliveries":        readsOnly("the ids of the failed message deliveries a session reported since a time that events' policy passes"),
+	"dispatch_session_failed_deliveries_at_cut": readsOnly("the ids of the failed message deliveries a session reported since a time and by a cut that events' policy passes"),
 
 	// Plan D6's owner lookups by visible keys (form F2): each answers keys of the rows that
 	// belong to the keys it is given.

@@ -104,5 +104,11 @@ The token owner's browser receives `projects_hidden` in the personal token read 
 `model.Viewer` is what a caller sees, as `access.Resolve` answers it: the projects it sees, its person and session, whether it is open (no limited member's), and whether any project is private.
 The API puts it on each request's context with `store.WithViewer`, and the request pool sends it as each transaction's settings, which row security reads (`dispatch-store`).
 `Viewer.Credential` is the request's own caller as a `model.CallerCredential`, the four fields of `Actor` that `SameCredential` compares (`CallerCredentialOf`).
-Only the API's viewer middleware sets it, and only the going rule reads it, so a question about every project is read back by the credential that asked it alone.
+The API resolves it for each request and again before each detached Going frame, preserving the original caller's credential limits.
+That adds one viewer-resolution read on the system pool per emitted frame, including an ending.
+The frame transaction still uses the request pool.
+The going rule compares the credential for an empty-project question, which only its author reads.
+Every non-empty project key passes the project rule while any project is private, so a missing key and a hidden project are both absent.
+An all-public run of a missing key becomes unreadable after a private turn, and its answerer stores no further frame.
+With every project public, the no-private fast path keeps main's answers, including creation of a question of a missing key.
 `Credential.Projects` carries a personal token's list as well as a broker token's.
