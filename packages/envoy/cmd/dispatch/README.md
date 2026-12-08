@@ -141,8 +141,14 @@ Each item below names a variable, then its purpose.
   Files are stored under `files/sha256/<hash>`, one object however often a file is uploaded; a document's markdown never leaves Postgres.
   The value chooses the store (`files.Open`), and the server and `backfill-files` both open it there, so they never read one value as two stores:
 
-  - `gs://<bucket>` is a Google Cloud Storage bucket, reached through the JSON API with Application Default Credentials (on GKE, the pod's Workload Identity principal;
-    elsewhere `GOOGLE_APPLICATION_CREDENTIALS` or a gcloud login).
+  - `gs://<bucket>` is a Google Cloud Storage bucket, reached through the library `cloud.google.com/go/storage` over the JSON API with Application Default Credentials (on GKE, the pod's Workload Identity principal;
+    elsewhere `GOOGLE_APPLICATION_CREDENTIALS` or a gcloud login) and the one scope `devstorage.read_write`.
+    Dispatch makes that authenticated HTTP client itself and gives it to the library: the credential is found at the boot, its first token is fetched at the first request, and a well-formed `STORAGE_EMULATOR_HOST` does not send the store to another host.
+    A malformed `STORAGE_EMULATOR_HOST` (a value holding `://` that Go's `url.Parse` refuses, such as `http://%`) refuses the boot with the library's parse error.
+    The library sends a read again after a 408, a 429, a 5xx or a broken connection: the metadata read before an upload, within the upload's bound below, the health read, within its two seconds, and the open of a file's read, within its 30 seconds.
+    A file's body that breaks after its first byte is read again from the byte it reached, with the same retries, for as long as the client's request lasts.
+    It sends an upload's write once, since a write of one request keeps no copy of the body to send again, and it sends no request again after a 403, a 404 or a 412.
+    The library's developer variable `GO_STORAGE_DEV_OTEL_TRACING=true` makes it read the bucket's metadata for its traces, which the grant below does not allow, so a deployment leaves it unset.
     The principal needs `storage.objects.create` and `storage.objects.get` on the bucket and nothing more (`roles/storage.objectCreator` and `roles/storage.objectViewer`):
     an upload reads the key's metadata first and writes nothing when the bucket already holds it, then writes in one request with `ifGenerationMatch=0`, carrying the body's CRC32C and MD5, which GCS checks, so no object is ever overwritten and none is deleted;
     a write that loses that precondition to a concurrent writer of the same key is an object already held.
@@ -7421,7 +7427,7 @@ Each item below names a path with its method and identity, then its purpose.
   The issuer sends the browser back to the callback of the address the sign-in started at: `DISPATCH_SERVER_URL`'s, or a served address's when the request's `Host` names that address (`DISPATCH_SERVED_ORIGINS`).
   `503 SIGNIN_UNCONFIGURED` on a server with no `DISPATCH_SIGNIN_*`;
   `503 SIGNIN_UNAVAILABLE`, and no cookie, while the issuer's discovery document has not been read;
-  `500 SIGNIN_START_FAILED` when no state or nonce can be drawn or the state cookie cannot be signed.
+  `500 SIGNIN_START_FAILED` when the state cookie cannot be signed.
   At a former address's host, at any port, it answers the `404` a path no route serves answers, since a sign-in that started there would end at another host.
 
 - `/auth/callback` (GET; sign-in state)

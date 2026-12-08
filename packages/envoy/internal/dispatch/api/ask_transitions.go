@@ -172,17 +172,13 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 // Absent → (nil, false): no precondition. JSON null → (nil, true): the precondition is that the
 // value is unset. A string → it. Anything else → 400 INVALID_ANSWER.
 func parseAnswerPrecondition(field string, raw json.RawMessage) (value *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return nil, true, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
-	}
-	return &text, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return nil, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
+		}
+		return &text, nil
+	})
 }
 
 // parseReplacesAnswer reads expected_answer_at, the `at` of the current answer a change replaces:

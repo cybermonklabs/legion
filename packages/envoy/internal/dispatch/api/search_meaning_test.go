@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1652,8 +1652,8 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 			if attr.Key != "error" {
 				return true
 			}
-			var failure *pgconn.PgError
-			if err, ok := attr.Value.Any().(error); ok && errors.As(err, &failure) {
+			err, _ := attr.Value.Any().(error)
+			if failure := store.ReadSQLState(err).PgError(); failure != nil {
 				ended = append(ended, failure.Code)
 			} else {
 				ended = append(ended, attr.Value.String())
@@ -1661,9 +1661,9 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 			return true
 		})
 	}
-	if len(ended) == 0 || slices.ContainsFunc(ended, func(code string) bool { return code != "55P03" }) {
-		t.Errorf("the scoped search's reads of the fill's progress row behind an ACCESS EXCLUSIVE lock ended with %q, want each to end at its own lock bound (embeddingProjectKeysFilledLockWait), lock_not_available (55P03): a read the statement bound ends (57014) waited out the 15 s the server allows a meaning statement",
-			ended)
+	if len(ended) == 0 || slices.ContainsFunc(ended, func(code string) bool { return !store.SQLStateOf(code).Is(pgerrcode.LockNotAvailable) }) {
+		t.Errorf("the scoped search's reads of the fill's progress row behind an ACCESS EXCLUSIVE lock ended with %q, want each to end at its own lock bound (embeddingProjectKeysFilledLockWait), lock_not_available (%s): a read the statement bound ends (%s) waited out the 15 s the server allows a meaning statement",
+			ended, pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled)
 	}
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)

@@ -10,8 +10,11 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -144,7 +147,7 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 		t.Fatal("the database stored a project naming no default assignee")
 	}
 	if !strings.Contains(err.Error(), `null value in column "default_assignee"`) ||
-		!strings.Contains(err.Error(), "23502") {
+		!store.ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
 		t.Fatalf("a direct insert with no default was refused with %v, want the not-null violation on default_assignee", err)
 	}
 }

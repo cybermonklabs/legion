@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -749,8 +750,8 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 		if took > registrationGateBound+3*time.Second {
 			t.Errorf("the %s exited %s after its registration began to wait for the gate, want within its bound of %s and the exit", builds.previousName(), took.Round(time.Millisecond), registrationGateBound)
 		}
-		if output := previous.Output.String(); !strings.Contains(output, `msg="dispatch: register this server process"`) || !strings.Contains(output, "SQLSTATE 55P03") {
-			t.Errorf("the %s exited without logging its registration refused for the lock timeout (55P03):\n%s", builds.previousName(), output)
+		if output := previous.Output.String(); !strings.Contains(output, `msg="dispatch: register this server process"`) || !store.TextNamesSQLState(output, pgerrcode.LockNotAvailable) {
+			t.Errorf("the %s exited without logging its registration refused for the lock timeout (%s):\n%s", builds.previousName(), pgerrcode.LockNotAvailable, output)
 		}
 	case <-time.After(registrationGateBound + 3*time.Second):
 		t.Errorf("the %s's registration still waited for the gate %s after it began, past its bound of %s",

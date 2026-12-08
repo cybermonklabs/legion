@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -796,12 +797,12 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 		t.Helper()
 		probe, err := db.Pool.Begin(ctx)
 		if err != nil {
-			t.Fatalf("begin 55P03 probe (%s): %v", why, err)
+			t.Fatalf("begin %s probe (%s): %v", pgerrcode.LockNotAvailable, why, err)
 		}
 		defer probe.Rollback(context.Background())
 		_, err = probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`)
-		if !isLockNotAvailable(err) {
-			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE 55P03", why, err)
+		if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE %s", why, err, pgerrcode.LockNotAvailable)
 		}
 	}
 

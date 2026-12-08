@@ -358,6 +358,61 @@ func TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock(t *testing.T) {
 	}
 }
 
+func TestSetBlockBodyReplacesOnlyTheTypedBlocksChildren(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("intro")}, Children: []*Node{{Type: "text", Text: "Before."}}},
+		{Type: "ask", Attrs: Attrs{BlockID: Some("ask-1"), Block: BlockValues{"urgency": "med", "state": "open", "answer": "Old answer."}},
+			Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Old question?"}}}}},
+	}}
+	for _, test := range []struct {
+		name string
+		doc  *Node
+		id   string
+		kind error
+	}{
+		{"not a doc", doc.Children[0], "intro", ErrSchema},
+		{"empty id", doc, "", ErrSchema},
+		{"untyped block", doc, "intro", ErrTargetNotFound},
+		{"unknown id", doc, "unknown", ErrTargetNotFound},
+		// An empty replacement is not a no-op: the ask's schema refuses the empty body.
+		{"nil children", doc, "ask-1", ErrSchema},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out, err := SetBlockBody(test.doc, test.id, nil, nil)
+			if out != nil || !errors.Is(err, test.kind) {
+				t.Fatalf("SetBlockBody(%q) = (%v, %v), want (nil, %v)", test.id, out, err, test.kind)
+			}
+		})
+	}
+
+	before := cloneNode(doc)
+	children := []*Node{
+		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New question?"}}},
+		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New context."}}},
+	}
+	updated, err := SetBlockBody(doc, "ask-1", children, map[string]any{
+		BlockIDAttr: "ignored", "urgency": "high", "answer": nil,
+	})
+	if err != nil {
+		t.Fatalf("replace the ask's body: %v", err)
+	}
+	want := cloneNode(before)
+	want.Children[1].Attrs = Attrs{BlockID: Some("ask-1"), Block: BlockValues{"urgency": "high", "state": "open"}}
+	want.Children[1].Children = children
+	if !updated.EqualWithBlockIDs(want) {
+		t.Fatalf("updated doc = %#v, want %#v", updated, want)
+	}
+	for i, child := range updated.Children[1].Children {
+		if child == children[i] || child.Children[0] == children[i].Children[0] {
+			t.Fatalf("updated child %d aliases the supplied subtree", i)
+		}
+	}
+	if !doc.EqualWithBlockIDs(before) {
+		t.Fatal("SetBlockBody changed the input doc")
+	}
+}
+
 func TestTypedStringArrayAttributesRoundTripThroughYjs(t *testing.T) {
 	t.Parallel()
 	const markdown = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" selected=\"[&#x22;REST&#x22;]\"}\nQuestion?\n:::\n"

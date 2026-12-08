@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -106,9 +105,8 @@ func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 
 	// issue_role_holders keeps its primary key on (issue_key, role): a second session of the tester
 	// is refused (23505), as it was before the migration.
-	var refusal *pgconn.PgError
-	if _, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'tester', 'ses-keyed')`); !errors.As(err, &refusal) || refusal.Code != "23505" {
-		t.Fatalf("after the migration the table answered a second session of the tester with %v, want its key refusing it (23505)", err)
+	if _, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'tester', 'ses-keyed')`); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+		t.Fatalf("after the migration the table answered a second session of the tester with %v, want its key refusing it (%s)", err, pgerrcode.UniqueViolation)
 	}
 
 	// A write of the release before (no setting) reaches the new table through the trigger: its

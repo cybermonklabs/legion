@@ -55,6 +55,7 @@ go_test(
         "released_hold_test.go",
         "session_title_test.go",
         "setting_write_test.go",
+        "sqlstate_sites_test.go",
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
         "tree_test.go",
@@ -82,7 +83,9 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -116,8 +115,7 @@ func TestIssueResolvedRecomputeRefusesAFixedSnapshot(t *testing.T) {
 		}
 		_, err = tx.Exec(ctx, `select public.issue_resolved_recompute(array['NONE-1'], true)`)
 		_ = tx.Rollback(ctx)
-		var pgErr *pgconn.PgError
-		refused := errors.As(err, &pgErr) && pgErr.Code == "55000"
+		refused := ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState)
 		if want := isolation != pgx.ReadCommitted; refused != want {
 			t.Errorf("issue_resolved_recompute under %s: refused %t (%v), want refused %t", isolation, refused, err, want)
 		}

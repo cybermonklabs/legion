@@ -50,13 +50,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -266,7 +267,7 @@ func baseBuild(t *testing.T) string {
 // the test ends, so every run extracts and builds again, which is about a minute.
 func baseBuildOf(t *testing.T, commit, variable string) string {
 	t.Helper()
-	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
+	root := testbaseline.Git(t, ".", "rev-parse", "--show-toplevel")
 	// No socket is bound anywhere under the tree, so the room asked for is the directory the
 	// build runs in rather than the longest path of the archive.
 	source := testtmp.Dir(t, filepath.Join("packages", "envoy"))
@@ -303,17 +304,6 @@ func baseBuildOf(t *testing.T, commit, variable string) string {
 	})
 	t.Logf("the older build is %s, from %s, the commit %s names, stamped with that commit", binary, commit, variable)
 	return binary
-}
-
-func gitOutput(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // ───── what the older build writes ────────────────────────────────────────
@@ -1481,11 +1471,11 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 		t.Fatalf("a session opened with the census's URL reads default_transaction_read_only %q (%v), want on", setting, err)
 	}
 	_, err = conn.Exec(ctx, `update graph_nodes set state = state`)
-	var postgres *pgconn.PgError
-	if !errors.As(err, &postgres) || postgres.Code != "25006" {
-		t.Fatalf("a session opened with the census's URL took an update (%v), want it refused as read_only_sql_transaction (25006)", err)
+	state := store.ReadSQLState(err)
+	if !state.Is(pgerrcode.ReadOnlySQLTransaction) {
+		t.Fatalf("a session opened with the census's URL took an update (%v), want it refused as read_only_sql_transaction (%s)", err, pgerrcode.ReadOnlySQLTransaction)
 	}
-	t.Logf("the census runs on a session whose every transaction is read-only: an update there is refused (%s)", postgres.Message)
+	t.Logf("the census runs on a session whose every transaction is read-only: an update there is refused (%s)", state.PgError().Message)
 	return readOnly
 }
 

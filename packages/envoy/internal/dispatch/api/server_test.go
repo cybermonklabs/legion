@@ -2810,10 +2810,10 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 
 // quietProjects reads every project key of database: the keys a statistics refresh runs under
 // (ensureSearchTermStats), which the quiet wait joins, read as the statistics pass reads them
-// (searchTermStatsProjects).
+// (SearchTermStatsProjects).
 func quietProjects(t testing.TB, database *store.Store) []string {
 	t.Helper()
-	projects, err := searchTermStatsProjects(context.Background(), database.Pool)
+	projects, err := SearchTermStatsProjects(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the projects whose statistics may be refreshing: %v", err)
 	}

@@ -2,13 +2,12 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -135,9 +134,8 @@ func singleConnectionBackend(t *testing.T, ctx context.Context, single *store.St
 // orderDeadlockNote names a 40P01 in a failure, the answer this test exists to keep out of the
 // comment path.
 func orderDeadlockNote(err error) string {
-	var failure *pgconn.PgError
-	if errors.As(err, &failure) && failure.Code == "40P01" {
-		return " (40P01: the two writes took the author's two nodes in opposite orders)"
+	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		return " (" + pgerrcode.DeadlockDetected + ": the two writes took the author's two nodes in opposite orders)"
 	}
 	return ""
 }

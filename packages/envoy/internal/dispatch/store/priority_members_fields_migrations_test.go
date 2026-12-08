@@ -2,13 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -273,14 +272,13 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 
 	close(attempted)
 	for a := range attempted {
-		var pgErr *pgconn.PgError
-		switch {
+		switch state := ReadSQLState(a.err); {
 		case a.err == nil:
 			t.Logf("%s applied on attempt %d beside the writes", a.name, a.number)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the two writes on attempt %d: %v", a.name, a.number, a.err)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
-			t.Logf("%s gave up on its lock wait (55P03) on attempt %d, and the runner tried it again: %v", a.name, a.number, a.err)
+		case state.Is(pgerrcode.DeadlockDetected):
+			t.Errorf("%s deadlocked (%s) with the two writes on attempt %d: %v", a.name, pgerrcode.DeadlockDetected, a.number, a.err)
+		case state.Is(pgerrcode.LockNotAvailable):
+			t.Logf("%s gave up on its lock wait (%s) on attempt %d, and the runner tried it again: %v", a.name, pgerrcode.LockNotAvailable, a.number, a.err)
 		default:
 			t.Logf("%s failed on attempt %d: %v", a.name, a.number, a.err)
 		}
@@ -297,10 +295,9 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 		t.Errorf("%d of the %d fields migrations applied", applies, wantMigrations)
 	}
 	for _, s := range steps {
-		var pgErr *pgconn.PgError
 		switch {
-		case errors.As(s.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the migrations: %v", s.name, s.err)
+		case ReadSQLState(s.err).Is(pgerrcode.DeadlockDetected):
+			t.Errorf("%s deadlocked (%s) with the migrations: %v", s.name, pgerrcode.DeadlockDetected, s.err)
 		case s.err != nil:
 			t.Errorf("%s: %v", s.name, s.err)
 		}

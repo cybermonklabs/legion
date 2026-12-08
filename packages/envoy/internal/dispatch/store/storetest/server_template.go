@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -519,9 +519,8 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 		}
 		_, dropErr := c.conn.Exec(ctx, "drop database "+pgx.Identifier{other}.Sanitize()+" with (force)")
 		_, unlockErr := c.conn.Exec(ctx, "select pg_advisory_unlock(hashtext($1), hashtext($2))", s.holdClass, other)
-		var pgError *pgconn.PgError
 		switch {
-		case errors.As(dropErr, &pgError) && pgError.Code == "3D000":
+		case store.ReadSQLState(dropErr).Is(pgerrcode.InvalidCatalogName):
 			// Another maker's sweep dropped it after this one listed it: nothing was swept here.
 		case dropErr != nil:
 			fmt.Fprintf(os.Stderr, "storetest: could not sweep %s: %v\n", other, dropErr)

@@ -2,14 +2,13 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
@@ -876,9 +875,8 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	store := openMigratedTestStore(t, latestVersion)
 	f := seedSearchItems(t, store)
 	long := searchtest.DistinctWords(120_000, "\n")
-	var pgErr *pgconn.PgError
-	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !errors.As(err, &pgErr) || pgErr.Code != "54000" {
-		t.Fatalf("to_tsvector of the long text = %v, want 54000 string is too long for tsvector: the text must pass the limit", err)
+	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+		t.Fatalf("to_tsvector of the long text = %v, want %s string is too long for tsvector: the text must pass the limit", err, pgerrcode.ProgramLimitExceeded)
 	}
 	longComment := seedSearchItemsRow(t, store, "a comment past the vector limit",
 		`insert into comments (issue_key, author, body) values ('SRCH-1', $1, $2) returning id::text`, searchItemsAlice, long)

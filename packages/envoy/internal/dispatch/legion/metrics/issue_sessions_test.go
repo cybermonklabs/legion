@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -99,15 +100,6 @@ func requireControlSpares(t *testing.T, name string, found findings, spared ...s
 			t.Errorf("control %q fails the checks %q, including the one that starts %q, which its defect must not fail", name, found, prefix)
 		}
 	}
-}
-
-// pgCode is the SQLSTATE of err, or "" where err is no Postgres error.
-func pgCode(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return pgErr.Code
-	}
-	return ""
 }
 
 func mustExec(t *testing.T, ctx context.Context, q sqlRunner, what, sql string, args ...any) {
@@ -485,7 +477,7 @@ func (c controlFill) batch(ctx context.Context, pool *store.Pool) (bool, error) 
 	defer tx.Rollback(ctx)
 	for _, lock := range []string{`lock table events in access share mode nowait`, lockTableAttempt} {
 		if _, err := tx.Exec(ctx, lock); err != nil {
-			if pgCode(err) == "55P03" {
+			if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				return false, errTableLocked
 			}
 			return false, err
@@ -1051,8 +1043,8 @@ func TestAnUpdateOfAnEventRecomputesOnlyThePairsItNames(t *testing.T) {
 	}
 	found := recomputeCases(t, ctx, db)
 	requireControlFails(t, "an update function that recomputes both sides whatever each names", found, "case (i)")
-	if !strings.Contains(found.String(), "SQLSTATE 23502") {
-		t.Errorf("the control fails case (i) with %q, want a not null violation (SQLSTATE 23502)", found)
+	if !store.TextNamesSQLState(found.String(), pgerrcode.NotNullViolation) {
+		t.Errorf("the control fails case (i) with %q, want a not null violation (SQLSTATE %s)", found, pgerrcode.NotNullViolation)
 	}
 }
 

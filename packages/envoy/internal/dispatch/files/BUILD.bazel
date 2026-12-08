@@ -23,9 +23,11 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_google_cloud_go_storage//:storage",
         "@org_golang_google_api//googleapi",
         "@org_golang_google_api//option",
-        "@org_golang_google_api//storage/v1:storage",
+        "@org_golang_google_api//option/internaloption",
+        "@org_golang_google_api//transport/http",
     ],
 )
 
@@ -39,6 +41,9 @@ go_test(
         "s3_server_test.go",
         "s3_test.go",
     ],
+    data = [
+        "//packages/envoy/internal/dispatch/files/filestest:files_testdata_all",  # keep
+    ],
     embed = [":files"],
     # Its S3 tests start a SeaweedFS container through testcontainers (tests3).
     tags = [
@@ -51,5 +56,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/tests3",
         "//packages/envoy/testparallel",
+        "@org_golang_google_api//option",
     ],
 )

@@ -31,22 +31,18 @@ import (
 // to be found by the reference that names it, and refusing the rule there would answer
 // INVALID_ISSUE_REF for a link the server itself stored.
 func parseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, true, errorf(code, `%s must be "owner/name" or null`, member)
-	}
-	owner, name, err := refs.ParseGitHubRepo(strings.TrimSpace(value))
-	if err != nil {
-		return nil, true, errorf(code, `%s must be "owner/name" (got %q)`, member, value)
-	}
-	canonical := owner + "/" + name
-	return &canonical, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return nil, errorf(code, `%s must be "owner/name" or null`, member)
+		}
+		owner, name, err := refs.ParseGitHubRepo(strings.TrimSpace(value))
+		if err != nil {
+			return nil, errorf(code, `%s must be "owner/name" (got %q)`, member, value)
+		}
+		canonical := owner + "/" + name
+		return &canonical, nil
+	})
 }
 
 // renamedRepo is repo under its new name where a rename pair renames it away

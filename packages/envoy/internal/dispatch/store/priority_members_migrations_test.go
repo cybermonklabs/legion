@@ -2,14 +2,13 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -658,14 +657,13 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 
 	close(attempted)
 	for a := range attempted {
-		var pgErr *pgconn.PgError
-		switch {
+		switch state := ReadSQLState(a.err); {
 		case a.err == nil:
 			t.Logf("%s applied on attempt %d beside both writes", a.name, a.number)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the two writes on attempt %d: %v", a.name, a.number, a.err)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
-			t.Logf("%s gave up on its lock wait (55P03) on attempt %d, and the runner tried it again: %v", a.name, a.number, a.err)
+		case state.Is(pgerrcode.DeadlockDetected):
+			t.Errorf("%s deadlocked (%s) with the two writes on attempt %d: %v", a.name, pgerrcode.DeadlockDetected, a.number, a.err)
+		case state.Is(pgerrcode.LockNotAvailable):
+			t.Logf("%s gave up on its lock wait (%s) on attempt %d, and the runner tried it again: %v", a.name, pgerrcode.LockNotAvailable, a.number, a.err)
 		default:
 			t.Logf("%s failed on attempt %d: %v", a.name, a.number, a.err)
 		}
@@ -688,10 +686,9 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		{heldStep, heldErr},
 		{otherStep, otherErr},
 	} {
-		var pgErr *pgconn.PgError
 		switch {
-		case errors.As(w.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the migrations: %v", w.name, w.err)
+		case ReadSQLState(w.err).Is(pgerrcode.DeadlockDetected):
+			t.Errorf("%s deadlocked (%s) with the migrations: %v", w.name, pgerrcode.DeadlockDetected, w.err)
 		case w.err != nil:
 			t.Errorf("%s: %v", w.name, w.err)
 		}
@@ -762,22 +759,21 @@ func applyMigrationsAsync(t *testing.T, ctx context.Context, db *Store, from, th
 	return migrated
 }
 
-// requireMigrationsApplied fails t for each attempt that gave up on its lock wait (55P03),
-// deadlocked (40P01) or failed otherwise beside the two writes, and where fewer than want of the
-// migrations kind names applied.
+// requireMigrationsApplied fails t for each attempt that gave up on its lock wait
+// (pgerrcode.LockNotAvailable), deadlocked (pgerrcode.DeadlockDetected) or failed otherwise beside
+// the two writes, and where fewer than want of the migrations kind names applied.
 func requireMigrationsApplied(t *testing.T, attempts []migrationAttempt, want int, kind string) {
 	t.Helper()
 	applied := 0
 	for _, a := range attempts {
-		var pgErr *pgconn.PgError
-		switch {
+		switch state := ReadSQLState(a.err); {
 		case a.err == nil:
 			applied++
 			t.Logf("%s applied beside both writes", a.name)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
-			t.Errorf("%s gave up on its lock wait (55P03) beside the two writes: %v", a.name, a.err)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the two writes: %v", a.name, a.err)
+		case state.Is(pgerrcode.LockNotAvailable):
+			t.Errorf("%s gave up on its lock wait (%s) beside the two writes: %v", a.name, pgerrcode.LockNotAvailable, a.err)
+		case state.Is(pgerrcode.DeadlockDetected):
+			t.Errorf("%s deadlocked (%s) with the two writes: %v", a.name, pgerrcode.DeadlockDetected, a.err)
 		default:
 			t.Errorf("apply %s beside the two writes: %v", a.name, a.err)
 		}

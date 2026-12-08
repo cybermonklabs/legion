@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -638,9 +639,9 @@ func requireReadEndedAtItsBudget(t *testing.T, trace *closureReadTrace, what str
 	case !read.rolledBack:
 		t.Errorf("%s never rolled back its read's transaction on the read's connection", what)
 	}
-	var timeout *pgconn.PgError
-	if !errors.As(read.err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
-		t.Errorf("%s ended its read with %v, want Postgres's statement timeout (57014) that its budget sets, not its context", what, read.err)
+	state := store.ReadSQLState(read.err)
+	if !state.Is(pgerrcode.QueryCanceled) || !strings.Contains(state.PgError().Message, "statement timeout") {
+		t.Errorf("%s ended its read with %v, want Postgres's statement timeout (%s) that its budget sets, not its context", what, read.err, pgerrcode.QueryCanceled)
 	}
 	return read.budgets
 }
