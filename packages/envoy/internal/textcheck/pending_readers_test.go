@@ -47,6 +47,7 @@ var pendingReaderContracts = []callerRow{
 			goTest("packages/envoy/internal/cipher/api", "TestExplicitPendingPagesAndLegacyResponseRemainComplete"),
 			goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters"),
 			goTest("packages/envoy/internal/cipher/api", "TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe"),
+			goTest("packages/envoy/internal/cipher/api", "TestExplicitPendingCallsReadFewerThanFiftyBlocks"),
 			goTest("packages/envoy/internal/cipher/requests", "TestTheNewQueriesAnswerWhatTodaysAnswer"),
 		},
 		why: "reader/producer: complete in-process method, unmarked route complete at most 100 and 409 PENDING_PAGING_REQUIRED past it, and bounded explicit response; preserve visibility, state order and string terminal cursor",

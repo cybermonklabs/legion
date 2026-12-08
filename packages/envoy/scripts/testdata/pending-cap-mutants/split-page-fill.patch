@@ -1,0 +1,14 @@
+# check: explicit-call-total
+# binary: broker
+# must fail: explicit-statements
+# precondition: explicit-page-bound
+# precondition: explicit-ids
+# precondition: split-statement-bounds
+# precondition: split-separating-preconditions
+--- a/packages/envoy/internal/cipher/requests/pending_page.go
++++ b/packages/envoy/internal/cipher/requests/pending_page.go
+@@ -114,3 +114,3 @@
+-		batchSize := limit + 1 - len(visible)
++		batchSize := 1
+ 		query, args := pendingPageStatement(login, groups, states, key, batchSize)
+ 		scan := &pendingScan{}

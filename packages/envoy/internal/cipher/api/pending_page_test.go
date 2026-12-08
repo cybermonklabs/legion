@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -514,8 +515,8 @@ const (
 
 // pendingProbeTracer records each statement the store it is attached to runs while it is armed:
 // its SQL text and its arguments as pgx executes them, and the rows it answered. It traces the
-// request machine's own pool, so what TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe measures
-// is what the route ran, with the values it ran it with, and no copy of its SQL.
+// request machine's own pool, so the pending call probes measure what the route ran,
+// with the values it ran it with, and no copy of its SQL.
 type pendingProbeTracer struct {
 	armed      atomic.Bool
 	mu         sync.Mutex
@@ -575,9 +576,9 @@ func (tr *pendingProbeTracer) trace(call func()) []tracedStatement {
 	return statements
 }
 
-// overflowProbe is TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe's broker: the test server
-// with its request machine's store traced, the Swappable it reads Dispatch through, and priv, the
-// stand-in it serves outside a subtest that swaps another in.
+// overflowProbe is a broker shared by the unmarked and explicit pending call probes: the test
+// server with its request machine's store traced, the Swappable it reads Dispatch through, and
+// priv, the stand-in it serves outside a subtest that swaps another in.
 type overflowProbe struct {
 	ts     *testServer
 	access *projectaccesstest.Swappable
@@ -586,6 +587,35 @@ type overflowProbe struct {
 	// logged holds the sha256 of each statement whose SQL text the test has logged, so the log
 	// prints each statement's text once and its hash at each run of it.
 	logged map[[sha256.Size]byte]bool
+}
+
+// newPendingProbe seeds the shared bulk history once on its broker's disposable database.
+// The returned visible records precede the history and are in unique page order.
+func newPendingProbe(t *testing.T, count int) (*overflowProbe, []string) {
+	t.Helper()
+	tracer := &pendingProbeTracer{}
+	ts, access := hiddenServer(t, func(d *api.Deps) {
+		traced, err := store.Open(t.Context(), d.Machine.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) { c.ConnConfig.Tracer = tracer })
+		if err != nil {
+			t.Fatalf("open a traced store on the test database: %v", err)
+		}
+		t.Cleanup(traced.Close)
+		d.Machine.Store = traced
+	})
+	probe := &overflowProbe{ts: ts, access: access, priv: privDispatch(t), tracer: tracer, logged: map[[sha256.Size]byte]bool{}}
+	access.Serve(probe.priv)
+	base := pendingCorpus(t, ts, count)
+	storetest.SeedBulkHistory(t, ts.Store)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `analyze grants,requests,request_secrets,enrollments,credential_requests,credential_request_events,credential_request_dismissals`); err != nil {
+		t.Fatal(err)
+	}
+	var grants, enrollments, history int
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select (select count(*) from grants),(select count(*) from enrollments),
+		(select count(*) from credential_requests where approver=$1 and body='historical')`, testApprover).Scan(&grants, &enrollments, &history); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("corpus: %d grants and %d enrollments; %s waits on %d records and has %d decided historical ones", grants, enrollments, testApprover, len(base), history)
+	return probe, base
 }
 
 // listStatement matches a statement that reads credential_requests, the table the pending list
@@ -599,7 +629,7 @@ var listLimit = regexp.MustCompile(`(?i)\blimit\s+\$(\d+)\s*$`)
 // rowCount matches a statement that counts rows.
 var rowCount = regexp.MustCompile(`(?i)\bcount\s*\(`)
 
-// probeCall is one unmarked GET /v1/pending of testApprover's list as overflowProbe traced it:
+// probeCall is one GET /v1/pending of testApprover's list as overflowProbe traced it:
 // the answer's status and body, and the list statements it ran, in the order they started.
 type probeCall struct {
 	status int
@@ -614,13 +644,13 @@ type probedStatement struct {
 	rows  int64
 }
 
-// unmarked sends GET /v1/pending for testApprover with query, which sends no limit, traced, and
-// runs EXPLAIN (ANALYZE, BUFFERS) of every statement it ran, the same SQL with the same arguments
+// read sends GET /v1/pending for testApprover with query, traced, and runs EXPLAIN
+// (ANALYZE, BUFFERS) of every statement it ran, the same SQL with the same arguments
 // on the same database. It logs each one's sha256, its plan, its rows and the shared hit and read
 // blocks of its top plan node, and their total over the call. Each statement and the call total
 // must read fewer than 50 blocks. Every list statement must carry a limit of at most the page
 // and its one lookahead and answer no more rows than that limit; no statement may count rows.
-func (p *overflowProbe) unmarked(t *testing.T, query string) probeCall {
+func (p *overflowProbe) read(t *testing.T, query string) probeCall {
 	t.Helper()
 	route := "GET /v1/pending?approver=" + testApprover + query
 	var call probeCall
@@ -647,14 +677,14 @@ func (p *overflowProbe) unmarked(t *testing.T, query string) probeCall {
 			t.Errorf("%s read %.0f shared hit+read blocks at its top plan node, want fewer than 50", label, blocks)
 		}
 		if rowCount.MatchString(statement.sql) {
-			t.Errorf("%s ran a statement that counts rows, where the probe stops at the 101st visible record:\n%s", route, statement.sql)
+			t.Errorf("%s ran a statement that counts rows, where the page fill stops at its bounded visible lookahead:\n%s", route, statement.sql)
 		}
 		if !listStatement.MatchString(statement.sql) {
 			continue
 		}
 		parameter := listLimit.FindStringSubmatch(statement.sql)
 		if parameter == nil {
-			t.Fatalf("%s has no limit parameter: it is the complete list's statement, where the route may run only the bounded probe:\n%s", label, statement.sql)
+			t.Fatalf("%s has no limit parameter: it is the complete list's statement, where the route may run only the bounded page fill:\n%s", label, statement.sql)
 		}
 		at, err := strconv.Atoi(parameter[1])
 		if err != nil || at < 1 || at > len(statement.args) {
@@ -698,13 +728,12 @@ func (p *overflowProbe) requireOverflow(t *testing.T, query string, call probeCa
 	}
 }
 
-// requireReadPast fails t unless call, the unmarked list with query, ran more than one list
-// statement: the newest candidates were hidden from the reader, so the probe read past them to
-// find its visible records.
+// requireReadPast fails t unless call ran more than one list statement: hidden candidates
+// made the pending route continue its fill to find its visible records.
 func requireReadPast(t *testing.T, query string, call probeCall) {
 	t.Helper()
 	if len(call.lists) < 2 {
-		t.Errorf("unmarked %q ran %d list statements; want more than one, reading past the %d newest candidates, which the reader may not see", query, len(call.lists), probeHidden)
+		t.Errorf("pending %q ran %d list statements; want more than one, reading past %d hidden candidates", query, len(call.lists), probeHidden)
 	}
 }
 
@@ -737,32 +766,12 @@ func requireReadPast(t *testing.T, query string, call probeCall) {
 // Never run it on a developer pod's small PostgreSQL.
 func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 	t.Parallel()
-	tracer := &pendingProbeTracer{}
-	ts, access := hiddenServer(t, func(d *api.Deps) {
-		traced, err := store.Open(t.Context(), d.Machine.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) { c.ConnConfig.Tracer = tracer })
-		if err != nil {
-			t.Fatalf("open a traced store on the test database: %v", err)
-		}
-		t.Cleanup(traced.Close)
-		d.Machine.Store = traced
-	})
-	probe := &overflowProbe{ts: ts, access: access, priv: privDispatch(t), tracer: tracer, logged: map[[sha256.Size]byte]bool{}}
-	access.Serve(probe.priv)
-	base := pendingCorpus(t, ts, requests.MaxPendingPage)
-	storetest.SeedBulkHistory(t, ts.Store)
-	if _, err := ts.Store.Pool.Exec(t.Context(), `analyze grants,requests,request_secrets,enrollments,credential_requests,credential_request_events,credential_request_dismissals`); err != nil {
-		t.Fatal(err)
-	}
-	var grants, enrollments, history int
-	if err := ts.Store.Pool.QueryRow(t.Context(), `select (select count(*) from grants),(select count(*) from enrollments),
-		(select count(*) from credential_requests where approver=$1 and body='historical')`, testApprover).Scan(&grants, &enrollments, &history); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("corpus: %d grants and %d enrollments; %s waits on %d records and has %d decided historical ones", grants, enrollments, testApprover, len(base), history)
+	probe, base := newPendingProbe(t, requests.MaxPendingPage)
+	ts := probe.ts
 
 	t.Run("complete_at_most_100", func(t *testing.T) {
 		for _, query := range pendingStateShapes {
-			call := probe.unmarked(t, query)
+			call := probe.read(t, query)
 			requireCompleteAnswer(t, testApprover, query, call.status, call.body, base)
 			if len(call.lists) != 1 || call.lists[0].limit != probeVisible || call.lists[0].rows > requests.MaxPendingPage {
 				t.Errorf("unmarked %q ran list statements %+v; want exactly one, of limit %d, answering at most %d candidates", query, call.lists, probeVisible, requests.MaxPendingPage)
@@ -772,7 +781,7 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 	t.Run("all_visible", func(t *testing.T) {
 		want := append(corpusOnBox(t, ts, "probe-all-visible", 1), base...)
 		for _, query := range pendingStateShapes {
-			call := probe.unmarked(t, query)
+			call := probe.read(t, query)
 			probe.requireOverflow(t, query, call, want)
 			if len(call.lists) != 1 || call.lists[0].limit != probeVisible || call.lists[0].rows > probeVisible {
 				t.Errorf("unmarked %q ran list statements %+v; want exactly one, of limit %d, answering at most %d candidates", query, call.lists, probeVisible, probeVisible)
@@ -788,7 +797,7 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 			"PRIV": {Visibility: "private", Owner: hiddenInsider},
 		}, nil))
 		for _, query := range pendingStateShapes {
-			call := probe.unmarked(t, query)
+			call := probe.read(t, query)
 			probe.requireOverflow(t, query, call, want)
 			requireReadPast(t, query, call)
 		}
@@ -802,7 +811,7 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 		}
 		storetest.ClonePendingRecords(t, ts.Store, *asked.RecordID, probeHidden)
 		for _, query := range pendingStateShapes {
-			call := probe.unmarked(t, query)
+			call := probe.read(t, query)
 			probe.requireOverflow(t, query, call, want)
 			requireReadPast(t, query, call)
 		}
@@ -813,7 +822,7 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 		corpusOnBox(t, ts, "probe-restricted-hidden", probeHidden)
 		probe.serve(t, projectaccesstest.NewServer(t, nil, map[string]string{testApprover: projectaccess.MemberRestricted}))
 		for _, query := range pendingStateShapes {
-			call := probe.unmarked(t, query)
+			call := probe.read(t, query)
 			probe.requireOverflow(t, query, call, want)
 			requireReadPast(t, query, call)
 		}
@@ -826,7 +835,7 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, query := range pendingStateShapes {
-			call := probe.unmarked(t, query)
+			call := probe.read(t, query)
 			probe.requireOverflow(t, query, call, want)
 			requireReadPast(t, query, call)
 		}
@@ -862,11 +871,99 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 			// The dismissed records, newer, are left out.
 			{"&state=expired", expired},
 		} {
-			call := probe.unmarked(t, c.query)
+			call := probe.read(t, c.query)
 			probe.requireOverflow(t, c.query, call, c.want)
 			if len(call.lists) != 1 {
 				t.Errorf("unmarked %q ran %d list statements; want one, since the statement's own filters keep the held and the dismissed records out of its candidates", c.query, len(call.lists))
 			}
 		}
 	})
+}
+
+// TestExplicitPendingCallsReadFewerThanFiftyBlocks measures complete HTTP calls on the shared
+// million-grant history, not just their individual list statements. Both SQL shapes traverse
+// the same frozen fixture: 250 newer visible records, 151 hidden candidates, then 51 visible
+// expired records. The third page must continue past the hidden candidates. Never run this
+// history-backed test on a developer pod's small PostgreSQL.
+func TestExplicitPendingCallsReadFewerThanFiftyBlocks(t *testing.T) {
+	t.Parallel()
+	probe, older := newPendingProbe(t, 51)
+	ts := probe.ts
+	hidden := ts.askPrivate(t, "explicit-hidden", "DEEL_API_KEY")
+	storetest.ClonePendingRecords(t, ts.Store, *hidden.RecordID, probeHidden)
+	newer := corpusOnBox(t, ts, "explicit-visible", 250)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, older); err != nil {
+		t.Fatal(err)
+	}
+	probe.access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"PRIV": {Visibility: "private", Owner: hiddenInsider},
+	}, nil))
+	want := slices.Concat(newer, older)
+	for _, shape := range []struct {
+		name   string
+		query  string
+		states requests.PendingStates
+	}{
+		{"no_state", pendingStateShapes[0], requests.PendingStates{}},
+		{"pending_and_expired", pendingStateShapes[1], requests.PendingStates{Pending: true, Expired: true}},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			complete, err := ts.machine.PendingForApprover(t.Context(), testApprover, shape.states)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The complete reader has no id tie-breaker; impose the page's unique order.
+			slices.SortFunc(complete, func(a, b requests.PendingSummary) int {
+				if shape.states != (requests.PendingStates{}) && (a.State == "expired") != (b.State == "expired") {
+					if a.State == "expired" {
+						return 1
+					}
+					return -1
+				}
+				if order := b.RequestedAt.Compare(a.RequestedAt); order != 0 {
+					return order
+				}
+				return strings.Compare(b.RecordID, a.RecordID)
+			})
+			oracle := make([]string, len(complete))
+			for i, row := range complete {
+				oracle[i] = row.RecordID
+			}
+			if !slices.Equal(oracle, want) {
+				t.Fatalf("complete frozen fixture = %v, want %v", oracle, want)
+			}
+			var got []string
+			after := ""
+			for pageIndex, name := range []string{"first", "continuation", "hidden_continuation", "terminal"} {
+				t.Run(name, func(t *testing.T) {
+					query := "&limit=100" + shape.query + "&after=" + url.QueryEscape(after)
+					call := probe.read(t, query)
+					if call.status != http.StatusOK {
+						t.Fatalf("explicit %q = %d %s, want 200", query, call.status, call.body)
+					}
+					page := decode[wire.PendingResponse](t, call.body)
+					start := pageIndex * requests.MaxPendingPage
+					end := min(start+requests.MaxPendingPage, len(want))
+					ids := pendingIDs(page.Pending)
+					if !slices.Equal(ids, want[start:end]) || page.NextAfter == nil {
+						t.Fatalf("explicit %q = %s, want ids %v and a string next_after", query, call.body, want[start:end])
+					}
+					if len(call.lists) == 0 {
+						t.Fatal("explicit call ran no traced list statement")
+					}
+					if name == "hidden_continuation" {
+						requireReadPast(t, query, call)
+					}
+					after = *page.NextAfter
+					if (after == "") != (end == len(want)) {
+						t.Fatalf("explicit %q next_after = %q at %d of %d records", query, after, end, len(want))
+					}
+					got = append(got, ids...)
+				})
+			}
+			if !slices.Equal(got, oracle) {
+				t.Fatalf("explicit traversal = %v, want complete frozen answer %v without omissions or duplicates", got, oracle)
+			}
+		})
+	}
 }

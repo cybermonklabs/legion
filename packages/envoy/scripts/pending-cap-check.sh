@@ -58,7 +58,8 @@ patch_headers() {
 	 check: ([.[]|select(startswith("# check: "))|ltrimstr("# check: ")] | if length==1 then .[0] else "" end),
 	 binary: ([.[]|select(startswith("# binary: "))|ltrimstr("# binary: ")] | if length==1 then .[0] else "" end),
 	 must_fail: [.[]|select(startswith("# must fail: "))|ltrimstr("# must fail: ")],
-	 must_pass: [.[]|select(startswith("# must pass: "))|ltrimstr("# must pass: ")]}' <"$1"
+	 must_pass: [.[]|select(startswith("# must pass: "))|ltrimstr("# must pass: ")],
+	 preconditions: [.[]|select(startswith("# precondition: "))|ltrimstr("# precondition: ")]}' <"$1"
 }
 mutant_declarations() {
 	local patch_file name declaration
@@ -91,7 +92,7 @@ control_verdict() { # <properties> <declaration>; an unfinished scenario never c
 	 def status($p): [$rows[]|select(.property==$p)|.status] |
 	   if length==0 or any(.=="UNKNOWN") then "UNKNOWN" elif any(.=="FAIL") then "FAIL" else "PASS" end;
 	 if status("stack-boot")!="PASS" or status("corpus-seeded")!="PASS" or status("scenario-complete")!="PASS" or
-	    ($declaration.must_fail|length)==0 or
+	    any(($declaration.preconditions//[])[]; status(.)!="PASS") or ($declaration.must_fail|length)==0 or
 	    any(($declaration.must_fail+$declaration.must_pass)[]; status(.)=="UNKNOWN") then "UNKNOWN"
 	 elif all($declaration.must_fail[]; status(.)=="FAIL") and all($declaration.must_pass[]; status(.)=="PASS") then "CAUGHT"
 	 else "MISSED" end' -r
@@ -110,7 +111,7 @@ build_mode() (
 	mkdir -p "$OUT/mutants" || return 1
 	SOURCE_COMMIT="$(git -C "$SOURCE_ROOT" rev-parse HEAD)" || return 1
 	mutant_declarations >"$work/declarations.jsonl" || return 1
-	jq -se 'length==10 and ([.[].name]|unique|length)==10' "$work/declarations.jsonl" >/dev/null || return 1
+	jq -se 'length==11 and ([.[].name]|unique|length)==11' "$work/declarations.jsonl" >/dev/null || return 1
 	printf '[]\n' >"$work/binaries.json"
 	local entries=("${STACK_ENTRIES[@]}" requestseed=./internal/cipher/ciphertest/requestseed) packages=()
 	for entry in "${entries[@]}"; do
@@ -368,12 +369,14 @@ wait_window() {
 	done
 }
 call_statements() {
-	jq -se '
+	jq -se --arg mode "${2:-call}" '
 	  map(select(.harness_marker|not)) |
 	  length>0 and any(.[];.list) and
 	  all(.[];.shared_blocks<50 and (.counts|not)) and
 	  all(.[]|select(.list);.bounded and .rows<=101) and
-	  (map(.shared_blocks)|add)<50' "$1"
+	  (if $mode=="split" then length>=2 and (map(.shared_blocks)|add)>=50
+	   elif $mode=="statements" then true
+	   else (map(.shared_blocks)|add)<50 end)' "$1"
 }
 trace_end() {
 	local name="$1" marker="pending_cap_end_${BASHPID}_${RANDOM}"
@@ -409,7 +412,7 @@ verify_signed_fixture() {
 		'$got[0]==$want[0] and ($got[0]|length)==($got[0]|unique|length)'
 }
 traverse() {
-	local shape="$1" limit="$2" prefix="$3" want="$4" after="" pages=0 valid=true
+	local shape="$1" limit="$2" prefix="$3" want="$4" separating="${5:-false}" after="" pages=0 valid=true
 	printf '[]\n' >"$WORK/ids.json"
 	while :; do
 		pages=$((pages+1)); ((pages<=30)) || return 1
@@ -420,6 +423,12 @@ traverse() {
 		if [[ "$HTTP" != 200 ]] || ! jq -e '(.pending|type=="array" and length<=100) and (.next_after|type=="string")' "$WORK/page.json" >/dev/null; then valid=false; break; fi
 		jq --slurpfile page "$WORK/page.json" '.+[$page[0].pending[].record_id]' "$WORK/ids.json" >"$WORK/next.json" && mv "$WORK/next.json" "$WORK/ids.json" || return 1
 		property explicit-statements call_statements "$EVIDENCE/$prefix-page-$pages-statements.jsonl"
+		if [[ "$separating" == true ]]; then
+			property split-statement-bounds call_statements "$EVIDENCE/$prefix-page-$pages-statements.jsonl" statements
+			if [[ "$pages" == 1 ]]; then
+				property split-separating-preconditions call_statements "$EVIDENCE/$prefix-page-$pages-statements.jsonl" split
+			fi
+		fi
 		after="$(jq -r .next_after "$WORK/page.json")"
 		[[ -n "$after" ]] || break
 	done
@@ -540,6 +549,9 @@ scenario() (
 			expected "$shape" "$EVIDENCE/$stage-$shape-expected.json" || return 3
 			prefix="$stage-$shape"
 			case "$check" in all|capture|unmarked-bound|unmarked-statements) unmarked "$shape" "$prefix" "$EVIDENCE/$prefix-expected.json" || return 3 ;; esac
+			case "$check" in explicit-call-total)
+				traverse "$shape" 100 "$prefix-limit-100" "$EVIDENCE/$prefix-expected.json" true || return 3 ;;
+			esac
 			case "$check" in all|capture|explicit-limit|relays)
 				traverse "$shape" 100 "$prefix-limit-100" "$EVIDENCE/$prefix-expected.json" || return 3
 				if [[ "$shape" == states ]]; then relays "$EVIDENCE/$prefix-expected.json" "$stage" || return 3; fi
@@ -628,16 +640,16 @@ controls_mode() (
 	local base="$EVIDENCE" control name declaration broker dispatch verdict status=0 code with_history
 	mutant_declarations >"$EVIDENCE/expected-mutants.jsonl" || return 1
 	jq -e --slurpfile expected "$EVIDENCE/expected-mutants.jsonl" '
-	 ($expected|length)==10 and
-	 ([.mutants[]|{name,check,binary,must_fail,must_pass}]|sort_by(.name))==($expected|sort_by(.name))' "$BINARIES/manifest.json" >/dev/null ||
-		{ echo 'pending-cap-check: mutant manifest does not match all ten patch declarations' >&2; return 1; }
+	 ($expected|length)==11 and
+	 ([.mutants[]|{name,check,binary,must_fail,must_pass,preconditions}]|sort_by(.name))==($expected|sort_by(.name))' "$BINARIES/manifest.json" >/dev/null ||
+		{ echo 'pending-cap-check: mutant manifest does not match all eleven patch declarations' >&2; return 1; }
 	while IFS= read -r control; do
 		name="$(jq -er .name <<<"$control")" || return 1
 		[[ "$name" =~ ^[a-z0-9-]+$ ]] || return 1
 		EVIDENCE="$base/controls/$name"; mkdir -p "$EVIDENCE" || return 1
 		broker="$BINARIES/broker"; dispatch="$BINARIES/dispatch"
 		if [[ "$(jq -r .binary <<<"$control")" == broker ]]; then broker="$BINARIES/mutants/$name/broker"; else dispatch="$BINARIES/mutants/$name/dispatch"; fi
-		declaration="$(jq '{check,must_fail,must_pass}' <<<"$control")" || return 1
+		declaration="$(jq '{check,must_fail,must_pass,preconditions}' <<<"$control")" || return 1
 		with_history="$(jq -r '.check!="approval"' <<<"$declaration")" || return 1
 		code=0
 		scenario "$(jq -r .check <<<"$control")" "$broker" "$dispatch" "$with_history" || code=$?

@@ -176,8 +176,8 @@ history_control_selection() (
 )
 check 'plan controls remain unknown until their history-backed scenarios complete' exit_is 3 history_control_selection
 check 'every control that runs statement assertions requires the full corpus' bash -c '
- [[ "$(<"$1")" == *"count-before-refuse true"* && "$(<"$1")" == *"legacy-truncate true"* ]] &&
- [[ "$(wc -l <"$1")" == 10 && "$(grep -c " true$" "$1")" == 9 && "$(<"$1")" == *"cap-complete-method false"* ]]' _ "$work/history-controls-selection"
+ [[ "$(<"$1")" == *"count-before-refuse true"* && "$(<"$1")" == *"legacy-truncate true"* && "$(<"$1")" == *"split-page-fill true"* ]] &&
+ [[ "$(wc -l <"$1")" == 11 && "$(grep -c " true$" "$1")" == 10 && "$(<"$1")" == *"cap-complete-method false"* ]]' _ "$work/history-controls-selection"
 cat >"$work/properties.jsonl" <<'EOF'
 {"property":"stack-boot","status":"PASS"}
 {"property":"corpus-seeded","status":"PASS"}
@@ -221,9 +221,9 @@ check 'the printed startup failure names the observed status and the safe reason
  [[ "$(<"$1")" == *"dev-stack exited with status 7"* && "$(<"$1")" == *"open store: fixture startup reason"* ]]' _ "$work/stderr"
 check 'no credential of the failed stack is printed or retained' bash -c '! grep -rqF -e "$1" -e "$2" -e "$3" -e "$4" -- "$5" "$6" "$7"' _ \
 	"$BOOT_TOKEN" "$BOOT_KEY" "$BOOT_JWT" "$BOOT_PASSWORD" "$work/boot-controls" "$work/stdout" "$work/stderr"
-check 'a startup failure never catches a mutant' jq -se 'length==10 and all(.[];.verdict=="UNKNOWN" and .exit==3)' "$work/boot-controls/controls/"*/control.json
+check 'a startup failure never catches a mutant' jq -se 'length==11 and all(.[];.verdict=="UNKNOWN" and .exit==3)' "$work/boot-controls/controls/"*/control.json
 check 'each failed boot retains its observed status and safe startup lines after cleanup' jq -se '
- length==11 and all(.[];.outcome=="exited" and .exit_status==7 and .removed_lines==2 and .redacted_values==4 and
+ length==12 and all(.[];.outcome=="exited" and .exit_status==7 and .removed_lines==2 and .redacted_values==4 and
   (.output|index("dev-stack: broker exited during startup"))!=null and any(.output[];contains("open store: fixture startup reason")) and
   all(.output[];test("authorization|^\\s*export\\s";"i")|not))' "$work/boot-controls/controls/"*/stack-startup.json "$work/boot-controls/positive/stack-startup.json"
 boot_timeout() (
@@ -271,6 +271,62 @@ cp "$work/stdout" "$work/call-statements.jsonl"
 check 'two individually below fifty statements totaling fifty fail the call bound' exit_is 1 call_statements "$work/call-statements.jsonl"
 jq -c 'if .harness_marker or .list then . else .shared_blocks=24 end' "$work/call-statements.jsonl" >"$work/below-call.jsonl"
 check 'a below-fifty call ignores only its retained harness marker' exit_is 0 call_statements "$work/below-call.jsonl"
+check 'the separating plan case passes every statement bound but rejects the call total' exit_is 0 call_statements "$work/call-statements.jsonl" split
+check 'the same separating case would pass a per-statement-only assertion' exit_is 0 call_statements "$work/call-statements.jsonl" statements
+check 'a below-fifty total cannot establish a separating control' exit_is 1 call_statements "$work/below-call.jsonl" split
+# These made plans exercise verdict plumbing only. The declared patch is separately built and
+# driven through the real broker by controls mode.
+split_traversal_control() (
+	local defect="$1" served=0 declaration verdict
+	EVIDENCE="$work/split-$defect"; WORK="$EVIDENCE/work"; mkdir -p "$WORK"
+	begin_run || return 1
+	property stack-boot true
+	property corpus-seeded true
+	jq -cn '[range(101)|tostring]' >"$WORK/expected.json"
+	broker_get() {
+		served=$((served+1)); HTTP=200
+		jq -cn --argjson page "$served" '
+		 {pending:([range(101)|tostring]|if $page==1 then .[:100] else .[100:] end|map({record_id:.})),
+		  next_after:(if $page==1 then "actual-first-cursor" else "" end)}' >"$1"
+		[[ "$served" != 1 || -z "$4" ]] || return 1
+		[[ "$served" != 2 || "$4" == actual-first-cursor ]] || return 1
+		case "$defect" in
+			route) HTTP=500 ;;
+			wrong-ids) jq '.pending[0].record_id="wrong"' "$1" >"$WORK/wrong.json" && mv "$WORK/wrong.json" "$1" ;;
+		esac
+	}
+	trace_begin() { :; }
+	trace_end() {
+		jq -cn --arg defect "$defect" --argjson page "$served" '
+		 (if $page==1 then
+		    [{shared_blocks:25,rows:1,list:true,bounded:true,counts:false,harness_marker:false},
+		     {shared_blocks:25,rows:1,list:true,bounded:true,counts:false,harness_marker:false}]
+		  else [{shared_blocks:1,rows:1,list:true,bounded:true,counts:false,harness_marker:false}] end) |
+		 if $defect=="statement-at-fifty" then .[0].shared_blocks=50
+		 elif $defect=="late-statement" and $page==2 then .[0].shared_blocks=50
+		 elif $defect=="below-total" then map(.shared_blocks=1)
+		 elif $defect=="one-statement" then .[:1]
+		 elif $defect=="unbounded" then .[0].bounded=false
+		 elif $defect=="missing-plans" then []
+		 else . end | .[]' >"$EVIDENCE/$1-statements.jsonl"
+	}
+	traverse states 100 split "$WORK/expected.json" true || return 1
+	[[ "$defect" == unfinished ]] || property scenario-complete true
+	declaration="$(patch_headers "$script_dir/testdata/pending-cap-mutants/split-page-fill.patch")" || return 1
+	verdict="$(control_verdict "$EVIDENCE/properties.jsonl" "$declaration")" || return 1
+	if [[ "$defect" == separating ]]; then
+		[[ "$verdict" == CAUGHT ]] &&
+			jq -se 'any(.[];.property=="explicit-statements" and .status=="FAIL") and
+			 all(.[]|select(.property=="split-separating-preconditions" or .property=="split-statement-bounds" or
+			  .property=="explicit-ids" or .property=="explicit-page-bound");.status=="PASS")' "$EVIDENCE/properties.jsonl"
+	else
+		[[ "$verdict" == UNKNOWN ]]
+	fi
+)
+check 'only correct completed split traversal with bounded statements and excessive sum is caught' split_traversal_control separating
+for defect in statement-at-fifty late-statement below-total one-statement unbounded missing-plans wrong-ids route unfinished; do
+	check "split control stays unknown on $defect" split_traversal_control "$defect"
+done
 window_waits_for_route() (
 	local log="$work/route.log" offset child code=0
 	printf '%70003s' '' >"$log"
