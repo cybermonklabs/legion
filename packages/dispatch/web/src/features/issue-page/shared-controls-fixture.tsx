@@ -353,8 +353,12 @@ export const architecture: ArchitectureTree = {
 export const SPEC_ID = "artifact-spec";
 export const VERIFICATION_ID = "artifact-verification";
 
+/** An approval as a case writes it for `doc`, which gives it `carries_version` null: the latest
+ *  review of no document these cases draw is a carry. */
+export type UncarriedApproval = Omit<ArtifactApproval, "carries_version">;
+
 /** A document of the issue (`ApprovalSteps.test.tsx`'s `doc`). */
-export function doc(id: string, name: string, approval?: ArtifactApproval): Artifact {
+export function doc(id: string, name: string, approval?: UncarriedApproval): Artifact {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -368,7 +372,7 @@ export function doc(id: string, name: string, approval?: ArtifactApproval): Arti
     session_id: null,
     slug: name.replace(".", "-"),
     versions: [],
-    ...(approval === undefined ? {} : { approval }),
+    ...(approval === undefined ? {} : { approval: { ...approval, carries_version: null } }),
   };
 }
 
