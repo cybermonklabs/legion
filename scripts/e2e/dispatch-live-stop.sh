@@ -11,7 +11,7 @@ umask 077
 # provider key, PostgreSQL override or user configuration reaches a service or browser.
 for name in $(compgen -e); do
   case $name in
-    PATH | HOME | XDG_CACHE_HOME | TMPDIR | LEGION_TEST_PG_DSN | LEGION_E2E_NATS_BIN | LEGION_TEST_OMP | LIVE_STOP_ONLY | LIVE_STOP_BASE_COMMIT | LIVE_STOP_OLD_WEB_COMMIT | LIVE_STOP_RELEASED_PI_ENVOY | LIVE_STOP_CHROMIUM | LIVE_STOP_BUILD_CACHE) ;;
+    PATH | HOME | XDG_CACHE_HOME | TMPDIR | NODE_OPTIONS | GOGC | GOMEMLIMIT | LEGION_TEST_PG_DSN | LEGION_E2E_NATS_BIN | LEGION_TEST_OMP | LIVE_STOP_ONLY | LIVE_STOP_BASE_COMMIT | LIVE_STOP_OLD_WEB_COMMIT | LIVE_STOP_RELEASED_PI_ENVOY | LIVE_STOP_CHROMIUM | LIVE_STOP_BUILD_CACHE) ;;
     LIVE_STOP_CLAUDE_GATEWAY | ANTHROPIC_BASE_URL | LIVE_STOP_CLAUDE_KEY_FILE | LIVE_STOP_CLAUDE_MODEL | LIVE_STOP_CLAUDE_TMUX | LIVE_STOP_CLAUDE_KIND) ;;
     *) unset "$name" ;;
   esac
@@ -26,6 +26,25 @@ started=$SECONDS
 check=setup
 note() { printf '   %s\n' "$*"; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
+selected() { [[ -z ${LIVE_STOP_ONLY:-} || ,$LIVE_STOP_ONLY, == *,"$1",* ]]; }
+build_environment() {
+  export NODE_OPTIONS="${NODE_OPTIONS---max-old-space-size=2048}"
+  export GOGC="${GOGC-40}" GOMEMLIMIT="${GOMEMLIMIT-1GiB}"
+  printf 'Build environment: NODE_OPTIONS=%s GOGC=%s GOMEMLIMIT=%s\n' "$NODE_OPTIONS" "$GOGC" "$GOMEMLIMIT" >&2
+}
+# Bun's native bundler ignores NODE_OPTIONS. Bound its address space in this subprocess
+# and its children, never raising a stricter inherited soft or hard limit.
+# This is not an RSS or aggregate process-tree memory ceiling.
+native_build() (
+  local limit
+  limit=$(ulimit -S -v) || exit 1
+  if [ "$limit" = unlimited ] || [ "$limit" -gt 3145728 ]; then ulimit -S -v 3145728 || exit 1; fi
+  limit=$(ulimit -H -v) || exit 1
+  if [ "$limit" = unlimited ] || [ "$limit" -gt 3145728 ]; then ulimit -H -v 3145728 || exit 1; fi
+  printf 'Native build RLIMIT_AS: at most 3221225472 bytes (3 GiB); inherited stricter limits kept\n' >&2
+  cat /proc/self/limits >&2 || exit 1
+  "$@"
+)
 
 scratch=$(realpath -- "${TMPDIR:-/tmp}")
 cache=${LIVE_STOP_BUILD_CACHE:-}
@@ -61,7 +80,7 @@ timeout_hook=
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 
-nats_pid='' listener_pid='' dispatch_pid='' old_dispatch_pid='' model_pid='' database_created=''
+nats_pid='' listener_pid='' dispatch_pid='' old_dispatch_pid='' no_responder_dispatch_pid='' model_pid='' database_created=''
 cleanup() {
   local status=$? pid start
   set +e
@@ -73,6 +92,7 @@ cleanup() {
       fi
     done <"$work/omp.pids"
   fi
+  stop_pid "$no_responder_dispatch_pid"
   stop_pid "$old_dispatch_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
@@ -97,15 +117,24 @@ trap 'exit 143' TERM
 
 echo '== setup'
 note "evidence: $evidence"
-for tool in bun go git jq curl psql tar python3; do
+for tool in bun go git jq curl psql tar python3 sha256sum; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || fail 'LEGION_TEST_PG_DSN must name a loopback PostgreSQL with pgvector'
 [ -n "${LIVE_STOP_OLD_WEB_COMMIT:-}" ] || fail 'LIVE_STOP_OLD_WEB_COMMIT must name the production Dispatch healthz commit'
 head=$(git -C "$root" rev-parse HEAD)
-base=${LIVE_STOP_BASE_COMMIT:-$(git -C "$root" merge-base HEAD origin/main)}
+# The plugin before it handled Stop, independent of the page comparison.
+plugin_without_stop=73ef500901ef80b19ee88ad03fed922b9a44f586
+# The Stop page before it read the no-answer cause, not the production-SPA comparison.
+page_without_no_answer_cause=10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346
+base=${LIVE_STOP_BASE_COMMIT:-$plugin_without_stop}
 base=$(git -C "$root" rev-parse --verify "$base^{commit}") || fail 'no base commit; set LIVE_STOP_BASE_COMMIT'
 old_web=$(git -C "$root" rev-parse --verify "$LIVE_STOP_OLD_WEB_COMMIT^{commit}") || fail 'LIVE_STOP_OLD_WEB_COMMIT is not in this checkout'
+no_responder_tree=old-web
+if selected no-responder-page-negative-control && [ "$old_web" != "$page_without_no_answer_cause" ]; then
+  git -C "$root" cat-file -e "$page_without_no_answer_cause^{commit}" || fail 'the Stop page without the no-answer cause is not in this checkout'
+  no_responder_tree=no-responder-web
+fi
 released=${LIVE_STOP_RELEASED_PI_ENVOY:-21.71.0}
 [[ $released =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'LIVE_STOP_RELEASED_PI_ENVOY must be an exact release version'
 tag=pi-envoy-v$released
@@ -130,6 +159,7 @@ if [ -z "${LEGION_E2E_NATS_BIN:-}" ]; then
   # Resolve the checkout's Go toolchain, then bypass mise so the install honors GOBIN.
   (
     cd -- "$root" &&
+      build_environment &&
       nats_goroot=$(HOME="$tool_home" GOENV=off go env GOROOT) &&
       GOBIN="$work/bin" GOROOT="$nats_goroot" "$nats_goroot/bin/go" install github.com/nats-io/nats-server/v2@v2.15.1
   ) >"$evidence/logs/build-nats.log" 2>&1 ||
@@ -141,6 +171,10 @@ if [ -d "$natives" ]; then cp -aL --reflink=auto "$natives/." "$HOME/.omp/native
 note "checkout $head, base $base, production SPA $old_web"
 note "released @sjawhar/pi-envoy@$released: $tag at $released_commit"
 note "Oh My Pi $omp; Chromium $chromium; $("$nats_bin" --version)"
+sha256sum -- "$omp" >"$evidence/omp.sha256"
+note "$(cat "$evidence/omp.sha256")"
+note "build defaults: Node old-space 2048 MiB; GOGC 40; GOMEMLIMIT 1GiB (caller values retained)"
+note "native install/contracts/plugin builds: RLIMIT_AS <= 3221225472 bytes per process, not RSS; browser build: NODE_OPTIONS heap bound, no added address-space limit"
 
 check=builds
 archive() {
@@ -148,41 +182,79 @@ archive() {
   git -C "$root" archive "$1" | tar -xf - -C "$2"
 }
 install_tree() {
-  (cd -- "$work/$1" && bun install --frozen-lockfile && cd packages/contracts && bun run build) >"$evidence/logs/deps-$1.log" 2>&1 ||
+  (
+    build_environment
+    cd -- "$work/$1" && native_build bun install --frozen-lockfile &&
+      cd packages/contracts && native_build bun run build
+  ) >"$evidence/logs/deps-$1.log" 2>&1 ||
     fail "$1 dependencies or contracts did not build; see deps-$1.log"
 }
 web() {
-  (cd -- "$work/$1/packages/dispatch" && DISPATCH_BUILD="$2" bun run build:web) >"$evidence/logs/web-$1.log" 2>&1 ||
+  (
+    build_environment
+    cd -- "$work/$1/packages/dispatch" && DISPATCH_BUILD="$2" bun run build:web
+  ) >"$evidence/logs/web-$1.log" 2>&1 ||
     fail "$1 SPA did not build; see web-$1.log"
 }
 pack() {
-  local archive_path
-  archive_path=$(bash "$work/$1/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack-$1" 2>"$evidence/logs/pack-$1.log") ||
-    fail "$1 plugin did not pack; see pack-$1.log"
+  local archive_path tree=${2:-$1}
+  archive_path=$(
+    (
+      build_environment
+      native_build bash "$work/$tree/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack-$1"
+    ) 2>"$evidence/logs/pack-$1.log"
+  ) || fail "$1 plugin did not pack; see pack-$1.log"
   mkdir -p "$work/plugin-$1"
   tar -xzf "$archive_path" --strip-components=1 -C "$work/plugin-$1"
 }
 archive "$head" "$work/head"
 archive "$base" "$work/base"
 archive "$old_web" "$work/old-web"
-# The driver can be run before its own changes have been committed. Its dependencies and both
-# SPAs still come from their respective archived trees, so no build writes into the checkout.
-for part in dispatch-live-stop live-stop-claude live-stop-model live-stop-stand-in session-settings-omp session-settings-services; do
+if [ "$no_responder_tree" = no-responder-web ]; then archive "$page_without_no_answer_cause" "$work/$no_responder_tree"; fi
+# Helpers may be copied before their changes are committed. Source, plugins and SPAs still
+# come from archived Git commits; no build writes into the checkout.
+for part in dispatch-live-stop live-stop-claude live-stop-model live-stop-stand-in session-settings-omp session-settings-services session-settings-session-file; do
   cp -- "$root/scripts/e2e/lib/$part.ts" "$work/head/scripts/e2e/lib/"
 done
 cp -- "$root/scripts/e2e/claude-bridge-stop-probe.ts" "$work/head/scripts/e2e/"
 for tree in head base old-web; do install_tree "$tree"; done
 web head "$head"
 web old-web "$old_web"
+if [ "$no_responder_tree" = no-responder-web ]; then
+  install_tree "$no_responder_tree"
+  web "$no_responder_tree" "$page_without_no_answer_cause"
+fi
 pack head
 pack base
+if selected queue-withdrawal-negative-control; then
+  (
+    source=$work/head/packages/pi-envoy/extensions/envoy.ts
+    saved=$work/queue-control-envoy.original.ts
+    cp -- "$source" "$saved"
+    trap 'cp -- "$saved" "$source"' EXIT
+    # Mutate only this invocation in the archived source. The ordinary packed plugin stays
+    # intact, and packing again reuses head's installed dependencies, not another Go build.
+    bun -e '
+      import { readFileSync, writeFileSync } from "node:fs";
+      const path = process.argv[1];
+      const source = readFileSync(path, "utf8");
+      const call = "context.withdrawQueued(tags, { forInterrupt: true })";
+      if (source.split(call).length !== 2) throw new Error("expected exactly one host withdrawal invocation");
+      writeFileSync(path, source.replace(call, "({ withdrawn: [] })"));
+    ' "$source"
+    diff -u -- "$saved" "$source" >"$evidence/queue-control.patch" || [ "$?" -eq 1 ]
+    pack queue-control head
+    sha256sum -- "$work/plugin-head/dist/envoy.js" "$work/plugin-queue-control/dist/envoy.js" >"$evidence/queue-control-bundles.sha256"
+  )
+fi
 mkdir -p "$work/released"
 printf '{"name":"live-stop-release-fixture","private":true}\n' >"$work/released/package.json"
-(cd -- "$work/released" && bun add --exact "@sjawhar/pi-envoy@$released") >"$evidence/logs/released.log" 2>&1 ||
+(build_environment; cd -- "$work/released" && native_build bun add --exact "@sjawhar/pi-envoy@$released") >"$evidence/logs/released.log" 2>&1 ||
   fail 'the released plugin did not install; see released.log'
 release_dir=$work/released/node_modules/@sjawhar/pi-envoy
 [ "$(jq -r .version "$release_dir/package.json")" = "$released" ] || fail 'the installed release does not match its pin'
 (
+  build_environment
   cd -- "$work/head/packages/envoy" &&
     go build -o "$work/envoy-listener" ./cmd/listener &&
     go build -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch
@@ -318,8 +390,19 @@ start_dispatch() {
 }
 start_dispatch dispatch dispatch_port head
 start_dispatch old_dispatch old_dispatch_port old-web
+no_responder_origin=''
+if selected no-responder-page-negative-control; then
+  if [ "$no_responder_tree" = old-web ]; then
+    no_responder_origin=http://127.0.0.1:$old_dispatch_port
+  else
+    no_responder_dispatch_port=''
+    start_dispatch no_responder_dispatch no_responder_dispatch_port "$no_responder_tree"
+    no_responder_origin=http://127.0.0.1:$no_responder_dispatch_port
+  fi
+  note "no-responder page control: Stop SPA without the no-answer cause $page_without_no_answer_cause against backend $head at $no_responder_origin (not the production-SPA comparison)"
+fi
 
-start_process model bun "$work/head/scripts/e2e/lib/live-stop-model.ts" "$work/model-port"
+start_process model bun "$work/head/scripts/e2e/lib/live-stop-model.ts" "$work/model-port" "$evidence/model-requests.jsonl"
 until_true 15 'the stand-in model to report its port' test -s "$work/model-port"
 model_port=$(cat "$work/model-port")
 cat >"$work/agent/models.yml" <<EOF
@@ -342,11 +425,12 @@ EOF
 jq -n --arg work "$work" --arg evidence "$evidence" --arg omp "$omp" --arg chromium "$chromium" \
   --arg dispatch "http://127.0.0.1:$dispatch_port" --arg old "http://127.0.0.1:$old_dispatch_port" \
   --arg envoy "$envoy_url" --arg nats "$nats_url" --arg released "$release_dir" \
-  --argjson claude "$claude_manifest" '{
+  --arg no_responder "$no_responder_origin" --argjson claude "$claude_manifest" '{
     work: $work, evidence: $evidence, omp: $omp, chromium: $chromium, dispatchUrl: $dispatch,
     oldDispatchUrl: $old, envoyUrl: $envoy, natsUrl: $nats, releasedPlugin: $released,
     claude: $claude,
     plugin: ($work + "/plugin-head"), basePlugin: ($work + "/plugin-base"),
+    queueControlPlugin: ($work + "/plugin-queue-control"), noResponderDispatchUrl: $no_responder,
     home: ($work + "/home"), agentDir: ($work + "/agent"), sessionCwd: ($work + "/session"),
     tmp: ($work + "/tmp"), envoyTokenFile: ($work + "/envoy-token"),
     dispatchTokenFile: ($work + "/dispatch-token"), pidFile: ($work + "/omp.pids")
