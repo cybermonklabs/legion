@@ -1617,9 +1617,15 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // loop publishes one (publish), and the one it makes on a fresh read of the durable record rather
 // than on the cache. It answers whether this exact snapshot still holds the settlement right: the
 // claim of generation is on the record with the snapshot hash, as its holder last wrote it, the
-// record still hashes to it, and no settlement of it has been marked; and it answers the record it
-// read, which is the record the settlement is built from, so what is published is what the check
-// authorized. The read is the stream leader's (bus.KeyValue.GetFromLeader): a copy of a replicated
+// record still hashes to it, no settlement of it has been marked, and the record is still ready to
+// settle (settlementReady); and it answers the record it read, which is the record the settlement
+// is built from, so what is published is what the check authorized. Every publication needs that
+// readiness, one with no verify request too: an overflow writes the record as it stood, marked
+// Overflowed (atBounds), and a run of the merge window's own is left out of the snapshot (Hash),
+// so neither moves the snapshot or the Generation (applyCheckRun), and the claim alone would
+// still authorize a record that overflowed after it was taken, or one holding a run that has not
+// concluded, the window's own among them.
+// The read is the stream leader's (bus.KeyValue.GetFromLeader): a copy of a replicated
 // bucket that has not applied a reclaim, a takeover, or a re-arm that replaced the claimed
 // snapshot, would answer that the claim still holds, and the listener would publish a snapshot it
 // no longer has the right to. generation and hash are the claim's, as the claim's holder knows
@@ -1637,8 +1643,9 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // same episode that it found in the bucket when it took the claim (ask). requested is zero where
 // the holder waits on no request: a listener with ENVOY_CI_VERIFY off, and a claim that settles a
 // head again whose only change since its last published settlement is a merge window run
-// (resettles). That check is the one every listener before verify made, and now and debounce are
-// not read. An answer at or past requested authorizes however long after the request it came:
+// (resettles). Such a publication needs the checks above, readiness among them, and no more, and
+// now and debounce are not read.
+// An answer at or past requested authorizes however long after the request it came:
 // Dispatch reads a request's revision before it reads GitHub, so such an answer read GitHub after
 // a request written after the episode's claim was first taken. Anything that read brought that
 // changed the record, but a run of the merge window's own (applyCheckRun), moved its Generation
@@ -1657,8 +1664,8 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // of the stream the bucket is held in now (read fresh, streamIdentity), so Dispatch read the head
 // from GitHub after the claim's request, in the stream the request is of; VerifiedRev below
 // the record's own revision, which holds of every answer of the record's stream, since the
-// answer's write lands after the request it answers; and the record still ready to settle
-// (settlementReady) on what that read merged into it. A webhook the listener fails to write after
+// answer's write lands after the request it answers. So the readiness every publication needs is
+// read on what that read merged into the record. A webhook the listener fails to write after
 // this read, and a run GitHub creates after it, come after the settlement, as a run created after
 // a settlement always did: their observation re-arms the record when it lands, and the head
 // settles again, superseding this one. A merge window run that lands after this read and before
@@ -1679,11 +1686,12 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, claim
 		state.Claim.Generation == generation &&
 		state.Claim.Hash == hash &&
 		state.Claim.ClaimedAt == claimedAt &&
+		settlementReady(state) &&
 		state.Hash() == hash
 	if requested == 0 || !held {
 		return state, held, nil
 	}
-	if !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() || !settlementReady(state) {
+	if !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() {
 		return state, false, nil
 	}
 	read, cancel := context.WithTimeout(context.Background(), RecordWait)

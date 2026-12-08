@@ -10,8 +10,10 @@ body: |-
   The listener counts a check run as the merge window's own when its name is `merge-window` and
   the App named in the new setting `ENVOY_MERGE_WINDOW_APP_ID` posted it. Such a run takes no
   claim away from a head that waits on its verify answer and starts no new verify request, and on
-  a settled head it settles the head again with no verify request. A run of that name from another
-  App re-arms the head as before. Unset, the listener marks no run; Dispatch marks by
+  a settled head it settles the head again with no verify request. That settlement, as every
+  other, publishes only a record ready to settle: the listener refuses one marked overflowed, and
+  one that holds a run not yet concluded, the window's own among them. A run of that name from
+  another App re-arms the head as before. Unset, the listener marks no run; Dispatch marks by
   `DISPATCH_APP_ID` a window run its own read writes first, as after a webhook the listener lost;
   and a run keeps the mark it was first written with. A writer of an earlier release drops the
   mark, after which that run counts as an ordinary run, which costs at most one more verify round
@@ -26,8 +28,7 @@ body: |-
   with no pull request row, or one whose row cannot be read, counts as open. Every request still
   gets its full GitHub read.
   Before, each new `merge-window` run and each lapsed claim wrote a new verify request, and
-  Dispatch's answer to the earlier one counted for nothing. On 2026-12-07, 151 current heads of
-  open pull requests had no settlement 90 minutes after the listener first asked about them.
+  Dispatch's answer to the earlier one counted for nothing.
 time: 2026-12-08T00:13:53Z
 custom:
-    Issue: verify-wait-survives-window-runs
+    Issue: pr7838
