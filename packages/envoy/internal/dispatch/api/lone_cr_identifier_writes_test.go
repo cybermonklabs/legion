@@ -221,11 +221,14 @@ func TestIssueIdentifierWritesRefuseALoneCR(t *testing.T) {
 			if ptrText(record.FixCheck) != "k-ci" {
 				t.Fatalf("the record holds the fix_check %s, want k-ci", ptrText(record.FixCheck))
 			}
+			// Each further run is the first of an issue of its own. The issues' titles share no word,
+			// so the near-copy gate of the issue create refuses none of them.
+			titles := []string{"Gamma ledger rotation", "Orbit cache warmup"}
 			for index, sent := range lineEndingForms("k-ci") {
 				other := decodeBody[struct {
 					Key string `json:"key"`
 				}](t, wantStatus(t, "create an issue", dispatchRequest(t, steps, http.MethodPost, "/api/v1/issues", map[string]string{
-					"project": "LEG", "title": fmt.Sprintf("Another fix run's check %d", index),
+					"project": "LEG", "title": titles[index],
 				}, "alice"), http.StatusCreated)).Key
 				record := decodeBody[model.StepRecord](t, wantStatus(t, fmt.Sprintf("fix_check %q", sent),
 					commits(other, run(t, other), sent), http.StatusOK))

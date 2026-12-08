@@ -226,6 +226,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if definitions == nil {
 		definitions = []reviewer.Definition{}
 	}
+	lineFeedDefinitions(definitions)
 	id := uuid.NewString()
 	writer, question := "", ""
 	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer, true) {
@@ -356,11 +357,14 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	return err
 }
 
-// defineWords is a Define's selections, each trimmed, blank ones dropped, within the bounds.
+// defineWords is a Define's selections, each trimmed, blank ones dropped, within the bounds. A
+// selection is free text the definition's row and the person's word question keep, so it is read
+// with line feeds alone (pmdoc.LineFeeds), as a run's words are (going_routes.go), before it is
+// trimmed and counted.
 func defineWords(selected []string) ([]string, error) {
 	words := make([]string, 0, len(selected))
 	for _, word := range selected {
-		word = strings.TrimSpace(word)
+		word = strings.TrimSpace(pmdoc.LineFeeds(word))
 		if word == "" {
 			continue
 		}
@@ -376,6 +380,20 @@ func defineWords(selected []string) ([]string, error) {
 		return nil, errorf(apicode.DefinitionInput, "words names at most %d selections", defineSelectionsMax)
 	}
 	return words, nil
+}
+
+// lineFeedDefinitions writes each string of definitions, the words, the meaning and each link a
+// model wrote, with line feeds alone (pmdoc.LineFeeds), in place, as a write stores free text. It
+// runs before the definitions are marshalled: the encoded JSON holds a carriage return as the
+// escape \r, which a replace of its bytes would not find.
+func lineFeedDefinitions(definitions []reviewer.Definition) {
+	for i := range definitions {
+		definition := &definitions[i]
+		definition.Words, definition.Meaning = pmdoc.LineFeeds(definition.Words), pmdoc.LineFeeds(definition.Meaning)
+		for j, link := range definition.Links {
+			definition.Links[j] = pmdoc.LineFeeds(link)
+		}
+	}
 }
 
 // heldWords is the selections of words that own, an ask's own text (definedText), holds, in their

@@ -10,9 +10,10 @@ body: |-
   reasoning text. Every other free text a write stores uses line feeds too: issue titles, external
   link kinds, check-result surfaces, runs, negative controls and retraction reasons, constraint and
   risk fields, priority titles and owners, step rating reasons, artifact summaries, token names,
-  actor origins, search records, reply errors and quotes, anchor quotes and handoff bodies. A retry
-  or an expected title that names such a text an older write stored with a carriage return still
-  matches it.
+  actor origins, search records, reply errors and quotes, anchor quotes, handoff bodies, a
+  Define's selected words and the words, meanings and links of the definitions a model writes for
+  it. A retry or an expected title that names such a text an older write stored with a carriage
+  return still matches it.
   A write refuses an identifier that holds a lone carriage return, a CR that no line feed follows,
   with the field's existing 400 code, and stores nothing: the body actor's id where the credential
   proves no session, the session an agent acting for its person names in the body or in
