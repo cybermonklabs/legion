@@ -40,10 +40,16 @@ import (
 // the key and none a foreign key references, so it starts no ON UPDATE action) or a timeout
 // setting, and no earlier pending migration names graph_tuples but in such an insert, or names a
 // table the migration's writes can write (the relations it names, and the tables their triggers and
-// those tables' foreign-key actions write) but in a bounded write of it, and none makes a view or
-// makes or replaces a routine of a name the catalog holds (questionTriggersUnfired). An earlier
-// pending migration that can create or alter an event trigger unseen voids it too, since such a
-// statement can also change the table the census read.
+// those tables' foreign-key actions write) but in a bounded write of it, none makes a view or
+// makes or replaces a routine of a name the catalog holds, and, after one declares a routine of a
+// new name, none runs code the census does not read that can call it by that name: catalog code
+// of an unbounded reach, a write of a partitioned table or a parent of inheritance among it, whose
+// partitions' and children's code the census does not read, an operator of a name an operator
+// outside pg_catalog has, a cast to, a read of or a relation with a column of a type that is not
+// a built-in, a relation whose row type code outside the built-ins takes, or a default operator
+// class outside the built-ins (questionTriggersUnfired). An earlier pending migration that can
+// create or alter an event trigger unseen voids it too, since such a statement can also change
+// the table the census read.
 // Sizes and lock holders are still reported, holders still refuse, and no table above the limit is
 // counted: an exact count that large during a deploy is load for nothing.
 const CensusTableLimit int64 = 1 << 30

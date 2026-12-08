@@ -10,26 +10,46 @@ body: |-
   tables; an `update of` a generated column counts for every update) and through each `on delete`
   or `on update` foreign-key action of a key the catalog holds, to the end of the chain; a trigger
   off the reviewed list, a rule, and a default, check or policy that calls a routine outside
-  `pg_catalog` put every table in it. The reach of each later earlier-pending statement's writes
-  also follows the keys earlier pending statements add, each only from its declaration on, and an
-  unread key, a partition attachment, inheritance, `like` or `alter constraint` makes every such
-  reach unbounded. No earlier pending migration may name a table of the write set but in a
-  bounded write of it, create a view, or create or replace a routine of a name the catalog holds;
-  code it attaches to another table is admitted. A routine of a new name is refused where an
-  enabled event trigger of any event, a reviewed trigger that calls that name, or a later
-  earlier-pending statement that calls a routine outside `pg_catalog`, or `query_to_xml` and its
-  family, `ts_stat` or `ts_rewrite`, which run SQL given as text, reads a view or a row-security
-  table, or writes into such code can call it by name. A later earlier-pending statement may run
-  a pending routine only where it matches one of two reviewed shapes, the `language sql`
+  `pg_catalog` or one of `pg_catalog` that runs SQL, a domain's default or check among them, and a
+  partitioned table or a parent of inheritance, whose partitions' and children's code the census
+  does not read, put every table in it. The reach of each later earlier-pending statement's
+  writes also follows the keys earlier pending statements add, each only from its declaration on,
+  and an unread key, a partition attachment, inheritance, `like` or `alter constraint` makes every
+  such reach unbounded, and so does a write of a partition or an inheritance child while a pending
+  key with an action exists, or of a table to which a pending statement gives a column of a type
+  that is not a built-in of `pg_catalog`; after a pending rename of a column, each `update of`
+  trigger of its table counts for every update. No earlier pending migration may name a table of
+  the write set but in a bounded write of it, create a view, or create or replace a routine of a
+  name the catalog holds; code it attaches to another table is admitted. A routine of a new name
+  is refused where an enabled event trigger of any event, a reviewed trigger that calls that
+  name, or a later earlier-pending statement that calls a routine outside `pg_catalog`, or
+  `query_to_xml` and its family, `ts_stat` or `ts_rewrite`, which run SQL given as text, or
+  `pg_input_is_valid` or `pg_input_error_info`, which run a named type's input and domain checks,
+  in a statement or in a default or check it runs, reads a view or a row-security table, or
+  writes into such code can call it by name. Such a statement is also refused where it uses an
+  operator whose name an operator outside `pg_catalog` has, named or implied (`distinct`,
+  `order by`, `group by`, `union`), at once or through a stored expression a later write runs;
+  casts to, writes, reads, adds or alters a column of a type that is not a built-in of
+  `pg_catalog`, or names a relation with a column of such a type, or one whose row type a cast,
+  an operator or an operator class outside the built-ins takes; or runs while the catalog holds a
+  cast outside the built-ins between two built-in types or a default btree or hash operator class
+  outside them for a built-in type. The census reads a column's type from the catalog, or from
+  the pending `create table` or `add column` that makes it. A later earlier-pending statement may
+  run a pending routine only where it matches one of two reviewed shapes, the `language sql`
   functions of `20261130181700`, held whole and compared through Postgres's deparser, over a
   catalog whose `artifact_reviews` columns, built-ins and operators the shapes rest on are
-  `pg_catalog`'s own. Before a statement runs a shape, an earlier statement on that table may only
-  add a column with no default or a literal default, set a literal default, add a check of
-  reviewed columns and literals by built-in comparisons, or create a trigger the new-code rule
-  judges; a type change, row-level security, a rename, a drop, a create or a foreign key refuses
-  the shape. Every refusal names the earlier migration and its statement. The report line of a
-  table admitted for bounded writes now says which pending routines the census matched to its
-  reviewed shapes and which pending triggers the earlier writes do not run.
+  `pg_catalog`'s own; and `20261130181734`'s update, held whole the same way, where a pending
+  statement added `carries_version` as `pg_catalog.int4`, is the one statement whose operators
+  are read as those built-ins, while every rule of casts, column types and domains still judges
+  it. Before a statement runs a shape, an earlier statement on that table may only add a column
+  with no default or a literal default, set a literal default, add a check of reviewed columns
+  and literals by built-in comparisons, or create a trigger the new-code rule judges; a type
+  change, row-level security, a rename, a drop, a create or a foreign key refuses the shape.
+  Every refusal names the earlier migration and its statement, and a refusal for a type that is
+  not a built-in also names the casts, the domain checks and the calling domain defaults the
+  catalog holds for it. The report line of a table admitted for bounded writes now says which
+  pending routines the census matched to its reviewed shapes, which statement it matched to the
+  reviewed back-fill, and which pending triggers the earlier writes do not run.
 time: 2026-12-08T18:25:08Z
 custom:
     Issue: LINUX-3113
