@@ -446,46 +446,38 @@ type CIRecords struct {
 // the record holds passed, ci-ok, the check the harness's repository requires, among them, so a
 // head's record holds a passing run of each required check unless names fails it.
 func (c *CIRecords) Failed(head string, names ...string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	state := c.states[head]
-	if state.Checks == nil {
-		state.Checks = map[string]cistore.Check{}
-	}
-	for _, name := range append([]string{"ci-ok"}, names...) {
-		if _, known := state.Checks[name]; !known {
-			c.next.CheckRunID++
-			state.Checks[name] = cistore.Check{Name: name, CheckRunID: c.next.CheckRunID}
-		}
-	}
-	for name, check := range state.Checks {
-		check.Status, check.Conclusion = "completed", "success"
-		if slices.Contains(names, name) {
-			check.Conclusion = "failure"
-		}
-		state.Checks[name] = check
-	}
-	state.Generation++
-	state.Owner, state.Repo, state.SHA = "o", "r", head
-	c.states[head], c.absent[head], c.refused[head] = state, false, false
+	c.setChecks(head, "completed", "success", names)
 }
 
 // Running gives head's record a run of ci-ok, the check the harness's repository requires, that
 // has not completed, as GitHub starts a pushed head's checks: a record present again, every check
 // of which is still running. A later Failed completes each of its runs.
 func (c *CIRecords) Running(head string) {
+	c.setChecks(head, "in_progress", "", nil)
+}
+
+func (c *CIRecords) setChecks(head, status, conclusion string, failed []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state := c.states[head]
 	if state.Checks == nil {
 		state.Checks = map[string]cistore.Check{}
 	}
-	if _, known := state.Checks["ci-ok"]; !known {
-		c.next.CheckRunID++
-		state.Checks["ci-ok"] = cistore.Check{Name: "ci-ok", CheckRunID: c.next.CheckRunID}
+	ensure := func(name string) {
+		if _, known := state.Checks[name]; !known {
+			c.next.CheckRunID++
+			state.Checks[name] = cistore.Check{Name: name, CheckRunID: c.next.CheckRunID}
+		}
+	}
+	ensure("ci-ok")
+	for _, name := range failed {
+		ensure(name)
 	}
 	for name, check := range state.Checks {
-		check.Status, check.Conclusion = "in_progress", ""
+		check.Status, check.Conclusion = status, conclusion
+		if slices.Contains(failed, name) {
+			check.Conclusion = "failure"
+		}
 		state.Checks[name] = check
 	}
 	state.Generation++
@@ -718,32 +710,35 @@ func (h *Harness) Push(n int, head string) {
 // the pull request was queued.
 func (h *Harness) PushUnread(n int, head string) bool {
 	h.t.Helper()
-	h.mu.Lock()
-	h.heads[n].head = head
-	h.mu.Unlock()
-	var queued bool
-	h.GitHub.update(n, func(p *Pull) { queued, p.Head, p.Queued = p.Queued, head, false })
-	h.Deliver(h.pr(n, "synchronize"))
-	return queued
+	return h.push(n, head, false)
 }
 
 // PushUnstacked is Push with the listener's successful read of no stack at the new head.
 // Push keeps its default of sending no stack observation.
 func (h *Harness) PushUnstacked(n int, head string) {
 	h.t.Helper()
+	if h.push(n, head, true) {
+		h.Refresh()
+	}
+}
+
+func (h *Harness) push(n int, head string, unstacked bool) (queued bool) {
+	h.t.Helper()
 	h.mu.Lock()
 	h.heads[n].head = head
 	h.mu.Unlock()
-	var queued bool
 	h.GitHub.update(n, func(p *Pull) {
-		queued, p.Head, p.Queued, p.Stack = p.Queued, head, false, nil
+		queued, p.Head, p.Queued = p.Queued, head, false
+		if unstacked {
+			p.Stack = nil
+		}
 	})
 	payload := h.pr(n, "synchronize")
-	payload["stack_read"] = "true"
-	h.Deliver(payload)
-	if queued {
-		h.Refresh()
+	if unstacked {
+		payload["stack_read"] = "true"
 	}
+	h.Deliver(payload)
+	return queued
 }
 
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
@@ -780,7 +775,7 @@ func (g *GitHub) SetQueueState(n int, state string) {
 	g.queueStates[n] = state
 }
 
-// SetQueueOrder makes the next queue read report numbers in this order.
+// SetQueueOrder makes queue reads report numbers in this order until it is set to nil.
 // It changes no membership; nil restores the fake's default number order.
 func (g *GitHub) SetQueueOrder(numbers []int) {
 	g.mu.Lock()
@@ -808,7 +803,7 @@ func (h *Harness) DequeueMutation(n int) {
 		h.t.Fatal(err)
 	}
 	body, status, _, err := h.client.GraphQL(h.t.Context(), token,
-		`mutation($id:ID!){dequeuePullRequest(input:{pullRequestId:$id}){clientMutationId}}`,
+		`mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}`,
 		map[string]any{"id": fmt.Sprintf("PR_%d", n)})
 	if err != nil || status != http.StatusOK {
 		h.t.Fatalf("dequeue #%d: status %d, %v: %s", n, status, err, body)

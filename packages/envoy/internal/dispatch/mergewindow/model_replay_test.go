@@ -393,12 +393,9 @@ func TestStackJoinAgreesWithTheModel(t *testing.T) {
 // replayModelScenario compares every state of s and requires each state the script exists to reach.
 func replayModelScenario(t *testing.T, quint modelreplay.QuintRunner, s modelScenario, count *modelReplayCount) {
 	t.Helper()
-	traces := quint.Run(t, modelreplay.RunOptions{Main: modelScenarioFile, Module: s.module, Seed: "6540", Traces: 1, Samples: 1, Steps: s.steps})
-	if len(traces) != 1 || len(traces[0].States) != s.steps+1 {
-		t.Fatalf("the scripted run %s gave %d traces; want one of %d states", s.module, len(traces), s.steps+1)
-	}
+	trace := scriptedTrace(t, quint, modelScenarioFile, s.module, s.steps)
 	reached := make([]bool, len(s.reach))
-	replayModelVerdicts(t, traces[0], count, func(p modelPost) {
+	replayModelVerdicts(t, trace, count, func(p modelPost) {
 		for k, r := range s.reach {
 			reached[k] = reached[k] || r.reached(p)
 		}
@@ -445,6 +442,16 @@ func (g *replayGroup) hold() (release func()) {
 
 // wait waits for every replay run started.
 func (g *replayGroup) wait() { g.runs.Wait() }
+
+// scriptedTrace requires one complete run of module, including its start state.
+func scriptedTrace(t *testing.T, quint modelreplay.QuintRunner, main, module string, steps int) modelreplay.Trace {
+	t.Helper()
+	traces := quint.Run(t, modelreplay.RunOptions{Main: main, Module: module, Seed: "6540", Traces: 1, Samples: 1, Steps: steps})
+	if len(traces) != 1 || len(traces[0].States) != steps+1 {
+		t.Fatalf("the scripted run %s gave %d traces; want one of %d states", module, len(traces), steps+1)
+	}
+	return traces[0]
+}
 
 // sampledTraces is the sample opts names, each trace whole: as many traces as it asks for, each of its
 // steps and one state more. The model's stutter keeps a step enabled in every state, so a shorter
@@ -611,15 +618,12 @@ func modelVarsOf(t *testing.T, trace modelreplay.Trace) modelVars {
 // facts, and the replay reads this control for them (rankControls.of holds it to those facts).
 func modelStartControl(t *testing.T, quint modelreplay.QuintRunner) *modelControl {
 	t.Helper()
-	traces := quint.Run(t, modelreplay.RunOptions{Main: modelScenarioFile, Module: modelStartModule, Seed: "6540", Traces: 1, Samples: 1, Steps: 1})
-	if len(traces) != 1 || len(traces[0].States) != 2 {
-		t.Fatalf("the scripted run %s gave %d traces; want one of 2 states", modelStartModule, len(traces))
-	}
-	vars := modelVarsOf(t, traces[0])
+	trace := scriptedTrace(t, quint, modelScenarioFile, modelStartModule, 1)
+	vars := modelVarsOf(t, trace)
 	if vars.control == "" {
-		t.Fatalf("the scripted run %s records no rankControl among its variables %v", modelStartModule, traces[0].Vars)
+		t.Fatalf("the scripted run %s records no rankControl among its variables %v", modelStartModule, trace.Vars)
 	}
-	start, err := readControl(traces[0].States[0], vars.control)
+	start, err := readControl(trace.States[0], vars.control)
 	if err == nil && start == nil {
 		err = errors.New("the start records no rank control")
 	}
@@ -2265,6 +2269,19 @@ func (d *modelDecoder) ints(v modelreplay.Value, path string) []int {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// intList is the list v of ints, in its original order.
+func (d *modelDecoder) intList(v modelreplay.Value, path string) []int {
+	values, ok := v.(modelreplay.List)
+	if !ok {
+		d.failf("%s: want a list, got %T", path, v)
+	}
+	ns := make([]int, len(values))
+	for k, n := range values {
+		ns[k] = d.integer(n, fmt.Sprintf("%s[%d]", path, k))
+	}
+	return ns
 }
 
 // texts is the set v of strings, sorted.

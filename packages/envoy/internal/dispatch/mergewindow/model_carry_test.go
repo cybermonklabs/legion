@@ -171,12 +171,9 @@ func TestWindowCarryAgreesWithTheModel(t *testing.T) {
 	count := newCarryCount()
 	for _, s := range carryScenarios {
 		t.Run(s.module, func(t *testing.T) {
-			traces := quint.Run(t, modelreplay.RunOptions{Main: carryScenarioFile, Module: s.module, Seed: "6540", Traces: 1, Samples: 1, Steps: s.steps})
-			if len(traces) != 1 || len(traces[0].States) != s.steps+1 {
-				t.Fatalf("the scripted run %s gave %d traces; want one of %d states", s.module, len(traces), s.steps+1)
-			}
+			trace := scriptedTrace(t, quint, carryScenarioFile, s.module, s.steps)
 			reached := make([]bool, len(s.reaches))
-			replayCarry(t, origin, graph, traces[0], count, func(prev, next carryState) {
+			replayCarry(t, origin, graph, trace, count, func(prev, next carryState) {
 				for k, r := range s.reaches {
 					reached[k] = reached[k] || r.reached(prev, next)
 				}
@@ -228,7 +225,7 @@ func replayCarry(t *testing.T, origin *mergewindowtest.Origin, graph *carryGraph
 			}
 			count.taken(next.taken)
 		}
-		if err := d.compare(prev, next, at > 0, count); err != nil {
+		if err := d.compare(prev, next, count); err != nil {
 			return err
 		}
 		if at > 0 && seen != nil {
@@ -336,9 +333,12 @@ func decodeCarryState(s modelreplay.State, vars carryVars) (carryState, error) {
 	if d.err != nil {
 		return out, d.err
 	}
-	for name, f := range map[string]modelFacts{"GitHub's facts": out.facts, "Dispatch's records": out.recorded, "the facts shown": out.shown.facts} {
-		if err := carryScoped(f); err != nil {
-			return out, fmt.Errorf("%s: %w", name, err)
+	for _, source := range []struct {
+		name  string
+		facts modelFacts
+	}{{"GitHub's facts", out.facts}, {"Dispatch's records", out.recorded}, {"the facts shown", out.shown.facts}} {
+		if err := carryScoped(source.facts); err != nil {
+			return out, fmt.Errorf("%s: %w", source.name, err)
 		}
 	}
 	for _, p := range out.posts {
@@ -502,11 +502,9 @@ func carryStartable(s carryState) error {
 			return fmt.Errorf("#%d starts at head %d, carried from %v, resolutions after %v, which the replay builds no commits for", n, p.head, p.carriedFrom, p.resolvedFrom)
 		case p.factsHead != p.head || p.checksHead != p.head:
 			return fmt.Errorf("#%d starts with facts at %d and checks at %d, not its head %d", n, p.factsHead, p.checksHead, p.head)
-		case slices.ContainsFunc(sortedKeys(p.checkResults), func(c string) bool {
-			return p.checkResults[c] != modelPassed && p.checkResults[c] != modelFailed
-		}):
+		case !settledChecks(p.checkResults):
 			return fmt.Errorf("#%d starts with check results %v, of which the harness settles only passed and failed", n, p.checkResults)
-		case len(p.rank.blocks) > 0 || p.rank.finished || !p.rank.known || p.rank.hasIssue && !modelProjectRule.MatchString(p.rank.project):
+		case len(p.rank.blocks) > 0 || p.rank.finished || !writableRank(p.rank):
 			return fmt.Errorf("#%d starts at a rank the replay does not write: %+v", n, p.rank)
 		}
 	}
@@ -648,14 +646,6 @@ func (d *carryDriver) build(taken carryTaken) string {
 	return sha
 }
 
-// approveAt gives an approval record of pull request number at commit by a fresh reviewer, as windowDriver.approve
-// does: none is carryMaker, so each is an independent read of each merge.
-func (d *carryDriver) approveAt(number int, commit string) {
-	d.t.Helper()
-	d.reviews++
-	d.h.ApproveAs(number, "reviewer-"+strconv.Itoa(d.reviews), commit)
-}
-
 // step drives one step of a trace: the model's action taken, as GitHub, Dispatch and the window take it. A lost event
 // changes GitHub alone (Harness.Lose).
 func (d *carryDriver) step(taken carryTaken) error {
@@ -723,27 +713,22 @@ func (d *carryDriver) latest() map[int]mergewindowtest.PostedCheckRun {
 // compare runs every assertion of a state: the model's conflict answers, GitHub's merge queue and the dequeue calls
 // the fake GitHub took, Dispatch's records, the check run at each head, each pull request's readiness at each head
 // the model posts at, and, where the model owes no evaluation, that one more pass of the evaluator posts nothing.
-// prev is the state before the step, where stepped.
-func (d *carryDriver) compare(prev, next carryState, stepped bool, count *carryCount) error {
+// prev is the state before the step.
+func (d *carryDriver) compare(prev, next carryState, count *carryCount) error {
 	refreshed := d.refreshed
 	d.refreshed = nil
 	var differences []error
 	if !reflect.DeepEqual(next.facts.conflicts, next.recorded.conflicts) {
 		differences = append(differences, fmt.Errorf("the model's conflict answers are %v on GitHub's facts and %v in Dispatch's records; the replay's base never moves", next.facts.conflicts, next.recorded.conflicts))
 	}
-	if dequeued := d.h.GitHub.Dequeues(); len(dequeued) > 0 {
-		differences = append(differences, fmt.Errorf("the window took %v out of GitHub's merge queue with a dequeue call; no step of the window removes a queued pull request", dequeued))
+	if err := d.noDequeues(); err != nil {
+		differences = append(differences, err)
 	}
-	var queue []int
-	for _, n := range sortedKeys(next.facts.prs) {
-		if next.facts.prs[n].queued {
-			queue = append(queue, n)
-		}
-	}
+	queue := queuedNumbers(next.facts.prs)
 	if got := d.h.GitHub.Queue(); !slices.Equal(got, queue) {
 		differences = append(differences, fmt.Errorf("GitHub's merge queue holds %v, and the model's %v", got, queue))
 	}
-	if refreshed != nil && stepped {
+	if refreshed != nil {
 		differences = append(differences, refreshed.preserved(prev.recorded))
 	}
 	snapshot, err := d.h.Evaluator.Load(d.t.Context(), mergewindowtest.Repo, d.h.Clock.Now())
@@ -768,8 +753,8 @@ func (d *carryDriver) compareRecords(s mergewindow.Snapshot, recorded modelFacts
 	if s.Unread != "" {
 		return fmt.Errorf("GitHub is unread as a whole (%s), which the model leaves out", s.Unread)
 	}
-	if s.BaseSHA != d.graph.main {
-		return fmt.Errorf("the base is %s, and the model's base 0 is the replay's main, %s", s.BaseSHA, d.graph.main)
+	if s.BaseSHA != d.base {
+		return fmt.Errorf("the base is %s, and the model's base 0 is the replay's main, %s", s.BaseSHA, d.base)
 	}
 	code := map[int]mergewindow.PullRequest{}
 	for _, p := range s.PullRequests {
@@ -803,17 +788,10 @@ func (d *carryDriver) comparePull(p mergewindow.PullRequest, m modelPull) error 
 	if queueUnread || p.QueueStay || p.Queued != m.queued {
 		return fmt.Errorf("queued %t with its queue place unread %t and a queue stay %t, and the model's records queued %t", p.Queued, queueUnread, p.QueueStay, m.queued)
 	}
-	var approvals []int
-	for _, a := range p.Approvals {
-		c, ok := d.label(a.Commit)
-		if !ok {
-			return fmt.Errorf("an approval at %s, which is no model commit", a.Commit)
-		}
-		if !slices.Contains(approvals, c) {
-			approvals = append(approvals, c)
-		}
+	approvals, err := approvedCommits(p, d.label)
+	if err != nil {
+		return err
 	}
-	slices.Sort(approvals)
 	if !slices.Equal(approvals, m.approvals) {
 		return fmt.Errorf("approved at %v, and the model's records at %v", approvals, m.approvals)
 	}
@@ -827,15 +805,8 @@ func (d *carryDriver) comparePull(p mergewindow.PullRequest, m modelPull) error 
 			return fmt.Errorf("checks at %s; the model's at %d", p.ChecksHead, m.checksHead)
 		}
 		if !none {
-			for _, result := range []struct {
-				name   string
-				checks []string
-			}{{modelPassed, p.PassedChecks}, {modelRunning, p.RunningChecks}, {modelFailed, p.FailedChecks}} {
-				names := slices.Clone(result.checks)
-				slices.Sort(names)
-				if !slices.Equal(names, m.checksWith(result.name)) {
-					return fmt.Errorf("checks at %s with %v %s; the model's at %d with %v", p.ChecksHead, names, result.name, m.checksHead, m.checkResults)
-				}
+			if err := compareCheckResults(p, m); err != nil {
+				return err
 			}
 		}
 	}

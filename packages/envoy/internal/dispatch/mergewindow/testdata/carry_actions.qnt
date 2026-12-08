@@ -96,9 +96,6 @@ module carryActions {
   // The next step of SCRIPT.
   action scripted = all { phase < SCRIPT.length(), take(SCRIPT.nth(phase)), phase' = phase + 1 }
 
-  // No step: the model's state stays as it is.
-  action idle = all { take({ ...started, kind: "idle" }), phase' = phase }
-
   // Any step the replay drives. An approval, a dismissal and a checks event are delivered or lost, as the model's own
   // loss budget allows (merge_window.qnt, lossAllowed); a push goes to any head, of which take admits a fresh one.
   action sampled = {

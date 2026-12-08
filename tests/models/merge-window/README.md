@@ -2,7 +2,7 @@
 
 This Quint model separates the rule for a merge-window verdict from the evaluator that posts it. The evaluator computes from the facts Dispatch has recorded, and those facts can lack a lost GitHub event, so a posted verdict can be stale. Every safety property is checked against **every current posted verdict**, which is a post whose recorded facts equal the window's inputs as they are. The accepted race deliberately ignores that observation boundary.
 
-The modeled production package is `packages/envoy/internal/dispatch/mergewindow`. The pure verdict is `Evaluate(Snapshot, Answers)` in `window.go`, and `mergewindowtest/harness.go` is the runtime harness. This is a design model, not a proof of the Go implementation. No Quint property has a binding Go test yet. The manifest registers four Go properties, whose tests are in `model_replay_test.go` and `model_sequence_test.go`: `TestVerdictAgreesWithTheModel`, `TestWindowSequenceAgreesWithTheModel`, `TestCapturedTraceIsAcceptedByTheModel` and `TestConflictOnlySampleTakesEveryNonOrderEvent`. Known rank failures are counted separately from agreements; the scoped replay results do not claim full conformance ("Trace contract for the Go replays").
+The modeled production package is `packages/envoy/internal/dispatch/mergewindow`. The pure verdict is `Evaluate(Snapshot, Answers)` in `window.go`, and `mergewindowtest/harness.go` is the runtime harness. This is a design model, not a proof of the Go implementation. No Quint property has a binding Go test yet. The manifest registers seven Go properties, whose tests are in `model_replay_test.go`, `model_sequence_test.go`, `model_captail_test.go` and `model_carry_test.go`: `TestVerdictAgreesWithTheModel`, `TestWindowSequenceAgreesWithTheModel`, `TestCapturedTraceIsAcceptedByTheModel`, `TestConflictOnlySampleTakesEveryNonOrderEvent`, `TestStackJoinAgreesWithTheModel`, `TestWindowCapTailAndNeverReadAgreeWithTheModel` and `TestWindowCarryAgreesWithTheModel`. Known rank failures are counted separately from agreements; the scoped replay results do not claim full conformance ("Trace contract for the Go replays").
 
 Explicit merge order was removed by the owner's decision of 2026-12-06: "B after A" uses only `blocked_by` and stacks (dispatch://INFRA-6534/ask/1c67ca3e-5708-49d7-ba60-100d8f7aad3c; dispatch://INFRA-6540/artifact/plan-md, task `model`, "Decision of 2026-12-06: no explicit merge order"). Its facts, actions, inheritance, properties, faults, replay and census rows are removed. All other checks keep their selectors, bounds, samples, seeds, heaps, timeouts and fairness.
 
@@ -30,7 +30,7 @@ A model comment `plan-window:N` cites line N of the window plan at version 6, th
   The manifest checks it from `boundedInit` with `depthOne`, `depthTwo` and `depthThree`, through the aliases it declares ("Every original check and where it runs").
 - `temporal_scenarios.qnt`: two four-request fixtures for the temporal co-violations of the approval-only and window-dequeues faults.
   The manifest checks the temporal properties on each fixture, from its own init and step, through the aliases it declares.
-- `faults/`: seventeen physical model patches and five `code-*.patch` of the window's production code, registered as 65 faults ("Planted faults"): 60 on model properties and five on the Go replays. The root R4 list names eleven semantic faults; recovered stack faults and registrations at multiple scopes remain separate from that list.
+- `faults/`: 22 physical model patches and 12 `code-*.patch` of the window's production code, registered as 86 faults ("Planted faults"): 75 on model properties and 11 on the Go replays; the twelfth `code-*.patch`, `code-carry-needs-no-independent-read.patch`, is a diagnostic that no fault registers. The root R4 list names eleven semantic faults; the five faults added for the holds that had none, recovered stack faults and registrations at multiple scopes remain separate from that list.
 - `controls/`: the seventeen definition controls, each a patch of one definition of `merge_window.qnt`, and one control of the Go replays' allowance of known rank failures, a patch of the window's production code ("Definition controls").
 - `traces/accepted-race.itf.json`: the canonical two-transition lost-enqueue trace in Informal Trace Format (ITF), with `merge_window_full::W::state` and `transitions`. `traces/accepted-race-original.itf.json` preserves the historical JSON values, source metadata, `enterAny` actions and choices as an archival control; only its whitespace follows the repository formatter. It is not a replay input of the current schema.
 - The replay-only `rankControl` metadata records the model's own verdicts under the window's code's rank (`CODE_RANK`) and the three rules between it and the model's (`rankControlAt`). `model_rank_replay_test.go` checks the real comparator against actual model and `Needed`/`Evaluate` results, including unrelated member, head, queue and Dispatch-record errors beside a known rank failure, and holds the allowance of known rank failures to the base (`TestKnownRankFailuresCloseOnTheOneRank`).
@@ -277,7 +277,7 @@ They are not enough for a proof: from `inductiveInit`, with zero steps, one step
 
 ## Properties and implementation boundary
 
-Every Quint row below is **design-only**: no Quint property has a binding Go test at this revision. The four Go rows are properties of their own, with tests in the window's package (`model_replay_test.go`, `model_sequence_test.go`).
+Every Quint row below is **design-only**: no Quint property has a binding Go test at this revision. The seven Go rows are properties of their own, with tests in the window's package (`model_replay_test.go`, `model_sequence_test.go`, `model_captail_test.go`, `model_carry_test.go`).
 
 R8 turns off every hold that keeps a request out of the queue while the repository gives way. So the properties of those holds read a current post outside a give-way (`holdChecked`: `holdersReady`, `holdersHigher`, `holdersConflict`, `highestNeverHeld`, `stackNeverHoldsItself`, `queuedConflictNeverFree`, `capRespected`, `capByRank`). `entryRespectsCurrent` compares an entry with the definitions, which give way too. `windowNeverDequeues` holds during a give-way as well, and `giveWayOnlyPastReadGap` reads every current post.
 
@@ -347,6 +347,30 @@ GitHub's and a person's removals are environment actions and do not pass through
 - `Needed`: relevant pairs are read from the abstract answer relation. Worker-query batching and evaluation order are not checked against the Go query planner.
 - GitHub's group results are chosen freely, not proved from CI execution. These are gaps: batch timers, minimum group sizes, rebuilding optimizations, actual Git trees, GitHub's removal of a request that stops meeting another requirement, and the special merge-group check run. `windowNeverDequeues` permits the one modeled tail removal when the cap first applies. It forbids other direct window removals, not GitHub's external removals.
 - Every connection to production is a gap until its Go binding test exists. Passing model checks do not prove that the evaluator runs, that the reconcile timer fires, or that the GitHub adapter makes no dequeue call.
+
+**What the Go replays bind to the window's code, and what stays not bound** (the implementation side, kept apart from the design checks above; no row below is a proof of the code beyond the states its replay compares).
+Each bound path has a replay that drives the real effects and a code fault that makes the replay fail:
+
+| Production path | Replay | Code fault the replay catches |
+| --- | --- | --- |
+| The verdict function (`Needed`, `Evaluate`, `Ready`) on the model's posted facts | `TestVerdictAgreesWithTheModel` | `code-board-order-reversed`, `code-approval-alone`, `code-base-conflict-ready` |
+| The evaluator, the reconcile pass and the queue handling, step by step, and a captured trace | `TestWindowSequenceAgreesWithTheModel`, `TestCapturedTraceIsAcceptedByTheModel` | `code-reconcile-returns-before-read`, `code-window-dequeues` |
+| `joinsStack` | `TestStackJoinAgreesWithTheModel` | `code-stack-join-skipped` |
+| The queue cap in a real pass (`QueueCaps.Apply`), the one tail removal (`ReadWindowTail`, `TailRemovals`, GitHub's dequeue mutation) and the never-read give-way (`GiveWayUnreadSince`) | `TestWindowCapTailAndNeverReadAgreeWithTheModel` | `code-tail-removes-building`, `code-tail-ignores-cap`, `code-cap-not-applied`, `code-never-read-no-give-way` |
+| The approval carry across a merge of the base (`Evaluator.carry`), with the real forward-merge proofs | `TestWindowCarryAgreesWithTheModel` | `code-carry-across-resolution` |
+
+Not bound, and so no implementation proof:
+
+- **The independent-read gate of the carry** (`approvalCoverage`). Replacing it with a ready result leaves the carry replay green (`code-carry-needs-no-independent-read.patch`, 135 states, 516 agreements): with independent reviewers, a standing clean suffix already holds every resolution the gate checks. Maker approvals and a missing account link are not modeled.
+- **Which role calls the tail plan, and when.** The cap-tail replay supplies the moment the plan is read; it does not prove that a production role reads it once, or at the right time.
+- **Merge and eject effects, and merge-group check verdicts**: the queue's build and result states are compared, but the check a group posts is not.
+- **Failed, torn or hidden queue reads and unknown queue states**: the new replays' vocabulary has none, and the sequence replay forbids every dequeue it does not drive.
+- **Cap admission and give-way with stacks, shared heads, equal ranks or conflicts**, and a change or removal of an existing cap: the cap-tail fixtures have distinct ranks, no conflicts and one cap setting.
+- **The conflict-pair computation**: the carry replay's answers come from the model-backed stand-in, and only the forward-merge proofs use the real Git worker. The sequence replay's worker also uses no Git.
+- **Check summary text, truncation and the moving numbers of a cap wait**: posted checks are compared by conclusion, title kind and holder, as in the sequence replay.
+- **Base conflicts, lost pushes, moved bases and unread facts in the carry replay**: its decoder refuses them.
+- **Property predicates**: the replays never read a post's staleness or a give-way's vacuity conditions, which have no counterpart in the code.
+- **Rank order**: the known rank failures stay counted apart and never as agreement until INFRA-6648's change is on the base.
 
 Events and the reconcile are coarser than the code in these ways. Each names the property it weakens:
 
@@ -529,23 +553,24 @@ The Go replays use `modelreplay.Quint(t).Run(t, modelreplay.RunOptions{...})` an
 
 The manifest entry `merge-window` in [`../manifest.json`](../manifest.json) has these parts:
 
-- **Properties.** 180 Quint properties and 4 Go properties.
+- **Properties.** 180 Quint properties and 7 Go properties.
   - The 21 non-temporal properties (12 holds, 2 violates and 7 witnesses) name `depths: ["deep"]` and no stage: at `deep` the simulator checks each on `merge_window_full`, and TLC checks the violates and witnesses on `merge_window_deep`, at that depth's bounds. The 12 holds' `exhaustive` rows come from their induction proofs on `merge_window_deep` instead ("Results from induction and from TLC").
   - Their 21 `<p>AtCi` aliases in `merge_window_checks` name `stage: simulate` and `depths: ["ci"]`: the fast check's simulator decides each on the fifteen fixtures, and so its planted faults. TLC never runs them, so no exhaustive baseline can leave a simulated fault without a result.
   - The 9 temporal ones name `stage: exhaustive` and a selector on a module of `merge_window_fast.qnt`, so every depth checks them on one small instance ("The fast check at `ci`"). The `deep` depth checks the same bodies on the full environment, on the fixtures and on the scenarios through the aliases below.
   - 129 properties run at `deep` alone with their own selectors ("Every original check and where it runs"). Each names `depths: ["deep"]`.
-- **Faults.** 65 planted fault registrations ("Planted faults"):
+- **Faults.** 86 planted fault registrations ("Planted faults"):
   - the 13 original faults and the three of the queue cap and the read gap (`no-cap`, `cap-lowest-first`, `early-give-way`), each on the property it names. The 12 of a non-temporal property run at `deep` on the original property, simulated on `merge_window_full` and by TLC on `merge_window_deep`, with the observation matrix `24137c8d` gave three of them (`unread-as-none`, `ignore-conflicts`, `no-queue-hold`), in which `ignore-conflicts` now permits a co-violation of `entryRespectsCurrent` ("Planted faults"), and one permitted co-violation of `entryRespectsCurrent` for each of the three new ones; `approval-only` and `window-dequeues` run at `ci` on `holdersReadyAtCi` and `windowNeverDequeuesAtCi`, as they did there. The four of a temporal property run at both depths on the fast instances;
   - 10, `<fault>-at-ci`, that plant the patch of each other fault of a non-temporal property on its `<p>AtCi` alias, so the fast check runs every fault of a model property;
   - 3, `<fault>-at-deep`, that plant `shared-head-per-member` (with its matrix), `no-inheritance` and `same-stack-alias-deadlock` on `topReachesQueueDeep` at the depth's 300-second fault bound, the run `24137c8d` gave each on the full environment;
   - 18 that plant the same patches on the selector properties of the original rows (15) and of the cap-and-gap fixtures (3), at `deep`;
   - 7, `<fault>-on-fixtures`, that plant the patch of each original fault with an observation matrix on the fixtures at `deep`, and carry that matrix ("Fault co-violations: the complete historical observation matrix").
-  - 5 that plant `code-*.patch` changes of production code on `verdictAgreesWithTheModel` and `windowSequenceAgreesWithTheModel`, at both depths.
+  - 11 that plant `code-*.patch` changes of production code: `verdictAgreesWithTheModel` and `windowSequenceAgreesWithTheModel` (five, at both depths), `stackJoinAgreesWithTheModel` (one), `windowCapTailAndNeverReadAgreeWithTheModel` (four) and `windowCarryAgreesWithTheModel` (one), each on its Go replay's property at both depths. `code-carry-needs-no-independent-read.patch` registers no fault: the carry replay passes with it, so it is not bound ("Planted faults").
+  - 15 for the five faults added for the holds that had none (`reconcile-dequeues`, `lower-rank-holds`, `entry-collapses-race`, `entry-never-queues`, `never-release-holder`), three each: the first three at `ci` on the `<p>AtCi` aliases and the two temporal ones on `merge_window_fast_holder` at both depths; `<fault>-on-fixtures` at `deep` with 1,800 seconds, `lower-rank-holds` and `never-release-holder` carrying observations; and `<fault>-deep` on the full environment.
   - 6 for `base-conflict-ready` and `carry-across-resolution`: each on `holdersReadyAtCi` at `ci`, on `holdersReadyDeep` at `deep` with the unchanged 300-second default fault bound, and as `<fault>-on-fixtures` on `holdersReadyOnFixtures` at `deep` with 1,800 seconds and its observation universe below. These are additions, not replacements of legacy registrations.
   A fault registered more than once with one patch, on a base property and on an alias, is the same semantic fault checked at more than one scope; "Planted faults" lists each registration and its scope, and none stands in for another.
 - **Code.** `code` is `packages/envoy/internal/dispatch/mergewindow`. `code-reconcile-returns-before-read` patches `packages/envoy/internal/dispatch/delivery/window_reconcile.go`, outside `code`: the sequence replay's Go tree holds it as a package dependency, and the command's `reads` names it as a fault patch target, which the data of `//.github/ci/jobs:formal-models_steps` holds, exported by `packages/envoy/internal/dispatch/delivery/BUILD.bazel`.
 - **`ci` depth, the fast check.** It alone holds a merge. CI runs it with `--enforce-limit`, one job per leg, and each leg must end within the 5-minute `limit` ("The fast check at `ci`").
-  - Four legs: `simulate` runs `typecheck` and `simulate`, and so every fault the simulator catches; `exhaustive` runs `typecheck` and `exhaustive`, and so every TLC check and the faults of the temporal properties; `tests` runs `typecheck` and `test`; `go` runs only `go-tests`, including the five code faults.
+  - Four legs: `simulate` runs `typecheck` and `simulate`, and so every fault the simulator catches; `exhaustive` runs `typecheck` and `exhaustive`, and so every TLC check and the faults of the temporal properties; `tests` runs `typecheck` and `test`; `go` runs only `go-tests`, including the eleven code faults.
   - `simulate` samples `merge_window_checks`, the fifteen fixtures: seed 6540, 2,000 samples of 15 steps.
   - `exhaustive` runs TLC only on the temporal instances of `merge_window_fast.qnt`, with 1 worker and a 3 GiB heap, so a 4-core runner runs four checks at once. Each run and transpile has 240 seconds. The stage's own entry (`merge_window_fast_holder`) checks no property without a selector, since every property without one is `deep` alone.
   - The `test` stage runs `merge_window_test.qnt`, `merge_window_fast_test.qnt`, the guard of the fast instances' literal starts ("Literal starts"), and `merge_window_deep_test.qnt`, the regressions of the inductive invariants ("Induction predicate and finite carriers"), at the depth's 2,000 samples.
@@ -566,15 +591,15 @@ The bounds stay as registered; no bound and no observation is cut to fit a Job (
 
 The `ci` depth is the check that holds a merge (the plan's decision of 2026-12-05, part 1).
 CI runs each leg as `run merge-window --depth ci --leg <leg> --enforce-limit`, a job of its own on GitHub's `ubuntu-24.04-arm` runner (4 vCPU, 16 GB), and each leg must end within the 5-minute `limit`.
-It runs every planted fault of a model property (18, each once: 14 by simulation and 4 on temporal instances) and the five code faults, every witness and every Go conformance test, the types and the `quint test` cases.
+It runs every planted fault of a model property (23, each once: 17 by simulation and 6 on temporal instances) and the eleven code faults, every witness and every Go conformance test, the types and the `quint test` cases.
 It is no proof: every original row runs at `deep` with its registered bound ("Every original check and where it runs").
 
 | Leg | Stages | Checks |
 | --- | --- | --- |
-| `simulate` | `typecheck`, `simulate` | The 21 `<p>AtCi` aliases (12 holds, 2 violates, 7 witnesses) on the fifteen fixtures by the simulator alone, and the 14 faults of model properties that the simulator catches |
-| `exhaustive` | `typecheck`, `exhaustive` | The 9 temporal properties on their instances by TLC, and the 4 faults of temporal properties |
+| `simulate` | `typecheck`, `simulate` | The 21 `<p>AtCi` aliases (12 holds, 2 violates, 7 witnesses) on the fifteen fixtures by the simulator alone, and the 17 faults of model properties that the simulator catches |
+| `exhaustive` | `typecheck`, `exhaustive` | The 9 temporal properties on their instances by TLC, and the 6 faults of temporal properties |
 | `tests` | `typecheck`, `test` | The `quint test` cases of `merge_window_test.qnt`, of `merge_window_fast_test.qnt`, the guard of the four literal starts ("Literal starts"), and of `merge_window_deep_test.qnt`, the regressions of the inductive invariants, at 2,000 samples, seed 6540 |
-| `go` | `go-tests` | The four Go replays, two requiring PostgreSQL, then five code faults, each its replay run again on a patched tree after a passing baseline |
+| `go` | `go-tests` | The seven Go replays, four requiring PostgreSQL, then eleven code faults, each its replay run again on a patched tree after a passing baseline |
 
 The other three legs typecheck the same model entries, so the Go-only leg does not repeat that work.
 
@@ -627,10 +652,10 @@ A temporal property cannot be simulated (`manifest.Property.ChecksStage` keeps i
 | `code-never-read-no-give-way` | `windowCapTailAndNeverReadAgreeWithTheModel` | the same registered replay | 2026-12-08 at `92488f12`, isolated patched copy: apply check exit 0; replay exit 1 at scripted state 4 (`evaluate`): the real evaluator keeps a failing Not judged check where the model gives way with a passing one; the unpatched replay exit 0 |
 | `code-carry-across-resolution` | `windowCarryAgreesWithTheModel` | `go-tests`: `TestWindowCarryAgreesWithTheModel` | 2026-12-08 at `92488f12`, isolated patched copy: apply check exit 0; replay exit 1 at state 4 (`evaluate`): the real evaluator's line says the request is approved and carried across merges of the base, where the model's pull request is not ready; three traces stopped at differences after 115 states compared; the unpatched replay exit 0 |
 
-The simulator times are this revision's, from `run merge-window --depth ci --stage simulate --jobs 2` on 2026-12-06 in a development pod (2 CPUs), each the whole check, about 10 s of which is Quint's start: the 15 holds gave no violation in 77.4 s, every witness was observed in 29.6 s, `noRaceAtCi` and `noRaceInTwoTransitionsAtCi` were violated in 12.2 s and 13.1 s, and each fault above was caught; the simulate stage took 77.6 s and the faults 130.5 s, 208.1 s in all at 2 slots ("Results at this revision").
+The simulator times are archived, from `run merge-window --depth ci --stage simulate --jobs 2` on 2026-12-06 in a development pod (2 CPUs), before the later changes of root spec v41 and the faults added since, each the whole check, about 10 s of which is Quint's start: the 15 holds gave no violation in 77.4 s, every witness was observed in 29.6 s, `noRaceAtCi` and `noRaceInTwoTransitionsAtCi` were violated in 12.2 s and 13.1 s, and each fault above was caught; the simulate stage took 77.6 s and the faults 130.5 s, 208.1 s in all at 2 slots ("Results at this head" has this head's own legs).
 The `tests` leg took 151 s in the same pod on 2026-12-06 after the literal starts (`run merge-window --depth ci --stage typecheck --stage test --jobs 2`): the types 13.2 s and 16.8 s, then `merge_window_test.qnt` in 130.2 s beside `merge_window_fast_test.qnt` in 22.4 s, every case passing.
 The `exhaustive` leg passed twice at `bef502d6` in a build Job (amd64, 4 CPUs, 16 GiB, `--jobs 4`): 171.0 s without `--enforce-limit`, then 161.4 s with it.
-Each run decided all 11 temporal rows and caught all five temporal faults, with no FAIL, NORESULT or NOTRUN.
+Each run decided every row of the leg, the nine temporal properties and the four temporal faults that the manifest then registered at `ci` (`own-push-only`, `shared-head-per-member`, `no-inheritance` and `same-stack-alias-deadlock`), with no FAIL, NORESULT or NOTRUN.
 The table's TLC times come from the enforced run, with the literal starts below.
 These are build-cluster measurements, not measurements of the arm64 CI runner.
 
@@ -971,7 +996,7 @@ A fault of a non-temporal property runs at `deep` on the original property, as a
 The faults of the 24 holds with `induction` read the hold's induction row as their unpatched `exhaustive` baseline, and each still runs TLC from `init` and `step` on its patched tree ("Results from induction and from TLC").
 Each of the three new faults violates its property on the old rule's own terms: `no-cap` is the rule before R26; `cap-lowest-first` and `early-give-way` change one comparison of the rule. `capFullTest`, `capByRankTest` and `giveWayAfterGapTest` failed on the evaluator before it applied the cap and the give-way ("Results at this revision").
 
-The five `code-*.patch` change the window's production code, not the model. Each is a fault of the Go replay that must catch it, at both depths, and the runner runs it in `go-tests`, the replay again on a tree with the patch:
+The eleven registered `code-*.patch` change the window's production code, not the model. Each is a fault of the Go replay that must catch it, at both depths, and the runner runs it in `go-tests`, the replay again on a tree with the patch:
 
 | Fault (patch) | Changes | Named property | What it breaks |
 | --- | --- | --- | --- |
@@ -1029,7 +1054,7 @@ The other two observations must hold; no new temporal observation or induction r
 Every existing co-violation reason is unchanged, and so are the original observation matrices, but for the co-violation of `entryRespectsCurrent` that `ignore-conflicts` now permits.
 An exhaustive observation of an original temporal property names that property's fixture alias, `<p>OnFixtures`, whose start holds the remaining fixtures and those of the queue cap and the read gap; one of a scenario names the scenario's alias as before. A simulate observation names the original property, which the `deep` depth samples on `merge_window_full`, as the matrix's "simulator" column did.
 A must-hold observation that the patched model violates fails the run, and a permitted co-violation that stays clean is reported as not observed.
-Sixteen registrations carry at least one permitted co-violation. The other 49 registrations carry no `checks`, so each checks only the property it names.
+Eighteen registrations carry at least one permitted co-violation: the sixteen earlier ones, `lower-rank-holds-on-fixtures` and `never-release-holder-on-fixtures`. `entry-never-queues-on-fixtures` carries one must-hold observation (`staleBecomesCurrent`) and no permitted co-violation. The other 67 registrations carry no `checks`, so each checks only the property it names.
 
 ### Definition controls
 
@@ -1106,13 +1131,13 @@ quint test merge_window_test.qnt --main=merge_window_test --backend=rust --seed=
 Before the correction, the test exited 1 with `Error [QNT508]: Assertion failed` at `inspect(and { holdersHigher, holdersConflict, stackNeverHoldsItself })`, after the conditional held/queued-state assertion.
 Its seed line was `Use --seed=0x198c --match=unreadMemberJudgedAtOwnRankTest to repeat.`
 After the correction, the same command exited 0: `ok unreadMemberJudgedAtOwnRankTest passed 2000 test(s)`.
-Both changed Quint files typechecked, the two literal-start generator runs were byte-identical to each other and the committed file, manifest validation passed, `reads` matched the committed file, and all 33 control/fault patches passed `git apply --check`.
+Both changed Quint files typechecked, the two literal-start generator runs were byte-identical to each other and the committed file, manifest validation passed, `reads` matched the committed file, and the 33 patches of that run's loop passed `git apply --check`. The directory held 40 patches then (22 fault patches and 18 controls), so the loop did not cover every one; the loop in "Results at this head" covers every patch.
 `go -C tools run ./models/cmd/models run merge-window --depth ci --leg tests --jobs 1` passed both test files at 2,000 samples, seed 6540.
 The three sound-model simulations and the two `ignore-conflicts` simulations at 50,000 samples of 30 steps were deferred to a builds Job; no result for those full-bound runs is claimed here.
 
 ### Root spec v41: rank and readiness
 
-The local rank/readiness checks use Quint 0.35.0, Rust evaluator 0.8.0, seed 6540 and the existing bounds. All thirteen Quint files typechecked; the sequence-scenario file typechecked again after its entry-boundary regression was added. Two literal-start generator runs produced identical bytes, and all four equality cases passed. The local `tests` leg passed both test files, which declare 123 main cases and four literal-start cases. It used `--jobs 1` to keep one Quint command running at a time; this is not a measurement of CI concurrency or its runtime.
+The local rank/readiness checks use Quint 0.35.0, Rust evaluator 0.8.0, seed 6540 and the existing bounds. All thirteen Quint files typechecked; the sequence-scenario file typechecked again after its entry-boundary regression was added. Two literal-start generator runs produced identical bytes, and all four equality cases passed. The local `tests` leg passed both test files: 133 `run` cases in `merge_window_test.qnt` at `1e2e9fca` (141 at `f0994ab6`) and four literal-start cases. It used `--jobs 1` to keep one Quint command running at a time; this is not a measurement of CI concurrency or its runtime.
 
 The six named decoder/saved-race/sampler/sequence/captured-trace Go tests passed. The focused rank regressions and `TestSequenceEntryRankFailuresStaySeparate` passed too. The sequence replay completed 368 states and 344 steps: 1,348 verdict comparisons, 1,301 agreements, 47 known rank failures (2 cross-project ties, 45 priority-before-board, 0 `blocked_by`) and no other difference. It separately counted three entry continuations after matching priority-before-board check refusals, with no agreement credit. Those queue events are trace-directed external inputs, not evidence of successful real admissions.
 
@@ -1120,7 +1145,7 @@ The verdict replay exited 1 only on readiness-producer refusals: 1,666 states an
 
 The tests-first record is incomplete. The first new-test launch failed name resolution (`QNT404`), not an assertion. Before the model edit, six typechecking cases failed semantically (`QNT508`): the board-only rank, ignored priority, board verdict, board cap, failed `blocked_by` read and pushed-head-check cases. Direct/transitive/finished `blocked_by` and running/missing-check assertions have post-implementation negative controls, not pre-edit semantic red evidence. Each of five isolated mutants failed its intended assertion with the unchanged tests, and the corresponding three unmodified-model cases passed.
 
-The `merge-limit-three` definition control now changes only the constant as before, with refreshed comment context: all other 122 main cases passed and `mergeLimitTest` alone failed. All eleven definition-control patches of that revision apply. No simulate leg, exhaustive leg, full-environment proof or CI timing check ran for this change.
+The `merge-limit-three` definition control now changes only the constant as before, with refreshed comment context: all the other main cases passed (132 of 133 at `1e2e9fca`) and `mergeLimitTest` alone failed. All eleven definition-control patches of that revision apply. No simulate leg, exhaustive leg, full-environment proof or CI timing check ran for this change.
 
 All four code faults were checked, applied, run against their full registered Go test and reversed. Each run exited 1 on an unexpected difference, not merely a known rank failure or readiness refusal: approval-only readiness, reversed board order in `boardOrderInProject`, missing reconciled Dispatch records, and a real window dequeue/queue mismatch, respectively. These are local fault-detection results, not a measured passing `go` leg.
 
@@ -1277,7 +1302,7 @@ This is the complete observation universe. Every safety property and `noRaceInOn
 | `never-release-holder` (`holderEventuallyReleased`; carried by `never-release-holder-on-fixtures`) | `holdersReady`, `holdersHigher`, `holdersConflict`, `highestNeverHeld` (negative-witness simulator, 52.676 s) | The four reasons of the manifest's `never-release-holder-on-fixtures`: a retained hold can keep a blocker whose required checks failed or whose request closed, that no longer outranks the subject, whose directional conflict edge no longer exists, or that leaves the now-highest ready request held. `staleBecomesCurrent` holds (TLC, 53 states, 2.581 s) | No negative witness for the other eight safety holds in the 2,000-trace sample |
 
 The last five rows are not historical.
-They are the observations of the five faults that the assurance review added (2026-12-08, on a locked 2-CPU pod): the reasons in the manifest's `checks` are the reasons of the rows, and a property without a reason there must hold.
+They are the observations of the five faults added for the holds that had none (2026-12-08, on a locked 2-CPU pod): the reasons in the manifest's `checks` are the reasons of the rows, and a property without a reason there must hold.
 The negative-witness censuses ran with no invariant enabled and are sampled observations, never exhaustive proofs that the listed unaffected holds cannot fail.
 The `topReachesQueue` co-violation that these faults are expected to cause is [INFERENCE], not measured, and is not registered.
 

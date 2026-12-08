@@ -39,7 +39,6 @@ module capTailActions {
     },
   }
   action scripted = all { phase < SCRIPT.length(), take(SCRIPT.nth(phase)), phase' = phase + 1 }
-  action idle = all { take({ ...started, kind: "idle" }), phase' = phase }
 
   // Reads and delivered events remain real reconcile/refresh operations. A sampled queue
   // change runs only with a fresh complete read; readGap and reconcile still explore aging.

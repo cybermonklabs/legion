@@ -1,9 +1,9 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # The merge-window model's Go comparisons, the go_tests of its entry in tests/models/manifest.json
-# (verdict-replay, sequence-replay, captured-trace, sampler-coverage, stack-join-replay, cap-tail-replay and
-# carry-replay),
-# which formal-models' unit holds in mergewindow_model_test and mergewindow_test skips.
+# (verdict-replay, sequence-replay, captured-trace, sampler-coverage, stack-join-replay,
+# cap-tail-replay and carry-replay), which formal-models' unit holds in mergewindow_model_test and
+# mergewindow_test skips.
 # keep
 MODEL_COMPARISONS = [
     "TestCapturedTraceIsAcceptedByTheModel",
@@ -121,9 +121,10 @@ go_test(
 )
 
 # The merge-window model's comparison rows, the go_tests of its manifest entry, each replaying the
-# model's Quint traces against the window's code; sequence-replay and captured-trace need a
-# database. They read what mergewindow_test reads. They are targets of formal-models' unit, whose
-# job runs them through the models command (`models run merge-window`), not through bazel test.
+# model's Quint traces against the window's code; sequence-replay, captured-trace, cap-tail-replay and
+# carry-replay need a database. They read what mergewindow_test reads. They are targets of
+# formal-models' unit, whose job runs them through the models command (`models run merge-window`),
+# not through bazel test.
 # keep
 go_test_part(
     name = "mergewindow_model_test",

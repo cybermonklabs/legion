@@ -123,18 +123,7 @@ func decodeCapTailState(s modelreplay.State, vars sequenceVars) (capTailState, e
 		taken: sequenceTaken{kind: d.text(taken["kind"], "taken.kind"), n: d.integer(taken["n"], "taken.n"),
 			failed: d.flag(taken["failed"], "taken.failed"), delivered: d.flag(taken["delivered"], "taken.delivered")},
 	}, result: d.text(taken["result"], "taken.result")}
-	list := func(v modelreplay.Value, path string) []int {
-		values, ok := v.(modelreplay.List)
-		if !ok {
-			d.failf("%s: want a list, got %T", path, v)
-		}
-		ns := make([]int, len(values))
-		for k, n := range values {
-			ns[k] = d.integer(n, fmt.Sprintf("%s[%d]", path, k))
-		}
-		return ns
-	}
-	out.queue = list(r["queue"], "state.queue")
+	out.queue = d.intList(r["queue"], "state.queue")
 	groups, ok := r["groups"].(modelreplay.List)
 	if !ok {
 		d.failf("state.groups: want a list, got %T", r["groups"])
@@ -142,7 +131,7 @@ func decodeCapTailState(s modelreplay.State, vars sequenceVars) (capTailState, e
 	for k, v := range groups {
 		path := fmt.Sprintf("state.groups[%d]", k)
 		g := d.record(v, path, []string{"members", "result"})
-		group := capTailGroup{list(g["members"], path+".members"), d.text(g["result"], path+".result")}
+		group := capTailGroup{d.intList(g["members"], path+".members"), d.text(g["result"], path+".result")}
 		if k >= len(out.queue) || !slices.Equal(group.members, out.queue[:k+1]) {
 			d.failf("%s is not queue prefix %d: %v", path, k+1, group.members)
 		}
@@ -204,14 +193,21 @@ func newCapTailDriver(t *testing.T, origin *mergewindowtest.Origin, start capTai
 func capTailClock(t *testing.T, h *mergewindowtest.Harness, f modelFacts) {
 	t.Helper()
 	var at time.Time
-	query := `select read_at from merge_window_repositories where repo = $1`
-	if !f.everRead {
-		query = `select coalesce((select watched_at from merge_window_passes where repo = $1), clock_timestamp())`
+	var err error
+	if f.everRead {
+		err = capTailReadAt(t, h, &at)
+	} else {
+		err = h.Store.Pool.QueryRow(t.Context(), `select coalesce((select watched_at from merge_window_passes where repo = $1), clock_timestamp())`, mergewindowtest.Repo).Scan(&at)
 	}
-	if err := h.Store.Pool.QueryRow(t.Context(), query, mergewindowtest.Repo).Scan(&at); err != nil {
+	if err != nil {
 		t.Fatal(err)
 	}
 	h.Clock.Set(at.Add(time.Duration(f.readAge) * mergewindow.GitHubReadBound / modelReadGap))
+}
+
+// capTailReadAt scans the completed read's timestamp, or NULL if no repository row exists.
+func capTailReadAt(t *testing.T, h *mergewindowtest.Harness, at any) error {
+	return h.Store.Pool.QueryRow(t.Context(), `select (select read_at from merge_window_repositories where repo=$1)`, mergewindowtest.Repo).Scan(at)
 }
 
 func replayCapTail(t *testing.T, origin *mergewindowtest.Origin, trace modelreplay.Trace, count *capTailCount) {
@@ -236,7 +232,7 @@ func replayCapTail(t *testing.T, origin *mergewindowtest.Origin, trace modelrepl
 	}
 	var dequeues []int
 	at := 0
-	modelreplay.Replay(t, trace, func(s modelreplay.State) error {
+	modelreplay.Replay(t, trace, func(modelreplay.State) error {
 		next := states[at]
 		if at > 0 {
 			prev := states[at-1]
@@ -287,12 +283,9 @@ func stepCapTail(d *windowDriver, prev, next capTailState, count *capTailCount) 
 		index, state := len(prev.groups), "AWAITING_CHECKS"
 		if taken.kind == "groupResult" {
 			index = taken.n
-			switch next.result {
-			case "passed":
-				state = "MERGEABLE"
-			case "failed", "timed-out":
-				state = "UNMERGEABLE"
-			default:
+			var known bool
+			state, known = capTailQueueState(next.result)
+			if !known {
 				return fmt.Errorf("unknown group result %q", next.result)
 			}
 		}
@@ -301,7 +294,7 @@ func stepCapTail(d *windowDriver, prev, next capTailState, count *capTailCount) 
 		h.MoveUnread(number, true)
 		h.Refresh()
 	case "removeTail":
-		plan, err := delivery.ReadWindowTail(d.t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Evaluator.QueueCaps, h.Clock.Now())
+		plan, err := capTailPlan(d)
 		if err != nil {
 			return err
 		}
@@ -316,6 +309,22 @@ func stepCapTail(d *windowDriver, prev, next capTailState, count *capTailCount) 
 		return d.step(taken)
 	}
 	return nil
+}
+
+func capTailQueueState(result string) (string, bool) {
+	switch result {
+	case "passed":
+		return "MERGEABLE", true
+	case "failed", "timed-out":
+		return "UNMERGEABLE", true
+	default:
+		return "AWAITING_CHECKS", false
+	}
+}
+
+func capTailPlan(d *windowDriver) (delivery.WindowTail, error) {
+	h := d.h
+	return delivery.ReadWindowTail(d.t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Evaluator.QueueCaps, h.Clock.Now())
 }
 
 func compareCapTail(d *windowDriver, next capTailState, dequeues []int, count *capTailCount) error {
@@ -339,13 +348,7 @@ func compareCapTail(d *windowDriver, next capTailState, dequeues []int, count *c
 		state := mergewindow.QueuedState
 		built := k < len(next.groups)
 		if built {
-			state = "AWAITING_CHECKS"
-			switch next.groups[k].result {
-			case "passed":
-				state = "MERGEABLE"
-			case "failed", "timed-out":
-				state = "UNMERGEABLE"
-			}
+			state, _ = capTailQueueState(next.groups[k].result)
 		}
 		if entry.State != state || (entry.Group != "") != built {
 			differences = append(differences, fmt.Errorf("queue entry #%d: recorded state %q, group %q; model state %q, built %t", entry.Number, entry.State, entry.Group, state, built))
@@ -355,7 +358,7 @@ func compareCapTail(d *windowDriver, next capTailState, dequeues []int, count *c
 		differences = append(differences, fmt.Errorf("recorded queue order %v, model queue %v", recordedQueue, next.queue))
 	}
 	var read *time.Time
-	if err := h.Store.Pool.QueryRow(d.t.Context(), `select (select read_at from merge_window_repositories where repo=$1)`, mergewindowtest.Repo).Scan(&read); err != nil {
+	if err := capTailReadAt(d.t, h, &read); err != nil {
 		return err
 	}
 	if (read != nil) != next.recorded.everRead {
@@ -377,7 +380,7 @@ func compareCapTail(d *windowDriver, next capTailState, dequeues []int, count *c
 	}
 	// Inspect the real tail plan even before the cap applies: a plan without a cap
 	// must not remove anything. Do not execute it except on the model's removeTail.
-	plan, err := delivery.ReadWindowTail(d.t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Evaluator.QueueCaps, h.Clock.Now())
+	plan, err := capTailPlan(d)
 	if err != nil {
 		differences = append(differences, err)
 	} else if next.facts.readAge == 0 && next.facts.everRead {
@@ -458,7 +461,7 @@ func capTailCodeCheck(run mergewindowtest.PostedCheckRun) (windowCheck, error) {
 	switch {
 	case strings.HasPrefix(run.Title, "Waiting for the queue cap: "):
 		kind = "waits-for-cap"
-	case strings.HasPrefix(run.Title, "Could not judge, holds nothing: "):
+	case strings.HasPrefix(run.Title, gaveWayPrefix):
 		kind = "gives-way"
 	}
 	if kind != "" {

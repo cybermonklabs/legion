@@ -132,12 +132,9 @@ func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 	for _, s := range sequenceScenarios {
 		count := newCount()
 		group.run(s.module, func(t *testing.T) {
-			traces := quint.Run(t, modelreplay.RunOptions{Main: sequenceScenarioFile, Module: s.module, Seed: "6540", Traces: 1, Samples: 1, Steps: s.steps})
-			if len(traces) != 1 || len(traces[0].States) != s.steps+1 {
-				t.Fatalf("the scripted run %s gave %d traces; want one of %d states", s.module, len(traces), s.steps+1)
-			}
+			trace := scriptedTrace(t, quint, sequenceScenarioFile, s.module, s.steps)
 			reached := false
-			replaySequence(t, origin, traces[0], count, func(prev, next sequenceState) { reached = reached || s.reached(prev, next) }, nil)
+			replaySequence(t, origin, trace, count, func(prev, next sequenceState) { reached = reached || s.reached(prev, next) }, nil)
 			if !reached {
 				t.Fatalf("the scripted run %s drove no step where %s", s.module, s.reaches)
 			}
@@ -502,8 +499,14 @@ func sequenceCommitOf(sha string) (int, bool) {
 // Distinct reviewers preserve both records, and comparePull compares their commits as a set.
 func (d *windowDriver) approve(number, commit int) {
 	d.t.Helper()
+	d.approveAt(number, sequenceCommit(commit))
+}
+
+// approveAt gives an approval at sha by a fresh reviewer, none of whom is carryMaker.
+func (d *windowDriver) approveAt(number int, sha string) {
+	d.t.Helper()
 	d.reviews++
-	d.h.ApproveAs(number, "reviewer-"+strconv.Itoa(d.reviews), sequenceCommit(commit))
+	d.h.ApproveAs(number, "reviewer-"+strconv.Itoa(d.reviews), sha)
 }
 
 // modelProjectRule is a project of the model that Dispatch can key as P<project> (projects' key rule).
@@ -628,17 +631,30 @@ func startable(s sequenceState) error {
 			return fmt.Errorf("#%d starts with facts at %d, unread %v, carried from %v, resolutions after %v", n, p.factsHead, p.unread, p.carriedFrom, p.resolvedFrom)
 		case p.checksHead != 0 && p.checksHead != p.head:
 			return fmt.Errorf("#%d starts with its checks at %d, not its head %d", n, p.checksHead, p.head)
-		case slices.ContainsFunc(sortedKeys(p.checkResults), func(c string) bool {
-			return p.checkResults[c] != modelPassed && p.checkResults[c] != modelFailed
-		}):
+		case !settledChecks(p.checkResults):
 			return fmt.Errorf("#%d starts with check results %v, of which the harness settles only passed and failed", n, p.checkResults)
 		case len(p.rank.blocks) > 0 || p.rank.finished:
 			return fmt.Errorf("#%d starts with its issue blocking %v, finished %t, which no step the replay drives writes", n, p.rank.blocks, p.rank.finished)
-		case !p.rank.known || p.rank.hasIssue && !modelProjectRule.MatchString(p.rank.project):
+		case !writableRank(p.rank):
 			return fmt.Errorf("#%d starts at a rank the replay does not write: %+v", n, p.rank)
 		}
 	}
 	return nil
+}
+
+// settledChecks accepts only the check results a settlement in the harness writes.
+func settledChecks(results map[string]string) bool {
+	for _, result := range results {
+		if result != modelPassed && result != modelFailed {
+			return false
+		}
+	}
+	return true
+}
+
+// writableRank is whether the replay can write the rank's issue link and project.
+func writableRank(r modelRank) bool {
+	return r.known && (!r.hasIssue || modelProjectRule.MatchString(r.project))
 }
 
 // issue is the Dispatch issue of r's issue key: in project P<project>, numbered in the order the
@@ -865,15 +881,10 @@ func (d *windowDriver) compare(prev modelFacts, next sequenceState, control *mod
 	d.refreshed = nil
 	var differences []error
 	differences = append(differences, d.answered(next.recorded))
-	if dequeued := d.h.GitHub.Dequeues(); len(dequeued) > 0 {
-		differences = append(differences, fmt.Errorf("the window took %v out of GitHub's merge queue with a dequeue call; no step of the window removes a queued pull request", dequeued))
+	if err := d.noDequeues(); err != nil {
+		differences = append(differences, err)
 	}
-	var queue []int
-	for _, n := range sortedKeys(next.facts.prs) {
-		if next.facts.prs[n].queued {
-			queue = append(queue, n)
-		}
-	}
+	queue := queuedNumbers(next.facts.prs)
 	if got := d.h.GitHub.Queue(); !slices.Equal(got, queue) {
 		differences = append(differences, fmt.Errorf("GitHub's merge queue holds %v, and the model's %v", got, queue))
 	}
@@ -897,6 +908,23 @@ func (d *windowDriver) compare(prev modelFacts, next sequenceState, control *mod
 		count.owedNothing++
 	}
 	return known, errors.Join(differences...)
+}
+
+func queuedNumbers(prs map[int]modelPull) []int {
+	var queue []int
+	for _, n := range sortedKeys(prs) {
+		if prs[n].queued {
+			queue = append(queue, n)
+		}
+	}
+	return queue
+}
+
+func (d *windowDriver) noDequeues() error {
+	if dequeued := d.h.GitHub.Dequeues(); len(dequeued) > 0 {
+		return fmt.Errorf("the window took %v out of GitHub's merge queue with a dequeue call; no step of the window removes a queued pull request", dequeued)
+	}
+	return nil
 }
 
 // owesNothing is an error where one more pass of the evaluator posts a check run: the model's state
@@ -978,17 +1006,10 @@ func (d *windowDriver) comparePull(p mergewindow.PullRequest, m, g modelPull) er
 		return fmt.Errorf("queued %t with its queue place unread %t and a queue stay %t, and the model's records queued %t (GitHub's queue holds it: %t)",
 			p.Queued, queueUnread, p.QueueStay, m.queued, g.queued)
 	}
-	var approvals []int
-	for _, a := range p.Approvals {
-		c, ok := sequenceCommitOf(a.Commit)
-		if !ok {
-			return fmt.Errorf("an approval at %s, which is no model commit", a.Commit)
-		}
-		if !slices.Contains(approvals, c) {
-			approvals = append(approvals, c)
-		}
+	approvals, err := approvedCommits(p, sequenceCommitOf)
+	if err != nil {
+		return err
 	}
-	slices.Sort(approvals)
 	if !slices.Equal(approvals, m.approvals) {
 		return fmt.Errorf("approved at %v, and the model's records at %v", approvals, m.approvals)
 	}
@@ -1005,16 +1026,8 @@ func (d *windowDriver) comparePull(p mergewindow.PullRequest, m, g modelPull) er
 			return fmt.Errorf("checks at %s; the model's at %d", p.ChecksHead, m.checksHead)
 		}
 		if !none {
-			for _, result := range []struct {
-				name   string
-				checks []string
-			}{{modelPassed, p.PassedChecks}, {modelRunning, p.RunningChecks}, {modelFailed, p.FailedChecks}} {
-				names := slices.Clone(result.checks)
-				slices.Sort(names)
-				if !slices.Equal(names, m.checksWith(result.name)) {
-					return fmt.Errorf("checks at %s with %v %s; the model's at %d with %v",
-						p.ChecksHead, names, result.name, m.checksHead, m.checkResults)
-				}
+			if err := compareCheckResults(p, m); err != nil {
+				return err
 			}
 		}
 	}
@@ -1043,6 +1056,36 @@ func (d *windowDriver) comparePull(p mergewindow.PullRequest, m, g modelPull) er
 		return fmt.Errorf("stack %+v (read %t), and the model's records stack %d", p.Stack, p.StackKnown, m.stack)
 	}
 	return d.compareRank(p.Rank, m.rank)
+}
+
+func approvedCommits(p mergewindow.PullRequest, commitOf func(string) (int, bool)) ([]int, error) {
+	var approvals []int
+	for _, a := range p.Approvals {
+		c, ok := commitOf(a.Commit)
+		if !ok {
+			return nil, fmt.Errorf("an approval at %s, which is no model commit", a.Commit)
+		}
+		if !slices.Contains(approvals, c) {
+			approvals = append(approvals, c)
+		}
+	}
+	slices.Sort(approvals)
+	return approvals, nil
+}
+
+func compareCheckResults(p mergewindow.PullRequest, m modelPull) error {
+	for _, result := range []struct {
+		name   string
+		checks []string
+	}{{modelPassed, p.PassedChecks}, {modelRunning, p.RunningChecks}, {modelFailed, p.FailedChecks}} {
+		names := slices.Clone(result.checks)
+		slices.Sort(names)
+		if !slices.Equal(names, m.checksWith(result.name)) {
+			return fmt.Errorf("checks at %s with %v %s; the model's at %d with %v",
+				p.ChecksHead, names, result.name, m.checksHead, m.checkResults)
+		}
+	}
+	return nil
 }
 
 // compareRank compares Dispatch's rank of a pull request with the model's: whether it was read,
