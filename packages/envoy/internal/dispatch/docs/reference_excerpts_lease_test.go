@@ -4,11 +4,16 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // excerptLeases is the pool a reconciliation pass takes its lease on, the one cmd/dispatch gives
@@ -29,6 +34,54 @@ func countExcerptLeaseLines(logged, message, lease string) int {
 	return count
 }
 
+// requireHeldLeaseRetries checks that a woken loop on fake which finds lease held elsewhere tries
+// it again twice, each retry armed between gap and gap plus a tenth and after one more skip line
+// is written, and moves fake to the first retry. It returns the second retry's moment, which fake
+// has not reached.
+func requireHeldLeaseRetries(t *testing.T, fake *clocktest.Fake, logs *storetest.LockedLog, lease string, gap time.Duration) time.Time {
+	t.Helper()
+	var retry time.Time
+	for skipped := 1; skipped <= 2; skipped++ {
+		retry = editNoticeLoopOneTimer(t, fake, "the "+lease+" loop's retry timer after it found the lease held")
+		if wait := retry.Sub(fake.Now()); wait < gap || wait > gap+gap/10 {
+			t.Fatalf("the %s loop's retry %d waits %v; want its gap %v plus up to a tenth", lease, skipped, wait, gap)
+		}
+		// The loop arms the retry after the attempt returns and writes its skip line.
+		if got := countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", lease); got != skipped {
+			t.Fatalf("the %s loop found the lease held %d times; want %d once its retry is armed", lease, got, skipped)
+		}
+		if skipped == 1 {
+			fake.Set(retry)
+		}
+	}
+	return retry
+}
+
+// excerptLeasePassBackend identifies the backend that runs the first runner's marking statement.
+type excerptLeasePassBackend struct {
+	once sync.Once
+	pid  chan uint32
+}
+
+func (p *excerptLeasePassBackend) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "from reference_excerpt_freshness") {
+		p.once.Do(func() { p.pid <- conn.PgConn().PID() })
+	}
+	return ctx
+}
+
+func (*excerptLeasePassBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// newLeasedLoopService is a document service on database whose leased loops tick on fake and
+// write their lease lines to logger (Deps.Logger), as one envoy-dispatch process running them. Its
+// settle delay is an hour, so no settlement a pass arms runs while the test reads the lease.
+func newLeasedLoopService(t *testing.T, database *store.Store, fake *clocktest.Fake, logger *slog.Logger) *Service {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Clock, deps.Logger = fake, logger
+	return newExcerptServiceWith(t, deps)
+}
+
 // Two envoy-dispatch processes reconcile one database's reference excerpts, each through
 // RunReferenceExcerptReconciliation itself and each on a pool of its own (storetest.SecondProcess,
 // as a second process has): one takes the reference-excerpts lease and runs its pass, and the
@@ -40,7 +93,7 @@ func countExcerptLeaseLines(logged, message, lease string) int {
 // woken loop never gives its pass up to another process's.
 func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
 	firstLeases, secondLeases := excerptLeases(t, database), excerptLeases(t, second)
@@ -50,7 +103,18 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 		t.Fatalf("index the document's mention: %v", err)
 	}
 	logs, logger := testLogger(slog.LevelInfo)
-	first, other := newExcerptServiceTo(t, database, nil, logger), newExcerptServiceTo(t, second, nil, logger)
+	boot := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	firstClock, secondClock := clocktest.New(boot), clocktest.New(boot)
+	started := &excerptLeasePassBackend{pid: make(chan uint32, 1)}
+	first := newLeasedLoopService(t, storetest.TracedStore(t, database, started), firstClock, logger)
+	other := newLeasedLoopService(t, second, secondClock, logger)
+	firstPassed := make(chan struct{})
+	reportFirstPass := sync.OnceFunc(func() { close(firstPassed) })
+	first.excerptWaiting = func(at time.Time, ok bool) {
+		if !ok || !at.IsZero() { // The boot attempt is reported as an armed zero-time timer.
+			reportFirstPass()
+		}
+	}
 
 	gate, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -61,22 +125,31 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 		t.Fatalf("hold reference_excerpt_freshness: %v", err)
 	}
 
-	runExcerpts(t, func(ctx context.Context) { first.RunReferenceExcerptReconciliation(ctx, firstLeases, nil) })
-	storetest.WaitForLockWaiters(t, gate, 1)
-	runExcerpts(t, func(ctx context.Context) { other.RunReferenceExcerptReconciliation(ctx, secondLeases, nil) })
-	// The second runner's boot attempt and at least one retry find the lease held.
-	waitFor(t, 30*time.Second, "the second runner to find the lease held twice", func() bool {
-		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", ReferenceExcerptLease) >= 2
+	runEditNoticeLoop(t, "the excerpt reconciliation", func(ctx context.Context) {
+		first.RunReferenceExcerptReconciliation(ctx, firstLeases, nil)
 	})
+	pid := testwait.Receive(t, "the first runner's marking statement to identify its backend", started.pid)
+	if _, early := storetest.WaitForQueuedBehind(t, gate, pid, firstPassed); early {
+		t.Fatalf("the first runner finished its attempt before backend %d queued behind the reference_excerpt_freshness gate", pid)
+	}
+	runEditNoticeLoop(t, "the excerpt reconciliation", func(ctx context.Context) {
+		other.RunReferenceExcerptReconciliation(ctx, secondLeases, nil)
+	})
+	// The second runner's boot attempt and first retry both find the lease held.
+	retry := requireHeldLeaseRetries(t, secondClock, logs, ReferenceExcerptLease, referenceExcerptMinGap)
 	if ran := countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass ran", ReferenceExcerptLease); ran != 0 {
 		t.Fatalf("%d passes ran while the first one was held inside its pass; want none:\n%s", ran, logs.Lines("lease="))
 	}
 
-	if err := gate.Rollback(context.Background()); err != nil {
+	if err := gate.Rollback(ctx); err != nil {
 		t.Fatalf("release reference_excerpt_freshness: %v", err)
 	}
-	waitFor(t, 30*time.Second, "both runners to run a pass of their own", func() bool {
-		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass ran", ReferenceExcerptLease) == 2
+	// The first runner reports its next wait only after the pass returns the lease.
+	testwait.Receive(t, "the first runner to finish its pass and return the lease", firstPassed)
+	secondClock.Set(retry)
+	testwait.Until(t, "both runners to run a pass of their own", func() (int, bool) {
+		ran := countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass ran", ReferenceExcerptLease)
+		return ran, ran == 2
 	})
 	if isOwed(t, database, document) {
 		t.Fatal("the document's mention is still owed after both passes")

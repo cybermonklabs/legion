@@ -147,6 +147,9 @@ type Deps struct {
 	// the moment it stamps and judges a document's retry at (excerptMoment): nil, as production
 	// leaves it, hands those statements no moment, so the database's own now() does both; a Clock
 	// that is set, clock.Real() included, puts them on that clock.
+	// The task progress reconciliation's retries (RunTaskProgressReconciliation,
+	// ReconcileTaskProgress), the edit notice loop's timer (RunEditNotices), and the settlement
+	// resumption's ticks (RunSettlementResumption) wait on it too.
 	Clock clock.Clock
 	// BuildCommit is the commit this process's binary was built from (cmd/dispatch's buildCommit),
 	// the empty string for an unstamped build. The block-index tick keys its build's event cursor
@@ -270,6 +273,10 @@ type Service struct {
 	// maxUpdateItems, whose comment states the rule; a test lowers it, and the server's, before
 	// any room opens (shrinkPendingItems).
 	maxPendingItems int
+	// editNoticeWaiting runs on the edit notice loop each time it is about to wait
+	// (duty.WokenLoop.Waiting). Nil outside tests; tests use it to read when the timer is
+	// armed for, or that the loop rests with no timer and no queued wake.
+	editNoticeWaiting func(at time.Time, ok bool)
 	// afterEditNoticeIDs runs once an edit-notice sweep has read its due ids, with no lock held,
 	// and before it locks the first. Nil outside tests; tests use it to delete a document in that
 	// window.

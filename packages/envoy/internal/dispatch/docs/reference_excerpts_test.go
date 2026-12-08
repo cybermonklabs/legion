@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"sort"
 	"sync"
@@ -281,14 +280,7 @@ func backoffAttempts(t *testing.T, database *store.Store, document string) (vers
 // database's own when nil).
 func newExcerptService(t *testing.T, database *store.Store, persistence VersionedStore) *Service {
 	t.Helper()
-	return newExcerptServiceTo(t, database, persistence, nil)
-}
-
-// newExcerptServiceTo is newExcerptService writing its lines to logger (Deps.Logger), its loop's
-// lease lines among them; nil writes them where the default logger points as each is written.
-func newExcerptServiceTo(t *testing.T, database *store.Store, persistence VersionedStore, logger *slog.Logger) *Service {
-	t.Helper()
-	return newExcerptServiceWith(t, Deps{Store: database, Persistence: persistence, Logger: logger})
+	return newExcerptServiceWith(t, Deps{Store: database, Persistence: persistence})
 }
 
 // newExcerptServiceOn is newExcerptService on serviceClock (Deps.Clock).
