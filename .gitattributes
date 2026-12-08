@@ -42,7 +42,6 @@ go.work.sum    quality-class=go-module
 *.lean         quality-class=lean
 lean-toolchain quality-class=lean
 *.qnt          quality-class=quint
-*.jq           quality-class=jq
 *.toml         quality-class=toml
 Dockerfile     quality-class=dockerfile
 *.Dockerfile   quality-class=dockerfile
