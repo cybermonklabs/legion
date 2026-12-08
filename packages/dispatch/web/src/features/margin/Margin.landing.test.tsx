@@ -11,7 +11,7 @@ import { MemoryRouter } from "react-router-dom";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import { openAsksQuery } from "../../api/queries";
-import type { Ask, Comment, OpenAskRow } from "../../api/types";
+import type { Ask, Comment, InboxRow } from "../../api/types";
 import { answerOpenAsks } from "../inbox/inbox-fixture";
 import { useDrawerPage } from "../issue-page/drawer-page";
 import {
@@ -119,7 +119,7 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(openAsksQuery().queryKey, asks as OpenAskRow[]);
+  queryClient.setQueryData(openAsksQuery().queryKey, asks as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], asks);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], comments);

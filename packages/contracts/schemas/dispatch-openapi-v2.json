@@ -27984,49 +27984,6 @@
         ],
         "type": "object"
       },
-      "AskOwnerDocument": {
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "project": {
-            "type": "string"
-          },
-          "slug": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "project",
-          "slug",
-          "name"
-        ],
-        "type": "object"
-      },
-      "AskOwnerIssue": {
-        "additionalProperties": false,
-        "properties": {
-          "assignee": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "key": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "title",
-          "assignee"
-        ],
-        "type": "object"
-      },
       "AskResolution": {
         "additionalProperties": false,
         "properties": {
@@ -28281,7 +28238,7 @@
           "document": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AskOwnerDocument"
+                "$ref": "#/components/schemas/InboxDocument"
               },
               {
                 "type": "null"
@@ -28300,7 +28257,7 @@
           "issue": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AskOwnerIssue"
+                "$ref": "#/components/schemas/InboxIssue"
               },
               {
                 "type": "null"
@@ -28514,7 +28471,7 @@
           "document": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AskOwnerDocument"
+                "$ref": "#/components/schemas/InboxDocument"
               },
               {
                 "type": "null"
@@ -28533,7 +28490,7 @@
           "issue": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AskOwnerIssue"
+                "$ref": "#/components/schemas/InboxIssue"
               },
               {
                 "type": "null"
@@ -28751,7 +28708,7 @@
           "document": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AskOwnerDocument"
+                "$ref": "#/components/schemas/InboxDocument"
               },
               {
                 "type": "null"
@@ -28770,7 +28727,7 @@
           "issue": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AskOwnerIssue"
+                "$ref": "#/components/schemas/InboxIssue"
               },
               {
                 "type": "null"
@@ -36031,6 +35988,49 @@
         "required": [
           "issue",
           "below_first"
+        ],
+        "type": "object"
+      },
+      "InboxDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "slug",
+          "name"
+        ],
+        "type": "object"
+      },
+      "InboxIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "assignee": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "assignee"
         ],
         "type": "object"
       },

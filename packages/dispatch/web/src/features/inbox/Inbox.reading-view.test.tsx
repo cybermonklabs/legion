@@ -22,7 +22,7 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Comment, Issue, MyReplyRow, OpenAskRow } from "../../api/types";
+import type { Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
@@ -60,7 +60,7 @@ beforeAll(async () => {
 installInboxApiMocks();
 
 /** An unassigned ask row on an unassigned issue. */
-function orphanAsk(id: string, key: string, question: string): OpenAskRow {
+function orphanAsk(id: string, key: string, question: string): InboxRow {
   return issueAsk(
     { id, issue: { assignee: null, key, title: "Nobody's issue" }, issue_key: key, question },
     null
@@ -230,7 +230,7 @@ test("below 1280 px a snooze from the reading view's head reads the next row, an
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
@@ -398,7 +398,7 @@ function viewMark(): HTMLElement {
 
 /** Serves `rows` to the Inbox with every snooze write of theirs held until `land`, after which
  *  each lands as Dispatch takes it and the Inbox reads its row back with its moment. */
-function serveHeldSnoozes(rows: readonly OpenAskRow[]) {
+function serveHeldSnoozes(rows: readonly InboxRow[]) {
   let served = [...rows];
   const landed = Promise.withResolvers<void>();
   const listOpenAsks = mockInboxReads(() => served);
@@ -1318,7 +1318,7 @@ test("below 1280 px a row the column handed its own pick on to is no row the rea
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -1328,7 +1328,7 @@ test("below 1280 px a row the column handed its own pick on to is no row the rea
     await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
     // The column's own pick leaves without the reader doing anything: the next row is shown.
-    served = [rows[1] as OpenAskRow];
+    served = [rows[1] as InboxRow];
     await act(async () => {
       await refetchInboxReads(queryClient);
     });
@@ -1350,7 +1350,7 @@ test("below 1280 px a row the column handed its own pick on to is no row the rea
 test("below 1280 px when the open row leaves an empty list, the list is back and its keys work", async () => {
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -1430,7 +1430,7 @@ test("below 1280 px the reader's own Assign to me under Unassigned moves the vie
     orphanAsk("ask-oa", "CORE-3", "First orphan?"),
     orphanAsk("ask-ob", "CORE-4", "Second orphan?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -1448,14 +1448,14 @@ test("below 1280 px the reader's own Assign to me under Unassigned moves the vie
     );
     served = [
       {
-        ...(rows[0] as OpenAskRow),
+        ...(rows[0] as InboxRow),
         issue: { assignee: "alice", key: "CORE-3", title: "Nobody's issue" },
         waiting_on_person: "alice",
       },
-      rows[1] as OpenAskRow,
+      rows[1] as InboxRow,
     ];
     await act(async () => {
-      save.resolve(narrowIssueOf(rows[0] as OpenAskRow, "alice"));
+      save.resolve(narrowIssueOf(rows[0] as InboxRow, "alice"));
       await save.promise;
     });
 
@@ -1479,7 +1479,7 @@ test("below 1280 px an open row that only leaves the list's filter goes back to 
     inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 }),
     inboxIssue("ask-b", "CORE-2", "Which format?", { priority: 1 }),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -1492,7 +1492,7 @@ test("below 1280 px an open row that only leaves the list's filter goes back to 
     await user.unhover(shortRow("ask-a"));
 
     // Somebody else moves the issue to P2: the question is still the reader's, out of P1.
-    served = [{ ...(rows[0] as OpenAskRow), priority: 2 }, rows[1] as OpenAskRow];
+    served = [{ ...(rows[0] as InboxRow), priority: 2 }, rows[1] as InboxRow];
     await act(async () => {
       await refetchInboxReads(queryClient);
     });
@@ -1614,7 +1614,7 @@ test("below 1280 px an open row that leaves on its own brings the list back at i
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -1627,7 +1627,7 @@ test("below 1280 px an open row that leaves on its own brings the list back at i
     await user.unhover(shortRow("ask-a"));
 
     // The server takes the open question away; the reader did nothing to it.
-    served = [rows[1] as OpenAskRow];
+    served = [rows[1] as InboxRow];
     await act(async () => {
       await refetchInboxReads(queryClient);
     });
@@ -1651,7 +1651,7 @@ test("below 1280 px an open row the reader's own Assign to me left in the list, 
     orphanAsk("ask-oa", "CORE-3", "First orphan?"),
     orphanAsk("ask-ob", "CORE-4", "Second orphan?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -1671,14 +1671,14 @@ test("below 1280 px an open row the reader's own Assign to me left in the list, 
     );
     served = [
       {
-        ...(rows[0] as OpenAskRow),
+        ...(rows[0] as InboxRow),
         issue: { assignee: "alice", key: "CORE-3", title: "Nobody's issue" },
         waiting_on_person: "alice",
       },
-      rows[1] as OpenAskRow,
+      rows[1] as InboxRow,
     ];
     await act(async () => {
-      save.resolve(narrowIssueOf(rows[0] as OpenAskRow, "alice"));
+      save.resolve(narrowIssueOf(rows[0] as InboxRow, "alice"));
       await save.promise;
     });
     // The question the reader took stays in their list, and open.
@@ -1689,7 +1689,7 @@ test("below 1280 px an open row the reader's own Assign to me left in the list, 
 
     // The agent then withdraws it. The reader's write is over, so this is the server's move: the
     // list comes back and says so, rather than the view swapping in a question they never opened.
-    served = [rows[1] as OpenAskRow];
+    served = [rows[1] as InboxRow];
     await act(async () => {
       await refetchInboxReads(queryClient);
     });
@@ -1714,7 +1714,7 @@ test("below 1280 px an open row whose own Assign to me was refused, withdrawn la
     orphanAsk("ask-oa", "CORE-3", "First orphan?"),
     orphanAsk("ask-ob", "CORE-4", "Second orphan?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -1746,7 +1746,7 @@ test("below 1280 px an open row whose own Assign to me was refused, withdrawn la
 
     // The agent then withdraws it. The refused write is still the reader's, so the view moves to
     // the next row and says nothing left.
-    served = [rows[1] as OpenAskRow];
+    served = [rows[1] as InboxRow];
     await act(async () => {
       await refetchInboxReads(queryClient);
     });
@@ -1772,7 +1772,7 @@ test("below 1280 px the line saying the open row left is a live region that is a
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();

@@ -14,7 +14,7 @@ import { answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, NetworkError } from "../../api/client";
 import { openAsksQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { AskSnooze, DispatchEvent, OpenAskRow } from "../../api/types";
+import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -29,7 +29,7 @@ const UNTIL = "2026-11-20T09:00:00Z";
  * `served.rows` holds when it is asked: what Dispatch holds, which the test moves as Dispatch
  * takes each write.
  */
-function renderBesideInbox<T>(served: { rows: OpenAskRow[] }, use: () => T) {
+function renderBesideInbox<T>(served: { rows: InboxRow[] }, use: () => T) {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const listOpenAsks = answerOpenAsks(() => served.rows);
@@ -45,7 +45,7 @@ function renderBesideInbox<T>(served: { rows: OpenAskRow[] }, use: () => T) {
 }
 
 /** When each row of a read of the open asks is snoozed until. */
-function snoozedUntil(rows: readonly OpenAskRow[] | undefined): (string | null)[] | undefined {
+function snoozedUntil(rows: readonly InboxRow[] | undefined): (string | null)[] | undefined {
   return rows?.map((row) => row.snoozed_until);
 }
 

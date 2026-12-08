@@ -28,10 +28,10 @@
 // by the compiler, so they build no edge a bundler would follow to the schemas.
 import type {
   CredentialPendingRow,
+  InboxRow,
   MeInboxEntry,
   MeInboxResponse,
   MyReplyRow,
-  OpenAskRow,
 } from "./dispatch-api.generated";
 import type { DispatchScope } from "./dispatch-api-core";
 import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
@@ -306,7 +306,7 @@ export function inboxEntryRow(entry: MeInboxEntry): InboxEntryRow {
 
 /** The ask rows an answer of `GET /api/v1/me/inbox` carries, in its own order: none for no
  *  answer. */
-export function meInboxAsks(answer: Pick<MeInboxResponse, "entries"> | undefined): OpenAskRow[] {
+export function meInboxAsks(answer: Pick<MeInboxResponse, "entries"> | undefined): InboxRow[] {
   return (answer?.entries ?? []).flatMap((entry) => {
     const row = inboxEntryRow(entry);
     return row.kind === "ask" ? [row.ask] : [];

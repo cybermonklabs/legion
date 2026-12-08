@@ -40,7 +40,7 @@ import {
   meInboxOwnerQuery,
   meInboxQuery,
 } from "./queries";
-import type { MyReplyRow, OpenAskRow } from "./types";
+import type { InboxRow, MyReplyRow } from "./types";
 
 /** The `as_of` the release before's read of the reader's threads answers. */
 const AS_OF = "2026-10-12T02:00:00Z";
@@ -82,7 +82,7 @@ function repliesAnswer(
  */
 function serveTheReleaseBefore(
   replies: (query: URLSearchParams) => unknown,
-  asks: readonly OpenAskRow[] = [],
+  asks: readonly InboxRow[] = [],
   oneRead: (request: Request) => Response = (request) =>
     Response.json(
       { code: "NOT_FOUND", error: `no route for GET ${new URL(request.url).pathname}` },

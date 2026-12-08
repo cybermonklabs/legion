@@ -3,7 +3,7 @@ import { firstGrapheme, stepCharacters } from "@legion/contracts/text-cut";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { MyReplyRow, OpenAskOwner, OpenAskRow } from "../../api/types";
+import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -151,7 +151,7 @@ export function InboxOwnerLink({
   rowOwner,
   sizedByKey = false,
 }: {
-  ask: OpenAskRow;
+  ask: InboxRow;
   fitStrip?: boolean;
   rowOwner: boolean;
   sizedByKey?: boolean;

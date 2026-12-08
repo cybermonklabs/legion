@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, IssueDetails, OpenAskRow, UserAgentState } from "../api/types";
+import type { Agent, InboxRow, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { oneReadReply, openAsksAnswer } from "../features/inbox/inbox-fixture";
 import { replyRow } from "../features/threads/replies-fixture";
@@ -128,7 +128,7 @@ function setViewport(width: number): void {
  *  well, so the header's count is the shell's own narrowing to the asks that wait on the reader. */
 function renderShellAt(
   width: number,
-  inbox: OpenAskRow[] = [],
+  inbox: InboxRow[] = [],
   unreadThreads = 0,
   listedAgents: Agent[] = [],
   at = "/issues/CORE-1/children"

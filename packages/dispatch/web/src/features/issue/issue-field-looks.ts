@@ -15,12 +15,12 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type {
+  InboxRow,
   Issue,
   IssueDetails,
   IssueSummary,
   MeInboxEntry,
   MeInboxResponse,
-  OpenAskRow,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { meInboxAskEntry } from "../inbox/one-read-cache";
@@ -110,9 +110,9 @@ export function issueLook(field: IssueField, issue: Partial<IssueFields>): Look 
 }
 
 /** Every row of the open asks the client holds, of every read of them (`openAsksKey`). */
-function inboxRows(client: QueryClient): OpenAskRow[] {
+function inboxRows(client: QueryClient): InboxRow[] {
   return client
-    .getQueriesData<OpenAskRow[]>({ queryKey: openAsksKey })
+    .getQueriesData<InboxRow[]>({ queryKey: openAsksKey })
     .flatMap(([, rows]) => (Array.isArray(rows) ? rows : []));
 }
 
@@ -161,7 +161,7 @@ export function issueAnswer(answer: unknown): IssueAnswer | undefined {
 }
 
 /** The person each of `rows`, the Inbox rows of one issue, waits on, by the row's id. */
-function waitingOf(rows: readonly OpenAskRow[]): ReadonlyMap<string, string | undefined> {
+function waitingOf(rows: readonly InboxRow[]): ReadonlyMap<string, string | undefined> {
   return new Map(rows.map((each) => [each.id, each.waiting_on_person]));
 }
 
@@ -169,7 +169,7 @@ function waitingOf(rows: readonly OpenAskRow[]): ReadonlyMap<string, string | un
  *  first of them carries them - its priority with the one it resolves to, and its issue's
  *  assignee where it names its issue - with the person each of them waits on. Undefined where
  *  there is no row. */
-function inboxLook(rows: readonly OpenAskRow[]): Look | undefined {
+function inboxLook(rows: readonly InboxRow[]): Look | undefined {
   const [row] = rows;
   if (row === undefined) return undefined;
   const { issue, priority, priority_from, resolved_priority } = row;
@@ -195,7 +195,7 @@ export function fieldLook(look: Look, field: IssueField): Look | undefined {
 function lookOf(
   field: IssueField,
   issue: IssueFields | undefined,
-  rows: readonly OpenAskRow[]
+  rows: readonly InboxRow[]
 ): Look | undefined {
   if (issue === undefined) {
     const look = inboxLook(rows);
@@ -254,8 +254,8 @@ export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Lo
     return looks;
   }
   if (cache !== "openAsks") return looks;
-  const rows = new Map<string, OpenAskRow[]>();
-  for (const row of data as OpenAskRow[]) {
+  const rows = new Map<string, InboxRow[]>();
+  for (const row of data as InboxRow[]) {
     if (row.issue_key === null) continue;
     const ofIssue = rows.get(row.issue_key);
     if (ofIssue === undefined) rows.set(row.issue_key, [row]);
@@ -286,11 +286,7 @@ function withFields<T extends IssueFields>(issue: T, fields: Partial<IssueFields
  *  Dispatch answers does, and one written so would read as an ask no person waits on. A look that
  *  names the person a row waited on as Dispatch last answered it (`Look.waiting`) puts that person
  *  back. The Inbox draws no repository and no due date. */
-function showOnInboxRow(
-  row: OpenAskRow,
-  showing: Showing,
-  fallback: string | undefined
-): OpenAskRow {
+function showOnInboxRow(row: InboxRow, showing: Showing, fallback: string | undefined): InboxRow {
   if (row.issue_key !== showing.issueKey) return row;
   const { fields, waiting } = showing.look;
   if (showing.field === "priority") {
@@ -358,7 +354,7 @@ export function cacheOf(
 function onInboxRow(
   client: QueryClient,
   showings: readonly Showing[]
-): (row: OpenAskRow) => OpenAskRow {
+): (row: InboxRow) => InboxRow {
   const fallbacks = showings.map((showing) =>
     showing.field === "assignee" ? defaultAssignee(client, showing.issueKey) : undefined
   );
@@ -463,6 +459,6 @@ export function shownOn(
       )
     );
   }
-  if (cache === "openAsks") return mapRows(data as OpenAskRow[], onInboxRow(client, showings));
+  if (cache === "openAsks") return mapRows(data as InboxRow[], onInboxRow(client, showings));
   return data;
 }

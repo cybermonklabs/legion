@@ -36,12 +36,12 @@ import type {
   Agent,
   AskRead,
   Comment,
+  InboxRow,
   IssueCollaborators,
   IssueReferenceSummary,
   ItemBlock,
   ItemBlocks,
   Message,
-  OpenAskRow,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
@@ -5110,7 +5110,7 @@ test("an already-landed Inbox Send releases its read hold at the write deadline"
   const user = userOnFakeClock();
   const landing = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValue(landing.promise);
-  const read = Promise.withResolvers<OpenAskRow[]>();
+  const read = Promise.withResolvers<InboxRow[]>();
   const mutationKey = threadSendKey("comment-thread");
   const { queryClient, rerender, view } = renderComposer({ mutationKey });
   const reason = `The Inbox has not refreshed. ${requestTimeoutMessage(REQUEST_DEADLINE_MS)}.`;

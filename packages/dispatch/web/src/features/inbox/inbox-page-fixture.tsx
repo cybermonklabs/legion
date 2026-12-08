@@ -11,7 +11,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
-import type { Issue, IssueDetails, OpenAskRow } from "../../api/types";
+import type { InboxRow, Issue, IssueDetails } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -26,8 +26,8 @@ export function inboxIssue(
   id: string,
   key: string,
   question: string,
-  overrides: Partial<OpenAskRow> = {}
-): OpenAskRow {
+  overrides: Partial<InboxRow> = {}
+): InboxRow {
   return issueAsk({
     id,
     issue: { assignee: "alice", key, title: `${key} title` },
@@ -38,7 +38,7 @@ export function inboxIssue(
 }
 
 /** The narrow `Issue` a PATCH answers with, for an inbox row's issue. */
-export function narrowIssueOf(row: OpenAskRow, assignee: string | null): Issue {
+export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
   return {
     advances: [],
     advances_revision: 0,

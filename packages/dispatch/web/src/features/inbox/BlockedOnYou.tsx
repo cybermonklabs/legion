@@ -6,7 +6,7 @@ import type {
   AuthenticatedUser,
   CredentialPendingResponse,
   CredentialPendingRow,
-  OpenAskRow,
+  InboxRow,
 } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
@@ -23,7 +23,7 @@ import { isSnoozed } from "./snooze";
  *  deferring it is the viewer saying it does not need them now. A row that carries no snooze
  *  at all (an issue header's `open_asks`) is never deferred. */
 export function waitingOnHuman<
-  T extends Pick<OpenAskRow, "waiting_on"> & Partial<Pick<OpenAskRow, "snoozed_until">>,
+  T extends Pick<InboxRow, "waiting_on"> & Partial<Pick<InboxRow, "snoozed_until">>,
 >(asks: readonly T[]): T[] {
   return asks.filter((ask) => ask.waiting_on === "human" && !isSnoozed(ask));
 }
@@ -41,10 +41,7 @@ export function waitingOnHuman<
  *  Every count of such work - the badges, the Inbox's Blocked on you control, the project
  *  page's pill, the Agents page's first card number - reads this, so they all mean the same
  *  thing. */
-export function waitingOnYou(
-  asks: readonly OpenAskRow[],
-  viewer: string | undefined
-): OpenAskRow[] {
+export function waitingOnYou(asks: readonly InboxRow[], viewer: string | undefined): InboxRow[] {
   if (viewer === undefined) return [];
   return waitingOnHuman(asks).filter((ask) => isMine({ ask, kind: "ask" }, viewer));
 }
@@ -87,7 +84,7 @@ export function blockedOnYouText(needs: NeedsYou | undefined): string {
  *  verbatim, and the badges render in the app shell, outside every page's error boundary, so a
  *  throw here would take down every page. */
 export function needsYou(
-  asks: readonly OpenAskRow[],
+  asks: readonly InboxRow[],
   credentialRequests: readonly CredentialPendingRow[],
   viewer: string | undefined
 ): NeedsYou {
@@ -109,7 +106,7 @@ export function needsYou(
  *  them: the one list of them, which the count (`needsYouCountOf`) and whether any of them is
  *  being fetched (`needsYouFetching`) are both read from. */
 export interface NeedsYouReads {
-  readonly inbox: Pick<UseQueryResult<readonly OpenAskRow[]>, "data" | "isFetching">;
+  readonly inbox: Pick<UseQueryResult<readonly InboxRow[]>, "data" | "isFetching">;
   readonly viewer: Pick<UseQueryResult<AuthenticatedUser>, "data" | "isFetching">;
   readonly credentials: Pick<
     UseQueryResult<CredentialPendingResponse | null>,

@@ -11,23 +11,23 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
 import { meInboxQuery, openAsksQuery } from "../../api/queries";
-import type { OpenAskRow } from "../../api/types";
+import type { InboxRow } from "../../api/types";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { isMine, isOwnList } from "./sections";
 
 /** `unlisted` while `asks` holds every person's: one array, so it moves with nothing. */
-const NONE_UNLISTED: readonly OpenAskRow[] = [];
+const NONE_UNLISTED: readonly InboxRow[] = [];
 
 /** The open asks the Inbox lists (`useInboxAsks`), and the state of the reads they are drawn
  *  from. */
 export interface InboxAsks {
   /** Undefined until every read the list needs has answered. */
-  readonly asks: OpenAskRow[] | undefined;
+  readonly asks: InboxRow[] | undefined;
   /** Every other person's open asks that `asks` leaves out, which the assignee control counts
    *  beside each person: none while the selection shows anyone's asks but the reader's own, since
    *  `asks` holds them then, and otherwise those of the read of the open asks that `countOthers`
    *  makes. Undefined until that read has answered. */
-  readonly unlisted: readonly OpenAskRow[] | undefined;
+  readonly unlisted: readonly InboxRow[] | undefined;
   /** Whether a read the list needs has not answered yet: the one read always, and the read of
    *  the open asks while the selection shows anyone's asks but the reader's own. */
   readonly pending: boolean;

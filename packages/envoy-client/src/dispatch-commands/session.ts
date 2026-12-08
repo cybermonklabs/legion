@@ -1,4 +1,4 @@
-import type { MyRepliesResponse, MyReplyRow, OpenAskRow, WhoamiResponse } from "@legion/contracts";
+import type { InboxRow, MyRepliesResponse, MyReplyRow, WhoamiResponse } from "@legion/contracts";
 import {
   awaitsDecision,
   inboxThreadRow,
@@ -219,7 +219,7 @@ const INBOX_QUESTION_HEAD = 80;
  * ask shortens it; a row Dispatch lists with no snooze at all is not deferred, and neither is one
  * whose moment has passed.
  */
-function inboxSnoozed(row: OpenAskRow, now: number): boolean {
+function inboxSnoozed(row: InboxRow, now: number): boolean {
   if (row.snoozed_until === null) return false;
   const at = Date.parse(row.snoozed_until);
   return !Number.isNaN(at) && at > now;
@@ -232,7 +232,7 @@ function inboxSnoozed(row: OpenAskRow, now: number): boolean {
  * belongs to no band, as on the page, and so is listed under no heading. At a cut (`asOf`) no
  * snooze is known, so every row sits under whose turn it is.
  */
-function inboxSection(row: OpenAskRow, time: ReadTime): "agent" | "human" | "later" | undefined {
+function inboxSection(row: InboxRow, time: ReadTime): "agent" | "human" | "later" | undefined {
   if ("now" in time && inboxSnoozed(row, time.now)) return "later";
   const waiting = row.waiting_on;
   return waiting === "agent" || waiting === "human" ? waiting : undefined;
@@ -241,7 +241,7 @@ function inboxSection(row: OpenAskRow, time: ReadTime): "agent" | "human" | "lat
 /** Where an inbox row's ask lives: the issue key or the document slug its line is named by, and
  *  the ask's own `dispatch://` address under that owner. Every row the Inbox lists has one owner
  *  or the other; a row with neither, which no read makes, is named by the ask's id alone. */
-function inboxAskOwner(row: OpenAskRow): { readonly label: string; readonly ref: string } {
+function inboxAskOwner(row: InboxRow): { readonly label: string; readonly ref: string } {
   const key = row.issue?.key ?? row.issue_key;
   if (key !== null) {
     return { label: key, ref: dispatchChildRef(dispatchIssueRef(key), "ask", row.id) };
@@ -259,7 +259,7 @@ function inboxAskOwner(row: OpenAskRow): { readonly label: string; readonly ref:
 /** One ask of the Inbox: its owner, the priority its issue works at with the issue it takes it
  *  from where that is another (`priorityText`), or `P-` for none, its kind, the head of its
  *  question and its `dispatch://` address. */
-function inboxAskLine(row: OpenAskRow, asOf: string | undefined): string {
+function inboxAskLine(row: InboxRow, asOf: string | undefined): string {
   const { label, ref } = inboxAskOwner(row);
   const priority = priorityText(row) ?? "P-";
   // A read at a cut leaves out an ask's question where a restore changed its wording with no event.
@@ -282,11 +282,11 @@ function inboxInstant(at: string): readonly [number, string] {
 /** The asks in the order the summary prints them within a band: the issue's priority, none last;
  *  a person's turn before an agent's; the newest activity, the last reply else the ask's opening;
  *  then the greater id. Each ask's time is read once, not once per comparison. */
-function inboxAskOrder(rows: readonly OpenAskRow[]): OpenAskRow[] {
-  const priority = (row: OpenAskRow) =>
+function inboxAskOrder(rows: readonly InboxRow[]): InboxRow[] {
+  const priority = (row: InboxRow) =>
     (row.resolved_priority === undefined ? row.priority : row.resolved_priority) ??
     Number.POSITIVE_INFINITY;
-  const turn = (row: OpenAskRow) => (row.waiting_on === "human" ? 0 : 1);
+  const turn = (row: InboxRow) => (row.waiting_on === "human" ? 0 : 1);
   const keyed = rows.map((row) => ({
     at: inboxInstant(row.last_reply?.created_at ?? row.created_at),
     row,
@@ -451,15 +451,15 @@ function sideRead<T>(settled: SettledSideRead<T>, what: string, warnings: string
  * under whose turn it is.
  */
 function formatInboxSummary(
-  rows: readonly OpenAskRow[],
+  rows: readonly InboxRow[],
   threads: readonly MyReplyRow[] | undefined,
   requests: readonly CredentialPendingRow[] | undefined,
   time: ReadTime
 ): string {
   const sections = {
-    agent: [] as OpenAskRow[],
-    human: [] as OpenAskRow[],
-    later: [] as OpenAskRow[],
+    agent: [] as InboxRow[],
+    human: [] as InboxRow[],
+    later: [] as InboxRow[],
   };
   for (const row of rows) {
     const section = inboxSection(row, time);
@@ -522,7 +522,7 @@ function inboxReadOfTheReleaseBefore(
   state: "inbox",
   error: unknown,
   cut?: ReadCut
-): Promise<OpenAskRow[]>;
+): Promise<InboxRow[]>;
 function inboxReadOfTheReleaseBefore(
   client: DispatchClient,
   state: "unread",
@@ -533,7 +533,7 @@ async function inboxReadOfTheReleaseBefore(
   state: "inbox" | "unread",
   error: unknown,
   cut?: ReadCut
-): Promise<OpenAskRow[] | MyReplyRow[]> {
+): Promise<InboxRow[] | MyReplyRow[]> {
   const ofTheReleaseBefore =
     cut === undefined
       ? isNoRoute(error)
@@ -542,7 +542,7 @@ async function inboxReadOfTheReleaseBefore(
   if (state === "inbox") {
     const query = new URLSearchParams({ assignee: "me" });
     if (cut !== undefined) query.set("as_of", cut.asOf);
-    return (await readOfTheReleaseBefore(client, `/api/v1/inbox?${query}`, cut)) as OpenAskRow[];
+    return (await readOfTheReleaseBefore(client, `/api/v1/inbox?${query}`, cut)) as InboxRow[];
   }
   const replies = (await readOfTheReleaseBefore(
     client,
@@ -628,7 +628,7 @@ export async function inboxCommand(
     cut.leave(LEFT_OUT.credentialRequests);
     cut.leave(LEFT_OUT.snoozes);
   }
-  let asks: OpenAskRow[];
+  let asks: InboxRow[];
   try {
     if (cut !== undefined && viewer !== null) {
       asks = await client.openAsksWaitingOn(viewer, cut).then(

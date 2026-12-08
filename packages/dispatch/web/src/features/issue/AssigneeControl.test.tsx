@@ -19,7 +19,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { openAsksQuery, projectDefaultAssigneesQuery } from "../../api/queries";
-import type { Issue, IssueDetails, IssueSummary, OpenAskRow } from "../../api/types";
+import type { InboxRow, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AssigneeControl } from "./AssigneeControl";
@@ -110,7 +110,7 @@ const summary: IssueSummary = {
   created_by: issue.created_by,
   created_at: issue.created_at,
 };
-const inboxRow: OpenAskRow = {
+const inboxRow: InboxRow = {
   anchor: null,
   answer: null,
   artifact_id: null,
@@ -241,7 +241,7 @@ test("AssigneeControl reassigns optimistically on every surface and merges the s
     await waitFor(() => expect(trigger()).toHaveAccessibleName(`${ASSIGNEE} bob`));
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: "bob" }, keyedAttempt);
     expect(queryClient.getQueryData<IssueSummary[]>(listKey)?.[0]?.assignee).toBe("bob");
-    expect(queryClient.getQueryData<OpenAskRow[]>(inboxKey)?.[0]?.issue?.assignee).toBe("bob");
+    expect(queryClient.getQueryData<InboxRow[]>(inboxKey)?.[0]?.issue?.assignee).toBe("bob");
 
     act(() => {
       save.resolve({ ...issue, assignee: "bob", last_seq: 2 });
@@ -329,7 +329,7 @@ test.each([
     const save = Promise.withResolvers<Issue>();
     const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
     const { queryClient, unmount, user } = renderControl();
-    const handedOn: OpenAskRow = {
+    const handedOn: InboxRow = {
       ...inboxRow,
       asked_of: "bob",
       asked_of_at: "2026-09-09T01:00:00Z",
@@ -353,7 +353,7 @@ test.each([
       );
 
       // The save is still in flight: what the rows hold is the optimistic write alone.
-      const rows = queryClient.getQueryData<OpenAskRow[]>(inboxKey) ?? [];
+      const rows = queryClient.getQueryData<InboxRow[]>(inboxKey) ?? [];
       expect(rows.map((row) => [row.id, row.issue?.assignee, row.waiting_on_person])).toEqual([
         ["ask-1", null, person],
         ["ask-2", null, "bob"],
@@ -389,7 +389,7 @@ test("AssigneeControl rolls back and shows the server's refusal when the person 
     expect(alert).toHaveTextContent('"bob" has not signed in to Dispatch');
     expect(trigger()).toHaveAccessibleName(`${ASSIGNEE} alice`);
     expect(queryClient.getQueryData<IssueSummary[]>(listKey)).toEqual([summary]);
-    expect(queryClient.getQueryData<OpenAskRow[]>(inboxKey)).toEqual([inboxRow]);
+    expect(queryClient.getQueryData<InboxRow[]>(inboxKey)).toEqual([inboxRow]);
   } finally {
     unmount();
     patchIssue.mockRestore();

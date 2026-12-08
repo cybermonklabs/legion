@@ -198,6 +198,14 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			}
 			found[fmt.Sprintf("%s %d", name, answer.Status)] = true
 		}
+		// The compact declaration accepts the richer thread=1 answer without naming a second
+		// schema. Keep that runtime variant in the quote coverage inventory explicitly.
+		if route == "GET /api/v1/asks/open" {
+			ty := reflect.TypeFor[openAsksThreadResponse]()
+			if holdsReplyBlock(ty) {
+				found[fmt.Sprintf("%s %s %d", route, ty.Name(), shape.Status)] = true
+			}
+		}
 	}
 	for _, answer := range slices.Sorted(maps.Keys(found)) {
 		_, read := answers[answer]

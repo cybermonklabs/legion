@@ -20,7 +20,7 @@ import { answerRequests } from "../__tests__/network";
 import { issueAsk, openAsksAnswer } from "../features/inbox/inbox-fixture";
 import { ApiError } from "./client";
 import { openAsksQuery } from "./queries";
-import type { OpenAskRow } from "./types";
+import type { InboxRow } from "./types";
 
 /** A request's path and query, as a route answering it is named. */
 function pathOf(request: Request): string {
@@ -101,7 +101,7 @@ test("scoped compact rows from an older process are read as full rows and cached
   const client = openAsksClient();
   const query = openAsksQuery("CORE");
   expect(await client.fetchQuery(query)).toEqual([ask]);
-  expect(client.getQueryData<OpenAskRow[]>(query.queryKey)).toEqual([ask]);
+  expect(client.getQueryData<InboxRow[]>(query.queryKey)).toEqual([ask]);
   expect(asked).toEqual(["/api/v1/asks/open?project=CORE&thread=1", "/api/v1/inbox?project=CORE"]);
 });
 

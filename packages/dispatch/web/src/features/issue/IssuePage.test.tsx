@@ -39,9 +39,9 @@ import type {
   Agent,
   ApprovalGateLine,
   Ask,
+  InboxRow,
   IssueCoverage,
   IssueDetails,
-  OpenAskRow,
   RequirementCoverage,
   Subscriber,
   UserIssueState,
@@ -213,7 +213,7 @@ let stubbedIssue: IssueDetails = issue;
 
 function stubIssuePage(
   nextIssue: IssueDetails,
-  inbox: OpenAskRow[] = [],
+  inbox: InboxRow[] = [],
   subscribers: Subscriber[] = [],
   state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   agents: Agent[] = []

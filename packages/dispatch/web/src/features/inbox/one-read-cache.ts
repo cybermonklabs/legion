@@ -21,7 +21,7 @@ import {
   meInboxQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { MeInboxEntry, MeInboxResponse, MyReplyRow, OpenAskRow } from "../../api/types";
+import type { InboxRow, MeInboxEntry, MeInboxResponse, MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 
 /** Every cached read of the one read as it stood before a write moved it, for the rollback. */
@@ -107,7 +107,7 @@ function patchMeInbox(
 
 /** The entry of the one read's Inbox answer that lists `ask`, as Dispatch lists an open ask: what
  *  a write that makes an ask wait on the reader adds to that answer before it reads again. */
-export function meInboxAskEntry(ask: OpenAskRow): MeInboxEntry {
+export function meInboxAskEntry(ask: InboxRow): MeInboxEntry {
   return { ask, moment: ask.created_at, node: { id: ask.id, kind: "ask" }, relations: [] };
 }
 
@@ -121,8 +121,8 @@ export function meInboxAskEntry(ask: OpenAskRow): MeInboxEntry {
  */
 export function patchMeInboxAsks(
   queryClient: QueryClient,
-  edit: (ask: OpenAskRow) => OpenAskRow | undefined,
-  joined: readonly OpenAskRow[] = []
+  edit: (ask: InboxRow) => InboxRow | undefined,
+  joined: readonly InboxRow[] = []
 ): void {
   patchMeInbox(queryClient, (entry) => {
     if (entry.ask === undefined) return entry;

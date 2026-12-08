@@ -9,7 +9,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { OpenAskRow } from "../../api/types";
+import type { InboxRow } from "../../api/types";
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { waitingOnYou } from "./BlockedOnYou";
@@ -22,7 +22,7 @@ export function BlockedOnYou({
   className,
   viewer,
 }: {
-  asks: readonly OpenAskRow[];
+  asks: readonly InboxRow[];
   className?: string;
   /** The signed-in person's lowercase login, whose questions this counts; nothing is counted
    *  until the caller's `/auth/whoami` read resolves. */

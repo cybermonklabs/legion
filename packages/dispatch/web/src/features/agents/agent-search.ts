@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { Agent, OpenAskRow } from "../../api/types";
+import type { Agent, InboxRow } from "../../api/types";
 import {
   type AddressSpec,
   type AddressValues,
@@ -188,7 +188,7 @@ export function filterOptions(
  *  `needsYou` counts (`GET /api/v1/asks/open`, open asks only), so this costs no network call of
  *  its own, and a session's answered or resolved asks name no issue here. */
 export function sessionIssueKeys(
-  rows: readonly OpenAskRow[]
+  rows: readonly InboxRow[]
 ): ReadonlyMap<string, readonly string[]> {
   const keys = new Map<string, Set<string>>();
   for (const ask of rows) {

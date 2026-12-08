@@ -1,4 +1,4 @@
-import type { OpenAskRow } from "../../api/types";
+import type { InboxRow } from "../../api/types";
 
 /**
  * The one walk over a read of the open asks that counts a session's open asks, in a module of its
@@ -14,8 +14,8 @@ export type NeedsYouBySession = ReadonlyMap<string, number>;
  *  over the one read of every open ask, each over the rows it counts (`keep`, every row by
  *  default). */
 export function tallyBySession(
-  asks: readonly OpenAskRow[],
-  keep: (ask: OpenAskRow) => boolean = () => true
+  asks: readonly InboxRow[],
+  keep: (ask: InboxRow) => boolean = () => true
 ): Map<string, number> {
   const counts = new Map<string, number>();
   for (const ask of asks) {

@@ -1012,7 +1012,7 @@ function markedAskThread<T extends Pick<AskThread, "replies">>(
   return replies === undefined ? undefined : { ...thread, replies };
 }
 
-/** A list of ask rows, each with its thread where the read carries one (`OpenAskRow`,
+/** A list of ask rows, each with its thread where the read carries one (`InboxRow`,
  *  `IssueAskThreadRow`), once `post` is corrected; undefined where no thread holds a copy. */
 function markedAskRows(answer: unknown, post: CorrectedPost): unknown[] | undefined {
   return markEach(rowsOf<{ readonly thread?: AskThread | null }>(answer), (row) => {

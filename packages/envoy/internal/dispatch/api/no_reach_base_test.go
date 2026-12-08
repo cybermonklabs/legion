@@ -29,18 +29,19 @@ import (
 // whose shape moved. A route, a schema or a field added since the fork point is no regression
 // and is not read.
 //
-// Two moves are no regression. One is a field that now names the values it takes, as an `enum`
+// Three moves are no regression. One is a field that now names the values it takes, as an `enum`
 // over the type it had, where the fork point named none, in a schema this build answers and never
 // takes - reachable from no request body and no parameter of its document (requestSchemas). Every
 // value such a field is sent is a value of the type a reader of the fork point's document reads,
 // so nothing it read is gone; it is logged, naming the schema, the field and the values
 // (compareSchemas). The same enum on a schema a request takes refuses values the fork point
-// took, and fails as any other move does. The other is an answer the fork point declared as JSON
-// of no shape (an Opaque row, opaqueJSON) that this build's table now names a shape for: a reader
-// of the fork point's document read it as whatever JSON it was sent, so it reads every answer of
-// the shape now named, and it is logged, naming the operation and the shape (compareAnswer). A
-// request body the fork point took as JSON of no shape is held as before, since a shape named on
-// it refuses bodies the fork point took.
+// took, and fails as any other move does. A second is an existing enum widened in a response-only
+// schema, with every other shape constraint kept (widenedEnum). The third is an answer the fork
+// point declared as JSON of no shape (an Opaque row, opaqueJSON) that this build's table now names
+// a shape for: a reader of the fork point's document read that answer as whatever JSON it was
+// sent, so it reads every answer of the shape now named. The change is logged, naming the operation
+// and the shape (compareAnswer). A request body the fork point took as JSON of no shape is held as
+// before, since a shape named on it refuses bodies the fork point took.
 //
 // It runs under the build tag `basebuild` because it reads the repository's history: a checkout
 // that does not hold the named commit (a shallow clone, an archive) has nothing to read, which is
@@ -191,11 +192,11 @@ func TestAnAnswerTheForkPointLeftOpaqueNarrowsAndNoOtherAnswerMoves(t *testing.T
 	}
 }
 
-// TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne holds compareSchemas to its one allowance
-// both ways, over this build's own render moved by hand: a fork point whose GraphNode.kind and
-// GraphNodeRead.kind named no values reads the enum they name now as narrowings, logged, and the
-// same enum added to a string field of a schema a request takes fails, naming that field. It
-// reads no history, so it runs wherever the tag is given.
+// TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne holds compareSchemas to its no-enum-to-enum
+// allowance both ways, over this build's own render moved by hand: a fork point whose GraphNode.kind
+// and GraphNodeRead.kind named no values reads the enum they name now as narrowings, logged, and
+// the same enum added to a string field of a schema a request takes fails, naming that field.
+// It reads no history, so it runs wherever the tag is given.
 func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 	t.Parallel()
 	rendered := renderOpenAPI(t, apiV1)
@@ -272,10 +273,59 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 	}
 }
 
+// TestAnEnumWidensOnlyAnAnsweredField holds the response-only enum-widening allowance to
+// dispatch://INFRA-1152/comment/e25d80c5-db82-4da2-aab9-abcc2e8a9a98: every old value and
+// every other constraint stay, and reaching the schema through a request still fails.
+func TestAnEnumWidensOnlyAnAnsweredField(t *testing.T) {
+	t.Parallel()
+	const original = `{"type":"string","enum":["one","two"]}`
+	for _, test := range []struct {
+		name      string
+		current   string
+		requested bool
+		allowed   bool
+	}{
+		{"response-only widening", `{"type":"string","enum":["one","two","three"]}`, false, true},
+		{"request-taken widening", `{"type":"string","enum":["one","two","three"]}`, true, false},
+		{"response enum removal", `{"type":"string"}`, false, false},
+		{"response enum narrowing", `{"type":"string","enum":["one"]}`, false, false},
+		{"response enum replacement", `{"type":"string","enum":["one","three"]}`, false, false},
+		{"response widening and type change", `{"type":"number","enum":["one","two","three"]}`, false, false},
+		{"response widening and constraint change", `{"type":"string","enum":["one","two","three"],"minLength":1}`, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// The request reaches Value through another component, not just a direct reference.
+			operation := `"responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Value"}}}}}`
+			if test.requested {
+				operation += `,"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Request"}}}}`
+			}
+			paths := fmt.Sprintf(`{"/example":{"post":{%s}}}`, operation)
+			document := func(shape string) []byte {
+				return []byte(fmt.Sprintf(`{"paths":%s,"components":{"schemas":{"Request":{"type":"object","properties":{"value":{"$ref":"#/components/schemas/Value"}}},"Value":{"type":"object","properties":{"kind":%s}}}}}`, paths, shape))
+			}
+			before, after := document(original), document(test.current)
+			requested := requestSchemas(t, after)
+			if requested["Value"] != test.requested {
+				t.Fatalf("Value request reachability is %t, want %t", requested["Value"], test.requested)
+			}
+			failures, allowances := compareSchemas(t, decodeServedDocument(t, "the fork point", before),
+				decodeServedDocument(t, "this build", after), requested)
+			if test.allowed {
+				if len(failures) != 0 || len(allowances) != 1 || !strings.HasPrefix(allowances[0], "Value.kind was ") {
+					t.Fatalf("response-only widening: failures %v, allowances %v; want one allowance naming Value.kind", failures, allowances)
+				}
+				t.Log(allowances[0])
+			} else if len(failures) != 1 || !strings.HasPrefix(failures[0], "Value.kind was ") || len(allowances) != 0 {
+				t.Fatalf("shape change: failures %v, allowances %v; want one failure naming Value.kind", failures, allowances)
+			}
+		})
+	}
+}
+
 // compareSchemas holds every schema the fork point declared to this build's (now), field by
 // field: a failure for each schema, field or requirement that is gone and each shape that moved,
-// and apart from them each narrowing, a field of a schema no request takes (requested names
-// those a request does) whose shape is the fork point's with an enum added (narrowedToEnum).
+// and apart from them each allowed change in a field of a schema no request takes (requested
+// names those a request does): an enum added (narrowedToEnum) or widened (widenedEnum).
 func compareSchemas(t *testing.T, base, now servedDocument, requested map[string]bool) (failures, narrowings []string) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(base.schemas)) {
@@ -298,6 +348,11 @@ func compareSchemas(t *testing.T, base, now servedDocument, requested map[string
 			default:
 				if enum, narrowed := narrowedToEnum(t, shape, current); narrowed && !requested[name] {
 					narrowings = append(narrowings, fmt.Sprintf("%s.%s was %s at the fork point and names its values now, %s; no request takes %s, so a reader of the fork point reads every value it is sent",
+						name, field, shape, enum, name))
+					continue
+				}
+				if enum, widened := widenedEnum(t, shape, current); widened && !requested[name] {
+					narrowings = append(narrowings, fmt.Sprintf("%s.%s was %s at the fork point and widens its enum now, %s; no request takes %s, and every previous value remains",
 						name, field, shape, enum, name))
 					continue
 				}
@@ -342,6 +397,31 @@ func narrowedToEnum(t *testing.T, base, current string) (string, bool) {
 		t.Fatalf("encode an enum: %v", err)
 	}
 	return string(values), true
+}
+
+// widenedEnum reports whether both shapes name an enum, current keeps every value of base
+// and adds another, and replacing base's enum with current's makes the shapes identical.
+func widenedEnum(t *testing.T, base, current string) (string, bool) {
+	t.Helper()
+	var was, is map[string]json.RawMessage
+	if json.Unmarshal([]byte(base), &was) != nil || json.Unmarshal([]byte(current), &is) != nil {
+		return "", false
+	}
+	var before, after []json.RawMessage
+	if json.Unmarshal(was["enum"], &before) != nil || json.Unmarshal(is["enum"], &after) != nil || len(before) == 0 || len(after) <= len(before) {
+		return "", false
+	}
+	for _, value := range before {
+		if !slices.ContainsFunc(after, func(candidate json.RawMessage) bool { return string(candidate) == string(value) }) {
+			return "", false
+		}
+	}
+	was["enum"] = is["enum"]
+	withEnum, err := json.Marshal(was)
+	if err != nil {
+		t.Fatalf("encode a shape with its widened enum: %v", err)
+	}
+	return string(is["enum"]), string(withEnum) == current
 }
 
 // requestSchemas is every component schema a request of document may carry: each one a `$ref`

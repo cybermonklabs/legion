@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The Inbox command uses the published `InboxRow` contract for its full-card rows, including reads from the previous release. Compact open-ask helpers and opt-in thread reads keep their existing behavior.'
+time: 2026-12-08T18:38:14Z
+custom:
+    Issue: pr4182

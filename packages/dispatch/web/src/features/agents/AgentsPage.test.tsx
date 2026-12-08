@@ -40,11 +40,11 @@ import type {
   Agent,
   BroadcastCreated,
   CreateBroadcastInput,
+  InboxRow,
   IssueSummary,
   Message,
   MessageDelivery,
   MessageDeliveryMode,
-  OpenAskRow,
   UserAgentState,
   UserAgentStates,
 } from "../../api/types";
@@ -174,7 +174,7 @@ function currentList(listed: readonly Agent[]): BroadcastRoster {
 // The signed-in reader is `alice`, and a card's first number is their own work: these rows wait
 // on them, which is what the server answers in `waiting_on_person` for an ask nobody has handed
 // on whose issue is theirs.
-let inbox: OpenAskRow[];
+let inbox: InboxRow[];
 beforeEach(() => {
   inbox = [1, 2].map((number) => ({
     anchor: null,
@@ -261,7 +261,7 @@ function renderAgents({
 }: {
   agentState?: UserAgentStates;
   /** The open asks read's answer, or a promise a test resolves itself to hold that read out. */
-  inboxRows?: OpenAskRow[] | Promise<OpenAskRow[]>;
+  inboxRows?: InboxRow[] | Promise<InboxRow[]>;
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
@@ -690,7 +690,7 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     session_id: "builder-session",
     title: "Builder",
   };
-  const builderAsk = (overrides: Partial<OpenAskRow>): OpenAskRow => ({
+  const builderAsk = (overrides: Partial<InboxRow>): InboxRow => ({
     ...inbox[0],
     author: { id: "builder-session", kind: "session" },
     ...overrides,
@@ -6357,7 +6357,7 @@ test("j focuses the row it steps to when a focus inside that row named it last",
 // needing nothing. A heading says how many rows it holds only once the reads that place a row
 // in its group have answered.
 test("a group heading draws no count until the reads that place a row in its group answer", async () => {
-  const held = Promise.withResolvers<OpenAskRow[]>();
+  const held = Promise.withResolvers<InboxRow[]>();
   const page = renderAgents({ inboxRows: held.promise });
 
   try {

@@ -3,7 +3,7 @@ import { createContext, useMemo } from "react";
 
 import { api, type WriteMethod } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask, OpenAskRow } from "../../api/types";
+import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { type KeyedWriteOptions, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
@@ -88,7 +88,7 @@ function handOnWrite(
       const previous = inboxAsksSnapshot(queryClient);
       const by = queryClient.getQueryData(whoAmIQuery().queryKey)?.login ?? null;
       const at = new Date().toISOString();
-      const handedOn = (row: OpenAskRow): OpenAskRow =>
+      const handedOn = (row: InboxRow): InboxRow =>
         row.id === press.ask.id
           ? {
               ...row,
@@ -146,7 +146,7 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
 }
 
 /** The first row of `askId` that `reads`, each read of the open asks as a write kept it, holds. */
-function firstRowOf(reads: OpenAsksSnapshot, askId: string): OpenAskRow | undefined {
+function firstRowOf(reads: OpenAsksSnapshot, askId: string): InboxRow | undefined {
   for (const [, rows] of reads) {
     const row = rows?.find((each) => each.id === askId);
     if (row !== undefined) return row;

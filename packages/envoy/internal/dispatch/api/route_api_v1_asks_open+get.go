@@ -12,8 +12,5 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).listOpenAsks,
 	Successor:   successorIs(http.MethodGet, "/asks?state=open"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the asks that were open at the cut. The answer's as_of is the cut, and each age_seconds counts from the cut."},
-	Shape: routeShape{
-		Status: http.StatusOK, Response: openAsksResponse{}, Params: openAsksQuery{},
-		Also: []routeAnswer{{Status: http.StatusOK, Body: openAsksThreadResponse{}, Overlaps: true}},
-	},
+	Shape:       routeShape{Status: http.StatusOK, Response: openAsksResponse{}, Params: openAsksQuery{}},
 })

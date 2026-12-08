@@ -59,10 +59,10 @@ import type {
   Comment,
   CredentialPendingRow,
   DispatchEvent,
+  InboxRow,
   Issue,
   IssueDetails,
   MyReplyRow,
-  OpenAskRow,
   Project,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
@@ -132,8 +132,8 @@ const mocks = installInboxApiMocks();
 
 /** A question on a project document. It has no issue, so the person it reaches is its project's
  *  default assignee - `projectDefault`, `null` for a row the server resolved nobody for. */
-function artifactAsk(projectDefault: string | null = FIXTURE_PROJECT_DEFAULT): OpenAskRow {
-  const row: OpenAskRow = {
+function artifactAsk(projectDefault: string | null = FIXTURE_PROJECT_DEFAULT): InboxRow {
+  const row: InboxRow = {
     anchor: null,
     answer: null,
     artifact_id: "artifact-1",
@@ -280,7 +280,7 @@ test("an unchanged old Inbox cache does not refetch every thread on remount", as
       ],
     },
   });
-  const listOpenAsks = mockInboxReads(() => new Promise<OpenAskRow[]>(() => {}));
+  const listOpenAsks = mockInboxReads(() => new Promise<InboxRow[]>(() => {}));
   const getAsk = spyOn(api, "getAsk").mockRejectedValue(new Error("old cache must not refresh"));
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
@@ -317,7 +317,7 @@ test("an ask card's seeded thread is as old as the read its row came from", asyn
     issue_key: "CORE-2",
     question: "Bob's?",
   });
-  const listOpenAsks = mockInboxReads(() => new Promise<OpenAskRow[]>(() => {}));
+  const listOpenAsks = mockInboxReads(() => new Promise<InboxRow[]>(() => {}));
   const getAsk = spyOn(api, "getAsk").mockRejectedValue(new Error("the seeds must do"));
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
@@ -1493,7 +1493,7 @@ test("an ask answered elsewhere stays in place with its recorded answer while th
     issue_key: "CORE-2",
     question: "Which format?",
   });
-  const answeredB: OpenAskRow = {
+  const answeredB: InboxRow = {
     ...askB,
     answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "JSON, always.", user: "bob" },
     state: "answered",
@@ -1574,7 +1574,7 @@ test("an ask answered elsewhere while the reader's focus is in its form hands th
     issue_key: "CORE-2",
     question: "Which format?",
   });
-  const answeredB: OpenAskRow = {
+  const answeredB: InboxRow = {
     ...askB,
     answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "JSON, always.", user: "bob" },
     state: "answered",
@@ -1660,7 +1660,7 @@ test("in the list, an ask answered elsewhere under the reader's focus keeps it o
     issue_key: "CORE-3",
     question: "Which owner?",
   });
-  const answeredB: OpenAskRow = {
+  const answeredB: InboxRow = {
     ...askB,
     answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "JSON, always.", user: "bob" },
     state: "answered",
@@ -1993,7 +1993,7 @@ test.each([false, true])(
       options: [{ label: "Ship" }],
     });
     const second = inboxIssue("ask-b", "CORE-2", "Which format?");
-    const response = Promise.withResolvers<OpenAskRow>();
+    const response = Promise.withResolvers<InboxRow>();
     const refusal = Promise.withResolvers<never>();
     const read = oneReadThenHeld({ asks: [first, second] });
     const getAsk = mockAskReads([first, second]);
@@ -2064,7 +2064,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     options: [{ label: "Ship" }],
   });
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
-  const response = Promise.withResolvers<OpenAskRow>();
+  const response = Promise.withResolvers<InboxRow>();
   const refusal = Promise.withResolvers<Comment>();
   const retried = Promise.withResolvers<Comment>();
   const read = oneReadThenHeld({ asks: [first, second] });
@@ -2150,7 +2150,7 @@ test("a live read removes an own Answer's list row before its committed response
   answerOneRead(() => ({ asks: served }));
   const getAsk = mockAskReads([first, next]);
   const getIssue = mockIssueReads();
-  const response = Promise.withResolvers<OpenAskRow>();
+  const response = Promise.withResolvers<InboxRow>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(response.promise);
   const { queryClient, unmount } = renderInbox("/?item=ask-a");
   const moves = watchMoves();
@@ -2297,7 +2297,7 @@ function heldOwnSend(
   const sent = send === "Answer" ? asked.id : "reply:ask-done";
   const getAsk = mockAskReads([asked, next, settled]);
   const getIssue = mockIssueReads();
-  const answer = Promise.withResolvers<OpenAskRow>();
+  const answer = Promise.withResolvers<InboxRow>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
   const reply = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValue(reply.promise);
@@ -2972,7 +2972,7 @@ test.each([
     answerOneRead(() => ({ asks: served }));
     const getAsk = mockAskReads(rows);
     const getIssue = mockIssueReads();
-    const answer = Promise.withResolvers<OpenAskRow>();
+    const answer = Promise.withResolvers<InboxRow>();
     const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
     const { unmount } = renderInbox();
     try {
@@ -3298,7 +3298,7 @@ test("a priority pick that moves the row under the reader's hand out of a band i
   const user = userEvent.setup();
   const alone = inboxIssue("ask-p2", "CORE-1", "Ship it at P2?", { priority: 2 });
   const other = inboxIssue("ask-p1", "CORE-2", "Which format?", { priority: 1 });
-  let served: OpenAskRow[] = [alone, other];
+  let served: InboxRow[] = [alone, other];
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([alone, other]);
   const save = Promise.withResolvers<Issue>();
@@ -3755,7 +3755,7 @@ function rowOf(askId: string): HTMLElement {
 /** The reader, the other person, the issue nobody holds and a document question - every side of
  *  the assignee filter in one list. Neither of the last two names anybody of its own, so both
  *  reach their project's default assignee, as the server resolves them. */
-function filterRows(): OpenAskRow[] {
+function filterRows(): InboxRow[] {
   return [
     issueAsk({ id: "ask-mine" }),
     issueAsk({
@@ -4599,7 +4599,7 @@ test("Assign to me stays held until it goes with its row, in the commit that dra
     },
     null
   );
-  let served: OpenAskRow[] = [orphan];
+  let served: InboxRow[] = [orphan];
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([orphan]);
   const save = Promise.withResolvers<Issue>();
@@ -4659,7 +4659,7 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const people = mockPeople();
-  const firstHandOn = Promise.withResolvers<OpenAskRow>();
+  const firstHandOn = Promise.withResolvers<InboxRow>();
   let attempts = 0;
   const handedBack = { ...mine, asked_of: null, waiting_on_person: "bob" };
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(async () => {
@@ -4802,7 +4802,7 @@ test("a sibling ask of the same issue leaving the list does not drop an in-fligh
     act(() => {
       landInboxReads(
         queryClient,
-        (queryClient.getQueryData<OpenAskRow[]>(openAsksQuery().queryKey) ?? []).filter(
+        (queryClient.getQueryData<InboxRow[]>(openAsksQuery().queryKey) ?? []).filter(
           (row) => row.id !== "ask-b"
         )
       );
@@ -4987,7 +4987,7 @@ test("Snooze folds a row into Later until the reader un-snoozes it", async () =>
   });
   // The server's answer moves with the writes, so the refetch each write triggers returns what
   // the server would now hold rather than resurrecting the pre-snooze list.
-  let served: OpenAskRow[] = [askA, askB];
+  let served: InboxRow[] = [askA, askB];
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
@@ -5120,7 +5120,7 @@ test("a snooze whose moment has passed is an ordinary row again", async () => {
 test("a snooze still saving says Snoozing…, not Un-snoozing…, in the band its row is leaving", async () => {
   const user = userEvent.setup();
   const row = issueAsk({ id: "ask-b", question: "Which format?" });
-  let served: OpenAskRow[] = [row];
+  let served: InboxRow[] = [row];
   const listOpenAsks = mockInboxReads(() => served);
   // Held open, so the render under test is the one while the write is in flight.
   let settle: (() => void) | undefined;
@@ -5376,7 +5376,7 @@ test("a Snooze pick keeps its row in its band, held, through the commit after it
     issue_key: "CORE-3",
     question: "Which owner?",
   });
-  let served: OpenAskRow[] = [askA, askB, askC];
+  let served: InboxRow[] = [askA, askB, askC];
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -5448,7 +5448,7 @@ test("an Un-snooze press keeps its button held in Later through the commit after
   const askA = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const askB = inboxIssue("ask-b", "CORE-2", "Which format?", { snoozed_until: soon() });
   const askC = inboxIssue("ask-c", "CORE-3", "Which owner?", { snoozed_until: soon() });
-  let served: OpenAskRow[] = [askA, askB, askC];
+  let served: InboxRow[] = [askA, askB, askC];
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const unsnoozeAsk = spyOn(api, "unsnoozeAsk").mockImplementation(async (id) => {
@@ -5513,7 +5513,7 @@ test("the bar's Snooze keeps its rows in their band until its write lands", asyn
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -5560,7 +5560,7 @@ test("a bulk Snooze deep in a long list hands the focus to the row that moves up
   const rows = Array.from({ length: 20 }, (_, index) =>
     inboxIssue(`ask-${index + 1}`, `CORE-${index + 1}`, `Question ${index + 1}?`)
   );
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((each) => (each.id === id ? { ...each, snoozed_until: until } : each));
@@ -5665,7 +5665,7 @@ function markOf(id: string): HTMLElement {
 
 /** Lists `count` comment threads in the Inbox, and `asks`, each card's issue, comments and thread
  *  answered, which no case here asserts. Answers the function that puts the reads back. */
-function listThreads(count: number, asks: readonly OpenAskRow[] = []): () => void {
+function listThreads(count: number, asks: readonly InboxRow[] = []): () => void {
   const threads = Array.from({ length: count }, (_, index) => replyRow(`c${index + 1}`));
   const mocks = [
     mockInboxReads([...asks], { threads }),
@@ -5773,7 +5773,7 @@ test("a bulk Snooze lets the row it is taking away go though the hand-off parked
   const rows = Array.from({ length: 12 }, (_, index) =>
     inboxIssue(`ask-${index + 1}`, `CORE-${index + 1}`, `Question ${index + 1}?`)
   );
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landed = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -5861,8 +5861,8 @@ test("after a refused bulk Snooze, Clear selection lands on the row marked last 
  *  one read or of the open asks - answers what Dispatch holds (`served`) when it is answered, and
  *  from `hold()` it waits until `release()`. A snooze waits until the case lets it land (`land`),
  *  when Dispatch holds its moment, or refuses it (`refuse`). */
-function heldReadsAndSnoozes(rows: readonly OpenAskRow[]) {
-  let served: OpenAskRow[] = [...rows];
+function heldReadsAndSnoozes(rows: readonly InboxRow[]) {
+  let served: InboxRow[] = [...rows];
   let holding = false;
   const heldReads: (() => void)[] = [];
   const listOpenAsks = mockInboxReads(async () => {
@@ -5906,7 +5906,7 @@ function heldReadsAndSnoozes(rows: readonly OpenAskRow[]) {
       listOpenAsks.mockRestore();
       snoozeAsk.mockRestore();
     },
-    serve: (next: (rows: OpenAskRow[]) => OpenAskRow[]) => {
+    serve: (next: (rows: InboxRow[]) => InboxRow[]) => {
       served = next(served);
     },
     snoozeAsk,
@@ -6434,7 +6434,7 @@ test("an answer that lands and takes its row away from above the focused row let
     inboxIssue("ask-e", "CORE-5", "Fifth question?"),
     inboxIssue("ask-f", "CORE-6", "Sixth question?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const landing = Promise.withResolvers<void>();
@@ -6652,7 +6652,7 @@ test("a bulk Snooze that lands with the pointer on a row below the marked rows l
   const rows = Array.from({ length: 12 }, (_, index) =>
     inboxIssue(`ask-${index + 1}`, `CORE-${index + 1}`, `Question ${index + 1}?`)
   );
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landed = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -6706,7 +6706,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
   const rows = Array.from({ length: 12 }, (_, index) =>
     inboxIssue(`ask-${index + 1}`, `CORE-${index + 1}`, `Question ${index + 1}?`)
   );
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landed = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -6870,7 +6870,7 @@ test("a band the reader folds above the list's centre row frees its rows' space:
 
 /** Two P0 asks, two P1 asks and six P2 asks, banded under Priority as the fold case above bands
  *  its own. */
-const PRIORITY_BANDS: readonly OpenAskRow[] = [
+const PRIORITY_BANDS: readonly InboxRow[] = [
   ...[1, 2].map((n) => inboxIssue(`ask-p0-${n}`, `CORE-${n}`, `Urgent ${n}?`, { priority: 0 })),
   ...[3, 4].map((n) => inboxIssue(`ask-p1-${n}`, `CORE-${n}`, `Soon ${n}?`, { priority: 1 })),
   ...[5, 6, 7, 8, 9, 10].map((n) =>
@@ -7046,7 +7046,7 @@ test("the bar's Snooze holds each marked row's own Snooze, saying it is snoozing
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -7111,7 +7111,7 @@ test("a press on the Snooze of a row the bar's Snooze is saving writes nothing, 
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?", { snoozed_until: soon() }),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -7169,7 +7169,7 @@ test("a refused bar Snooze leaves its refused row where it was, with its own Sno
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -7229,7 +7229,7 @@ test("Escape from the bulk picker while its snooze is out passes over the rows i
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -7289,7 +7289,7 @@ test("Escape from the bar's Snooze list while its write is out goes to the row h
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
     inboxIssue("ask-d", "CORE-4", "Which date?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   // Each pick's writes wait for the landing that is current when they are sent.
   let landing = Promise.withResolvers<void>();
@@ -7363,7 +7363,7 @@ test("Escape onto a row whose own snooze is saving leaves the focus on the body 
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -7522,7 +7522,7 @@ test("a refused snooze holds nothing, so a read in which another device snoozed 
   const user = userEvent.setup();
   const askA = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const askB = inboxIssue("ask-b", "CORE-2", "Which format?");
-  let served: OpenAskRow[] = [askA, askB];
+  let served: InboxRow[] = [askA, askB];
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockRejectedValue(
     new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until must be in the future" })
@@ -7564,7 +7564,7 @@ test("a refused snooze holds nothing, so a read that turns the row to an agent d
   const user = userEvent.setup();
   const askA = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const askB = inboxIssue("ask-b", "CORE-2", "Which format?");
-  let served: OpenAskRow[] = [askA, askB];
+  let served: InboxRow[] = [askA, askB];
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockRejectedValue(
     new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until must be in the future" })
@@ -7698,7 +7698,7 @@ test("the bar's Snooze list opens with a text box, a typed word narrows the pres
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((each) => (each.id === id ? { ...each, snoozed_until: until } : each));
@@ -7748,7 +7748,7 @@ test("the bar's Snooze, held while its write is out, keeps the focus and sends n
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -7889,7 +7889,7 @@ test("a row the pointer rests on keeps its place after a scroll leaves it below 
   const rows = Array.from({ length: 10 }, (_, index) =>
     inboxIssue(`ask-${index + 1}`, `CORE-${index + 1}`, `Question ${index + 1}?`)
   );
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -8032,7 +8032,7 @@ test("a resolved-priority issue event moves an Inbox ask to its new priority ban
   const narrow = widenToReadingPane();
   const child = inboxIssue("child", "ACME-2", "Child question", childPriority);
   const newPriority = { ...childPriority, resolved_priority: 1 } as const;
-  let served: OpenAskRow[] = [child];
+  let served: InboxRow[] = [child];
   const listOpenAsks = answerOpenAsks(() => served);
   const getMeInbox = answerOneRead(() => ({ asks: served }));
   const getAsk = mockAskReads([child]);
@@ -8456,7 +8456,7 @@ test("a one read that answers no entries at all (`entries: null`) still lets the
 // that could say so. The Dismissed view lists no ask, so it lists none of the one it holds. (In
 // the Inbox view the reader's asks and thread rows come in that one `inbox` read together.)
 function holdDismissedView(): {
-  landAsks: (asks: readonly OpenAskRow[], queryClient: QueryClient) => Promise<void>;
+  landAsks: (asks: readonly InboxRow[], queryClient: QueryClient) => Promise<void>;
   landThreads: (threads: readonly MyReplyRow[]) => Promise<void>;
 } {
   const asksOut = Promise.withResolvers<void>();
@@ -9174,7 +9174,7 @@ test("a selected row the server drops leaves the list at once and the next row i
 
 /** The ask's thread read once an agent has retracted it: what the card draws its closed state
  *  from, whatever the Inbox list still says. */
-function retracted(row: OpenAskRow): AskRead {
+function retracted(row: InboxRow): AskRead {
   return {
     answers: [],
     ask: {
@@ -9542,7 +9542,7 @@ test("a Snooze pick in the column's head hands the focus to the next question's 
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
@@ -9621,7 +9621,7 @@ test("from 1280 px, Enter from the focus stop a Snooze in the column handed the 
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
@@ -9693,7 +9693,7 @@ test.each(heldSteps)(
       inboxIssue("ask-c", "CORE-3", "Which owner?"),
     ];
     const held = rows[heldIndex];
-    let served: OpenAskRow[] = rows;
+    let served: InboxRow[] = rows;
     const listOpenAsks = mockInboxReads(() => served);
     const getAsk = mockAskReads(rows);
     const getIssue = mockIssueReads();
@@ -9917,7 +9917,7 @@ test("Shift+X includes a listed row held in its old priority band", async () => 
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
   const held = inboxIssue("ask-b", "CORE-2", "Which format?", { priority: 2 });
   const rows = [first, held];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const { queryClient, unmount } = renderInbox("/?group=priority");
@@ -10178,7 +10178,7 @@ test("an unmount inside the column keeps the record: the focus falls to the body
       null
     ),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -10216,7 +10216,7 @@ test("an unmount inside the column keeps the record: the focus falls to the body
         : row
     );
     await act(async () => {
-      save.resolve(narrowIssueOf(rows[1] as OpenAskRow, "alice"));
+      save.resolve(narrowIssueOf(rows[1] as InboxRow, "alice"));
       await save.promise;
     });
 
@@ -10265,7 +10265,7 @@ test("a focus landing outside the column drops the record an unmount inside it l
       null
     ),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -10298,7 +10298,7 @@ test("a focus landing outside the column drops the record an unmount inside it l
         : row
     );
     await act(async () => {
-      save.resolve(narrowIssueOf(rows[1] as OpenAskRow, "alice"));
+      save.resolve(narrowIssueOf(rows[1] as InboxRow, "alice"));
       await save.promise;
     });
     await waitFor(() =>
@@ -10353,7 +10353,7 @@ test("l back into a column an unmount dropped the focus out of leaves the record
       null
     ),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -10386,7 +10386,7 @@ test("l back into a column an unmount dropped the focus out of leaves the record
         : row
     );
     await act(async () => {
-      save.resolve(narrowIssueOf(rows[1] as OpenAskRow, "alice"));
+      save.resolve(narrowIssueOf(rows[1] as InboxRow, "alice"));
       await save.promise;
     });
     await waitFor(() =>
@@ -10468,7 +10468,7 @@ test("a step out of a column held open over a hidden row drops the record, where
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -10522,7 +10522,7 @@ test("a step that moves nothing in a column held open over a hidden row keeps th
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -10579,7 +10579,7 @@ test("an answer given from the column drops the record: Escape lands on the ques
     second,
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -10637,7 +10637,7 @@ test("a snooze under h drops the record: Escape lands on the question the column
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
@@ -10697,7 +10697,7 @@ test("a question the server withdraws drops the record: Escape lands on the one 
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -10722,7 +10722,7 @@ test("a question the server withdraws drops the record: Escape lands on the one 
     // question the column takes next is the change the layout effect reads after it.
     served = rows.filter((row) => row.id !== "ask-b");
     await act(async () => {
-      queryClient.setQueryData<AskRead>(["ask-thread", "ask-b"], retracted(rows[1] as OpenAskRow));
+      queryClient.setQueryData<AskRead>(["ask-thread", "ask-b"], retracted(rows[1] as InboxRow));
       await refetchInboxReads(queryClient);
     });
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-c"]));
@@ -11127,7 +11127,7 @@ function drawAskBlock(editor: FakeEditor, blockId: string, question: string): vo
  *  heading, so the section the column opens at is the document's start and the placement writes
  *  `scrollTop` itself: happy-dom lays nothing out, so a scroll to a heading would measure a move
  *  of zero and say nothing about where the column went. */
-function decisionRow(id: string, blockId: string, question: string): OpenAskRow {
+function decisionRow(id: string, blockId: string, question: string): InboxRow {
   return inboxIssue(id, "CORE-1", question, {
     block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
     block_id: blockId,
@@ -11137,7 +11137,7 @@ function decisionRow(id: string, blockId: string, question: string): OpenAskRow 
 /** Every read the column makes while it draws these rows' questions, and the one restore that
  *  puts them all back. `getArtifact` is handed back too, for the row that makes that read fail
  *  and land again. */
-function mockDocumentColumnReads(rows: readonly OpenAskRow[]) {
+function mockDocumentColumnReads(rows: readonly InboxRow[]) {
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
   const mocks = [
     mockInboxReads([...rows]),
@@ -11330,7 +11330,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
     rows.map((row) => ({ ...row, last_reply: null }))
   );
-  const handOn = Promise.withResolvers<OpenAskRow>();
+  const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => handOn.promise);
   const { unmount } = renderInbox("/?item=ask-mine", { runtime: fake.runtime });
 
@@ -11417,7 +11417,7 @@ test("a refused hand-on from a Reply-thread card leaves the reader's own list as
   const people = mockPeople();
   // The unread set of the thread's issue, which its card reads, is the one read's `unread` state
   // narrowed to that issue, which `mockInboxReads` answers from the thread it holds.
-  const handOn = Promise.withResolvers<OpenAskRow>();
+  const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => handOn.promise);
   const { unmount } = renderInbox("/", { pane: false });
   try {
@@ -11494,7 +11494,7 @@ test("a bulk snooze of the selected row keeps the list and the picker the reader
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   // Held open, so the renders under test are the ones the pick leaves behind.
   const landing = Promise.withResolvers<void>();
@@ -11555,7 +11555,7 @@ test("a pending bulk Snooze does not advance the reading view when another devic
     inboxIssue("ask-d", "CORE-4", "Which date?"),
   ];
   const remaining = rows.filter(({ id }) => id !== "ask-c");
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -11609,7 +11609,7 @@ test("a bulk Snooze that lands after its pick's frame, at the reading column's w
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
     inboxIssue("ask-d", "CORE-4", "Which date?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -12023,7 +12023,7 @@ test("a snooze from the column's head moves its row into Later once it lands aft
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -12081,14 +12081,14 @@ test("a hand-on from the column's card keeps its row while it is out after the s
     issue: { assignee: "bob", key: "CORE-1", title: "Bob's issue" },
   });
   const other = inboxIssue("ask-b", "CORE-2", "Which format?");
-  const handedBack: OpenAskRow = { ...mine, asked_of: null, waiting_on_person: "bob" };
-  let served: OpenAskRow[] = [mine, other];
+  const handedBack: InboxRow = { ...mine, asked_of: null, waiting_on_person: "bob" };
+  let served: InboxRow[] = [mine, other];
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([mine, other]);
   const getIssue = mockIssueReads();
   const people = mockPeople();
-  const refusal = Promise.withResolvers<OpenAskRow>();
-  const landing = Promise.withResolvers<OpenAskRow>();
+  const refusal = Promise.withResolvers<InboxRow>();
+  const landing = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo")
     .mockImplementationOnce(() => refusal.promise)
     .mockImplementationOnce(() => landing.promise);
@@ -12166,7 +12166,7 @@ test("an answer from the column's card keeps its row while it is out after the s
     options: [{ label: "Ship" }, { label: "Hold" }],
   });
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
-  let served: OpenAskRow[] = [first, second];
+  let served: InboxRow[] = [first, second];
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
@@ -12251,7 +12251,7 @@ test("a decline from the column's card keeps its row while it is out after the s
   const narrow = widenToReadingPane();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
-  let served: OpenAskRow[] = [first, second];
+  let served: InboxRow[] = [first, second];
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
@@ -12323,7 +12323,7 @@ test("a decline from the column's card keeps its row while it is out after the s
 });
 
 /** An approval request for `spec.md` at version 4 (`REVIEWED_DOCUMENT`), on issue `key`. */
-function approvalRow(id: string, key: string): OpenAskRow {
+function approvalRow(id: string, key: string): InboxRow {
   return inboxIssue(id, key, "Approve spec.md (version 4)?", {
     approval: {
       artifact_id: "artifact-1",
@@ -12339,7 +12339,7 @@ function approvalRow(id: string, key: string): OpenAskRow {
 
 /** Eight questions, listed under `?group=none` in this order, the approval request `ask-c` third
  *  among them. */
-const REVIEWED_ROWS: readonly OpenAskRow[] = [
+const REVIEWED_ROWS: readonly InboxRow[] = [
   inboxIssue("ask-a", "CORE-1", "First question?"),
   inboxIssue("ask-b", "CORE-2", "Second question?"),
   approvalRow("ask-c", "CORE-3"),
@@ -12470,7 +12470,7 @@ async function sendChangeRequest(user: UserEvent, requestChanges: HTMLElement): 
 test("Request changes from the column's chip marks its row as leaving until removal without scrolling the list", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
-  let served: readonly OpenAskRow[] = REVIEWED_ROWS;
+  let served: readonly InboxRow[] = REVIEWED_ROWS;
   let held: Promise<void> | undefined;
   const listOpenAsks = mockInboxReads(async () => {
     await held;
@@ -12617,7 +12617,7 @@ test("an Assign to me from the column's head keeps its row while it is out after
     },
     null
   );
-  let served: OpenAskRow[] = [first, second];
+  let served: InboxRow[] = [first, second];
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
@@ -12732,7 +12732,7 @@ test("a question back from the column's card keeps its row while it is out after
   const narrow = widenToReadingPane();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
-  let served: OpenAskRow[] = [first, second];
+  let served: InboxRow[] = [first, second];
   const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
@@ -12965,7 +12965,7 @@ test("a row the reader defers hands the selection to the next one, and the last 
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
@@ -13318,7 +13318,7 @@ async function snoozeMarkedCardsOnAPhone(
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
     inboxIssue("ask-d", "CORE-4", "Which date?"),
   ];
-  let served: OpenAskRow[] = rows;
+  let served: InboxRow[] = rows;
   const listOpenAsks = mockInboxReads(() => served);
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -13721,7 +13721,7 @@ for (const [host, column] of LIST_WIDTHS) {
       const rows = Array.from({ length: 12 }, (_, index) =>
         inboxIssue(`ask-${index + 1}`, `CORE-${index + 1}`, `Question ${index + 1}?`)
       );
-      let served: OpenAskRow[] = rows;
+      let served: InboxRow[] = rows;
       const listOpenAsks = mockInboxReads(() => served);
       const landing = Promise.withResolvers<void>();
       const snoozeAsk = answerAskSnoozes().mockImplementation(

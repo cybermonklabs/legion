@@ -25,10 +25,10 @@ import type {
   DeliveryMeasuresResponse,
   DeliveryPipelineResponse,
   DeliveryTimelineWithMeasures,
+  InboxRow,
   IssueDetails,
   LegionIssueResponse,
   MeInboxResponse,
-  OpenAskRow,
   ReferenceTarget,
 } from "./types";
 
@@ -63,7 +63,7 @@ export const openAsksQuery = (project?: string) =>
     queryFn: async ({ client }) => {
       const fetch = beginInboxFetch(client, "open-asks");
       const query = project === undefined ? {} : { project };
-      let asks: OpenAskRow[] | undefined;
+      let asks: InboxRow[] | undefined;
       try {
         asks = await api.listOpenAsks(query).then(
           (answer) => {

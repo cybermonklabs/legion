@@ -34,13 +34,13 @@ import type {
   DocumentReferenceSummary,
   EventType,
   GraphReferences,
+  InboxRow,
   IssueDetails,
   IssueReferenceSummary,
   IssueSummary,
   MeInboxResponse,
   MessageRead,
   MyReplyRow,
-  OpenAskRow,
   ReferenceQuestions,
 } from "./types";
 import { isViewer } from "./write-events";
@@ -273,11 +273,11 @@ function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
 
 /** Every read of the open asks (the Inbox's and a project's) that holds a row of issue `key`'s
  *  open asks, one that `matches` takes where it is given. */
-function inboxRowsOf(key: string, matches?: (row: OpenAskRow) => boolean): RefreshTarget {
+function inboxRowsOf(key: string, matches?: (row: InboxRow) => boolean): RefreshTarget {
   return {
     queryKey: openAsksKey,
     when: (data) =>
-      rowsOf<OpenAskRow>(data).some((row) => row.issue_key === key && (matches?.(row) ?? true)),
+      rowsOf<InboxRow>(data).some((row) => row.issue_key === key && (matches?.(row) ?? true)),
   };
 }
 
@@ -285,7 +285,7 @@ function inboxRowsOf(key: string, matches?: (row: OpenAskRow) => boolean): Refre
 function inboxRowOfAsk(id: string): RefreshTarget {
   return {
     queryKey: openAsksKey,
-    when: (data) => rowsOf<OpenAskRow>(data).some((row) => row.id === id),
+    when: (data) => rowsOf<InboxRow>(data).some((row) => row.id === id),
   };
 }
 
@@ -312,7 +312,7 @@ function inboxRowsDecidedByDefault(project: string): RefreshTarget {
   return {
     queryKey: openAsksKey,
     when: (data) =>
-      rowsOf<OpenAskRow>(data).some(
+      rowsOf<InboxRow>(data).some(
         (row) =>
           openAndNotHandedOn(row) &&
           askProject(row) === project &&
@@ -476,7 +476,7 @@ function movesApprovalGate(event: DispatchEvent): boolean {
  *  version's id matches no line, so the row is refreshed. The document's first version comes as
  *  `artifact.created`, which refreshes no Inbox read. A row with no gate shows no approval. */
 function gateMayUse(artifactId: string) {
-  return ({ approval_gate }: Pick<OpenAskRow, "approval_gate">): boolean =>
+  return ({ approval_gate }: Pick<InboxRow, "approval_gate">): boolean =>
     approval_gate?.some((line) => line.artifact_id == null || line.artifact_id === artifactId) ===
     true;
 }
@@ -1446,7 +1446,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
             {
               queryKey: openAsksKey,
               when: (data: unknown) =>
-                rowsOf<OpenAskRow>(data).some((row) => askProject(row) === event.project),
+                rowsOf<InboxRow>(data).some((row) => askProject(row) === event.project),
             },
             inboxThreadRowsWhere((row) => row.kind !== "agent" && row.project === event.project),
           ]),

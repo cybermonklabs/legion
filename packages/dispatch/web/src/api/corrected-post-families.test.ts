@@ -43,10 +43,10 @@ import type {
   DispatchEvent,
   GraphReferences,
   IDCandidate,
+  InboxRow,
   IssueReferences,
   MessageRead,
   MessageWithTrees,
-  OpenAskRow,
   ReferenceLink,
 } from "./types";
 
@@ -1071,7 +1071,7 @@ const ROWS: readonly WriteRow[] = [
   // that conversation's message; and one owner's unread set (one answer).
   {
     answer: oneReadAnswer([
-      { id: "ask-1", thread: askThread() } as unknown as OpenAskRow,
+      { id: "ask-1", thread: askThread() } as unknown as InboxRow,
       ...threadRows("comment"),
     ]),
     copies: (answer) => [

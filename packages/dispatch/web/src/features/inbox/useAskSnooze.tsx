@@ -3,7 +3,7 @@ import { createContext, type ReactNode, useMemo, useState } from "react";
 
 import { api, askSnoozeRequest, type WriteMethod } from "../../api/client";
 import { holdBackReads } from "../../api/query-client";
-import type { OpenAskRow } from "../../api/types";
+import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
 import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
@@ -90,7 +90,7 @@ function putSnoozesBack(
 ): void {
   for (const [key, data] of previous.openAsks) {
     const before = new Map((data ?? []).map((row) => [row.id, row.snoozed_until]));
-    queryClient.setQueryData<OpenAskRow[]>(key, (current) =>
+    queryClient.setQueryData<InboxRow[]>(key, (current) =>
       current?.map((row) =>
         asks.has(row.id) ? { ...row, snoozed_until: before.get(row.id) ?? null } : row
       )

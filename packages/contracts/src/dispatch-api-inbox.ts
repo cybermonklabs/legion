@@ -1,10 +1,12 @@
 import type {
   AskThread,
+  InboxRow,
   IssueAskRow,
   MeInboxAgent,
   MyReplyRow,
   MyReplySession,
-  OpenAskRow,
+  OpenAsk,
+  OpenAsksResponse,
 } from "./dispatch-api.generated";
 import type { INBOX_THREAD_KINDS } from "./dispatch-api-constants";
 
@@ -21,6 +23,15 @@ export interface IssueAskThreadRow extends IssueAskRow {
   /** The card's initial thread; `["ask-thread", id]` remains its targeted live refresh. */
   readonly thread: AskThread;
 }
+
+/** One full-card row of `GET /api/v1/asks/open?thread=1`: the shared Inbox row and the
+ *  compact open-ask fields that this read carries beside it. */
+export type OpenAskThreadRow = InboxRow & OpenAsk;
+
+/** The opt-in full-card answer, narrowed from the compact response the route declares. */
+export type OpenAsksThreadResponse = Omit<OpenAsksResponse, "asks"> & {
+  readonly asks: OpenAskThreadRow[] | null;
+};
 
 /** A Reply row of the Inbox, narrowed from the row `GET /api/v1/me/replies` answers: an ask's
  *  thread, a comment thread by its root, or an issue message thread by its root, which somebody
@@ -56,7 +67,7 @@ export type MeInboxAgentRow = MeInboxAgent & MyReplyAgentRow;
  *  one the page draws no row for - a mention of the person, their own write nobody answered -
  *  carries none. */
 export type InboxEntryRow =
-  | { readonly kind: "ask"; readonly ask: OpenAskRow }
+  | { readonly kind: "ask"; readonly ask: InboxRow }
   | { readonly kind: "thread"; readonly thread: MyReplyThreadRow }
   | { readonly kind: "agent"; readonly agent: MeInboxAgentRow }
   | { readonly kind: "none" };

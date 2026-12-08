@@ -37,10 +37,10 @@ import type {
   AskRead,
   DispatchEvent,
   EventType,
+  InboxRow,
   MeInboxResponse,
   MessageRead,
   MyReplyRow,
-  OpenAskRow,
 } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import {
@@ -333,7 +333,7 @@ interface PageOptions {
   /** Whether the Inbox's thread rows hold a thread on CORE-1. */
   readonly threadsHold: boolean;
   /** The rows both Inbox reads hold, in place of the two `inboxHolds` names. */
-  readonly inboxRows?: readonly Partial<OpenAskRow>[];
+  readonly inboxRows?: readonly Partial<InboxRow>[];
   /** The rows every issue's ask list and the project document's hold, in place of their own. */
   readonly askRows?: readonly Partial<Ask>[];
   /** The priorities the one issue each named read holds advances, in place of its own data: an
@@ -2503,7 +2503,7 @@ test("a thread on its first load is judged on the response that lands: refreshed
   expect(client.getQueryState(["ask-thread", "ask-4"])?.isInvalidated).toBe(false);
 });
 
-function threadOf(row: OpenAskRow, claimant: string | null = row.thread.claimant): AskRead {
+function threadOf(row: InboxRow, claimant: string | null = row.thread.claimant): AskRead {
   return { ask: row, ...row.thread, claimant };
 }
 
@@ -2525,12 +2525,12 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
   // The endpoint answers after the claim: every thread on CORE-1 names the new claimant.
   const getAskThread = async (id: string): Promise<AskRead> => {
     reads.push(id);
-    const row = rows.find((candidate) => candidate.id === id) as OpenAskRow;
+    const row = rows.find((candidate) => candidate.id === id) as InboxRow;
     return threadOf(row, row.issue_key === "CORE-1" ? "session-now" : null);
   };
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
-  const mountCard = (row: OpenAskRow) =>
+  const mountCard = (row: InboxRow) =>
     renderHook(
       () =>
         useAskAnswerForm({

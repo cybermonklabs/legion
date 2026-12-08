@@ -27,7 +27,7 @@ import {
   usersQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { AskRead, MyReplyRow, OpenAskRow } from "../../api/types";
+import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { ANSWERS_PATH } from "../../app-route-paths";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -328,7 +328,7 @@ function pick<T extends string>(values: readonly T[], next: string): T | undefin
  *  may be narrower than its words: it takes at most two fifths of the card head's first line,
  *  so the issue's key and title keep the rest, and a long agent name ends in an ellipsis
  *  inside it, the whole of it in the title. */
-function InboxRowChip({ ask }: { ask: OpenAskRow }): ReactNode {
+function InboxRowChip({ ask }: { ask: InboxRow }): ReactNode {
   const agentText = useAgentText();
   if (ask.waiting_on === "human" && ask.last_reply?.author.kind === "session") {
     return (
@@ -608,7 +608,7 @@ function AskShortRow({
   viewer,
 }: InboxRowProps &
   ShortRowProps & {
-    ask: OpenAskRow;
+    ask: InboxRow;
     /** The signed-in person's lowercase email; "Assign to me" writes it. */
     viewer: string;
   }): ReactNode {
@@ -826,7 +826,7 @@ function InboxCardRow({
   threadUpdatedAt,
   viewer,
 }: InboxRowProps & {
-  ask: OpenAskRow;
+  ask: InboxRow;
   onAnswered: AskAnswered;
   /** When the read that supplied this row's initial thread answered: the one read for the
    *  reader's own asks, the open asks for every other (`useInboxAsks`'s `updatedAtOf`). */
@@ -1631,14 +1631,14 @@ function InboxBody({
   // Dismissed view is the other way round - an ask is never dismissed, so it holds threads alone.
   const asksOnly = agent !== undefined || filter.section === "needs-you";
   /** The asks of `asks` the agent narrowing keeps: every one while it is off. */
-  const fromAgentOf = (asks: readonly OpenAskRow[]): readonly OpenAskRow[] =>
+  const fromAgentOf = (asks: readonly InboxRow[]): readonly InboxRow[] =>
     agent === undefined
       ? asks
       : asks.filter((ask) => ask.author.kind === "session" && ask.author.id === agent);
   /** The rows this list makes of asks the agent narrowing kept: none in the Dismissed view, and
    *  under `?section=needs-you` only those waiting on a person. The assignee control counts the
    *  asks the list leaves out by the same rule (`renderFilterControls`). */
-  const askRowsOf = (kept: readonly OpenAskRow[]): InboxListRow[] =>
+  const askRowsOf = (kept: readonly InboxRow[]): InboxListRow[] =>
     showDismissed
       ? []
       : (filter.section === "needs-you" ? waitingOnHuman(kept) : kept).map((ask) => ({

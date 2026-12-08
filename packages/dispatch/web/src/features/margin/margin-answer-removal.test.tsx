@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { openAsksQuery } from "../../api/queries";
-import type { Ask, OpenAskRow } from "../../api/types";
+import type { Ask, InboxRow } from "../../api/types";
 import { answerOpenAsks } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -36,7 +36,7 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(openAsksQuery().queryKey, [unanchoredAsk] as OpenAskRow[]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [unanchoredAsk] as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);

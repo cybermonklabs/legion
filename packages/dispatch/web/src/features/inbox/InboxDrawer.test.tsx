@@ -7,7 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { pickIn } from "../../__tests__/issue-picks";
 import { api } from "../../api/client";
-import type { OpenAskRow } from "../../api/types";
+import type { InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
@@ -141,7 +141,7 @@ test("picking an assignee inside the drawer lists that person there, writes noth
 
 test("Snooze inside the drawer folds the row into Later, same as the Inbox page", async () => {
   const user = userEvent.setup();
-  let served: OpenAskRow[] = [issueAsk()];
+  let served: InboxRow[] = [issueAsk()];
   const listOpenAsks = mockInboxReads(() => served);
   const snoozeAsk = spyOn(api, "snoozeAsk").mockImplementation(async (id, until) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
@@ -412,7 +412,7 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
   const was = window_.innerWidth;
   window_.happyDOM.setViewport({ width: 390 });
   const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  let served: OpenAskRow[] = [ask];
+  let served: InboxRow[] = [ask];
   const listOpenAsks = answerOpenAsks(() => served);
   const getMeInbox = answerOneRead(() => ({ asks: served }));
   const getAsk = mockAskReads([ask]);

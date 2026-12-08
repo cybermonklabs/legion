@@ -10,7 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import { openAsksQuery } from "../../api/queries";
-import type { Ask, OpenAskRow } from "../../api/types";
+import type { Ask, InboxRow } from "../../api/types";
 import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
 import { answerOpenAsks } from "../inbox/inbox-fixture";
@@ -69,7 +69,7 @@ test.each(tabs)("the %s margin uses a fixed action without a named mark", async 
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(openAsksQuery().queryKey, [ask] as OpenAskRow[]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [ask] as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);

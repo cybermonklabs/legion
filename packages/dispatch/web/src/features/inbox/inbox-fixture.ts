@@ -5,7 +5,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { meInboxQuery, openAsksKey, openAsksQuery } from "../../api/queries";
-import type { MeInboxEntry, MeInboxResponse, MyReplyRow, OpenAskRow } from "../../api/types";
+import type { InboxRow, MeInboxEntry, MeInboxResponse, MyReplyRow } from "../../api/types";
 import { askProject, askWaitingOnPerson } from "./list-row";
 import { meInboxAskEntry } from "./one-read-cache";
 
@@ -77,9 +77,9 @@ export const FIXTURE_PROJECT_DEFAULT = "carol";
  *  are written against: the field is then absent, as the server sends it.
  */
 export function withWaitingOnPerson(
-  row: OpenAskRow,
+  row: InboxRow,
   projectDefault: string | null = FIXTURE_PROJECT_DEFAULT
-): OpenAskRow {
+): InboxRow {
   if (row.waiting_on_person !== undefined) return row;
   const person = row.asked_of ?? row.issue?.assignee ?? projectDefault;
   return person === null ? row : { ...row, waiting_on_person: person };
@@ -91,10 +91,10 @@ export function withWaitingOnPerson(
  *  with it, and an issue nobody holds falls to `projectDefault` as the server's third step does;
  *  an override naming `waiting_on_person` itself wins. */
 export function issueAsk(
-  overrides: Partial<OpenAskRow> = {},
+  overrides: Partial<InboxRow> = {},
   projectDefault: string | null = FIXTURE_PROJECT_DEFAULT
-): OpenAskRow {
-  const row: OpenAskRow = {
+): InboxRow {
+  const row: InboxRow = {
     anchor: null,
     answer: null,
     artifact_id: null,
@@ -139,7 +139,7 @@ export function issueAsk(
 
 /** Resolves `getAsk` for each row's full thread from the same fixtures the open asks' read
  *  answers. */
-export function mockAskReads(rows: readonly OpenAskRow[]) {
+export function mockAskReads(rows: readonly InboxRow[]) {
   return spyOn(api, "getAsk").mockImplementation(async (id: string) => {
     const ask = rows.find((row) => row.id === id);
     if (ask === undefined) throw new Error(`no fixture for ${id}`);
@@ -165,7 +165,7 @@ export const ONE_READ_AS_OF = "2026-10-12T02:00:00Z";
 /** The entry the one read (`GET /api/v1/me/inbox`) lists a row of the Inbox by: an open ask that
  *  waits on the reader by the ask itself, a Reply row by its thread, and an Agent row by its
  *  conversation with the session, each at the moment it last moved. */
-export function oneReadEntry(row: OpenAskRow | MyReplyRow): MeInboxEntry {
+export function oneReadEntry(row: InboxRow | MyReplyRow): MeInboxEntry {
   if (!("thread_id" in row)) return meInboxAskEntry(row);
   const moment = row.reply.created_at;
   if (row.kind === "agent") {
@@ -182,14 +182,14 @@ export function oneReadEntry(row: OpenAskRow | MyReplyRow): MeInboxEntry {
 /** What the one read holds for its reader: the open asks that wait on them, their Reply and
  *  Agent rows in the Inbox, read or not, and the rows they dismissed out of it. */
 export interface OneReadHeld {
-  readonly asks?: readonly OpenAskRow[];
+  readonly asks?: readonly InboxRow[];
   readonly dismissed?: readonly MyReplyRow[];
   readonly threads?: readonly MyReplyRow[];
 }
 
 /** One answer of the one read listing `rows`, in that order, for `person`. */
 export function oneReadAnswer(
-  rows: readonly (OpenAskRow | MyReplyRow)[],
+  rows: readonly (InboxRow | MyReplyRow)[],
   { asOf = ONE_READ_AS_OF, person = "alice" }: { asOf?: string; person?: string } = {}
 ): MeInboxResponse {
   const entries = rows.map(oneReadEntry);
@@ -254,7 +254,7 @@ export function answerOneRead(
  *  The page reads each row's Inbox ask fields alone (`openAsksQuery`), so the rows are answered as
  *  those, and a test comparing what the page cached with its fixture rows compares like with
  *  like. */
-export function openAsksAnswer(rows: readonly OpenAskRow[]): OpenAsksThreadResponse {
+export function openAsksAnswer(rows: readonly InboxRow[]): OpenAsksThreadResponse {
   return {
     as_of: ONE_READ_AS_OF,
     asks: [...rows] as OpenAsksThreadResponse["asks"],
@@ -271,7 +271,7 @@ export function openAsksAnswer(rows: readonly OpenAskRow[]): OpenAsksThreadRespo
  *  keeps that project's asks, and `waiting_on` those that wait on that person
  *  (`askWaitingOnPerson`). */
 export function answerOpenAsks(
-  rows: readonly OpenAskRow[] | (() => readonly OpenAskRow[] | Promise<readonly OpenAskRow[]>)
+  rows: readonly InboxRow[] | (() => readonly InboxRow[] | Promise<readonly InboxRow[]>)
 ): Mock<typeof api.listOpenAsks> {
   return spyOn(api, "listOpenAsks").mockImplementation(async (query = {}) => {
     const held = typeof rows === "function" ? await rows() : rows;
@@ -295,7 +295,7 @@ export function answerOpenAsks(
  * restore of it - `installInboxApiMocks`' or the test's - puts back.
  */
 export function mockInboxReads(
-  rows: readonly OpenAskRow[] | (() => readonly OpenAskRow[] | Promise<readonly OpenAskRow[]>),
+  rows: readonly InboxRow[] | (() => readonly InboxRow[] | Promise<readonly InboxRow[]>),
   { threads = [], viewer = "alice" }: { threads?: readonly MyReplyRow[]; viewer?: string } = {}
 ): Mock<typeof api.listOpenAsks> {
   const held = async () => (typeof rows === "function" ? await rows() : rows);
@@ -314,10 +314,10 @@ export function mockInboxReads(
  *  read those of them that wait on `viewer`, beside the Reply and Agent rows it already holds. */
 export function landInboxReads(
   queryClient: QueryClient,
-  rows: readonly OpenAskRow[],
+  rows: readonly InboxRow[],
   viewer = "alice"
 ): void {
-  queryClient.setQueryData<OpenAskRow[]>(openAsksQuery().queryKey, [...rows]);
+  queryClient.setQueryData<InboxRow[]>(openAsksQuery().queryKey, [...rows]);
   queryClient.setQueryData<MeInboxResponse>(meInboxQuery().queryKey, (held) => {
     const mine = rows.filter((row) => askWaitingOnPerson(row) === viewer);
     const threads = (held?.entries ?? []).filter((entry) => entry.ask === undefined);

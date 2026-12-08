@@ -13,7 +13,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { meInboxQuery, openAsksKey } from "../../api/queries";
-import type { OpenAskRow } from "../../api/types";
+import type { InboxRow } from "../../api/types";
 import {
   cancelMeInbox,
   type MeInboxSnapshot,
@@ -23,7 +23,7 @@ import {
 } from "./one-read-cache";
 
 /** Every cached read of the open asks as it stood before a write moved it, for the rollback. */
-export type OpenAsksSnapshot = readonly (readonly [QueryKey, OpenAskRow[] | undefined])[];
+export type OpenAsksSnapshot = readonly (readonly [QueryKey, InboxRow[] | undefined])[];
 
 /** The key of every read of the open asks the cache holds now, which a write's hold names one by
  *  one (`holdBackReads` holds exact keys). */
@@ -36,7 +36,7 @@ export function openAsksKeys(queryClient: QueryClient): QueryKey[] {
 
 /** Every cached read of the open asks, for a write to put back. */
 export function openAsksSnapshot(queryClient: QueryClient): OpenAsksSnapshot {
-  return queryClient.getQueriesData<OpenAskRow[]>({ queryKey: openAsksKey });
+  return queryClient.getQueriesData<InboxRow[]>({ queryKey: openAsksKey });
 }
 
 /** Cancels every read of the open asks in flight, so none lands over the optimistic write. */
@@ -48,9 +48,9 @@ export function cancelOpenAsks(queryClient: QueryClient): Promise<void> {
  *  or none where it returns undefined. */
 export function patchOpenAsks(
   queryClient: QueryClient,
-  edit: (row: OpenAskRow) => OpenAskRow | undefined
+  edit: (row: InboxRow) => InboxRow | undefined
 ): void {
-  queryClient.setQueriesData<OpenAskRow[]>({ queryKey: openAsksKey }, (current) =>
+  queryClient.setQueriesData<InboxRow[]>({ queryKey: openAsksKey }, (current) =>
     current?.flatMap((row) => {
       const next = edit(row);
       return next === undefined ? [] : [next];
@@ -103,8 +103,8 @@ export function inboxAsksSnapshot(queryClient: QueryClient): InboxAsksSnapshot {
  *  row of `joined` joins the reader's own Inbox answer where it holds none (`patchMeInboxAsks`). */
 export function patchInboxAsks(
   queryClient: QueryClient,
-  edit: (row: OpenAskRow) => OpenAskRow | undefined,
-  joined?: readonly OpenAskRow[]
+  edit: (row: InboxRow) => InboxRow | undefined,
+  joined?: readonly InboxRow[]
 ): void {
   patchOpenAsks(queryClient, edit);
   patchMeInboxAsks(queryClient, edit, joined);

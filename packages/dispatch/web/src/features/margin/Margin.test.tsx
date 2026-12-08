@@ -14,7 +14,7 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import { openAsksQuery } from "../../api/queries";
-import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails, OpenAskRow } from "../../api/types";
+import type { Ask, AskRead, Comment, InboxRow, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
@@ -561,7 +561,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(openAsksQuery().queryKey, [unanchoredAsk] as OpenAskRow[]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [unanchoredAsk] as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -711,7 +711,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(openAsksQuery().queryKey, [anchoredAsk] as OpenAskRow[]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [anchoredAsk] as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -781,7 +781,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(openAsksQuery().queryKey, [anchoredAsk] as OpenAskRow[]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [anchoredAsk] as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -2168,7 +2168,7 @@ async function orphanedAskHref(id: string): Promise<string> {
     id,
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(openAsksQuery().queryKey, [orphanedAsk] as OpenAskRow[]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [orphanedAsk] as InboxRow[]);
   queryClient.setQueryData(["asks", issue.key], [orphanedAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);

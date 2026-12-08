@@ -18,7 +18,7 @@ import type {
   AskRead,
   Comment,
   CreateCommentInput,
-  OpenAskRow,
+  InboxRow,
 } from "../api/types";
 import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
@@ -2276,7 +2276,7 @@ test("AskCard restores its inbox entry if an optimistic answer fails", async () 
   const { queryClient, view } = renderCard(
     <AskCard ask={input} answerAsk={() => pendingAnswer} getAskThread={emptyThread(input)} />
   );
-  const inboxInput: OpenAskRow = {
+  const inboxInput: InboxRow = {
     ...input,
     last_reply: null,
     priority: null,
@@ -2295,18 +2295,18 @@ test("AskCard restores its inbox entry if an optimistic answer fails", async () 
       route_status_reason: null,
     },
   };
-  queryClient.setQueryData<OpenAskRow[]>(openAsksQuery().queryKey, [inboxInput]);
+  queryClient.setQueryData<InboxRow[]>(openAsksQuery().queryKey, [inboxInput]);
 
   try {
     await user.click(await view.findByRole("radio", { name: "Ship" }));
     await user.click(view.getByRole("button", { name: "Answer" }));
 
     await waitFor(() =>
-      expect(queryClient.getQueryData<OpenAskRow[]>(openAsksQuery().queryKey)).toEqual([])
+      expect(queryClient.getQueryData<InboxRow[]>(openAsksQuery().queryKey)).toEqual([])
     );
     rejectAnswer(new Error("offline"));
     await waitFor(() =>
-      expect(queryClient.getQueryData<OpenAskRow[]>(openAsksQuery().queryKey)).toEqual([inboxInput])
+      expect(queryClient.getQueryData<InboxRow[]>(openAsksQuery().queryKey)).toEqual([inboxInput])
     );
   } finally {
     view.unmount();

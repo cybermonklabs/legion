@@ -14,7 +14,7 @@ import { createWriteStream } from "node:fs";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { shellQuote } from "../scripts/shell-quote";
-import type { Ask, OpenAskRow } from "../web/src/api/types";
+import type { Ask, InboxRow } from "../web/src/api/types";
 import { splitDatabaseUrl } from "./pg-url";
 
 export class Interrupted extends Error {}
@@ -703,7 +703,7 @@ export type SeededInboxRow =
     };
 
 /** What the helper reads of an Inbox row; `listOpenAsks`'s own rows satisfy it. */
-export type InboxRowRead = Pick<OpenAskRow, "id" | "issue_key" | "block_id" | "document">;
+export type InboxRowRead = Pick<InboxRow, "id" | "issue_key" | "block_id" | "document">;
 
 export interface SeededInboxOptions {
   /** How long the wait may take, in milliseconds: its caller's bound, with no default. */

@@ -42,6 +42,10 @@ var schemaNames = map[reflect.Type]string{
 	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
 	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
+	// Full-card ask reads share the row and owners the Inbox first published.
+	reflect.TypeOf(openAskRow{}):       "InboxRow",
+	reflect.TypeOf(askOwnerIssue{}):    "InboxIssue",
+	reflect.TypeOf(askOwnerDocument{}): "InboxDocument",
 
 	// This package's own shapes, whose Go names say what the handler called them and whose
 	// TypeScript names say what a client reads.

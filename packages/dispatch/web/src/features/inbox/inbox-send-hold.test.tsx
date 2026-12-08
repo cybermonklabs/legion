@@ -36,8 +36,8 @@ import type {
   Ask,
   Comment,
   CreateCommentInput,
+  InboxRow,
   MeInboxResponse,
-  OpenAskRow,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
@@ -492,8 +492,8 @@ function renderInboxReply(
   Recorded?: Commits<null>["Recorded"],
   outside?: ReactNode
 ) {
-  const askRead = Promise.withResolvers<OpenAskRow[]>();
-  const followUp = Promise.withResolvers<OpenAskRow[]>();
+  const askRead = Promise.withResolvers<InboxRow[]>();
+  const followUp = Promise.withResolvers<InboxRow[]>();
   const threadRead = Promise.withResolvers<MeInboxResponse>();
   let askReads = 0;
   let threadReads = 0;
