@@ -519,8 +519,8 @@ func fillerMessagePayload(position int) string {
 // a project, the filings, the status moves and the re-ranks keeps its few bytes, so the statements
 // that read events by owner and seq (the appends of the five write routes, the priorities read's
 // newest event) or in id order read the rows they read before; those that read by actor and time
-// (agentLastActivity) read the seed's sessions on every issue Legion did not work. The status
-// moves are drawn as before, never on a filing's event. The answers read reads a person's words
+// (agentLastActivity) read the seed's sessions on every issue Legion did not work.
+// The answers read reads a person's words
 // only inside its window, the last 72 hours of the seed's span, where every filler event is a
 // project's (planEvents lays the owners out over the span: the issues first, then the documents,
 // then the projects, which take its last 4%), and the person's messages there stay
