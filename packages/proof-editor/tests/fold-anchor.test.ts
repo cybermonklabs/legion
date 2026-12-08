@@ -53,10 +53,10 @@ test("a hidden block that no other hidden block encloses is its own anchor", asy
   expect(await anchorsOf(["outer", "section"])).toEqual(["outer", "section"]);
 });
 
-/** A heading's fold closed over one paragraph, between two visible paragraphs. Each block's box
+/** A heading's fold closed over two paragraphs, between two visible paragraphs. Each block's box
  *  as a browser draws it: a hidden block is a box of no height where its fold closes, while the
  *  words it holds are laid out below the page when a range read reaches them. */
-const FOLDED = `<p data-block-id="open">Open</p><h2 data-block-id="heading">Heading</h2><p data-block-id="section" ${OUTLINE_HIDDEN_ATTR} hidden="until-found">Section</p><p data-block-id="after">After</p>`;
+const FOLDED = `<p data-block-id="open">Open</p><h2 data-block-id="heading">Heading</h2><p data-block-id="section" ${OUTLINE_HIDDEN_ATTR} hidden="until-found">Section</p><p data-block-id="more" ${OUTLINE_HIDDEN_ATTR} hidden="until-found">More</p><p data-block-id="after">After</p>`;
 const BLOCKS: Record<
   string,
   { top: number; bottom: number; words?: { top: number; bottom: number } }
@@ -64,6 +64,7 @@ const BLOCKS: Record<
   open: { top: 0, bottom: 20 },
   heading: { top: 20, bottom: 40 },
   section: { top: 40, bottom: 40, words: { top: 300, bottom: 320 } },
+  more: { top: 40, bottom: 40, words: { top: 320, bottom: 340 } },
   after: { top: 40, bottom: 60 },
 };
 
@@ -131,6 +132,13 @@ test("a range across a fold measures the visible words on each side and the fold
 
 test("a range inside one fold stands at that fold", async () => {
   expect(await foldedBox(["section", 1], ["section", 4])).toEqual({
+    box: [10, 40, 500, 40],
+    hiddenReads: 0,
+  });
+});
+
+test("a range from one hidden block of a fold to the next stands at that fold", async () => {
+  expect(await foldedBox(["section", 2], ["more", 2])).toEqual({
     box: [10, 40, 500, 40],
     hiddenReads: 0,
   });

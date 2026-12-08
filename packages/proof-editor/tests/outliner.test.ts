@@ -1,6 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Node } from "@milkdown/kit/prose/model";
-import { EditorState, NodeSelection, Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import {
+  AllSelection,
+  EditorState,
+  NodeSelection,
+  Plugin,
+  TextSelection,
+} from "@milkdown/kit/prose/state";
 import type { Decoration, EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyDomWindow } from "happy-dom";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
@@ -1237,6 +1243,37 @@ function caretBlock(view: EditorView): Element {
   if (!(dom instanceof window.Element)) throw new Error("Missing caret block");
   return dom;
 }
+
+test("a whole-document selection over a closed fold stays one, drawn on the page from the first words to the last", async () => {
+  await withMarksEditor(
+    "Intro\n\n# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n\nLast words\n",
+    ({ view }) => {
+      const page = view.dom.ownerDocument.getSelection();
+      if (!page) throw new Error("the page has no selection");
+      const selectAll = () => {
+        view.focus();
+        view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+      };
+      const ends = () => [page.anchorNode, page.anchorOffset, page.focusNode, page.focusOffset];
+      // With nothing folded, ProseMirror draws its ends at the editor's own boundaries.
+      selectAll();
+      expect(ends()).toEqual([view.dom, 0, view.dom, view.dom.childNodes.length]);
+      expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+      selectAll();
+      expect(view.state.selection).toBeInstanceOf(AllSelection);
+      const first = paragraph(view.state.doc, "Intro");
+      const last = paragraph(view.state.doc, "Last words");
+      const start = view.domAtPos(first.pos + 1);
+      const end = view.domAtPos(last.pos + 1 + "Last words".length);
+      expect(ends()).toEqual([start.node, start.offset, end.node, end.offset]);
+      // The observer takes that range as the one the view drew: reading the page changes nothing.
+      view.dom.ownerDocument.dispatchEvent(new window.Event("selectionchange"));
+      (view as unknown as { domObserver: { flush(): void } }).domObserver.flush();
+      expect(view.state.selection).toBeInstanceOf(AllSelection);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+    }
+  );
+});
 
 test("a paragraph moved down past a folded heading keeps its caret visible and the fold hides the same blocks", async () => {
   await withMarksEditor(

@@ -221,8 +221,9 @@ export function isTheDocumentsOwn(tr: Transaction): boolean {
  *  `restructure`). */
 export const BUILD_BATCH_META = "proof-editor:build-batch";
 
-/** The members of `prosemirror-view`'s `DOMObserver` that `readThePage`, `aDOMChangeWaits` and
- *  `pageSelectionProseMirrorWouldTake` use. */
+/** The members of `prosemirror-view`'s `DOMObserver` that `readThePage`, `aDOMChangeWaits`,
+ *  `pageSelectionProseMirrorWouldTake` and the folds' drawing of a whole-document selection
+ *  (`./outliner-folds`) use. */
 interface DOMObserver {
   /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
   readonly queue: readonly unknown[];
@@ -232,13 +233,20 @@ interface DOMObserver {
   /** Reads those changes, the ones its `MutationObserver` holds and has not delivered yet, and
    *  the page's selection where the editor has not read it yet, and dispatches what it finds. */
   flush(): void;
+  /** Stops and starts its listening to the page's selection, as ProseMirror's own drawing of
+   *  the selection does around each write of it. */
+  disconnectSelection(): void;
+  connectSelection(): void;
+  /** Takes the page's selection now as the one the view drew, so the observer reads no change
+   *  of the selection from it. */
+  setCurSelection(): void;
 }
 
 /** `view`'s DOM observer: ProseMirror's own reader of the page, which reads each DOM change and
  *  each move of the selection the browser reports, and dispatches what it finds. `EditorView`
  *  keeps it in a `domObserver` field its declarations leave out, and prosemirror-view exports
  *  neither the class nor a type for it, so it is read through a cast to the members used here. */
-function domObserverOf(view: EditorView): DOMObserver {
+export function domObserverOf(view: EditorView): DOMObserver {
   const observed = view as unknown as { domObserver: DOMObserver };
   return observed.domObserver;
 }

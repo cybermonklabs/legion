@@ -1,9 +1,11 @@
 import type { Node } from "@milkdown/kit/prose/model";
 import {
+  AllSelection,
   type EditorState,
   NodeSelection,
   Plugin,
   PluginKey,
+  Selection,
   TextSelection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
@@ -20,7 +22,7 @@ import {
   type SiblingView,
   sectionEnd,
 } from "./outliner-structure";
-import { BUILD_BATCH_META } from "./progressive-build";
+import { BUILD_BATCH_META, domObserverOf } from "./progressive-build";
 
 interface FoldRange {
   from: number;
@@ -538,6 +540,33 @@ export function foldAtSelection(state: EditorState): number | undefined {
   return undefined;
 }
 
+/**
+ * Draws a whole-document selection (Mod+A's `AllSelection`) on the page from the document's
+ * first cursor position to its last while a fold is closed, where prosemirror-view draws both of
+ * its ends at the editor's own boundaries (`docView.setSelection` of 0 and the document's size).
+ * With those ends and a fold's blocks hidden, Chromium works at every frame for as long as the
+ * selection stands, and the work grows with the hidden blocks: an empty frame took about 140 ms
+ * with 1800 blocks hidden, and 17 ms with the same words selected from the first text to the last.
+ * The selection in the state stays the `AllSelection`, and the page's selection holds the same
+ * words; the DOM observer takes the new range as the one the view drew, so it reads no change.
+ */
+function drawWholeSelectionAtText(view: EditorView): void {
+  const { doc, selection } = view.state;
+  if (!(selection instanceof AllSelection) || !outlineFoldsKey.getState(view.state)?.folds.size)
+    return;
+  if (!view.hasFocus()) return;
+  const page = (view.root as Document).getSelection?.() ?? document.getSelection();
+  if (!page || (page.anchorNode !== view.dom && page.focusNode !== view.dom)) return;
+  const start = view.domAtPos(Selection.atStart(doc).from);
+  const end = view.domAtPos(Selection.atEnd(doc).to);
+  if (start.node === view.dom || end.node === view.dom) return;
+  const observer = domObserverOf(view);
+  observer.disconnectSelection();
+  page.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+  observer.setCurSelection();
+  observer.connectSelection();
+}
+
 export const outlinerFoldsPlugin = $prose(
   () =>
     new Plugin<FoldState>({
@@ -680,7 +709,7 @@ export const outlinerFoldsPlugin = $prose(
             };
           };
         }
-        return {};
+        return { update: drawWholeSelectionAtText };
       },
       props: {
         handleScrollToSelection(view) {
