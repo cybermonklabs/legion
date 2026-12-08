@@ -721,6 +721,8 @@ filegroup(
         "//packages/envoy/internal/cipher/secretstore/gcp:all_files",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:all_files",
         "//packages/envoy/internal/cipher/secretstore/memory:all_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword:all_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:all_files",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest:all_files",
         "//packages/envoy/internal/cipher/settingsfields:all_files",
         "//packages/envoy/internal/cipher/store:all_files",

@@ -1,0 +1,113 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "onepassword",
+    srcs = [
+        "backend.go",
+        "budget.go",
+        "client.go",
+        "config.go",
+        "create.go",
+        "failure.go",
+        "op.go",
+        "options.go",
+        "sdk.go",
+        "sdk_other.go",
+        "signin.go",
+        "store.go",
+        "writer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/settingsfields",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/shellword",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/buildversion",
+            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/buildversion",
+            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/buildversion",
+            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/buildversion",
+            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
+        ],
+        "@rules_go//go/platform:windows": [
+            "//packages/envoy/internal/buildversion",
+            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "onepassword_test",
+    srcs = [
+        "backend_test.go",
+        "budget_error_test.go",
+        "budget_test.go",
+        "build_test.go",
+        "ceiling_isolation_test.go",
+        "ceiling_test.go",
+        "client_test.go",
+        "contract_test.go",
+        "live_guard_test.go",
+        "long_outage_test.go",
+        "op_test.go",
+        "outage_test.go",
+        "reread_budget_test.go",
+        "retry_test.go",
+        "steady_budget_test.go",
+        "store_test.go",
+        "writer_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":onepassword"],
+    deps = [
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
+        "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/testexec",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/buildversion",
+            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/buildversion",
+            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/buildversion",
+            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/buildversion",
+            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
+        ],
+        "@rules_go//go/platform:windows": [
+            "//packages/envoy/internal/buildversion",
+            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
+        ],
+        "//conditions:default": [],
+    }),
+)

@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "onepasswordtest",
+    srcs = [
+        "fake.go",
+        "faults.go",
+        "storerig.go",
+        "use.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/onepassword",
+        "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+    ],
+)
+
+go_test(
+    name = "onepasswordtest_test",
+    srcs = ["faults_test.go"],
+    deps = [
+        ":onepasswordtest",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/onepassword",
+    ],
+)
