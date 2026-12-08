@@ -129,6 +129,7 @@ const (
 	LeftOutFactStack         = mergewindow.UnreadStack
 	LeftOutFactQueue         = mergewindow.UnreadQueue
 	LeftOutFactApprovalCarry = mergewindow.UnreadCarry
+	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
 	LeftOutFactRank          = "rank"
 )
 

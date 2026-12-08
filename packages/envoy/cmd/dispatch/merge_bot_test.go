@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -23,13 +25,13 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	database := storetest.Open(t)
 	repos := []string{"acme/widgets", "acme/gadgets"}
 	bot := newMergeBot(mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}, database.Pool, nil, api.Deps{Store: database})
-	evaluator := mergeWindowEvaluator(bootConfig{MergeWindowWorkerURL: "http://merge-window.example:8780"}, database.Pool, nil, repos, bot)
+	evaluator := mergeWindowEvaluator(bootConfig{MergeWindowWorkerURL: "http://merge-window.example:8780"}, database.Pool, nil, repos, bot, delivery.NewAttributor(refs.Renames{}))
 	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil {
 		t.Fatal("the boot's evaluator does not forward evaluations and lease-held passes")
 	}
 	head := strings.Repeat("1", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck},
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}}, SuccessfulChecks: []string{mergebot.CIOKCheck},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
 	for _, repo := range repos {
 		evaluator.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("b", 40),

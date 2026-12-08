@@ -17,11 +17,11 @@ import (
 )
 
 // mergeWindowEvaluator is the merge window's evaluator of repos the boot runs: it loads each
-// repository's snapshot from pool (delivery.LoadWindowSnapshot), asks the conflict worker the boot
+// repository's snapshot through the process's attributor, asks the conflict worker the boot
 // names, posts the merge-window check run through gitHub at each repository's queue cap, and hands
 // each evaluation of a pass that judges a repository to bot (Evaluator.OnEvaluation), which only
 // keeps it.
-func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot) *mergewindow.Evaluator {
+func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor) *mergewindow.Evaluator {
 	return &mergewindow.Evaluator{
 		Pool:      pool,
 		GitHub:    gitHub,
@@ -30,7 +30,7 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		QueueCaps: boot.MergeWindowQueueCaps,
 		Log:       slog.Default(),
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-			return delivery.LoadWindowSnapshot(ctx, pool, repo, now)
+			return attributor.LoadWindowSnapshot(ctx, pool, repo, now)
 		},
 		OnEvaluation: bot.OnEvaluation,
 		OnPass:       bot.OnPass,

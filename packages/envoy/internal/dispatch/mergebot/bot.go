@@ -294,7 +294,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, seen evaluated
 	results := map[int]IssueResults{}
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks).Ready {
+		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
 		if !pr.Rank.HasIssue {

@@ -41,9 +41,9 @@ func windowRESTPullAt(number int, title, base, head string) map[string]any {
 }
 
 // seedWindowSubject writes acme/widgets#number at head on base, with a read head row, window
-// facts at that head, alice's approval and a clean checks settlement. With an issue it credits
-// the pull request to that issue by title. A test can then move GitHub past the row as a lost
-// event would.
+// facts at that head, alice's approval and a checks settlement there in which each check the
+// window's repository requires passed (recordGreenSettlement). With an issue it credits the pull
+// request to that issue by title. A test can then move GitHub past the row as a lost event would.
 func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue, base, head string) {
 	t.Helper()
 	read := time.Now()
@@ -58,7 +58,7 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number),
 		"head_sha": head, "base_ref": base, "draft": "false"})
 	seedWriterApproval(t, ctx, pool, number, "alice", head)
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": strconv.Itoa(number), "sha": head})
+	recordGreenSettlement(t, ctx, pool, number, head)
 }
 
 // seedRankedWindowPair seeds the window of two ready pull requests whose changes conflict: high,
@@ -78,7 +78,7 @@ func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, h
 // approval there and the checks there into the window's facts, but #40's head row stands at
 // head-40, which no write of those facts moves (writePull). ReadWindow starts from the head row,
 // so the window judges #40 at a head it no longer has: its state is unread (FactsHead is not
-// Head, approvalReadiness), it holds nothing, and #41, which conflicts with it and ranks below
+// Head, ApprovalReadiness), it holds nothing, and #41, which conflicts with it and ranks below
 // it, is judged on nothing. No later pass repairs that by itself, since the row is open and read
 // (ListStalePullRequestHeads passes over it) and the facts agree with GitHub already.
 //

@@ -15,8 +15,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,23 +59,10 @@ func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 	return runs
 }
 
-// windowPassedChecks names every check of a head's reduced view (the settlement column of
-// pull_request_window_checks) that GitHub concluded a success there: each check run whose newest
-// run carries the conclusion word "success", and each commit status in state "success", sorted
-// and each name once, as Summary.FailedChecks names the failures. Nothing else is a success: a
-// run still running, one the record holds no conclusion of, a skipped one and a cancelled one
-// each leave their name out, which is what the merge bot's readiness reads, where a check that
-// has not passed at the head holds the pull request out of a group. A view of no bytes, the
-// column of a head with no row,
-// has no name.
-func windowPassedChecks(view []byte) ([]string, error) {
-	if len(view) == 0 {
-		return nil, nil
-	}
-	var s cistore.Summary
-	if err := json.Unmarshal(view, &s); err != nil {
-		return nil, err
-	}
+// windowSuccessfulChecks names the strict successes in a head's reduced view: a check run
+// concluded success or a commit status in state success. Neutral and skipped runs do not count
+// for the merge bot, even where windowCheckResults accepts them for the merge window.
+func windowSuccessfulChecks(s cistore.Summary) []string {
 	var names []string
 	for _, ref := range s.CheckRuns {
 		if ref.Conclusion == "success" {
@@ -85,7 +75,7 @@ func windowPassedChecks(view []byte) ([]string, error) {
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(names), nil
+	return slices.Compact(names)
 }
 
 // reduceWindowChecks is the view of a head's checks once the observation in is applied to held,
@@ -130,6 +120,45 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 		return view
 	}
 	return *held
+}
+
+// windowCheckResults is what the reduced view s says of each check name, as the merge window's
+// readiness reads them (mergewindow.PullRequest). failed holds each failed or cancelled check and
+// each failed status (cistore.Summary.FailedChecks). passed holds each name whose every check run
+// and commit status passed: a run concluded success, neutral or skipped, a status in state
+// success. running holds each name with a run that has no conclusion yet or a status still
+// pending. A name in failed is in neither of the others, whatever another run or status of it
+// says. A concluded run that neither passed nor failed does not put its name in passed or running,
+// and neither of those holds a name s holds no run or status of. Each list is sorted.
+func windowCheckResults(s cistore.Summary) (failed, passed, running []string) {
+	type result struct {
+		notPassed, running bool
+	}
+	failed = s.FailedChecks()
+	results := map[string]result{}
+	note := func(name string, passed, running bool) {
+		if _, isFailed := slices.BinarySearch(failed, name); !isFailed {
+			held := results[name]
+			held.notPassed = held.notPassed || !passed
+			held.running = held.running || running
+			results[name] = held
+		}
+	}
+	for _, run := range s.CheckRuns {
+		note(run.Name, run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped", run.Conclusion == "")
+	}
+	for _, status := range s.Statuses {
+		note(status.Context, status.State == "success", status.State == "pending")
+	}
+	for _, name := range slices.Sorted(maps.Keys(results)) {
+		switch r := results[name]; {
+		case r.running:
+			running = append(running, name)
+		case !r.notPassed:
+			passed = append(passed, name)
+		}
+	}
+	return failed, passed, running
 }
 
 // applyWindowChecks is held once in, a newer or mixed observation, is applied whole.
@@ -267,8 +296,9 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 // transaction under the row's lock, and clears the head's checks from unread: an observation was
 // read. It answers whether the reduced view changed. A head with no row yet gets the observation
 // reduced into nothing; one with a row, an earlier observation's or one another writer has just
-// inserted, is locked, reduced into and written again.
-func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary) (bool, error) {
+// inserted, is locked, reduced into and written again. Where then is given, it runs in the same
+// transaction after the checks row is written, before the commit (commitWindowObservation).
+func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
@@ -289,7 +319,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	if tag.RowsAffected() == 1 {
-		return true, tx.Commit(ctx)
+		return true, commitWindowObservation(ctx, tx, then)
 	}
 	var raw []byte
 	var unread bool
@@ -304,7 +334,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	}
 	view := reduceWindowChecks(&held, in)
 	if !unread && windowViewsEqual(held, view) {
-		return false, tx.Commit(ctx)
+		return false, commitWindowObservation(ctx, tx, then)
 	}
 	if encoded, err = json.Marshal(view); err != nil {
 		return false, err
@@ -314,7 +344,31 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
 		return false, err
 	}
-	return true, tx.Commit(ctx)
+	return true, commitWindowObservation(ctx, tx, then)
+}
+
+// commitWindowObservation commits tx, an observation's transaction, which holds the head's
+// checks row locked, after then, where one is given, runs in it under a savepoint, so a row then
+// locks is locked after the checks row. A then that fails is rolled back alone: the observation is
+// committed as without it, and then's error answered.
+func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
+	if then == nil {
+		return tx.Commit(ctx)
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if thenErr := then(savepoint); thenErr != nil {
+		if err := savepoint.Rollback(ctx); err != nil {
+			return errors.Join(thenErr, err)
+		}
+		return errors.Join(thenErr, tx.Commit(ctx))
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // windowViewsEqual is whether two reduced views are the same view.

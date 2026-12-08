@@ -157,7 +157,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 	t.Run("the bot's readiness leaves out a bottom the window frees", func(t *testing.T) {
 		t.Parallel()
 		running := bottom
-		running.PassedChecks = []string{"pr-title", "legion-verdict"}
+		running.SuccessfulChecks = []string{"pr-title", "legion-verdict"}
 		g := mergebot.Build(botInput([]mergewindow.PullRequest{running, top, other}, landedOutcomes(100)))
 		if want := []int{40}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v: the top has no bottom to stand on", botMembers(g), want)

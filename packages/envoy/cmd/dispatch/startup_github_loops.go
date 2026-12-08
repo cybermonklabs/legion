@@ -21,6 +21,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
+	approvalCheck := startup.approvalCheck
 	leases, wakes := startup.leases, startup.wakes
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
 	mergeWindowWakes := wakes.mergeWindow
@@ -137,7 +138,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
-			WithHeads(attributor, broker)
+			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
@@ -149,9 +150,10 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		// head that left the merge queue, reading GitHub outside the window's passes. A repository
 		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded.
 		bot := newMergeBot(boot.MergeBotModes, database.Pool, appCtx.GitHub(), appCtx.APIDeps())
-		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot)
+		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor)
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
-			"merge_bot_modes", boot.MergeBotModes, "worker", redact.URL(boot.MergeWindowWorkerURL))
+			"merge_bot_modes", boot.MergeBotModes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
+			"worker", redact.URL(boot.MergeWindowWorkerURL))
 		go bot.Run(ctx)
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:

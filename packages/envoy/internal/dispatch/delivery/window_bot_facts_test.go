@@ -13,12 +13,9 @@ import (
 
 // The merge bot takes a pull request into a group only where a success stands at its current head
 // for ci-ok and for each required check, and where GitHub answers its merge MERGEABLE there
-// (the spec's readiness facts). The window's own verdict reads neither fact:
-// it holds a head for a failed required check, and a check still running does not hold it
-// (mergewindow.Ready), and of GitHub's mergeable answer it keeps only whether the answer was
-// CONFLICTING, which a head GitHub has never answered for reads the same as a mergeable one. So
-// the loader carries two more facts, and this test reads them as the bot does, through the
-// window's snapshot and the window's facts.
+// (the spec's readiness facts). The window accepts neutral and skipped required checks, but the
+// bot requires strict successes. The loader keeps those separately and pins the affirmative
+// mergeable answer to the current base commit.
 func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -36,12 +33,16 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 			{"lint", 101, "failure"},
 			{"slow", 102, ""},
 			{"optional", 103, "skipped"},
+			{"neutral", 104, "neutral"},
 		},
 			cistore.StatusRef{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
 			cistore.StatusRef{Context: "old", State: "failure", CreatedAt: "2026-01-01T00:01:00Z"}))
 		pr := windowSnapshotPull(t, ctx, pool, 7)
-		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.PassedChecks, want) {
-			t.Errorf("the passed checks of #7 at h1 = %v, want %v", pr.PassedChecks, want)
+		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.SuccessfulChecks, want) {
+			t.Errorf("the successful checks of #7 at h1 = %v, want %v", pr.SuccessfulChecks, want)
+		}
+		if want := []string{"ci-ok", "legacy", "neutral", "optional"}; !slices.Equal(pr.PassedChecks, want) {
+			t.Errorf("the window's passed checks of #7 at h1 = %v, want %v", pr.PassedChecks, want)
 		}
 		if want := []string{"lint", "old"}; !slices.Equal(pr.FailedChecks, want) {
 			t.Errorf("the failed checks of #7 at h1 = %v, want %v", pr.FailedChecks, want)
@@ -161,7 +162,7 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 // the merge bot judges (LoadWindowSnapshot).
 func windowSnapshotPull(t *testing.T, ctx context.Context, pool *store.Pool, number int) mergewindow.PullRequest {
 	t.Helper()
-	s, err := LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
+	s, err := windowAttributor().LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
 	if err != nil {
 		t.Fatalf("LoadWindowSnapshot: %v", err)
 	}

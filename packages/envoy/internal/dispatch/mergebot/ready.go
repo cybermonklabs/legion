@@ -62,9 +62,9 @@ type Readiness struct {
 //   - The window's own approval rule holds at the head (mergewindow.ApprovalReadiness), in the
 //     window's order: the state was read at the head (LeftOutFactState), GitHub does not answer
 //     it CONFLICTING (LeftOutNotMergeable), the reviews and the approval carry were read
-//     (LeftOutFactReviews, LeftOutFactApprovalCarry), an approval stands at the head or at a
-//     commit it carries by forward merges alone (LeftOutNotApproved), the checks were read
-//     (LeftOutFactChecks), and no required check failed there (LeftOutCIOKNotPassed for ci-ok,
+//     (LeftOutFactReviews, LeftOutFactApprovalCarry), or the trusted approval check passed at
+//     the head in check mode. An unread approval check is LeftOutFactApprovalCheck. The checks were
+//     read (LeftOutFactChecks), and no required check failed there (LeftOutCIOKNotPassed for ci-ok,
 //     LeftOutCheckNotPassed with its name for any other). The queued basis of mergewindow.Ready
 //     is no part of it.
 //   - GitHub answers that its merge adds no conflict (mergewindow.MergeableYes): an UNKNOWN
@@ -77,10 +77,10 @@ type Readiness struct {
 //     window's own verdict of this pass, which the
 //     admission carries, is the same judgement as its check run and is fresher than it. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
-//     no success (delivery.windowPassedChecks).
+//     no success (delivery.windowSuccessfulChecks).
 //   - Its issue's acceptance and before_merge results pass, and the caller read them
 //     (LeftOutIssueResultsNotPassed).
-func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string) Readiness {
+func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, approval mergewindow.ApprovalCheck) Readiness {
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
@@ -101,12 +101,11 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	case mergewindow.QueuePlaceUnread(pr):
 		return notRead(LeftOutFactQueue)
 	}
-	if r := mergewindow.ApprovalReadiness(pr, required); !r.Ready {
+	if r := mergewindow.ApprovalReadiness(pr, required, approval); !r.Ready {
 		switch {
 		case r.Fact != "":
 			return notRead(r.Fact)
-		case r.Reason != "":
-			// The window's one refusal in words: GitHub answers the head CONFLICTING.
+		case pr.Mergeable == mergewindow.MergeableConflicting:
 			return Readiness{Reason: LeftOutNotMergeable}
 		case r.Failed != "":
 			return notPassed(r.Failed)
@@ -120,7 +119,7 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 		return notRead(LeftOutFactChecks)
 	}
 	for _, name := range requiredSuccesses(required) {
-		if !slices.Contains(pr.PassedChecks, name) {
+		if !slices.Contains(pr.SuccessfulChecks, name) {
 			return notPassed(name)
 		}
 	}
