@@ -1,0 +1,192 @@
+name: zz prove pr7766 image calls and macos x64
+
+# Part of the ephemeral proof of pull request #7766, at the delivery's head H: c-mise-calls in a
+# container of the worker image built at H, and a contributor's Intel macOS build (the README's
+# preparation and check:fast, then the scripts under /bin/bash 3.2). No other case of the proof
+# runs here. It runs on a draft pull request whose one commit, made on H, adds this file and
+# .github/proof-pr7766/. It never merges and goes on no plant branch. `heads` holds the commit's
+# parent to H and its change to the proof's own files. worker-image-build, the one job with
+# `actions: write`, copies no driver and runs H's own dispatch helper alone. macos and
+# worker-image copy the proof drivers out of that commit, then check out H, and test H alone,
+# never the proof commit. Each job but `heads` keeps its raw output as an artifact, whatever its
+# outcome.
+#
+# H is the delivery's pushed head and M the main commit it merges, both fixed here.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PROOF_H: fcd18b831793a3e7a0d2d3cce1e8db7153d8577b
+  PROOF_M: b187459fa44e9a6d4629ae8b374318b5514a06ef
+  # The macOS x64 bare binary of mise 2026.12.4, as the release's SHASUMS256.txt lists it.
+  MISE_MACOS_X64_SHA256: a9e32d9db700a072dc82d14e30b42d8eae0cc72c52e4c9f4334c8cf5ada8a8c0
+  # The lint job's own GOPROXY (.github/workflows/ci-job-lint.yaml).
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  heads:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: The proof commit's parent is H, it changes only the proof's files, and M is the main commit H merges
+        env:
+          PROOF_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git init -q heads
+          cd heads
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --filter=tree:0 origin "$PROOF_COMMIT" +refs/heads/main:refs/remotes/origin/main
+          parents=$(git rev-list --parents -n 1 "$PROOF_COMMIT")
+          echo "proof commit and parents: $parents"
+          [ "$parents" = "$PROOF_COMMIT $PROOF_H" ] || { echo "::error::the proof commit's one parent is not H $PROOF_H"; exit 1; }
+          changed=$(git diff --name-only "$PROOF_H" "$PROOF_COMMIT")
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -v -E '^(\.github/proof-pr7766/[^/]+|\.github/workflows/zz-prove-pr7766\.yaml)$'; then
+            echo "::error::the proof commit changes a file outside the proof's own"
+            exit 1
+          fi
+          base=$(git merge-base "$PROOF_H" origin/main)
+          echo "merge base of H and main: $base"
+          [ "$base" = "$PROOF_M" ] || { echo "::error::M $PROOF_M is not the main commit H merges ($base)"; exit 1; }
+
+  # A contributor's Intel macOS build. install-mise and setup-bun read Linux rows, so mise comes
+  # from jdx/mise-action at install-mise's commit with the macOS binary's digest and Bun from
+  # oven-sh/setup-bun at .bun-version; Go from setup-go as the lint job sets it up.
+  macos:
+    name: macos ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: proof-src
+          sparse-checkout: .github/proof-pr7766
+          persist-credentials: false
+      - name: Copy the proof drivers out of the checkout
+        run: cp -R proof-src/.github/proof-pr7766 "$RUNNER_TEMP/pr7766" && rm -rf proof-src && mkdir -p "$RUNNER_TEMP/pr7766-out" && printf 'PROOF_DIR=%s\nPROOF_OUT_ROOT=%s\n' "$RUNNER_TEMP/pr7766" "$RUNNER_TEMP/pr7766-out" >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PROOF_H }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        env:
+          MISE_URL_REPLACEMENTS: '{"regex:^https://api\\.github\\.com/": "http://127.0.0.1:9/"}'
+        with:
+          version: 2026.12.4
+          sha256: ${{ matrix.arch == 'arm64' && env.MISE_MACOS_ARM64_SHA256 || env.MISE_MACOS_X64_SHA256 }}
+          install_args: --locked
+          cache: false
+          github_token: ''
+      - name: The README's preparation and check:fast, then the scripts under /bin/bash 3.2
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: '"$PROOF_DIR/readme.sh" "readme-macos-$ARCH" --bash32'
+      - name: Keep the raw output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pr7766-out
+          if-no-files-found: error
+
+  # The worker image that a workflow_dispatch of worker-image.yaml on the delivery's branch builds
+  # at H, through the repository's own helper, which reuses a dispatched build of H or dispatches
+  # one and waits for its build job. This job alone holds `actions: write`, which the dispatch
+  # needs, and runs no code but H's helper.
+  worker-image-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    env:
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PROOF_H }}
+          persist-credentials: false
+      - name: Build H's worker image
+        timeout-minutes: 42 # the build job of the run it waits on, reused or dispatched: worker-image.yaml's build job allows 30; 12 more for runners
+        env:
+          STEP_TIMEOUT_MINUTES: 42 # this step's timeout-minutes, for gh-read.sh's wait
+          GH_TOKEN: ${{ github.token }}
+          REF: legion/INFRA-8352
+          SHA: ${{ env.PROOF_H }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/pr7766-out/worker-image-build"
+          .github/scripts/dispatch-worker-image.sh 2>&1 | tee "$RUNNER_TEMP/pr7766-out/worker-image-build/dispatch-worker-image.log"
+      - name: Keep the raw output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-worker-image-build
+          path: ${{ runner.temp }}/pr7766-out
+          if-no-files-found: error
+
+  # c-mise-calls in a container of the image the job above waited for, pulled by its tag of H,
+  # pinned by its digest and held to H by its revision label. The job's token can read contents
+  # alone, and it is the only token the container's mise calls get.
+  worker-image:
+    needs: worker-image-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: proof-src
+          sparse-checkout: .github/proof-pr7766
+          persist-credentials: false
+      - name: Copy the proof drivers out of the checkout
+        run: cp -R proof-src/.github/proof-pr7766 "$RUNNER_TEMP/pr7766" && rm -rf proof-src && mkdir -p "$RUNNER_TEMP/pr7766-out" && printf 'PROOF_DIR=%s\nPROOF_OUT_ROOT=%s\n' "$RUNNER_TEMP/pr7766" "$RUNNER_TEMP/pr7766-out" >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PROOF_H }}
+          persist-credentials: false
+      - name: c-mise-calls in a container of that image
+        timeout-minutes: 30
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: '"$PROOF_DIR/worker-image.sh"'
+      # Keep the cases, records and each call's output, status and lock state, the CI and trust
+      # settings the calls' shell inherited and held, and each store's trusted-configs entries
+      # before its first call and after its last. The mise stores hold the Oh My Pi and jj
+      # installs, npm dependencies, caches, state, config and HOME trees, not the receipts the
+      # assertions read.
+      - name: Keep the raw output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-worker-image
+          path: |
+            ${{ runner.temp }}/pr7766-out
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/calls-*/mise/**
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/calls-*/mise-x-omp-first/**
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/calls-*/mise-x-first/**
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/outer-*/**
+          if-no-files-found: error
