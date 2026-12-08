@@ -73,6 +73,8 @@ type mergeBotRunV2 struct {
 // mergeBotShadowRunV2 compares a GitHub run with the bot group in effect at its start, including
 // a group carried from an earlier day. Membership is cumulative, null if no queue read holds it.
 // Differences contain only pull-request numbers, heads and codes, never private issue details.
+// BotVerdict is not_tested unless the proposal has exactly the run's ordered members and heads.
+// The actual run's conclusion and cause always describe its own group.
 type mergeBotShadowRunV2 struct {
 	mergeBotRunV2
 	Members       []mergeBotShadowMemberV2     `json:"members"`
@@ -81,7 +83,7 @@ type mergeBotShadowRunV2 struct {
 	Cause         *mergeBotShadowCauseV2       `json:"cause"`
 	BotGroupAt    *time.Time                   `json:"bot_group_at"`
 	BotMembers    []int                        `json:"bot_members"`
-	BotVerdict    string                       `json:"bot_verdict" enum:"lands,leaves,splits,runs_again,unknown"`
+	BotVerdict    string                       `json:"bot_verdict" enum:"lands,leaves,splits,runs_again,unknown,not_tested"`
 	Differences   []mergeBotShadowDifferenceV2 `json:"differences" nullable:"false"`
 }
 
@@ -278,7 +280,7 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		if err != nil {
 			return mergeBotShadowV2{}, fmt.Errorf("read the merge bot's group at run %d's start: %w", fetched.RunID, err)
 		}
-		run := mergeBotShadowRunV2{mergeBotRunV2: mergeBotRunV2Of(fetched), BotVerdict: "unknown"}
+		run := mergeBotShadowRunV2{mergeBotRunV2: mergeBotRunV2Of(fetched), BotVerdict: "not_tested"}
 		if hasGroup {
 			run.BotGroup = new(group.ID.String())
 			run.BotGroupAt = new(group.PassAt.UTC())
@@ -299,12 +301,16 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 				run.Members = append(run.Members, member)
 			}
 		}
+		verdict := "unknown"
 		if mergeBotRunFailed(fetched.Conclusion) {
 			run.Cause = runCause(causesByAttempt, fetched)
-			run.BotVerdict = run.Cause.Verdict
+			verdict = run.Cause.Verdict
 		}
 		if fetched.Conclusion != nil && *fetched.Conclusion == "success" {
-			run.BotVerdict = "lands"
+			verdict = "lands"
+		}
+		if hasGroup && shadowGroupWasTested(run.Members, group.Members) {
+			run.BotVerdict = verdict
 		}
 		run.Differences = shadowDifferences(run, group, hasGroup)
 		report.Runs = append(report.Runs, run)
@@ -446,6 +452,20 @@ func runCause(records map[mergeBotAttempt]mergebot.RunCause, run delivery.Fetche
 	return cause
 }
 
+// shadowGroupWasTested requires the same ordered heads. Equal sets in a different order need
+// not produce the same merge tree, and an unknown membership proves no proposal.
+func shadowGroupWasTested(actual []mergeBotShadowMemberV2, proposed []mergebot.Member) bool {
+	if actual == nil || len(actual) != len(proposed) {
+		return false
+	}
+	for i, member := range actual {
+		if member.Number != proposed[i].Number || member.Head != proposed[i].Head {
+			return false
+		}
+	}
+	return true
+}
+
 // shadowDifferences compares common heads' outcomes with the bot's decision on this run:
 // lands would merge; leaves would remove named members and retest the rest; splits and
 // runs_again would retest. Missing facts are reported, never counted as agreement.
@@ -510,6 +530,8 @@ func shadowDifferences(run mergeBotShadowRunV2, group mergebot.Group, hasGroup b
 			}
 		case "splits", "runs_again":
 			botOutcome, reason = "retest", "bot_would_retest"
+		case "not_tested":
+			botOutcome, reason = "not_tested", "bot_group_not_tested"
 		}
 		landed := member.Outcome.Kind == mergebot.OutcomeLanded
 		if (landed && botOutcome == "land") || (!landed && botOutcome == "remove") {

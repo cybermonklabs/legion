@@ -643,3 +643,77 @@ func TestTheShadowComparisonKeepsAgreementAndUnknownVerdictsDistinct(t *testing.
 		})
 	}
 }
+
+func TestTheShadowVerdictBelongsOnlyToTheTestedGroup(t *testing.T) {
+	t.Parallel()
+	one := mergebot.Member{Number: 1, Head: "h1"}
+	two := mergebot.Member{Number: 2, Head: "h2"}
+	for _, row := range []struct {
+		name       string
+		proposed   []mergebot.Member
+		actual     []int
+		unknown    bool
+		failed     bool
+		wantBot    string
+		wantActual string
+	}{
+		{name: "control same tested membership", proposed: []mergebot.Member{one}, actual: []int{1}, wantBot: "lands", wantActual: "lands"},
+		{name: "bot adds an untested member", proposed: []mergebot.Member{one, two}, actual: []int{1}, wantBot: "not_tested", wantActual: "lands"},
+		{name: "bot leaves out a tested member", proposed: []mergebot.Member{one}, actual: []int{1, 2}, wantBot: "not_tested", wantActual: "lands"},
+		{name: "bot changes a tested head", proposed: []mergebot.Member{{Number: 1, Head: "another-head"}}, actual: []int{1}, wantBot: "not_tested", wantActual: "lands"},
+		{name: "bot changes the tested order", proposed: []mergebot.Member{two, one}, actual: []int{1, 2}, wantBot: "not_tested", wantActual: "lands"},
+		{name: "unknown actual members prove no proposal", proposed: []mergebot.Member{one}, actual: []int{1}, unknown: true, wantBot: "not_tested", wantActual: "lands"},
+		{name: "control same failed membership", proposed: []mergebot.Member{one}, actual: []int{1}, failed: true, wantBot: "leaves", wantActual: "leaves"},
+		{name: "failure cannot blame an untested proposal", proposed: []mergebot.Member{one, two}, actual: []int{1}, failed: true, wantBot: "not_tested", wantActual: "leaves"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			records := &shadowRecords{groups: []mergebot.Group{{
+				Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(1, 0), Size: 4,
+				Mode: mergebot.ModePrint, Members: row.proposed,
+			}}}
+			if !row.unknown {
+				records.reads = []mergebot.QueueRead{shadowQueueRead(shadowAt(2, 0), "g1", row.actual...)}
+			}
+			conclusion := "success"
+			if row.failed {
+				conclusion = "failure"
+				records.causes = []mergebot.RunCause{{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "g1",
+					At: shadowAt(2, 30), Verdict: "leaves", Named: []int{1}, Tests: []string{"//one:test"}}}
+			}
+			for _, number := range row.actual {
+				kind := mergebot.OutcomeLanded
+				if row.failed {
+					kind = mergebot.OutcomeLeftOwnFailure
+				}
+				records.outcomes = append(records.outcomes, shadowOutcome(number, kind, shadowAt(2, 30), 101, ""))
+			}
+			handler, _ := shadowServer(t, records, []shadowRun{
+				{id: 101, sha: "g1", created: shadowAt(2, 0), conclusion: conclusion},
+			}, nil)
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("shadow route = %d %s", response.Code, response.Body.String())
+			}
+			var report struct {
+				Runs []struct {
+					BotVerdict string                 `json:"bot_verdict"`
+					Conclusion string                 `json:"conclusion"`
+					Cause      *mergeBotShadowCauseV2 `json:"cause"`
+				} `json:"runs"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil || len(report.Runs) != 1 {
+				t.Fatalf("decode run: %+v, %v", report, err)
+			}
+			run := report.Runs[0]
+			if run.BotVerdict != row.wantBot {
+				t.Errorf("actual %v %s, proposed %+v: bot verdict = %q, want %q", row.actual, conclusion, row.proposed, run.BotVerdict, row.wantBot)
+			}
+			if run.Conclusion != conclusion {
+				t.Errorf("actual group's conclusion = %q, want %q independently of the proposal", run.Conclusion, conclusion)
+			}
+			if row.failed && (run.Cause == nil || !run.Cause.Known || run.Cause.Verdict != row.wantActual || !slices.Equal(run.Cause.Named, []int{1})) {
+				t.Errorf("actual failed group's cause was lost: %+v", run.Cause)
+			}
+		})
+	}
+}
