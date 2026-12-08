@@ -2739,8 +2739,9 @@ export const dispatchToolSpecs = [
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
-      "A pass of a before_merge check states its negative_control: the deliberately broken " +
-      "input and the refusal seen. A pass of one with no negative_control, or one of " +
+      "A pass of a before_merge check states a negative_control that breaks the behaviour proved: " +
+      "remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. " +
+      "A pass with no negative_control, or one of " +
       "whitespace alone, is 400 NEGATIVE_CONTROL_REQUIRED, which names the field and the " +
       "check. A pass of an after_merge or default_branch check and any fail may leave it out. " +
       "A check a document version rewords while the result is being written is 409 " +
@@ -2820,7 +2821,7 @@ export const dispatchToolSpecs = [
       negative_control: z
         .string()
         .describe(
-          "The deliberately broken input and the refusal seen. A pass of a before_merge check requires it."
+          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a before_merge pass."
         )
         .optional(),
       failed: z
