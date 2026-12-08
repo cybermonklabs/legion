@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -192,29 +193,40 @@ const (
 // either way, since the route is authenticated and no shared cache may hold them. A version that
 // stores Markdown is not served here (serveArtifactVersion).
 //
+// The answer's type is the version's stored type (versionAnswerType), but a JavaScript type, which
+// is answered as text/plain; charset=utf-8 with the same bytes: a browser runs an answer as a
+// script, a module or a worker only under a JavaScript type, and under the nosniff every answer
+// carries it refuses a script of any other type, so no answer of this server lets a person's
+// upload on Dispatch's origin pass the page policy's script-src 'self' (routes.pageReportPolicy).
+// The stored type is kept. A copy of a version address's answer that a browser stored under a
+// JavaScript type, from a build that sent one, is out of this server's reach: versionCacheControl
+// lets the browser use it for a year without asking. At the download address no-cache has the
+// browser ask again, and it is answered the text type.
+//
 // On /api/v1 the answer's ETag is the stored hash, bare, and the route reads no If-None-Match so
-// /api/v1's answers do not change. On /api/v2 it is the entity-tag of the stored hash and filename
-// (versionETag), or of the hash of the row's own bytes where the row records none, and a reader
-// whose If-None-Match names it is answered 304 before the store is asked for the object
-// (versionNotModified).
+// /api/v1's answers do not change. On /api/v2 it is the entity-tag of the stored hash, filename and
+// the answer's type (versionETag), or of the hash of the row's own bytes where the row records
+// none, and a reader whose If-None-Match names it is answered 304 before the store is asked for
+// the object (versionNotModified).
 func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
 	cacheControl := versionCacheControl
 	if download {
 		cacheControl = downloadCacheControl
 	}
+	answerType := versionAnswerType(deref(contentType))
 	etag, tagged := deref(sha), sha != nil
 	if requestAPIVersion(r) == apiV2 && (sha != nil || content != nil) {
 		stored := etag
 		if sha == nil {
 			stored = files.SHA256(content)
 		}
-		etag, tagged = versionETag(stored, filename), true
+		etag, tagged = versionETag(stored, filename, answerType), true
 		if versionNotModified(w, r, etag, cacheControl) {
 			return
 		}
 	}
 	headers := func(length int64) {
-		w.Header().Set("Content-Type", cmp.Or(deref(contentType), "application/octet-stream"))
+		w.Header().Set("Content-Type", answerType)
 		if tagged {
 			w.Header().Set("ETag", etag)
 		}
@@ -269,6 +281,31 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	}
 }
 
+// javaScriptTypes are the essences of the JavaScript MIME types, the types a browser runs as a
+// script (https://mimesniff.spec.whatwg.org/#javascript-mime-type).
+var javaScriptTypes = []string{
+	"application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript",
+	"text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2",
+	"text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript",
+	"text/x-ecmascript", "text/x-javascript",
+}
+
+// versionAnswerType is the Content-Type a file version stored under stored is answered with:
+// stored, or application/octet-stream for none, but text/plain; charset=utf-8 where any
+// comma-separated part of it has a JavaScript essence (javaScriptTypes), its type and subtype
+// lowercased with any parameter dropped. A part is read so, and not by mime.ParseMediaType alone,
+// because a browser takes the last valid type of a list and reads a malformed parameter leniently,
+// and a type stored before the upload's check could still be one.
+func versionAnswerType(stored string) string {
+	for part := range strings.SplitSeq(stored, ",") {
+		essence, _, _ := strings.Cut(part, ";")
+		if slices.Contains(javaScriptTypes, strings.ToLower(strings.TrimSpace(essence))) {
+			return "text/plain; charset=utf-8"
+		}
+	}
+	return cmp.Or(stored, "application/octet-stream")
+}
+
 // bytelessVersionRefusal is the refusal of a version whose row holds no bytes, where the row alone
 // says no read of a file store can serve it: no file store is configured (FileStoreUnconfigured,
 // 503 FILE_STORE_UNAVAILABLE on /api/v1 and FILE_STORE_UNCONFIGURED on /api/v2), or one is and the
@@ -283,19 +320,24 @@ func (s *server) bytelessVersionRefusal(artifactID string, number int, sha *stri
 }
 
 // versionETag is the entity-tag of the bytes GET /api/v2/artifacts/{id}/versions/{number} sends
-// for a file, an image or a document's Markdown download: the hex SHA-256 of stored, a newline and
-// filename, in double quotes. stored is a file version's SHA-256 in hex, or the Markdown itself.
-// The file name is in the tag because the answer carries it: Content-Disposition names filename
+// for a file, an image or a document's Markdown download: the hex SHA-256 of stored, a newline,
+// filename, a newline and contentType, in double quotes. stored is a file version's SHA-256 in
+// hex, or the Markdown itself; contentType is the Content-Type the answer's 200 sends. The file
+// name is in the tag because the answer carries it: Content-Disposition names filename
 // (attachmentDisposition), and a rename, or a newer version that gives an older one its
 // -v<number> (versionFilename), changes it, so a reader who holds the bytes under the old name is
-// sent them again under the new one, not a 304. The quotes make it an entity-tag (RFC 9110
-// §8.8.3), which is what If-None-Match names (§13.1.2): a bare hash matches nothing there
-// (ifNoneMatchMatches).
-func versionETag(stored, filename string) string {
+// sent them again under the new one, not a 304. The type is in the tag because the answer carries
+// it too: an answer whose type changes, such as a JavaScript type this server answers as text
+// (versionAnswerType), is a new answer, and a reader who holds the old tag is sent it, not a 304.
+// The quotes make it an entity-tag (RFC 9110 §8.8.3), which is what If-None-Match names
+// (§13.1.2): a bare hash matches nothing there (ifNoneMatchMatches).
+func versionETag(stored, filename, contentType string) string {
 	hash := sha256.New()
 	_, _ = io.WriteString(hash, stored)
 	_, _ = io.WriteString(hash, "\n")
 	_, _ = io.WriteString(hash, filename)
+	_, _ = io.WriteString(hash, "\n")
+	_, _ = io.WriteString(hash, contentType)
 	var sum [sha256.Size]byte
 	return quotedTag(hash.Sum(sum[:0]))
 }
