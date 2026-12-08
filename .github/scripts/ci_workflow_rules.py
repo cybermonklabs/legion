@@ -744,7 +744,8 @@ def cache_matrix_include(document: dict, expression: str) -> list:
 
 def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
     """The native matrix's products, exclusions and includes, using the existing producer for a
-    dynamic include. No job's event or changed targets are evaluated here."""
+    dynamic include. Match concrete values, not expression ==; an excluded key must be present.
+    No job's event or changed targets are evaluated here."""
     matrix = (job.get("strategy") or {}).get("matrix") or {}
     if not isinstance(matrix, dict):
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"unreadable cache matrix {matrix!r}"))
@@ -755,7 +756,7 @@ def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix axes are not arrays: {axes!r}"))
     originals = [dict(zip(axes, values)) for values in product(*axes.values())] if axes else []
     excluded = matrix.get("exclude") or []
-    originals = [row for row in originals if not any(all(row.get(k) == v for k, v in entry.items())
+    originals = [row for row in originals if not any(all(k in row and row[k] == v for k, v in entry.items())
                                                     for entry in excluded)]
     rows = [dict(row) for row in originals]
     included = matrix.get("include") or []
@@ -848,6 +849,12 @@ def cache_jobs(documents: dict):
     """Jobs with each call's inputs and cache-relevant matrix properties resolved. Other
     expressions keep their text, so a runner's key still pairs with the fill on that runner."""
     unit_runs = cache_unit_runs()
+    cache_actions = {
+        action_path.rsplit("/", 1)[0]
+        for action_path, action in local_actions().items()
+        if any(str((inner or {}).get("uses", "")).split("@")[0].startswith("actions/cache/")
+               for inner in ((action.get("runs") or {}).get("steps") or []))
+    }
     for path, document in documents.items():
         for values in workflow_cache_inputs(path):
             for job_id, job in (document.get("jobs") or {}).items():
@@ -872,8 +879,19 @@ def cache_jobs(documents: dict):
                         shaped.append(step)
                     if setup_calls is not None and next(setup_calls, None) is not None:
                         raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: extra setup_bazel_calls"))
-                    relevant = [step for step in shaped if str(step.get("uses", "")).startswith(
-                        ("./.github/actions/", "actions/cache/"))]
+                    def cache_relevant(step):
+                        used = str(step.get("uses", ""))
+                        if used.removeprefix("./").rstrip("/") in cache_actions:
+                            return True
+                        action_name = used.split("@")[0]
+                        if action_name == "actions/cache/save":
+                            return True
+                        if action_name == "actions/cache/restore":
+                            key = resolved(str((step.get("with") or {}).get("key", "")), values)
+                            return path in CACHE_WORKFLOWS or bool(cache_family(key))
+                        return False
+
+                    relevant = [step for step in shaped if cache_relevant(step)]
                     needed = any(MATRIX_READ.search(body) for step in relevant
                                  for value in (step.get("with") or {}).values()
                                  for body in EMBEDDED.findall(resolved(str(value), values)))

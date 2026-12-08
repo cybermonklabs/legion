@@ -271,7 +271,7 @@ jobs:
       - name: Set up Bazel for the selector harnesses
         uses: ./.github/actions/setup-bazel
         with:
-          job: test
+          restore-disk-cache: 'false'
           export-go-env: 'true'
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh

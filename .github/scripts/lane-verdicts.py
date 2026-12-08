@@ -43,7 +43,7 @@ import yaml
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_ok_classes import Unreadable, classes  # noqa: E402
+from ci_ok_classes import Unreadable, classes, native_fallbacks  # noqa: E402
 from ci_router_outputs import Evaluator, Refused, expression_of, held_back, text_of  # noqa: E402
 
 WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "ci.yaml"
@@ -129,6 +129,7 @@ def main():
     for job, output in read["selected_by"].items():
         jobs_of.setdefault(output, []).append(job)
     outputs = document["jobs"]["changes"]["outputs"]
+    native_outputs = set(native_fallbacks(document, read).values())
     context = {
         "github": {"event_name": event},
         "steps": {"scope": {"outputs": {"every_job": "true" if every_job else ""}},
@@ -152,7 +153,7 @@ def main():
     for name, runs in decided.items():
         jobs = jobs_of.get(name, [name])
         carried = [f"lane:{name}"] if f"lane:{name}" in lowered else []
-        graph_backed = f"steps.select.outputs.{name}".lower() in str(outputs[name]).lower()
+        graph_backed = name not in native_outputs
         reached = select_outputs.get(name) == "true" if graph_backed else None
         why = reached_text(jobs, whole) if graph_backed else "it runs the complete native suite independently of graph reach"
         text, error = line(", ".join(jobs), name, runs, event, pull_request, every_job, reached, why, carried)

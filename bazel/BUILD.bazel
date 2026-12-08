@@ -53,8 +53,12 @@ harness_test(
         "coverage-list.py",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:go_legs.py",
         "//.github/scripts:test-lib.sh",
-    ] + glob(["testdata/coverage-list/**"]),
+    ] + glob([
+        "testdata/coverage-list/**",
+        "testdata/coverage-list-native/**",
+    ]),
 )
 
 # Job test: bazel/cache-fill.sh's matrix, platforms, repository and build verbs over fixture units

@@ -556,10 +556,8 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# The room-memory bounds and render-reuse storms the race build cannot run at full size, and the
-# upload past the decode cap and the settlement past ygo's default queue, which it does not compile
-# (upload_rebuild_plain_test.go and document_copy_plain_test.go, //go:build !race): at full size,
-# for envoy-go's race-impossible unit.
+# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
+# run under the race detector, for envoy-go's race-impossible unit.
 # keep
 go_test_part(
     name = "docs_norace_test",
@@ -573,6 +571,7 @@ go_test_part(
             "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
             "TestRenderReuseARandomisedEditStorm",
             "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+            "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
             "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
             "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
         ]),
