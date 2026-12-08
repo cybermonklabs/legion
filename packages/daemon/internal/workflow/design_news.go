@@ -327,10 +327,14 @@ func holderRule(issue string, p phase.Phase, back []phase.Phase) string {
 
 // acceptingAnswer is the answer an architect gives the news of an issue it holds in accepting,
 // named as subject: its sign-off, or a move back to back, the phases before the acceptance that a
-// move back reaches (MoveBackTargets), which the daemon's send reads from the task and refuses
-// to send without. It is written once for its two readers: the closing rule of the holder form
-// (holderRule) and the root architect's line for a member it answers itself (memberWords).
+// move back reaches (MoveBackTargets), which the daemon's send reads from the task. A task with no
+// step before its acceptance has no move back, and the answer is its sign-off alone. It is written
+// once for its two readers: the closing rule of the holder form (holderRule) and the root
+// architect's line for a member it answers itself (memberWords).
 func acceptingAnswer(subject string, back []phase.Phase) string {
+	if len(back) == 0 {
+		return fmt.Sprintf("sign %s off with `sign_off`; its task has no step before the acceptance to move it back to", subject)
+	}
 	named := make([]string, len(back))
 	for i, p := range back {
 		named[i] = string(p)
@@ -344,19 +348,25 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 // more than one place before it, two steps of roles the deployment defines that run as step, names
 // no one place, and a move back to it is refused (Walk.backwardPlace), so it is left out: the
 // answer of the news (acceptingAnswer) names no phase a move would be refused for, where the task
-// has no step for it or more than one, and leaves out none a move reaches. A line that holds no
-// accepting, or no phase before it that a move back reaches, is an error: an issue stands in
-// accepting only on a task with an acceptance after its implementer step (plan.Supported), so such
-// a line is a record the news cannot answer.
+// has no step for it or more than one, and leaves out none a move reaches. A task that needs other
+// tasks may run `acceptance:owner` as its first step (plan.Supported takes it where the task has no
+// step of the type implementation), and a move back of it reaches none: its targets are empty, not
+// nil. A line that holds no accepting is an error, since no issue stands in accepting on it, and so
+// is a line whose steps before the acceptance a move back reaches none of, a record the news cannot
+// answer.
 func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
-	before := line[:max(slices.Index(line, phase.Accepting), 0)]
-	var back []phase.Phase
+	at := slices.Index(line, phase.Accepting)
+	if at < 0 {
+		return nil, fmt.Errorf("the line %v holds no acceptance", line)
+	}
+	before := line[:at]
+	back := []phase.Phase{}
 	for i, p := range before {
 		if !slices.Contains(before[:i], p) && !slices.Contains(before[i+1:], p) {
 			back = append(back, p)
 		}
 	}
-	if len(back) == 0 {
+	if len(before) > 0 && len(back) == 0 {
 		return nil, fmt.Errorf("the line %v holds no step before an acceptance that a move back reaches", line)
 	}
 	return back, nil

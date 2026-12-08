@@ -1,13 +1,15 @@
 package record
 
 import (
+	"slices"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // RoleRowAt is role's row among rows where the task of an issue stands, the place in the task of
-// the role's row (PhaseRow.StepPlace; 0 for RowNow), and how it was found (RowFound). The task is
-// task, "" for an issue with no plan rows; it stands at at on steps, and its issue stands in
+// the role's row (rolePlace; the zero place for RowNow), and how it was found (RowFound). The task
+// is task, "" for an issue with no plan rows; it stands at at on steps, and its issue stands in
 // standsIn (StandsAt). It is the one rule of the row of a role where the task stands: the row
 // every reader with a walk reads and writes back, and the row a step's entry selects and moves
 // to the step, so a read, a write and an entry of a role use one row.
@@ -66,19 +68,21 @@ func roleTaskPlace(role claim.Role, task string, at TaskPlace, steps []PlanStep,
 	return rolePlace(role, at, steps, merges)
 }
 
-// PhaseRowAt is role's row among rows where the task of an issue stands (RoleRowAt): task, at at
-// on steps, its issue standing in standsIn. A reader that knows the place of the step it reads
-// reads that step's row (StepRowOf). A reader with no walk reads the row of the step of the role's
-// run now (RoleRowNow), the row the role's last entry raised, which is this row while the role works
-// where the task stands, and need not be after the task moves on: a move back out of the retro to
-// a step of another role leaves the implementer's row here at its own step before it, and its row
-// now at the retro.
+// PhaseRowAt is role's row where task stands. A reader without a walk uses the run's row.
 func PhaseRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, steps []PlanStep, merges bool, standsIn phase.Phase) PhaseRow {
 	row, _, _ := RoleRowAt(rows, role, task, at, steps, merges, standsIn)
 	return row
 }
 
-// RowFound is how a role's row was found (RoleRowAt, StepRowOf).
+// RowsOfTask is task's phase rows and the rows of no step.
+func RowsOfTask(rows []PhaseRow, task string) []PhaseRow {
+	if task == "" {
+		return rows
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row PhaseRow) bool { return row.StepTask != "" && row.StepTask != task })
+}
+
+// RowFound is how a role's row was found (RoleRowAt, StepRowOf, RunningStep.RowOf).
 type RowFound int
 
 const (
@@ -95,6 +99,11 @@ const (
 	// with no plan rows, which keeps one row for each role.
 	RowNow
 )
+
+// RowOf reads the phase row of the step's task and place.
+func (step RunningStep) RowOf(rows []PhaseRow) (PhaseRow, RowFound) {
+	return StepRowOf(rows, step.Role, step.Task, step.Place.Position)
+}
 
 // StepRowOf is role's row among rows of the step at place of task (place 0 for the retro and the
 // merge), and how it was found (RowFound): the row the step's runs wrote; else the role's row of

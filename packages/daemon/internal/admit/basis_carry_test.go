@@ -401,7 +401,8 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 					mergerTasks = append(mergerTasks, start.task)
 				}
 			}
-			want := "Working copy: branch legion/" + carryChild + ".\nContinue " + carryChild + ". Issue: " + carryChild + ". Phase: merging. Resume the existing phase work."
+			// The carried pull request #42 is the merger's own task's, which a resume names.
+			want := "Working copy: branch legion/" + carryChild + ".\nContinue " + carryChild + ". Issue: " + carryChild + ". Phase: merging. Pull request: #42. Resume the existing phase work."
 			if len(mergerTasks) != 1 || mergerTasks[0] != want {
 				t.Fatalf("the carried merger's tasks = %q, want one resuming merging with no view sentence: %q", mergerTasks, want)
 			}

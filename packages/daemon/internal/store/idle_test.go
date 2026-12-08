@@ -180,8 +180,8 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
-	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, standing, claims)
+	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, generation, standing, claims)
 	})
 	moveRunIssue(t, st, rootIssue, phase.Testing, nil)
 	token := claim.Token("legion-legion-legion-208-tester")
@@ -1208,24 +1208,16 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 	}
 }
 
-// A role can work an open run of each of two tasks, and the idle view's runWorkers carries the
-// claim of the first in task, kind and place order as the role's (view.Runs), and none where no run
-// of the role is open; the issue's open runs (record.Store.OpenRuns), whose first run of a role
-// every other reader of the role's worker takes (record.RunOfRole, workflow.RoleWorker), name the
-// same claim. The cases contrast runs runWorkers must pick the first open one over: an open run of a
-// live claim beside an ended run of the role's failed own claim, two open runs where the first is
-// the failed own claim's, two open runs where the first task's stands at a later step than the
-// second's, and no open run at all. A reader that put place before task (an order by kind, place
-// and task) names the own claim of task b's earlier step in the third case, where both reads must
-// name the keyed agent's claim of task a.
-func TestTheIdleViewReadsTheImplementersFirstOpenRunIntoRuns(t *testing.T) {
+// All open runs remain visible through their actual claims, even when a role works two tasks.
+// The store's batched run order stays task-first; the idle view never collapses it to one worker.
+func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 	t.Parallel()
 	own := claim.Token("legion-legion-legion-208-implementer")
 	keyed := claim.Token("legion-legion-legion-208-implementer-2")
 	for _, tc := range []struct {
 		name string
 		runs []rootRun
-		// carried is the claim view.Runs carries for the implementer, "" for none.
+		// carried is the first claim in the store's batched open-run order, empty for none.
 		carried claim.Token
 	}{
 		{name: "the open run's claim decides over an ended run of the failed own claim",
@@ -1240,6 +1232,9 @@ func TestTheIdleViewReadsTheImplementersFirstOpenRunIntoRuns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
+			st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+				return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, generation, standing, claims)
+			})
 			openRunningTreeOnRuns(t, st, claim.RoleImplementer, tc.runs...)
 			for _, c := range []supervise.Claim{
 				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
@@ -1252,8 +1247,25 @@ func TestTheIdleViewReadsTheImplementersFirstOpenRunIntoRuns(t *testing.T) {
 				}
 			}
 			view := idleViewOf(t, st, rootIssue)
-			if got := view.Runs[claim.RoleImplementer]; got != tc.carried {
-				t.Fatalf("view.Runs[implementer] = %q, want %q, the claim of the first open run in task order", got, tc.carried)
+			expected := 0
+			for _, run := range tc.runs {
+				if !run.open {
+					continue
+				}
+				expected++
+				index := slices.IndexFunc(view.Claims, func(c pods.IdleClaim) bool { return c.Token == run.claim })
+				if index < 0 || view.Claims[index].WorkTask != run.task || view.Claims[index].WorkRole != claim.RoleImplementer {
+					t.Fatalf("the idle claims %+v lost the open run of task %s on %s", view.Claims, run.task, run.claim)
+				}
+			}
+			actual := 0
+			for _, c := range view.Claims {
+				if c.WorkTask != "" {
+					actual++
+				}
+			}
+			if actual != expected {
+				t.Fatalf("the idle view projects %d open runs, want all %d: %+v", actual, expected, view.Claims)
 			}
 			first, err := ReadOnly(ctx, st.Pool(), "read the open runs of "+rootIssue, func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
 				open, err := record.NewStore().OpenRuns(ctx, tx, []string{rootIssue})
@@ -1261,7 +1273,7 @@ func TestTheIdleViewReadsTheImplementersFirstOpenRunIntoRuns(t *testing.T) {
 				return run.Claim, err
 			})
 			if err != nil || first != tc.carried {
-				t.Fatalf("the implementer's first open run of record.Store.OpenRuns names %q (%v), want %q, the claim view.Runs carries", first, err, tc.carried)
+				t.Fatalf("the first stored implementer run names %q (%v), want %q in canonical task order", first, err, tc.carried)
 			}
 		})
 	}

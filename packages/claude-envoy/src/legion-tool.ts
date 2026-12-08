@@ -1,11 +1,11 @@
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import type { HandoffReporter } from "@legion/pi-shared/handoff-record"
 import {
   type ClaimCapability,
   executePhaseOp,
   legionToolDescription,
   PHASE_OP_SENTENCES,
   PHASE_OPS,
+  type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
 } from "@legion/pi-shared/legion-phase-ops"
@@ -45,21 +45,11 @@ export interface LegionToolRuntime {
   readonly daemon: LegionDaemonClient
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
-  /** What a completion by `role` reports beside its summary, read from the daemon's record of the
-   * issue for the claim (`findHandoffReport` with the pane's environment and Dispatch): the newest
-   * record of the phase the record names for the claim's completion (`completionPhase`; from a
-   * daemon before that key, the issue's phase where the role works it), or `@-` alone where that
-   * phase writes none, where its run has left it and Dispatch holds none of it, or where the
-   * implementer's left record names no head. Throws naming the remedy when the phase the claim's
-   * run stands in has no handoff record, Dispatch does not answer, a daemon that names no phase
-   * leaves the role at a phase it does not work, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed (save at
-   * the merged head of a branch GitHub deleted, `HandoffReporter`), or its record's head is not
-   * that commit. */
-  readonly handoffReport: HandoffReporter
-  /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
-   * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */
-  readonly branchHead: () => Promise<string>
+  readonly env?: PhaseOpRuntime["env"]
+  /** The daemon supplies the completion phase; the delivered task supplies its working copy. */
+  readonly handoffReport: PhaseOpRuntime["handoffReport"]
+  readonly branchHead: PhaseOpRuntime["branchHead"]
+  readonly onWaitDeclared?: (id: string) => void | Promise<void>
 }
 
 /** Runs one call of the `legion` tool and answers its JSON result; a refusal throws its reason.
@@ -83,6 +73,8 @@ export async function executeLegionTool(
       build: BUILD,
       handoffReport: runtime.handoffReport,
       branchHead: runtime.branchHead,
+      ...(runtime.onWaitDeclared === undefined ? {} : { onWaitDeclared: runtime.onWaitDeclared }),
+      ...(runtime.env === undefined ? {} : { env: runtime.env }),
       ...(signal === undefined ? {} : { restart: { signal } }),
     },
     input,
@@ -97,10 +89,17 @@ export async function executeLegionTool(
 export async function answerLegionTool(
   runtime: LegionToolRuntime,
   args: Record<string, unknown>,
-  hooks: { readonly updateAnswered: () => void | Promise<void> },
+  hooks: {
+    readonly updateAnswered: () => void | Promise<void>
+    readonly waitDeclared?: (id: string) => void | Promise<void>
+  },
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const answer = await executeLegionTool(runtime, args, signal)
+  const answer = await executeLegionTool(
+    { ...runtime, ...(hooks.waitDeclared === undefined ? {} : { onWaitDeclared: hooks.waitDeclared }) },
+    args,
+    signal,
+  )
   if (args["op"] === "ready_for_update") await hooks.updateAnswered()
   return answer
 }

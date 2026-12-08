@@ -69,9 +69,10 @@ func ownersAcceptance(s TaskScope) (standing, bool) {
 // tellOwnersAcceptance tells the owner of issue its acceptance at the start of the step's run,
 // the move into accepting or a parent's return from awaiting_children to it (start): one
 // owner-step with the run the start just counted and told(at), the whole task the agent of the
-// step would get, composed from where the work stands (standingPart). An issue that stands at
-// no acceptance of the owner's tells nothing.
-func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, told func(Standing) string) error {
+// step would get, composed from where the work stands (standingPart), with pull, the pull request
+// of s's task as the start has it (taskPull). An issue that stands at no acceptance of the owner's
+// tells nothing.
+func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull, told func(Standing) string) error {
 	issue := s.issue
 	step, ok := ownersAcceptance(s)
 	if !ok {
@@ -81,7 +82,7 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, s, nil)
+	at, err := e.standingPart(ctx, tx, s, nil, pull)
 	if err != nil {
 		return err
 	}
@@ -188,7 +189,7 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return false, nil
 	}
-	session, err := e.store.ClaimSession(ctx, tx, owner)
+	session, _, err := e.store.ClaimSession(ctx, tx, owner)
 	if err != nil {
 		return false, err
 	}
@@ -350,25 +351,25 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 		nextReminder, lastStep = run.Claim.ActivityNextReminderAt, run.Claim.Step.LastStep()
 	}
 	if nextReminder.After(now) {
-		return e.armOwnerBackstopAgain(ctx, tx, *issue, nextReminder, "its last report explains its wait")
+		return e.armOwnerBackstopAgain(ctx, tx, *issue, released.Token, nextReminder, "its last report explains its wait")
 	}
 	since, bound := OwnerSilentSince(lastStep, owed.run), SilenceBound(*issue, e.cfg.WorkerSilence)
 	if !OwnerSilentPast(since, bound, now) {
-		return e.armOwnerBackstopAgain(ctx, tx, *issue, since.Add(bound), "its silence is not past its bound")
+		return e.armOwnerBackstopAgain(ctx, tx, *issue, released.Token, since.Add(bound), "its silence is not past its bound")
 	}
 	if err := e.tellOwedStep(ctx, tx, *issue, owed, toldByBackstop); err != nil {
 		return err
 	}
 	detail := fmt.Sprintf("the backstop armed for %s's architect came due, and its acceptance waits", issue.Key)
-	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail)
+	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail, "")
 	return err
 }
 
 // armOwnerBackstopAgain arms the backstop of issue's owner again, to come due at due, after a
 // fire that told nothing because the owner is not silent yet (ownerBackstopFired); why says
 // which.
-func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, due time.Time, why string) error {
-	if err := e.cfg.Pods.ArmPodBackstop(ctx, tx, issue.Key, claim.RoleArchitect, e.now(), due); err != nil {
+func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, due time.Time, why string) error {
+	if err := e.cfg.Pods.ArmPodBackstop(ctx, tx, issue.Key, token, claim.RoleArchitect, e.now(), due); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, ownerBackstopLine, "issue", issue.Key, "why", why, "due", due.UTC().Format(time.RFC3339))

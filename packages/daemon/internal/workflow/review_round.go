@@ -11,13 +11,13 @@ import (
 // its phases row holds (record.PhaseRow.ReviewedHead) and entry the entry the task is of. For the
 // reviewer it is task followed by the daemon's two sentences of the review round
 // (reviewround.Sentences), always its last two, in each phase. In reviewing they name the commit
-// the daemon last recorded for the reviewer, or `none` where the row holds none, as in the first
-// round of a generation, and then entry, the entry the reviewer's run stands at while the run holds
-// the task of that entry (roundEntry, record.RunEntry.Task), or `none` for 0, where it holds no
-// entry's task, as a run a clear emptied (record.Store.ClearGeneration) does until the next entry
-// is raised. Outside reviewing they name `none` for both: a wake queued there is no task of the
-// round, and the outbox can deliver it after the issue is back in reviewing, since a wake names no
-// phase (wakeRow). The entry's sentence is the task's last, the shape the reviewer reads it in.
+// the daemon last recorded for the reviewer on this task (stepRunRow), or `none` where the row
+// holds none, as in the first round of a generation, and then entry, the entry the reviewer's run
+// stands at while the run holds the task of that entry (roundEntry, record.RunEntry.Task), or
+// `none` for 0, where it holds no entry's task, as a run a clear emptied
+// (record.Store.ClearGeneration) does until the next entry is raised. Outside reviewing they name
+// `none` for both: a wake queued there is no task of the round, and the outbox can deliver it after
+// the task returns to reviewing. The entry's sentence is the task's last.
 // For any other role it is task as it is.
 //
 // The two sentences are the task's last two whatever the row holds, so no text of the task can
@@ -60,4 +60,10 @@ func roundEntry(run record.Run) int64 {
 		return 0
 	}
 	return run.Entry.Entry
+}
+
+// taskReviewer reads this task's phase and reviewer report row. A review on another task does not
+// change the round or range this task receives.
+func taskReviewer(s TaskScope, rows []record.PhaseRow) (phase.Phase, record.PhaseRow) {
+	return s.at(), phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer)
 }

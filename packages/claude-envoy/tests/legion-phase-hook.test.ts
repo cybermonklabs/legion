@@ -160,6 +160,7 @@ async function harness(
       turnsStarted += 1
     },
     readOwed: (question, signal) => daemon.owed(question, { signal }),
+    reportNews: (input, signal) => daemon.waitNews(input, { signal }),
     // Through the daemon client, as the channel server sends it, so the signal the bound aborts
     // reaches the stand-in daemon's request.
     reportActivity: async (input, signal) => {

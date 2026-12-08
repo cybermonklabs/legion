@@ -29,11 +29,14 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // another kind and a merge-queue removal, the merger's other held message. After it the check
 // admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except
 // project_controller_publish (admitted by the later 20261201022639), task_branch (admitted by
-// the task copies' later 20261202072600) and the three added above it (close_read and
-// close_wait_publish of 20261201223437, and merge_read of 20261201223438): no other kind this
-// release queues is refused, and no kind it cannot run is admitted. Migrating through
+// the task copies' later 20261202072600), the three added above 20261129041016 (close_read and
+// close_wait_publish of 20261201223437, and merge_read of 20261201223438) and those a migration
+// above 20261203030347 inserts into outbox_kinds (kindsAboveOutboxKinds: cap_prompt of
+// 20261204085751, and task_pull_requests_close and task_copy_remove of 20261204104442): no other
+// kind this release queues is refused, and no kind it cannot run is admitted. Migrating through
 // 20261201022639 then admits project_controller_publish too, and through 20261202072600 (the last
-// migration that writes outbox_kind_check) the check admits exactly record.OutboxLanes and still
+// migration that writes outbox_kind_check) the check admits exactly the kinds of
+// record.OutboxLanes but those of kindsAboveOutboxKinds (laneKindsThroughOutboxKinds) and still
 // refuses merge_holds_changed. Once Migrate applies every migration above it, including
 // 20261203030347 (which replaces the check with outbox_kinds and its foreign key), outbox_kinds
 // holds exactly record.OutboxLanes and the foreign key still refuses merge_holds_changed. Its way

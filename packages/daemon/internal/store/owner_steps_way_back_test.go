@@ -198,6 +198,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				}
 			}
 
+			undoTaskAttestations(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)
 			}
@@ -271,6 +272,7 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
 					Generation: 1, Status: "testing", Rank: "U"})
 			}
+			undoTaskAttestations(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)
 			}

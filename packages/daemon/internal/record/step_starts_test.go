@@ -978,6 +978,10 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 			{"ReleaseTask", func(tx pgx.Tx) error {
 				return store.ReleaseTask(t.Context(), tx, TaskID{})
 			}},
+			{"AssignTaskBranch", func(tx pgx.Tx) error {
+				_, err := store.AssignTaskBranch(t.Context(), tx, TaskID{})
+				return err
+			}},
 			{"MarkSignedOff", func(tx pgx.Tx) error {
 				return store.MarkSignedOff(t.Context(), tx, TaskID{}, place)
 			}},

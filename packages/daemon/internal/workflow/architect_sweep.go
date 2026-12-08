@@ -89,7 +89,8 @@ func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root re
 // resumeOwed is the third root of ArchitectAtWork, asked of a root that stands in a phase that
 // carries a run (record.Issue.CarriesRun), which its caller has already answered: the root is not
 // waiting on a person, and the entry of its architect's row was raised by a resume that the claim
-// of run has not been given.
+// of run has not been given, an entry of the architect's own that the claim's given entry of the
+// architect's role is weighed against (GivenEntry).
 //
 // The wait is read as record.Issue.AwaitingPerson, the reading the second stall arm makes (admit's
 // architectClaimUnreachable), rather than as the phase alone. The two answer alike for every
@@ -101,7 +102,7 @@ func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) 
 	if !entry.Resumed || root.AwaitingPerson() {
 		return false
 	}
-	return GivenEntry(run) < entry.Entry
+	return GivenEntry(run, claim.RoleArchitect) < entry.Entry
 }
 
 // ArchitectCarried is the record of a hand-over that created root at the generation it stands at
@@ -145,7 +146,10 @@ func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root r
 // entry left the claim with only that task, and the relaunch of the claim would send it first
 // (dispatch://INFRA-2614 R4, R5). Any other task of no run or of no entry is superseded by
 // nothing: an operator's own, and a wake's (wakeRow), which says why the pod came back and is no
-// entry's work. The machine refuses the start's task behind it and sends it first, so it holds
+// entry's work. Nor is a task of a role other than the claim's own, the architect's
+// (supervise.Delivery.Role): its entry is numbered among that role's, so no entry of the
+// architect's row supersedes it (supervise's Machine.supersedes asks the same of the role). The
+// machine refuses the start's task behind each such task and sends it first, so it holds
 // the row back as owed answers. owed's other arms hold as they are: a start still queued, and a
 // claim still starting. A start still queued is any start row of the architect at the root's
 // generation that brings it work (startsWork), a wake's and the resume of a cancelled idle release
@@ -161,7 +165,7 @@ func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (
 		}
 		return "", false
 	}
-	if p := run.Claim.Pending; p != nil && p.SupersededBy(root.TreeRun(), entry) {
+	if p := run.Claim.Pending; p != nil && p.Role == "" && p.SupersededBy(root.TreeRun(), entry) {
 		held := *run.Claim
 		held.Pending = nil
 		run.Claim = &held

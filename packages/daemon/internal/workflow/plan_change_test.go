@@ -549,10 +549,11 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // and runs at step 1 with every count 0 (a new task, so no pass is raised and no pair or round is
 // counted), the hold is cleared, the planner's start the issue still owed gives way to the
 // implementer's, and the implementer is started at a raised entry and told which version started
-// it. A version that keeps default and adds a is a plan of two tasks, which the route refuses
-// (api's TestRegisterPlanTakesAPlanAndRefusesWithReasons), so the workflow never takes it. The
-// twin: an issue that started its work before Legion took plans, which stands in planning with no
-// plan rows, takes no plan, and stays where it stands.
+// it. A version that keeps default and adds a, where neither needs the other, has two tasks that no
+// task needs, which the route refuses (plan.Supported, api's
+// TestRegisterPlanTakesAPlanAndRefusesWithReasons), so the workflow never takes it. The twin: an
+// issue that started its work before Legion took plans, which stands in planning with no plan rows,
+// takes no plan, and stays where it stands.
 func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the stopped task default is replaced by a, which starts at its first step", func(t *testing.T) {
@@ -769,12 +770,23 @@ func recordedAt(t *testing.T, pool *pgxpool.Pool, key, tree string) {
 	seedIssue(t, pool, issue)
 }
 
-// firstStep starts key's first phase as the waiting line does (StartFirstPhase, whose gateOpened
-// reads the plans of the issue), on its record as the store holds it now.
-func firstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+// firstStepRaw starts key's first phase as the waiting line does (StartFirstPhase, whose
+// gateOpened reads the plans of the issue), on its record as the store holds it now. It ends no
+// join: a test of the wait itself reads the plan as the start left it.
+func firstStepRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, issue, nil) })
+}
+
+// firstStep is firstStepRaw, then the end of the join of each task whose step waits for one
+// (joinsEnd), as the outbox's row of that join does: a task that starts on a branch of its own
+// starts its step when its join ends, so the test reads the plan as the start left it once each
+// join has ended.
+func firstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	firstStepRaw(t, pool, engine, key)
+	joinsEnd(t, pool, engine, key)
 }
 
 // planRowsOf is how many rows of key each of the three plan tables holds, of every generation:

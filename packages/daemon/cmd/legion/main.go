@@ -782,6 +782,13 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	fmt.Fprintln(stdout, roundsSummary(state.Issues))
 	fmt.Fprintln(stdout, openCallsSummary(state.Issues))
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
+	for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
+		for _, wait := range state.Issues[key].Waits {
+			fmt.Fprintf(stdout, "wait %s: %s task %s %s %d attempt %d, claim %s; declared %s; wake %s; %s\n",
+				wait.ID, wait.Issue, wait.Task, wait.Kind, wait.Position, wait.Attempt, wait.Claim,
+				wait.DeclaredAt.Format(time.RFC3339), wait.WakeAt.Format(time.RFC3339), wait.WaitingOn)
+		}
+	}
 	fmt.Fprintln(stdout, pendingSummary(state.PendingStatusWrites))
 	fmt.Fprintln(stdout, heldSummary(state.HeldOutboxRows))
 	for _, line := range branchRefusedLines(state.Issues) {

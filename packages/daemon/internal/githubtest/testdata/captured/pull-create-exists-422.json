@@ -1,0 +1,8 @@
+{
+  "status": 422,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Github-Api-Version-Selected": "2022-11-28"
+  },
+  "body": {"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"A pull request already exists for sjawhar:legion-capture/20261128T185413Z/b."}],"documentation_url":"https://docs.github.com/rest/pulls/pulls#create-a-pull-request","status":"422"}
+}

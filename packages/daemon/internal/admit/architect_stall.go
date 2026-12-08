@@ -320,9 +320,12 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 // that read such a task — the task of the entry the claim was given, say, with the row above it —
 // would tell the controller that the daemon writes no second start in the very pass that writes
 // it. A task of no entry, an operator's own or a wake's, is no entry's task either, so this arm
-// reads nothing of it, while the sweep holds the start back behind it until a turn takes it. A
-// task of the row's own entry is one the claim was given that entry with (supervise's queue), so
-// the sweep writes nothing for it (workflow.OwedEntry) and the wake is the one thing left. The
+// reads nothing of it, while the sweep holds the start back behind it until a turn takes it, and
+// neither is a task of a role other than the claim's own (supervise.Delivery.Role), whose entry is
+// numbered among that role's entries and is no entry of the architect's row however alike the two
+// numbers read. A task of the row's own entry is one the claim was given that entry with
+// (supervise's queue), so the sweep writes nothing for it (workflow.OwedEntry) and the wake is the
+// one thing left. The
 // claim's handshake of that entry (supervise.Claim.Handshake) holds the two times the state shows
 // beside the two numbers (api.Issue.EntryQueuedAt), and its queued time is the first queueing
 // this arm counts from.
@@ -342,7 +345,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 		return "", nil
 	}
 	task := held.Pending
-	if task.Entry == 0 || task.Entry != row.Entry || task.Generation != root.TreeRun() || !task.ConfirmedAt.IsZero() ||
+	if task.Entry == 0 || task.Role != "" || task.Entry != row.Entry || task.Generation != root.TreeRun() || !task.ConfirmedAt.IsZero() ||
 		task.QueuedAt.IsZero() {
 		return "", nil
 	}

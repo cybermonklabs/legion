@@ -1,0 +1,111 @@
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"maps"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+)
+
+// A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
+// this operation in the outbox makes GitHub outages and a head not yet repaired durable waits,
+// without making network calls under SerializeFacts or resetting any agent's branch. An input
+// still at work and a head that does not yet hold every attestation head are waits
+// (wait.ErrWaiting), not failures: each ends once that input passes or the task's agent merges.
+func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
+	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||
+		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
+		return nil
+	}
+	inputs, ready := stored.JoinInputs(task.Task)
+	if !ready {
+		return wait.Errorf("read attestation ancestry of task %s: an input is running", task.Task)
+	}
+	var evidence []record.Attestation
+	var entry int64
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := r.records.Phases(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		steps := stored.Steps[task.Task]
+		at := record.PhaseAt(record.Line(steps, false), task.Place, record.TaskRunning)
+		completion, _, _ := record.RoleRowAt(rows, record.StepRoleAt(steps, task.Place), task.Task, task.Place, steps, false, at)
+		entry = completion.Entry
+		evidence, err = r.records.Attestations(ctx, tx, issue.Key, issue.Generation)
+		return err
+	}); err != nil {
+		return err
+	}
+	if task.Place.Position != payload.AttestationPosition || entry != payload.AttestationEntry {
+		return nil
+	}
+	maps.Copy(inputs, stored.NeededAttestationHeads(task.Task, evidence))
+	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	defer cancel()
+	github, repo, err := r.branchClient(ctx, issue)
+	if err != nil {
+		return err
+	}
+	head, err := ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
+	if err != nil {
+		return err
+	}
+	if task.JoinedHead == "" || head != task.JoinedHead {
+		return fmt.Errorf("task %s branch head %s has no last-step pass (last passed head %s)", task.Task, head, task.JoinedHead)
+	}
+	covered := make(map[string]string, len(inputs)+1)
+	for id, source := range inputs {
+		if source == head {
+			covered[id] = source
+			continue
+		}
+		comparison, err := github.Compare(ctx, source, head)
+		if err != nil {
+			return fmt.Errorf("compare attested input %s at %s with task %s head %s: %w", id, source, task.Task, head, err)
+		}
+		switch comparison.Status {
+		case "ahead", "identical":
+			covered[id] = source
+		case "behind", "diverged":
+		default:
+			return fmt.Errorf("compare attested input %s: unknown GitHub status %q", id, comparison.Status)
+		}
+	}
+	covered["head:"+task.Task] = head
+	now, err := ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
+	if err != nil {
+		return err
+	}
+	if now != head {
+		return fmt.Errorf("task %s moved from %s to %s during its ancestry read", task.Task, head, now)
+	}
+	snapshot, err := json.Marshal(inputs)
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf("task-attestations:%s:%d:%s:%d:%d:%d:%s:%x", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position, entry, head, sha256.Sum256(snapshot))
+	result, err := intake.ApplyFact(ctx, r.pool, "outbox", key, intake.TaskJoined{Issue: issue.Key, Generation: issue.Generation,
+		Task: task.Task, Branch: task.BranchOf(issue.Key), Needs: task.Needs, Attempt: task.JoinAttempt,
+		Head: head, Inputs: covered, SourceHeads: inputs, ReadAttestations: true,
+		AttestationPosition: task.Place.Position, AttestationEntry: entry}, r.handlers...)
+	if err != nil {
+		return err
+	}
+	if result.Refusal != nil {
+		return fmt.Errorf("the ancestry result of task %s was refused: %s", task.Task, result.Refusal.Message)
+	}
+	if len(covered) != len(inputs)+1 {
+		return wait.Errorf("task %s head %s does not yet contain every attestation head; merge the attested input heads into its branch and keep its own commits", task.Task, head)
+	}
+	return nil
+}

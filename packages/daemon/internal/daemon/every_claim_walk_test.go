@@ -93,9 +93,9 @@ func markReaches(t *testing.T, mark store.IdleReleaseMark, op record.SuperviseOp
 }
 
 // twoClaimView is the idle view of issue whose pod holds two claims of the implementer role: the
-// role's own token and a numbered agent's (second), which works the role's step, the claim of the
-// role's open run (pods.IdleView.Runs). decision names both in the order the view read them, as
-// IdleRelease and leftPodStops build it.
+// role's own token and a numbered agent's (second), which works the role's stored run. The record
+// fills the claims' work from that run (record.FillIdleClaims). decision names both in the order
+// the view read them, as IdleRelease and leftPodStops build it.
 func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView, workflow.IdleDecision) {
 	t.Helper()
 	own := mustClaimToken(t, issue, claim.RoleImplementer)
@@ -104,8 +104,33 @@ func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView
 		Claims: []pods.IdleClaim{
 			{Token: own, Role: claim.RoleImplementer, State: supervise.StateIdle},
 			{Token: second, Role: claim.RoleImplementer, State: supervise.StateIdle},
-		},
-		Runs: map[claim.Role]claim.Token{claim.RoleImplementer: second}}
+		}}
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: issue, Project: "LEGION", Tree: issue, Generation: 1,
+		Phase: phase.Implementing, Status: "in_progress"})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := records.OpenRuns(ctx, tx, []string{issue})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.Role != claim.RoleImplementer {
+				continue
+			}
+			if _, err := restartRun(ctx, tx, records, run, second, record.RunEntry{Entry: 1}, time.Now()); err != nil {
+				return err
+			}
+			return record.FillIdleClaims(ctx, records, tx, issue, view.Generation, view.StepStanding, view.Claims)
+		}
+		t.Fatal("the fixture holds no open implementation run")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if view.Claims[0].WorkTask != "" || view.Claims[1].WorkTask == "" ||
+		view.Claims[1].WorkRole != claim.RoleImplementer || view.Claims[1].WorkPhase != phase.Implementing {
+		t.Fatalf("the idle claims do not identify the second claim's stored work alone: %+v", view.Claims)
+	}
 	view.Root.Generation = 1
 	decision := workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
 		{Token: own, Role: claim.RoleImplementer}, {Token: second, Role: claim.RoleImplementer}}}

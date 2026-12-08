@@ -15,12 +15,15 @@ import (
 // whose outbox the message is written to, which differs from issue only for an architect told of
 // an issue below its own. agent is the agent of the running step the recipient works, where the
 // sender names one (tellGateMoved, whose opening each agent's own record of the news settles), ""
-// otherwise.
+// otherwise. claim is the claim the message reaches where its caller read it, the agent of a task's
+// step of role (ScopeWorker, or record.StepWorkerOfRunning over a running step), and "" for the claim of
+// the worker on role's step as the phases rows name it, which addressRoles reads.
 type roleRecipient struct {
 	issue string
 	role  claim.Role
 	row   string
 	agent claim.Agent
+	claim claim.Token
 }
 
 // addressedRole is a recipient the daemon can name: the claim token whose role topic the message
@@ -34,12 +37,14 @@ type addressedRole struct {
 	issue string
 }
 
-// addressRoles resolves the claim token of each recipient, the claim of the worker on the
-// recipient's role's step (RoleWorker: the claim of the open run the role works, over the
-// recipients' issues' open runs, read in tx in one statement, and the role's own claim where it
-// works none, as the architect but at the owner's acceptance and a role whose step is over do), in
-// the given order and without duplicates, so a role named twice, or two roles one agent works, is
-// told once. A recipient with no role is a phase no worker holds, and is skipped.
+// addressRoles resolves the claim token of each recipient: the claim the recipient carries where
+// its caller read one (the claim of the open run of the recipient's own task), and otherwise the
+// claim of the worker on the recipient's role's step (RoleWorker: the claim of the open run the
+// role works, over the recipients' issues' open runs, read in tx in one statement, and the role's
+// own claim where it works none, as the architect but at the owner's acceptance and a role whose
+// step is over do), in the given order and without duplicates, so a role named twice, or two roles
+// one agent works, is told once. A recipient with no role is a phase no worker holds, and is
+// skipped.
 //
 // A nil unnamable policy aborts the transaction if a token cannot be built. The conflict
 // and gate notices use logUnnamable so an invalid recipient does not roll back the record. A
@@ -54,7 +59,7 @@ func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, re
 	if runs == nil {
 		issues := make([]string, 0, len(recipients))
 		for _, recipient := range recipients {
-			if recipient.role != "" && !slices.Contains(issues, recipient.issue) {
+			if recipient.role != "" && recipient.claim == "" && !slices.Contains(issues, recipient.issue) {
 				issues = append(issues, recipient.issue)
 			}
 		}
@@ -67,7 +72,11 @@ func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, re
 		if recipient.role == "" {
 			continue
 		}
-		token, err := RoleWorker(projectToken, recipient.issue, recipient.role, runs)
+		token := recipient.claim
+		var err error
+		if token == "" {
+			token, err = RoleWorker(projectToken, recipient.issue, recipient.role, runs)
+		}
 		if err != nil {
 			if unnamable == nil {
 				return nil, err

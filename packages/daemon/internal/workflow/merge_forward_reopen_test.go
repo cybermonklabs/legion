@@ -156,7 +156,7 @@ func TestTheAskOfImplementingReopenedInItsRetroQueuesNothing(t *testing.T) {
 	pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer")
 	confirmsConflict(t, pool, &record.BaseRules{Unread: "HTTP 502"})
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "implemented", Commit: conflictHead, HandoffRecord: "implement-1", HandoffVersion: 1})
+		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "implemented", Commit: conflictHead, HandoffRecord: "implement-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Retro {
 		t.Fatalf("after the implementer's completion the issue is in %s, want retro", got)
 	}

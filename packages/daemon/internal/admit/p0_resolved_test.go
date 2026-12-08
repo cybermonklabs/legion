@@ -439,11 +439,11 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 	if holdsSlot(t, pool, "LEGION-983") {
 		t.Fatal("LEGION-983, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
 	}
-	// The grant took LEGION-A1 out of the line Dispatch's decision covered, so the line waits for a
+	// The grant took LEGION-981 out of the line Dispatch's decision covered, so the line waits for a
 	// decision of its own (record.OrderLine), which the next pass asks for and its answer gives.
 	tick(t, pool, admission, "tick-2")
-	if holdsSlot(t, pool, "LEGION-B1") {
-		t.Fatal("LEGION-B1 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")
+	if holdsSlot(t, pool, "LEGION-983") {
+		t.Fatal("LEGION-983 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")
 	}
 	body := stateBody(t, pool)
 	line := issueView(t, body, "LEGION-983")["waitingLine"].(map[string]any)

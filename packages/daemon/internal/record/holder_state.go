@@ -155,10 +155,10 @@ func KnownTime(at time.Time) *time.Time {
 // statement for the state's projection (projection.Inputs.HolderClaims), so the two read a holder
 // from one shape. A time the record does not hold is the zero time.
 //
-// A role the outbox holds a start of and the record holds no claim of yet is one too: a first
+// A claim the outbox holds a start of and the record holds no row of yet is one too: a first
 // start no lane has run, or one waiting behind its issue's branch, on its backoff or under a
-// project's pause. Its HolderClaim has no Token and no State, and carries its Issue, its Role
-// and its StartQueuedAt alone.
+// project's pause. Its HolderClaim has no Token and no State, and carries its Issue, the Role
+// its oldest start names and its StartQueuedAt alone.
 type HolderClaim struct {
 	Token claim.Token
 	Issue string
@@ -185,13 +185,14 @@ type HolderClaim struct {
 	// task stands (HolderClaimFacts).
 	StartingSince time.Time
 	// StartQueuedAt is when the oldest start of the claim the outbox holds was queued: the least
-	// created_at of the supervise rows of op `start` keyed by the issue that name the claim, its
-	// own token where the start names none. Each such row is a start on its way whatever its lease,
-	// its due time or a pause: a lane running it, the launch it makes (the row
-	// supervise.Machine.StartedBy records as the claim's last_start_row before the spawn), a row
-	// waiting on its backoff to try again, such as a launch the runtime refused, and a row a
-	// project's pause holds, which the pause's resume lets run (it is held, not dropped). It is the
-	// zero time where the outbox holds no start of the claim.
+	// created_at of the supervise rows of op `start` keyed by the claim's issue that stand for it,
+	// each for the claim it names, else for its role's own claim (SuperviseRequest.ClaimOf), so a
+	// start of a keyed agent's claim is no start of the role's own claim beside it. Each such row
+	// is a start on its way whatever its lease, its due time or a pause: a lane running it, the
+	// launch it makes (the row supervise.Machine.StartedBy records as the claim's last_start_row
+	// before the spawn), a row waiting on its backoff to try again, such as a launch the runtime
+	// refused, and a row a project's pause holds, which the pause's resume lets run (it is held,
+	// not dropped). It is the zero time where the outbox holds no start of the claim.
 	StartQueuedAt time.Time
 	// WakeAt is when the wake of a released pod that is coming back for the claim was taken: the
 	// moment of the claim's open resume (pod_resumes.at of the resume no first turn has stamped and

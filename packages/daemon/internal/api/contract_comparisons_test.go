@@ -71,11 +71,13 @@ var contractComparisonRows = []contractComparisonRow{
 		{"internal/api/plan.go", "OwnerPlanContract"},
 	}},
 	// The running-step entry's row of shapeAnswer takes `running` off register_plan's answer for a
-	// caller below the entry, as the two refusals' rows take their bodies' newer parts off.
+	// caller below the entry, and the several-tasks entry's row `needs` and `added`, as the two
+	// refusals' rows take their bodies' newer parts off.
 	{row: "The pause and plan refusals", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < pauseContract"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < OwnerPlanContract"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(runningStepContract)"),
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(severalTasksContract)"),
 	}},
 	// The replaces entry's two rows of shapeAnswer (contract_20261125170509_replaces.go), which take
 	// `replaces` off both registration answers; the Design's table predates the entry.

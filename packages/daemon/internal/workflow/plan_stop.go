@@ -55,8 +55,12 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
-	from := s.standsAt()
-	if step, ok := standingStep(s); ok {
+	passed := s.walk.State == record.TaskPassed
+	from, waited := s.standsAt(), s.walk.Wait
+	if passed {
+		from = s.workPhase()
+	}
+	if step, ok := standingStep(s); ok && !passed {
 		if err := e.nameEnd(ctx, s.issue, step, end); err != nil {
 			return nil, err
 		}
@@ -87,7 +91,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		return nil, fmt.Errorf("stop task %s of %s: the record holds no such issue", s.walk.Task, s.issue.Key)
 	}
 	left := stood.Phase
-	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
+	s.walk.State, s.walk.StoppedReason, s.walk.Wait, s.walk.WaitSince = record.TaskStopped, why, record.StepWaitNone, nil
 	written, err := e.putScope(ctx, tx, &s)
 	if err != nil {
 		return nil, err
@@ -108,20 +112,21 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
-	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why)
+	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why,
+		"wait", waited)
+	if waited != record.StepWaitNone || passed {
+		return nil, nil
+	}
 	role, err := StoppedStepRole(ctx, e.store, tx, issue, w.Task)
 	if err != nil || role == "" {
 		return nil, err
 	}
-	// The stop reaches the claim that works the step, which may be a numbered agent's rather than the
-	// role's own (the claim of the open run the role works). A row names it only where it is not the
-	// role's own token (record.SuperviseClaimNamed); the executor reads a row that names none as that
-	// token (record.SuperviseRequest.ClaimOf).
-	named, err := e.workerNamed(ctx, tx, issue, role)
+	named, err := e.taskWorkerNamed(ctx, tx, s, role)
 	if err != nil {
 		return nil, err
 	}
-	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: named, Generation: issue.Generation, Reason: said})
+	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: named,
+		Generation: issue.Generation, Reason: said})
 }
 
 // StoppedStepRole is the role whose process the stop of task, a task of issue's run, stopped
@@ -362,7 +367,8 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // through Engine.status: a hold changes no status, so the record still reads the status of the phase
 // the hold is from (releaseHeldRoot says the same of a release). Step 1's role is started at a
 // raised entry (start), which writes the start of its step, and its entry counts as a move back,
-// since it asks for the work again from the first step. The step the task stood in ended when it
+// since it asks for the work again from the first step; its task names the pull request of the
+// task, which the guard below read (readPull). The step the task stood in ended when it
 // stopped (stopTask), so none is ended here. After the start, the restart does what a move does
 // after its start: it queues the reconcile of the tree's news (queueMovedNews), and it acts on the
 // pull request's merge forward as a move from the phase the hold is from into step 1's phase does
@@ -376,9 +382,10 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // same, and the issue waits in awaiting_children holding that start, with the task step 1's worker
 // would have been given and the restart's reason as its cause (awaitChildren), in place of the
 // start, so no role is started and Dispatch is written the status of awaiting_children over the
-// one it shows. The guard reads the start alone (childrenHoldingStart), since the restart raises
-// it from held whatever place the stop stood at, the retro or the merge among them. The return
-// starts step 1 once no child is open (ReturnFromChildren).
+// one it shows. The guard reads the start alone (childrenHoldingTaskStart), since the restart
+// raises it from held whatever place the stop stood at, the retro or the merge among them, on the
+// pull request of the task, which it answers too. The return starts step 1 once no child is open
+// (ReturnFromChildren).
 //
 // Its callers hand it a stopped task, or the new task of a later version, waiting: a task held
 // for its stop is never done or left, since each write of done or left clears the issue's hold in
@@ -425,13 +432,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
-	// The children hold the start of the task that restarts, whose pull request is its own: the row
-	// of s's task (scopePullRequestRow), which has run no step yet that a run could name.
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return err
-	}
-	open, err := e.childrenHoldingStart(ctx, tx, issue, first, pr)
+	open, pr, err := e.childrenHoldingTaskStart(ctx, tx, s, first)
 	if err != nil {
 		return err
 	}
@@ -450,10 +451,9 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Status = status
 	moved := s.issue
-	begun := record.WaitedStart{StartReport: startReport(moved, first, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: phase.Held,
-		StartMovedBack: true, Readmission: readmissionIn(ctx, issue.Key)}
+	begun := record.WaitedStart{StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true, Readmission: readmissionIn(ctx, issue.Key)}
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, s, nil)
+		at, err := e.standingPart(ctx, tx, s, nil, readPull(pr))
 		if err != nil {
 			return err
 		}
@@ -476,7 +476,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
 		return err
 	}
-	if err := e.start(ctx, tx, s, role, begun); err != nil {
+	if err := e.start(ctx, tx, s, role, begun, readPull(pr)); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

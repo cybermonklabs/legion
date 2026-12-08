@@ -93,7 +93,7 @@ func pagedClient() *http.Client {
 }
 
 // Client calls GitHub with an installation token. Its API is a REST base, which Get, GetHeaders,
-// Post, PostStatus, GetPage, GetPages and GetListPages take paths under: a repository's
+// Post, PostStatus, Patch, GetPage, GetPages and GetListPages take paths under: a repository's
 // (RepositoryAPI), or GitHub's root (APIRoot) for a call that names no repository. An empty
 // endpoint is api.github.com. A client whose API is GitHub's GraphQL endpoint (GraphQLEndpoint)
 // sends queries (GraphQL) instead.
@@ -140,6 +140,13 @@ func (c Client) GetHeaders(ctx context.Context, path string, into any) (http.Hea
 // when into is not nil. An answer other than 2xx is an *Answer.
 func (c Client) Post(ctx context.Context, path string, body, into any) error {
 	_, err := c.send(ctx, http.MethodPost, path, body, into)
+	return err
+}
+
+// Patch sends body, as JSON, to path under the client's API with PATCH, and reads GitHub's answer
+// into into when into is not nil. An answer other than 2xx is an *Answer.
+func (c Client) Patch(ctx context.Context, path string, body, into any) error {
+	_, err := c.send(ctx, http.MethodPatch, path, body, into)
 	return err
 }
 

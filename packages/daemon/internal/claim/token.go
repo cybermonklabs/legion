@@ -191,6 +191,16 @@ func NewToken(project, issue string, role Role) (Token, error) {
 	return AgentToken(project, issue, Agent(role))
 }
 
+// NamedForRole is the claim a row names beside role: empty for the role's own token, and
+// token otherwise. project is already a ProjectToken.
+func (t Token) NamedForRole(project, issue string, role Role) (Token, error) {
+	own, err := NewToken(project, issue, role)
+	if err != nil || t == own {
+		return "", err
+	}
+	return t, nil
+}
+
 // AgentToken is the claim token of agent on issue: `legion-<project>-<issue project,
 // lowercased>-<number>-<agent>`. The token is the Envoy role the agent claims, so it has Envoy's
 // role-token shape, and a peer that derives it from the issue and the name in either language

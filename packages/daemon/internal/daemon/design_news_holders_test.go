@@ -69,10 +69,8 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	}
 }
 
-// Two agents of one member, each at a step of a task of its own, are each held by the claim of its
-// own step's open run (record.PhaseHolder, record.Run.ClaimOf), which for the checker's step here
-// is not the checker's own claim, and the member's open runs are read once for both (NewsClaims'
-// readRuns).
+// Two agents of one member read its open runs once, and each holder is the actual claim of its
+// own step, including a claim whose name belongs to another role.
 func TestPhaseHoldersOfTwoAgentsReadTheirMembersOpenRunsOnce(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -80,7 +78,6 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersOpenRunsOnce(t *testing.T) {
 	implementer := mustClaimToken(t, reconcileRoot, claim.RoleImplementer)
 	r.runStep("a", 1, "checker", implementer, 2)
 	r.runStep("b", 1, "critic", tokens["q"], 3)
-
 	counted := newReadsByIssue(r.records)
 	r.inTx(func(tx pgx.Tx) error {
 		member, err := r.records.Issue(r.ctx, tx, reconcileRoot)
@@ -91,7 +88,7 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersOpenRunsOnce(t *testing.T) {
 		for _, want := range []struct {
 			agent claim.Agent
 			token claim.Token
-		}{{"checker", implementer}, {"critic", tokens["q"]}} {
+		}{{"implementer", implementer}, {"q", tokens["q"]}} {
 			holder, held, err := record.PhaseHolder(r.ctx, tx, claims, counted, *member, want.agent)
 			if err != nil {
 				return err
@@ -132,7 +129,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 		t.Fatalf("the holder of %s, which no caller handed over = %+v (held %t), want its tester's claim %s at entry 1",
 			reconcileChild, holder, held, tester)
 	}
-	if told := holderTold(holder.Run, holder.Entry); told != workflow.NewsSentNow {
+	if told := holderTold(holder.Run, holder.Role, holder.Entry); told != workflow.NewsSentNow {
 		t.Fatalf("the tester of %s is told %q, want %q: its claim runs at its phase's entry and holds no task", reconcileChild, told, workflow.NewsSentNow)
 	}
 
@@ -321,7 +318,7 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		t.Fatalf("the holder of %s in testing = %+v (held %t), want the keyed agent's claim %s on the tester's step at entry 1, not the tester's own claim %s",
 			reconcileRoot, holder, held, keyed, own)
 	}
-	if told := holderTold(holder.Run, holder.Entry); told != workflow.NewsSentNow {
+	if told := holderTold(holder.Run, holder.Role, holder.Entry); told != workflow.NewsSentNow {
 		t.Fatalf("the keyed agent's claim is told %q, want %q: it runs at its step's entry and holds no task", told, workflow.NewsSentNow)
 	}
 

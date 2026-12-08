@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A test captures the answer of Dispatch's `GET /api/v1/issues/{key}/steps` for each row of the
+  Steps model's state table while two tasks run (`TestCaptureTheStepsReadOfEachStateTableRow` in
+  `internal/dispatch/api`). It writes one file for each row into the directory named by
+  `STEPS_CAPTURE_DIR` and skips when that is not set. The Steps model's tests read the files it
+  wrote. The route's answer is unchanged.
+time: 2026-12-05T00:25:12Z
+custom:
+    Issue: pr6145

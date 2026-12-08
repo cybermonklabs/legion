@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import type { LegionOwed } from "@legion/contracts/legion-api"
+import type { LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
 import { messageFor } from "@legion/envoy-client/errors"
-import type { ActivityInput, OwedInput } from "@legion/pi-shared/daemon-client"
+import type { ActivityInput, OwedInput, WaitNewsInput } from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import {
   createPhaseReminder,
@@ -150,6 +150,8 @@ export interface PhaseHookEndpoint {
    * pod, and the daemon would see no turn end. The CallTool handler of the same server calls it
    * (`./envoy-channel-server`), as `onUpdateAnswered` does on the Oh My Pi host. */
   readonly updateAnswered: () => void
+  readonly news: (deliveryKey?: string) => Promise<void>
+  readonly waitDeclared: (id: string) => void
   /** Drops the armed timer, so a 15-minute WAITING wait never holds a shutting-down server
    * open (the server's own `stop`). */
   readonly stop: () => void
@@ -178,6 +180,7 @@ export interface PhaseHookDeps {
    * decide (`UNREAD_CHECK`, `@legion/pi-shared/phase-reminder`), as it is on Oh My Pi: it reminds
    * no one. */
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
+  readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   /** Sends this session's activity report to the daemon (`LegionDaemonClient.activity`), so the
    * idle rule can decide whether the pane's pod may be released (INFRA-945). The endpoint sends one
    * at each `Stop`, with the background work that `Stop`'s `${background_tasks}` shows, and one
@@ -478,6 +481,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveEntry: saveRecord,
     claim: deps.claim,
     readOwed: deps.readOwed,
+    reportNews: deps.reportNews,
     // A timer whose check decided not to remind has cleared the wake. This host otherwise reports
     // only at `Stop`, and no turn starts whose `Stop` would carry the change, so the report goes
     // now: a reported wake that is due and past holds the pod from its idle release. It goes on a
@@ -567,7 +571,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     )
   }
 
-  void deps.booted.then(() => {
+  let turnEvents = 0
+  void deps.booted.then(async () => {
     const claim = deps.claim()
     if (claim === undefined) return
     sendRecreatedNotice(claim.issue)
@@ -575,7 +580,12 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     // it, and the daemon's answer when it is due says whether anything is owed. The guard drops
     // that timer when a turn started meanwhile, which is exactly the case to drop — the daemon
     // re-sending an interrupted task arrives as a `UserPromptSubmit`.
-    if (claim.role !== "architect") reminder.armResumeReminder()
+    if (claim.role !== "architect") {
+      await reminder.armResumeReminder()
+      if (turnEvents === 0 && !closed) {
+        await sendActivity(claim, readingOf(claim).backgroundWork, reportActivityBetweenTurns)
+      }
+    }
   })
 
   // Neither StopFailure nor an operator's Stop carries a current background-task reading.
@@ -602,6 +612,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       })
     },
     updateAnswered: () => reminder.apply({ kind: "update-answered" }),
+    news: (deliveryKey) => reminder.news(deliveryKey),
+    waitDeclared: (id) => reminder.waitDeclared(id),
     stop() {
       closed = true
       dropTimer()
@@ -626,6 +638,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       // here, and is never reminded.
       const claim = deps.claim()
       if (claim === undefined || claim.role === "architect") return {}
+      turnEvents += 1
       switch (event.event) {
         case "Stop": {
           // `stop_hook_active` arrives as "true" once this hook has already continued the turn. It

@@ -1111,6 +1111,11 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
+	// CompletionPhase is the phase of the caller's current or latest stored run. It is served
+	// only by the record route when the caller names its claim.
+	CompletionPhase phase.Phase `json:"completionPhase,omitempty"`
+	// Waits are the standing declarations, each naming its exact stored run and claim.
+	Waits []*WaitView `json:"waits,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
 	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
 	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
@@ -1128,16 +1133,43 @@ type Issue struct {
 	// off. The list stays, so the band of startWaitTokenContract, which rewrites it in the shape of the
 	// contracts between, finds the same list and writes its own line whichever of the two runs first.
 	startWaitsHidden bool
-	// CompletionPhase is the phase a completion by the claim the record route's caller names
-	// (`?claim=<token>`, issueRecordRoute) is of: the phase of the run that claim runs, or last ran,
-	// at the issue's generation (record.Store.RunPhase), the phase of that run's place on its task's
-	// line, which the completion route reads that claim's completion against (answerCompletion).
-	// The `legion` tool's handoff_complete reads it to find the handoff record it reports
-	// (packages/pi-shared/src/handoff-record.ts, findHandoffReport). Absent from the state route's
-	// issues, which name no claim, from a record whose caller names none or names a claim that runs
-	// no run at the issue's generation, and from every record served a caller below
-	// completionPhaseContract (shapeIssue, withoutCompletionPhase).
-	CompletionPhase phase.Phase `json:"completionPhase,omitempty"`
+	// Tasks is the current plan's tasks in task ID order. An issue without plan rows omits it.
+	Tasks []TaskView `json:"tasks,omitempty"`
+}
+
+// TaskView is where a task stands, what its current step waits for, and its own pull request and
+// counts. A task that has not started names no place, and a branch only once one was given to it.
+// Needs is empty when it has none.
+type TaskView struct {
+	ID            string           `json:"id"`
+	State         string           `json:"state"`
+	Needs         []string         `json:"needs"`
+	Kind          string           `json:"kind,omitempty"`
+	Phase         string           `json:"phase,omitempty"`
+	Branch        string           `json:"branch,omitempty"`
+	Position      int              `json:"position,omitempty"`
+	Role          string           `json:"role,omitempty"`
+	Agent         string           `json:"agent,omitempty"`
+	HoldReason    string           `json:"holdReason,omitempty"`
+	StoppedReason string           `json:"stoppedReason,omitempty"`
+	Wait          string           `json:"wait,omitempty"`
+	WaitsFor      *AgentStepView   `json:"waitsFor,omitempty"`
+	PullRequest   *PullRequestView `json:"pullRequest,omitempty"`
+	MergeWait     *MergeWaitView   `json:"mergeWait,omitempty"`
+	Counts        TaskCountsView   `json:"counts"`
+}
+
+// AgentStepView names the agent a task waits for and its delivered step, if it has one.
+type AgentStepView struct {
+	Agent    string `json:"agent"`
+	Task     string `json:"task,omitempty"`
+	Position int    `json:"position,omitempty"`
+}
+
+// TaskCountsView holds a task's passes through its steps and its review rounds.
+type TaskCountsView struct {
+	Pass   int `json:"pass"`
+	Rounds int `json:"rounds"`
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
@@ -1660,8 +1692,8 @@ func CapabilityReportViewOf(report capabilities.Report) *CapabilityReportView {
 
 // StartWaitView is one start that waits for its issue's pod (Issue.StartWaitsForPod): the role of the
 // start's step and the token of the claim it acts on, which the outbox starts when the pod is
-// replaced (record.SuperviseRequest.ClaimOf). The role alone does not name it, since a second
-// agent of the role names its own claim (ClaimNameInIssue says why).
+// replaced (record.SuperviseRequest.ClaimOf). The role alone does not name it, since a second agent of the role
+// names its own claim (ClaimNameInIssue says why).
 //
 // asRole is set on each entry of the copy the state route serves a caller below startWaitTokenContract
 // (withoutStartWaitTokens): that caller reads the list as the roles of the starts, a list of

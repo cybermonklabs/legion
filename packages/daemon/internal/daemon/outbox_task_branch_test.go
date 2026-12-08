@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,10 +14,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // taskBranchIssue is the issue whose plan each test of a task's branch stores.
@@ -29,6 +33,8 @@ type taskBranchRig struct {
 	records *record.Postgres
 	github  *githubtest.GitRepo
 	runner  *outbox
+	// nextRow numbers the rows rowOf makes, so the facts two rows apply carry two ids.
+	nextRow int64
 }
 
 // plannedTask is a task of the stored plan: its id and the ids it needs. Each has one implementer
@@ -59,14 +65,13 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 	return rows, steps
 }
 
-// newTaskBranchRig stores taskBranchIssue and its plan of tasks, gives each task its branch in the
-// order of their ids as the start of tasks does (record.Store.AssignTaskBranch), and stands up the
-// executor and the fake GitHub. Any request the fake does not serve fails the test. Each task stays
-// waiting at no act: the executor reads no task's state or place, and the store of this release
-// reads at most one task of a run at a step (pods.StepRoleSQL, whose subquery a second row would
-// fail in every read of the issue). Production writes no such plan at this release: register_plan
-// takes no plan of several tasks or with needs (plan.Supported), so no start queues a task_branch
-// row yet.
+// newTaskBranchRig stores taskBranchIssue and its plan of tasks, starts each task in the order of
+// their ids as the start of tasks does (its branch given, record.Store.AssignTaskBranch, then the
+// task moved to running at its first step, whose step waits for its join, record.Store.WaitForJoin,
+// attempt 1), and stands up the executor, which applies the end of each join through the real
+// workflow engine, and the fake GitHub. Any request the fake does not serve fails the test. Each
+// rig is the store as the start of tasks leaves it with a plan of several tasks that register_plan
+// took. Every step gets its own agent through record.NameAgents, so none waits for a shared agent.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
@@ -77,16 +82,23 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 		}
 	}})
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, tokens: roleTokens{}, project: "legion", githubAPI: api}
-	putOutboxIssue(t, rig.pool, rig.records, taskBranchIssue)
+	rig.runner.handlers = []intake.Handler{workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())}
 	issue := taskBranchIssue
 	v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	rows, steps := plannedRows(1, tasks)
+	steps = record.NameAgents(nil, nil, nil, steps)
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := rig.records.PutPlan(ctx, tx, v, rows, steps); err != nil {
 			return err
 		}
 		for _, task := range tasks {
-			if _, err := rig.records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task.id); err != nil {
+			if _, err := rig.records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task.id)); err != nil {
+				return err
+			}
+			if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task.id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+				return err
+			}
+			if _, err := rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.id, time.Now()); err != nil {
 				return err
 			}
 		}
@@ -94,6 +106,7 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	}); err != nil {
 		t.Fatalf("store the plan of %s: %v", issue.Key, err)
 	}
+	putOutboxIssue(t, rig.pool, rig.records, taskBranchIssue)
 	return rig
 }
 
@@ -137,13 +150,49 @@ func (rig *taskBranchRig) run(t *testing.T, id string) {
 }
 
 // attempt executes the task_branch row of task id at the issue's first generation once, as a lane
-// does, and answers what the executor answered.
+// does, and answers what the executor answered: the row of the join the task's step waits for now.
 func (rig *taskBranchRig) attempt(id string) error {
-	row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: taskBranchIssue.Generation, Task: id}, time.Now())
+	row, err := rig.rowOf(taskBranchIssue.Generation, id)
 	if err != nil {
 		return err
 	}
 	return rig.runner.execute(context.Background(), row)
+}
+
+// rowOf is the task_branch row that the start of task id at generation queued, for the attempt
+// the task's row holds now (record.PlanTask.JoinAttempt).
+func (rig *taskBranchRig) rowOf(generation uint64, id string) (record.OutboxRow, error) {
+	var attempt int
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := rig.records.Plan(ctx, tx, taskBranchIssue.Key, generation)
+		if err != nil {
+			return err
+		}
+		task, ok := stored.TaskOf(id)
+		if !ok {
+			return errors.New("the plan holds no task " + id)
+		}
+		attempt = task.JoinAttempt
+		return nil
+	}); err != nil {
+		return record.OutboxRow{}, err
+	}
+	row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: generation, Task: id, Attempt: attempt}, time.Now())
+	rig.nextRow++
+	row.ID = rig.nextRow
+	return row, err
+}
+
+// joinsAgain is a start again of task id at the issue's first generation: its step waits for a join
+// of its own, one attempt after the last.
+func (rig *taskBranchRig) joinsAgain(t *testing.T, id string) {
+	t.Helper()
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := rig.records.WaitForJoin(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, id, time.Now())
+		return err
+	}); err != nil {
+		t.Fatalf("start task %s again: %v", id, err)
+	}
 }
 
 // parents is the parents of commit in the fake's repository, in order.
@@ -234,11 +283,59 @@ func TestAJoinThatConflictsIsRecordedAndTheBranchStandsOnTheFirstNeed(t *testing
 	}
 }
 
-// A row that runs again, as an outbox row can, finds each need joined already: GitHub answers each
-// merge with 204, and no ref of the repository moves.
+// The end of a join is a fact: once its merges end, the row applies intake.TaskJoined through the
+// runner's handlers, naming the task, the branch and the needs it joined, each need GitHub refused
+// as a conflict and whether the join branch merged into the task's branch, under an id of the
+// issue, the generation, the task and the row, so a row that runs again applies one fact. The
+// handler's failure is the row's, which retries.
+func TestTheEndOfAJoinIsAppliedAsAFact(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, twoNeeds...)
+	handler := &outboxFactHandler{}
+	rig.runner.handlers = []intake.Handler{handler}
+	rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"x.txt": "from a\n"}, "a")
+	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"x.txt": "from c\n"}, "c")
+	row, err := rig.rowOf(taskBranchIssue.Generation, "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.ID = 17
+
+	for range 2 {
+		if err := rig.runner.execute(context.Background(), row); err != nil {
+			t.Fatalf("execute the branch row of task d: %v", err)
+		}
+	}
+
+	want := intake.TaskJoined{Issue: taskBranchIssue.Key, Generation: taskBranchIssue.Generation, Task: "d", Branch: "legion/LEGION-208.d",
+		Needs: []string{"a", "c"}, Conflicts: []string{"c"}, Attempt: 1}
+	got := handler.facts()
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Fatalf("the facts the row applied = %#v, want the one %#v", got, want)
+	}
+	var ids []string
+	rows, err := rig.pool.Query(context.Background(), `select event_id from processed_events where source = 'outbox' order by event_id`)
+	if err == nil {
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil || !slices.Equal(ids, []string{"task-joined:LEGION-208:1:d:17"}) {
+		t.Fatalf("the outbox's applied facts = %v, %v; want task-joined:LEGION-208:1:d:17 alone", ids, err)
+	}
+
+	rig.runner.handlers = []intake.Handler{&outboxFactHandler{err: errors.New("record unavailable")}}
+	row.ID = 18
+	if err := rig.runner.execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "record unavailable") {
+		t.Fatalf("the row whose fact failed answered %v, want the handler's failure", err)
+	}
+}
+
+// A row that runs again, as an outbox row can where the end of its join failed, finds each need
+// joined already: GitHub answers each merge with 204, and no ref of the repository moves. The
+// handler here leaves the task's wait standing, as a fact that failed does, so the row acts again.
 func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
+	rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
 	rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
 	rig.run(t, "d")
@@ -281,34 +378,57 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 }
 
 // A row of a task the plan no longer holds, of an issue of a tree that lingers, or of a generation
-// the issue has left finishes without acting: it makes no branch and moves no ref.
+// the issue has left finishes without acting: it makes no branch and moves no ref. Each case has
+// its own rig, and every real task's row names its current join attempt, so neither another case's
+// lingering root nor an obsolete attempt can mask the fence under test. The unfenced control
+// creates b's branch at main with that same current-attempt row.
 func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
-	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
-	before := rig.refs(t)
-	execute := func(task string, generation uint64) {
-		t.Helper()
-		row := mustOutboxRow(t, taskBranchIssue.Key, record.TaskBranch{Generation: generation, Task: task}, time.Now())
-		if err := rig.runner.execute(context.Background(), row); err != nil {
-			t.Fatalf("execute the branch row of task %s at generation %d: %v", task, generation, err)
-		}
-		if after := rig.refs(t); after != before {
-			t.Fatalf("the refs after the row of task %s at generation %d:\n%s\nwant them as they were:\n%s", task, generation, after, before)
-		}
+	for _, name := range []string{"removed task", "lingering tree", "stale generation", "current unfenced row"} {
+		t.Run(name, func(t *testing.T) {
+			rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
+			row, err := rig.rowOf(taskBranchIssue.Generation, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := payload.(record.TaskBranch).Attempt, rig.task(t, "b").JoinAttempt; got == 0 || got != want {
+				t.Fatalf("b's row names attempt %d, want its current attempt %d", got, want)
+			}
+			switch name {
+			case "removed task":
+				row = mustOutboxRow(t, taskBranchIssue.Key, record.TaskBranch{Generation: taskBranchIssue.Generation, Task: "gone"}, time.Now())
+			case "lingering tree":
+				until := time.Now().Add(time.Hour)
+				putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+					Tree: "LEGION-210", Title: "Closed", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "V", LingerUntil: &until})
+				child, root := taskBranchIssue, "LEGION-210"
+				child.Tree, child.Parent = root, &root
+				putOutboxIssue(t, rig.pool, rig.records, child)
+			case "stale generation":
+				left := taskBranchIssue
+				left.Generation++
+				putOutboxIssue(t, rig.pool, rig.records, left)
+			}
+			before := rig.refs(t)
+			main := rig.github.Head(t, "main")
+			if err := rig.runner.execute(context.Background(), row); err != nil {
+				t.Fatalf("execute the %s's branch row: %v", name, err)
+			}
+			after := rig.refs(t)
+			if name == "current unfenced row" {
+				if head := rig.github.Head(t, rig.branch(t, "b")); head != main {
+					t.Fatalf("b's unfenced branch stands at %s, want main's head %s", head, main)
+				}
+				if after == before {
+					t.Fatal("the current unfenced row created no branch")
+				}
+			} else if after != before {
+				t.Fatalf("the refs after the %s's row:\n%s\nwant them as they were:\n%s", name, after, before)
+			}
+		})
 	}
-
-	execute("gone", taskBranchIssue.Generation)
-
-	until := time.Now().Add(time.Hour)
-	putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-210", Title: "Closed", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "V", LingerUntil: &until})
-	child, root := taskBranchIssue, "LEGION-210"
-	child.Tree, child.Parent = root, &root
-	putOutboxIssue(t, rig.pool, rig.records, child)
-	execute("b", taskBranchIssue.Generation)
-
-	left := taskBranchIssue
-	left.Generation++
-	putOutboxIssue(t, rig.pool, rig.records, left)
-	execute("b", taskBranchIssue.Generation)
 }

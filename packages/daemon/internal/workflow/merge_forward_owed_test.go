@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -267,6 +268,76 @@ func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 	}
 	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != 1 {
 		t.Errorf("after the ready of launch 2 the record's ask is %+v, want it still told launch 1: launch 2 is recorded at its row's delivery", mf)
+	}
+}
+
+// mergingTaskOfTwo writes the plan of LEGION-208, which seedConflictIssue left in merging, at
+// generation 1: task b, `implementer tester`, done, and task a, `implementer tester`, which needs
+// b, so a is the task that merges, standing at its merge on the issue's own branch, the branch of
+// #42. Each step is its own agent's (seedTasks), and no task has a step of the merger's: the merger
+// works a's merge, which no plan step names.
+func mergingTaskOfTwo(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedTasks(t, pool, "LEGION-208", 1,
+		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, needs: []string{"b"}, state: record.TaskWaiting},
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "test-c"}, state: record.TaskWaiting})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		// a takes its branch first, while no other task holds one, so it takes the issue's own.
+		for _, task := range []string{"a", "b"} {
+			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, task)); err != nil {
+				return err
+			}
+		}
+		if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "b"), stepPlace(2), record.TaskDone); err != nil {
+			return err
+		}
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+	})
+	seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "a", Kind: record.PlaceMerge},
+		wakeTokenOf(t, "LEGION-208", claim.RoleMerger), record.RunEntry{Entry: 1}, stepClock, true)
+}
+
+// The ready of the merger's later launch asks the merge owed to it again whatever the plan's count
+// of tasks, as it does on an issue with no plan rows (TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch):
+// LEGION-208 stands in merging with the task that merges at its merge, a conflict two reads
+// confirm with a check the base requires not green asks the merger, and the ask's row is delivered
+// to the merger's launch 1. The ready of its launch 2 asks it again, once, on #42, the pull request
+// of the task that merges, and holds nobody; the record's ask stays told launch 1. In the row of
+// two tasks no task has a step of the merger's (mergingTaskOfTwo); in the twin the plan's one task,
+// `implementer tester`, stands at its merge (plannedConflictIssue).
+//
+// The fault it catches is the ready of a role that no task's step names read as the ready of no
+// step's worker on a plan of several tasks (its control: readyWorks reading the role's phases row
+// only for a plan of one task, a run with no plan rows and an issue whose key names no claim, under
+// which the merger's ready on the plan of two tasks asks nothing).
+func TestAMergersReadyAsksTheOwedMergeAgainWhateverThePlansTasks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		seed func(t *testing.T) *pgxpool.Pool
+	}{
+		{"a plan of two tasks, neither with a step of the merger's", func(t *testing.T) *pgxpool.Pool {
+			pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
+			mergingTaskOfTwo(t, pool)
+			return pool
+		}},
+		{"the twin: a plan of one task", func(t *testing.T) *pgxpool.Pool {
+			return plannedConflictIssue(t, phase.Merging, settledGreen("lint"), "implementer", "tester")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := tc.seed(t)
+			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			mergeForwardQueued(t, pool, "after the confirmed conflict", []record.MergeForwardMessage{mergerAsked()})
+			asksDelivered(t, pool, 1)
+
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), mergerReady(2))
+
+			mergeForwardQueued(t, pool, "after the ready of the merger's launch 2", []record.MergeForwardMessage{sentAgain(mergerAsked(), 2)})
+			mergerTold(t, pool, "after the ready of the merger's launch 2", 1)
+		})
 	}
 }
 

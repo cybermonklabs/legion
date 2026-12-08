@@ -22,7 +22,7 @@ import (
 // tester and never started, so it has no run; task m, `implementer tester`, stands at its tester's
 // step, which the agent tester runs, whose start wrote its run under the tester's claim; x,
 // `implementer`, is done; and z, `reviewer`, needs a and m and waits. The store writes the plan
-// directly, since register_plan refuses a plan of several tasks.
+// directly, so each task stands where the case puts it.
 func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()

@@ -315,6 +315,7 @@ test("declares the seven phase-worker operations under one op, and names the Env
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
+      failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
       reason: { type: "string" },
       task: { type: "string" },
       round: { type: "string" },
@@ -377,6 +378,63 @@ test("handoff_complete finds the record and commit for the issue's phase and the
       },
     },
   ])
+})
+
+test("ready_for_update reads the running step's directory and branch from the daemon fixture", async () => {
+  const fixture = (await daemonFixture("task-dirs.json")) as {
+    cases: { name: string; workspace: string; branch: string; dir?: string }[]
+  }
+  const row = fixture.cases.find((row) => row.name === "a slug's second give")
+  if (row?.dir === undefined)
+    throw new Error("the task-dirs fixture has no directory for a second give")
+  const claim = {
+    ...implementer,
+    issue: "WIDGETS-42",
+    tree: "WIDGETS-42",
+    claimToken: "legion-widgets-widgets-42-implementer-2",
+  }
+  const state = {
+    issues: {
+      [claim.issue]: {
+        phase: "planning",
+        tasks: [
+          {
+            agent: "implementer-2",
+            state: "running",
+            wait: "join",
+            phase: "implementing",
+            branch: "legion/WIDGETS-42.a",
+          },
+          { agent: "implementer-2", state: "running", phase: "implementing", branch: row.branch },
+        ],
+      },
+    },
+  }
+  const { client, requests } = await daemon({ state })
+  const head = "c".repeat(40)
+  const copies: unknown[] = []
+  await expect(
+    executeLegionTool(
+      {
+        daemon: client,
+        claim: () => claim,
+        env: { LEGION_ISSUE: claim.issue, LEGION_WORKSPACE: row.workspace },
+        handoffReport: async () => {
+          throw new Error("no handoff expected")
+        },
+        branchHead: async (step) => {
+          copies.push(step)
+          return head
+        },
+      },
+      { op: "ready_for_update", round: "plugin:45" },
+    ),
+  ).resolves.toEqual({})
+  expect(copies).toEqual([{ workspace: row.dir, bookmark: row.branch, phase: "implementing" }])
+  expect(requests.at(-1)).toMatchObject({
+    path: "/legion/v1/claims/ready-for-update",
+    body: { claimToken: claim.claimToken, round: "plugin:45", head },
+  })
 })
 
 // The agent that does the retro rates the plan in the completion that ends it, through this tool
@@ -449,7 +507,7 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
         claim: () => implementer,
         handoffReport: async () => {
           throw new Error(
-            "LEGION-208 has no implement handoff in Dispatch: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
+            "LEGION-208 has no implement handoff in Dispatch that this session wrote: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
           )
         },
         branchHead: noBranchHead,

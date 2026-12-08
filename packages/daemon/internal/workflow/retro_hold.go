@@ -239,13 +239,14 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // wrote none and the record still holds the status of the last step (PhaseStatus(held) is empty).
 // The phase's worker is started with the task the pass of the last step would have started it with
 // (transition): the handoff of the step the task passed last, which the hold kept on that step's
-// phases row, and the pull request. Its start raises its entry and the count of starts of its
-// place (start, which writes its step), not restart, which raises neither, since this act never
-// ran. On the line of the retro beside the merge the merger starts so, or, on a pull request
-// GitHub has already merged, the merge step alone, whose merge the move then takes where it merged
-// into no other issue's branch (mergeClosesAtMove, closeMerged: the parent waits in verifying for
-// its close), and the same release gives the implementer the retro as a task of no phase beside it
-// (giveRetroBesideMerge), which goes on while the parent verifies: the release runs
+// phases row, and the pull request of the held task (scopePullRequestRow), which the release reads
+// to judge its move and hands on to the start (readPull). Its start raises its entry and the count
+// of starts of its place (start, which writes its step), not restart, which raises neither, since
+// this act never ran. On the line of the retro beside the merge the merger starts so, or, on a pull
+// request GitHub has already merged, the merge step alone, whose merge the move then takes where it
+// merged into no other issue's branch (mergeClosesAtMove, closeMerged: the parent waits in
+// verifying for its close), and the same release gives the implementer the retro as a task of no
+// phase beside it (giveRetroBesideMerge), which goes on while the parent verifies: the release runs
 // the part of a move it shares with the pass of the last step (startMove). The act is
 // children_done, which the log line names: no row of the table moves a held issue.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
@@ -361,9 +362,9 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// (mergeForwardOnEntry) writes, so the release does not apply it: it withdraws an implementer's
 	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
 	// conflict. The start is the release's own, of a step that never ran, from held, with the report
-	// of the task's last step and the pull request (startReport).
+	// of the task's last step (startReport) and the held task's pull request read above.
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into),
-		start:             record.WaitedStart{StartReport: startReport(parent, into, last, pr), StepWaitFrom: phase.Held},
+		start:             record.WaitedStart{StartReport: startReport(parent, last), StepWaitFrom: phase.Held},
 		skipsMergeForward: !w.RetroBesideMerge}); err != nil {
 		return false, err
 	}

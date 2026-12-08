@@ -2476,12 +2476,9 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 	}
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
-		// The pull request left open on the repository the issue worked before: the first open row,
-		// in task order, of another repository than the record's.
 		for _, pull := range pulls {
 			if pull.State == record.PullRequestOpen && !w.repositories.same(pull.Repo, issue.Repo) {
-				read.Corrected.PullRequest = &LeftPullRequest{Repo: pull.Repo, Number: pull.Number}
-				break
+				read.Corrected.PullRequests = append(read.Corrected.PullRequests, LeftPullRequest{Repo: pull.Repo, Number: pull.Number})
 			}
 		}
 	}

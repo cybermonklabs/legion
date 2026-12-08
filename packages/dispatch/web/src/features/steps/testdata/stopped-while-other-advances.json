@@ -1,0 +1,162 @@
+{
+  "issue": "LEG-4",
+  "tasks": [
+    {
+      "task": "a",
+      "needs": [],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer",
+          "state": "stopped"
+        },
+        {
+          "step": 2,
+          "name": "reviewer",
+          "state": "not started"
+        }
+      ],
+      "steps": [
+        {
+          "id": "c8e62de9-8987-4e7a-99a0-4a75991445a6",
+          "issue": "LEG-4",
+          "task": "a",
+          "step": 1,
+          "kind": "step",
+          "role": "implementer",
+          "type": "",
+          "agent": "",
+          "session": "",
+          "model": "",
+          "set_model": "",
+          "answers": null,
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-16T10:00:00Z",
+          "ended_at": "2026-11-16T10:04:00Z",
+          "result": "stopped",
+          "returned_to": null,
+          "report": null,
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        }
+      ]
+    },
+    {
+      "task": "b",
+      "needs": [],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer",
+          "state": "passed"
+        },
+        {
+          "step": 2,
+          "name": "reviewer",
+          "state": "running"
+        }
+      ],
+      "steps": [
+        {
+          "id": "92e5a49b-23df-4c79-a2c6-fa6130b834ed",
+          "issue": "LEG-4",
+          "task": "b",
+          "step": 1,
+          "kind": "step",
+          "role": "implementer",
+          "type": "",
+          "agent": "",
+          "session": "",
+          "model": "",
+          "set_model": "",
+          "answers": null,
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-16T10:00:00Z",
+          "ended_at": "2026-11-16T10:05:00Z",
+          "result": "passed",
+          "returned_to": null,
+          "report": null,
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        },
+        {
+          "id": "160815aa-fd9e-444e-a815-04f732c6020d",
+          "issue": "LEG-4",
+          "task": "b",
+          "step": 2,
+          "kind": "step",
+          "role": "reviewer",
+          "type": "",
+          "agent": "",
+          "session": "",
+          "model": "",
+          "set_model": "",
+          "answers": null,
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-16T10:06:00Z",
+          "ended_at": null,
+          "result": "",
+          "returned_to": null,
+          "report": null,
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        }
+      ]
+    },
+    {
+      "task": "c",
+      "needs": ["b"],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer:cd",
+          "state": "not started"
+        },
+        {
+          "step": 2,
+          "name": "reviewer:r",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    },
+    {
+      "task": "d",
+      "needs": ["a", "c"],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer:cd",
+          "state": "not started"
+        },
+        {
+          "step": 2,
+          "name": "reviewer:r",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    },
+    {
+      "task": "e",
+      "needs": ["d"],
+      "planned": [
+        {
+          "step": 1,
+          "name": "tester",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    }
+  ]
+}

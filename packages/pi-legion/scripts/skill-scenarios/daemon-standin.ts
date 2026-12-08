@@ -26,9 +26,9 @@
  * `HANDOFF_RECORD_MISMATCH`; both as the real daemon refuses them (`L/api/handoff.go`). Any other
  * completion, and every sign-off, move back, task stop, release and gate registration, answers `{}`:
  * the stand-in moves no phase, so an issue's record keeps the phase it started in. The stand-in
- * reads no handoff record from Dispatch: the `legion` tool found the newest record of the phase on
- * Dispatch before posting, and the rig's scorer reads that record back from Dispatch and holds it
- * to the run's session (score.ts testerProof).
+ * reads no handoff record from Dispatch: the `legion` tool found the newest record of the phase its
+ * own session wrote on Dispatch before posting, and the rig's scorer reads that record back from
+ * Dispatch and holds it to the run's session (score.ts testerProof).
  *
  * `register_plan` is answered by the label's own route: the stand-in reads the plan's document from
  * the run's Dispatch (`--dispatch`), its latest version and the blocks of the version given, as the
@@ -787,6 +787,15 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
       if ("refusal" in parsed) return { response: parsed.refusal };
       const refused = resolveGrant(parsed.data.grantId);
       if (refused) return { response: refused };
+      if (parsed.data.failedTasks !== undefined && PHASE !== "testing" && PHASE !== "reviewing") {
+        return {
+          response: failure(
+            409,
+            "FAILED_TASKS_UNEXPECTED",
+            "this step attests no implementation inputs; nothing was recorded"
+          ),
+        };
+      }
       const { handoffId, handoffVersion } = parsed.data;
       if (HANDOFF_WORD !== "" && (handoffId === undefined || handoffVersion === undefined)) {
         const write = `\`dispatch handoff-write --issue ${issue} --phase ${HANDOFF_WORD} --body-file <file>\``;

@@ -110,7 +110,6 @@ func init() {
 			// contract below it records either.
 			{ID: AnswerOwed, Routes: []string{"POST /legion/v1/claims/owed"}, Since: repositoryCorrectionContract},
 		},
-		identityAnswers: []AnswerID{AnswerOwed},
 	})
 }
 

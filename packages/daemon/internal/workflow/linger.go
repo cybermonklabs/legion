@@ -172,15 +172,14 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if status != "done" {
 			return nil
 		}
-		pr, err := e.taskPullRequest(ctx, tx, issue, plan)
-		if err != nil {
-			return err
-		}
-		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
-			return err
-		}
+		// One read of the merge pull request's row serves the retro and the production check: the
+		// retro's agent's task names it where the retro is handed its task (openRetroAfterClose
+		// reads it only then), and the check opens on it if it merged.
 		mergedPR, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
+			return err
+		}
+		if err := e.openRetroAfterClose(ctx, tx, issue, plan, mergedPR); err != nil {
 			return err
 		}
 		path, err := e.checkPathAtClose(ctx, tx, mergedPR)
@@ -219,14 +218,9 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// The close spares the claims that still work the issue after it: the agent of the retro the
 	// close starts or keeps, the agent of a retro after an earlier close that is still open, and
 	// the claim of the worker on the checking role's step of a merged child whose close opens a
-	// production check or records a wait for one (issueRoleWorker: the claim of the open run the
-	// checking role works, and its own claim, which the check's start runs under, where it works
-	// none, as before its check opens; the claim the check's close reaches; none for a key that
-	// names no claim). A spared retro agent holds the pod. The checking role's claim holds it while
-	// the child's check of this generation and merge is still to open or open, or while the check
-	// waits for its base to merge; a check that closed already, as one that closed while the child
-	// waited in verifying, closed the checking role's claim and deleted nothing of the pod, so the
-	// close writes the one IssueSuspend (podFree).
+	// production check or records a wait for one (issueRoleWorker). A spared retro agent holds
+	// the pod. The checking claim holds it while this generation's check is open or still to open.
+	// A check already closed leaves the pod free for the one IssueSuspend (podFree).
 	var spared []claim.Token
 	if plan.kind != retroCloseNone {
 		spared = spareClaim(spared, plan.agent)
@@ -244,8 +238,6 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err != nil {
 			return err
 		}
-		// Only a checking claim holds the pod: an issue whose key names no claim has no step
-		// worker (issueRoleWorker), so nothing of it is spared and its pod is free.
 		if checking != "" {
 			if path.carrier == nil {
 				podFree = false
@@ -407,14 +399,15 @@ func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record
 // above child that it left the workflow at status (leave). It starts with "<KEY> is <status>",
 // and it names after that what the move leaves for that architect to act on
 // (dispatch://INFRA-3178/spec R4). The first is the child's pull request, the one of its merge
-// (leave's read, record.Store.MergePullRequestRow), while it is open: the daemon closes no pull
-// request, and a merge of it later closes nothing (merged). The second is each recorded issue
-// under the child that is not done, with its status, in key order: the move ends the child alone,
-// so an issue under it in the workflow runs on, and one out of the workflow stays out
-// (record.Beneath, over members, the tree's records). A child with nothing to name gets the first
-// sentence alone, so every reader of that bare reason stays valid. The record holds no state that
-// says a pull request is in the merge queue (the daemon hears only GitHub's removal from it,
-// intake.PullRequestDequeued), so the notice cannot say so.
+// (leave's read, record.Store.MergePullRequestRow), while it is open: the leave closes no pull
+// request, and a merge of it later closes only the issue's other tasks' pull requests (merged,
+// closeOtherTaskPullRequests). The second is each recorded issue under the child that is not
+// done, with its status, in key order: the move ends the child alone, so an issue under it in the
+// workflow runs on, and one out of the workflow stays out (record.Beneath, over members, the
+// tree's records). A child with nothing to name gets the first sentence alone, so every reader of
+// that bare reason stays valid. The record holds no state that says a pull request is in the merge
+// queue (the daemon hears only GitHub's removal from it, intake.PullRequestDequeued), so the
+// notice cannot say so.
 func leftNotice(child record.Issue, status string, pr *record.PullRequest, members []record.Issue) string {
 	reason := fmt.Sprintf("%s is %s", child.Key, status)
 	if pr != nil && pr.State == record.PullRequestOpen {
@@ -896,12 +889,11 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 // (record.SuperviseRequest.ClaimOf). Each row names the root generation whose linger it closes: a
 // member keeps its own generation across re-admission, so only that tells this linger's rows from
 // a later one's. The linger's expiry writes them for every member but one whose retro after its
-// close is open
-// (lingerExpired). The close the end of the tree's last open retro queued writes them for each
-// member whose retro after a close ended at the linger's deadline or later, and for the root where
-// a retro's wake brought its architect back or where the tree's cleanup is not reserved yet, so
-// that a tree_close of the tree reserves that cleanup even once each such member has left the tree
-// (closeAfterRetros, rootCloseOwed).
+// close is open (lingerExpired). The close the end of the tree's last open retro queued writes
+// them for each member whose retro after a close ended at the linger's deadline or later, and for
+// the root where a retro's wake brought its architect back or where the tree's cleanup is not
+// reserved yet, so that a tree_close of the tree reserves that cleanup even once each such member
+// has left the tree (closeAfterRetros, rootCloseOwed).
 func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) error {
 	for _, member := range members {
 		targets, err := e.claimTargets(ctx, tx, member)

@@ -75,32 +75,39 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 }
 
 // planAnswer is register_plan's answer to version of childDoc, as the route answers a give it took
-// or answers as taken: the plan given, with the act task a stands at where it runs (`running`, the
-// contract entry 20261125174555 running-step), running "" for a task a that does not run.
-func planAnswer(version int, running string) string {
-	task := `{"id":"a","steps":["implementer","reviewer"]`
+// or answers as taken: the plan given, the tasks the version added (`added`, the contract entry
+// 20261204223640 several-tasks), added the list's members as JSON ("" for none), its task a, which
+// needs none, and the act task a stands at where it runs (`running`, the contract entry
+// 20261125174555 running-step), running "" for a task a that does not run.
+func planAnswer(version int, added, running string) string {
+	task := `{"id":"a","steps":["implementer","reviewer"],"needs":[]`
 	if running != "" {
 		task += `,"running":[` + running + `]`
 	}
-	return `{"plan":{"version":` + strconv.Itoa(version) + `,"tasks":[` + task + `}]}}`
+	return `{"plan":{"version":` + strconv.Itoa(version) + `,"added":[` + added + `],"tasks":[` + task + `}]}}`
 }
 
 // atImplementer is the act task a stands at once its issue's first step ran: step 1, the
 // implementer.
 const atImplementer = `{"kind":"step","place":1,"role":"implementer"}`
 
+// addsA is the `added` of a version of childDoc that holds task a over a plan that does not: each
+// version of childDoc holds task a alone, so its first take at a generation adds a, and a give of
+// it again as the version in force is answered what that first take recorded.
+const addsA = `"a"`
+
 // taken fails unless giver's give of version of childDoc for LEGION-209 is answered 200 with the
-// plan, its task a not running.
+// plan, its task a not running, and a among the tasks it added (addsA).
 func (w planWorld) taken(t *testing.T, giver liveClaim, version int, why string) {
 	t.Helper()
-	w.takenAnswer(t, giver, version, planAnswer(version, ""), why)
+	w.takenAnswer(t, giver, version, planAnswer(version, addsA, ""), why)
 }
 
 // takenRunning is taken for a give once the issue's first step ran, so the answer names task a
 // running at step 1 (atImplementer).
 func (w planWorld) takenRunning(t *testing.T, giver liveClaim, version int, why string) {
 	t.Helper()
-	w.takenAnswer(t, giver, version, planAnswer(version, atImplementer), why)
+	w.takenAnswer(t, giver, version, planAnswer(version, addsA, atImplementer), why)
 }
 
 // takenAnswer fails unless giver's give of version of childDoc for LEGION-209 is answered 200 with
@@ -340,14 +347,14 @@ func TestAGiveOfAVersionBelowThePlanInForceIsRefusedWhateverItsID(t *testing.T) 
 	}{
 		{"carried from generation 0, under an id never marked", func(t *testing.T, w planWorld) {
 			w.taken(t, w.root, 1, "premise: version 1 at generation 0")
-			w.taken(t, w.root, 2, "premise: version 2 at generation 0")
+			w.takenAnswer(t, w.root, 2, planAnswer(2, "", ""), "premise: version 2 at generation 0, which adds no task over version 1")
 			seedMember(t, w.h, "LEGION-209", "LEGION-208")
 			w.firstStep(t)
 		}},
 		{"taken at the issue's generation, under the id of its own take", func(t *testing.T, w planWorld) {
 			seedMember(t, w.h, "LEGION-209", "LEGION-208")
 			w.taken(t, w.root, 1, "premise: version 1 at generation 1")
-			w.taken(t, w.root, 2, "premise: version 2 at generation 1")
+			w.takenAnswer(t, w.root, 2, planAnswer(2, "", ""), "premise: version 2 at generation 1, which adds no task over version 1")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -331,7 +331,7 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 		}
 	}
 	if place.Started() {
-		if _, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task.Task); err != nil {
+		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
 			return err
 		}
 	}

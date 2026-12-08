@@ -199,6 +199,14 @@ func (s phaseRowsStore) EntryRuns(context.Context, pgx.Tx, []string) ([]Run, err
 	return s.runs, nil
 }
 
+func (s phaseRowsStore) OpenRuns(context.Context, pgx.Tx, []string) ([]Run, error) {
+	return slices.DeleteFunc(slices.Clone(s.runs), func(run Run) bool { return run.Mark != RunOpen }), nil
+}
+
+func (phaseRowsStore) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]PullRequest, error) {
+	return nil, nil
+}
+
 func (phaseRowsStore) MergePullRequestRow(context.Context, pgx.Tx, string) (*PullRequest, error) {
 	return nil, nil
 }
@@ -220,8 +228,8 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 		entryRun(t, tx, "INFRA-12", 3, claim.RoleTester, 3),
 		entryRun(t, tx, "INFRA-12", 2, claim.RoleTester, 2),
 	}}
-	claims := []pods.IdleClaim{{Role: claim.RoleTester}}
-	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
+	claims := []pods.IdleClaim{{Token: "legion-legion-infra-12-tester", Role: claim.RoleTester}}
+	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", 1, pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
 		t.Fatalf("FillIdleClaims: %v", err)
 	}
 	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted {

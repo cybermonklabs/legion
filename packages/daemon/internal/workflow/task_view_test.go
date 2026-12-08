@@ -17,9 +17,8 @@ import (
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
 // as `role` or `role:key` with the name of the step's agent beside it, the tasks it needs, and
-// where it stands. The agents are named as given: this release names one agent of each role of an
-// issue (record.NameAgents), and a plan of several tasks of one role needs one agent for each,
-// whose name the test gives.
+// where it stands. The agents are named as given, not by record.NameAgents: the store writes the
+// names a test gives, so a plan of several tasks of one role names each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string
@@ -31,8 +30,8 @@ type planTask struct {
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
 // block is "Do <id>.", and each step takes the type its role has among Legion's own roles. The
-// store writes it directly, since register_plan refuses a plan of several tasks. It writes the copy
-// of where those rows put key last (standAsRows), so key must be recorded first.
+// store writes it directly to put each task at the case's place, then updates the issue's copy
+// from those rows (standAsRows). The issue must already have a record.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -70,15 +69,12 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 	})
 }
 
-// taskMoves runs one transition of task of key on trigger, as a completion of the step task
-// stands at moves it: on the scope of key read for task, with the phases row of the role whose step
-// the task stands at (TaskScope.at, never the issue's copy, which a plan of several tasks writes at
-// the phase of its least finished task) and the issue's pull request, and reason for the move's
-// notice and the step its work returns to.
-func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
+// taskMovesRaw runs one task's transition without settling its GitHub join. It reads the task's
+// own report row and pull request, not those of another task that determines the issue's phase.
+func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
+		pr, err := engine.scopePullRequest(ctx, tx, s)
 		if err != nil {
 			return err
 		}
@@ -88,6 +84,16 @@ func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 		}
 		return engine.transition(ctx, tx, s, trigger, record.TaskPlace{}, row, pr, reason)
 	})
+}
+
+// taskMoves is taskMovesRaw, then the end of the join of each task whose step waits for one. A
+// move to done starts each task whose needs it made done, and a task that starts on a branch of
+// its own waits for the join of its needs, so the join of each such task ends after the move
+// (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
+func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
+	t.Helper()
+	taskMovesRaw(t, pool, engine, key, task, trigger, reason)
+	joinsEnd(t, pool, engine, key)
 }
 
 // tasksOf is each task of the plan of key at its generation as the store holds it now, by id.
@@ -158,10 +164,11 @@ func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 }
 
 // A move of one task writes the issue in the phase its tasks put it in, with that phase's Dispatch
-// status: with task a at its implementer's step and task b at its review, b's review that requests
-// changes takes b back to its implementer and writes the issue in implementing with the status
-// in_progress, over the needs_review it showed; and a's implementation that passes takes a to its
-// review and leaves the issue in implementing, where b now stands, writing no needs_review.
+// status: with task a at its implementer's step, with its own pull request, and task b at its
+// review, which holds the issue's branch and #42, b's review that requests changes takes b back to
+// its implementer and writes the issue in implementing with the status in_progress, over the
+// needs_review it showed; and a's implementation that passes takes a to its review and leaves the
+// issue in implementing, where b now stands, writing no needs_review.
 //
 // The fault it catches is the issue that takes one task's phase as its own (its control: putScope
 // writing the issue at the moving task's own standing, TaskScope.standing, in place of where its
@@ -177,6 +184,7 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "a")
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
 
@@ -266,11 +274,11 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 			var bBranch string
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				records := record.NewStore()
-				if _, err := records.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "a"); err != nil {
+				if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a")); err != nil {
 					return err
 				}
 				var err error
-				bBranch, err = records.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "b")
+				bBranch, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"))
 				return err
 			})
 			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},

@@ -1376,6 +1376,9 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 		step.Phase = plan.RunsAs(row.Role)
 	}
 	step.Role = PlaceRole(row.Kind, PlanStep{Role: row.Role, AgentKey: row.Key})
+	if row.Kind == PlaceRetro && row.Role == "" {
+		return step
+	}
 	step.Agent, step.RunsAsAgent = PlaceAgents(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
 		row.Role != "" && row.Kind != PlaceMerge, step.Role)
 	return step
@@ -1393,58 +1396,24 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 	return claim.Agent(role)
 }
 
-// PlaceAgents is the two names of the agent that works a place of a task whose role is role
-// (PlaceRole), read from the one plan step step (planned says one works the place), so the two name
-// one step's agent (RunningStep): agent is the plan's name of it (PlaceAgent), and claimAgent the
-// name of the agent whose claim a start runs the place on, under which the record of what that
-// agent took of the design is kept (DesignTold.Agent). For a planned step that is not the key
-// owner's, claimAgent is the step's stored agent (PlanStep.AgentName) where it is a name of the
-// step's own role — the role's own name or a numbered name of it (claim.AgentOfRole) — else the
-// step's role's own name: a second agent of a role runs its step on its own numbered claim, and a
-// keyed agent that works a step of another role runs it on that role's own claim. It is "" for a
-// planned step of the key owner, so its record is the issue's own, which runs on the claim of the
-// issue's own architect (OwnerClaim). Every place no plan step works gives both names role's own,
-// as PlaceAgent names it, the accepting place among them, where that role is the architect
-// (OwnerClaim). It is the one rule of the claim a start runs a step on, chosen before any run of
-// the step exists (StepRunClaim: the token of claimAgent, else the role's own token), and
-// of the name the step's design news is kept under, so the claim and the record never drift; a
-// reader of the worker of a step whose run has not started reads this same rule.
+// PlaceAgents reads the logical agent and the claim name assigned to a place before its run starts.
+// A planned step uses its stored name, including a key shared across roles.
+// The owner's step names no issue agent. After insertion, the run's claim identifies its worker.
 func PlaceAgents(step PlanStep, planned bool, role claim.Role) (agent, claimAgent claim.Agent) {
 	agent = PlaceAgent(step, planned, role)
-	switch {
-	case !planned:
-		return agent, agent
-	case step.PlanAgent().Owner():
-		return agent, ""
-	}
-	stepRole := claim.Role(step.Role)
-	if named := step.AgentName(); claim.AgentOfRole(named, stepRole) {
-		return agent, named
-	}
-	return agent, claim.RoleAgentName(stepRole)
+	return agent, agent
 }
 
-// StepRunClaim is the claim the step a role enters runs on, chosen before any run of the step
-// exists, in project: for a planned step, the token of the name PlaceAgents gives the claim of
-// that step (its claimAgent) — a second agent of a role on its own numbered claim, a keyed agent
-// of another role on that role's own claim, and at the retro the agent of the task's last step of
-// the type implementation — and role's own token (claim.NewToken) where that name is "", the key
-// owner's step, and for a place no plan step works: the merge, a retro no such step runs and every
-// place of a run with no plan rows. step and planned are StepOfPlace's read of the place the role
-// stands at (the workflow's stepOf). It lives in record, beside PlaceAgents, as the one rule the
-// workflow's start and the completion route's pre-run worker share: the claim a start runs a step
-// on (startAgent, placeClaim) and an entry's run opens on (enter), and the worker the completion
-// route reads for a step no run of which has started (api's completionPosition.stepWorker). Once
-// the step's run is open, its worker is the claim that run names (workflow.StepWorker).
+// StepRunClaim selects the claim for a new run. A planned step uses its stored agent name.
+// The owner's step and a place without a plan step use their canonical role's claim.
+// Existing runs keep the claim they stored, including runs admitted by an earlier release.
 func StepRunClaim(project, issue string, role claim.Role, step PlanStep, planned bool) (claim.Token, error) {
 	project, err := claim.ProjectToken(project)
 	if err != nil {
 		return "", err
 	}
-	if planned {
-		if _, agent := PlaceAgents(step, planned, role); agent != "" {
-			return claim.AgentToken(project, issue, agent)
-		}
+	if planned && !step.PlanAgent().Owner() {
+		return claim.AgentToken(project, issue, step.AgentName())
 	}
 	return claim.NewToken(project, issue, role)
 }
@@ -2285,6 +2254,9 @@ func (p PullRequest) MergeSnapshot() Merge {
 	return Merge{Number: p.Number, Head: p.HeadSHA, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
 }
 
+// Merges says whether this pull request is the issue's merge.
+func (pr PullRequest) Merges() bool { return pr.merges }
+
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
 // the branch of the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
 type StackedCheckWait struct {
@@ -2374,8 +2346,11 @@ type LandedMergeForward struct {
 // ConflictNoticeState is the notice of a confirmed conflict the record keeps
 // (PullRequest.ConflictNotice). Head and Generation are the head and the issue generation it is
 // of. Phase and Owner are the owner it is assigned to: the phase the issue stood at (StandsAt)
-// and the claim token of that phase's role, or of the owning architect where the phase is the
-// architect's or has no role. Delivered means a delivery credited a launch. A first publish
+// and the claim of the agent of that phase's role's step of the pull request's own task
+// (workflow's tellConfirmedConflict: the agent the plan names for that step where the plan holds
+// several tasks, and the claim the role's phases row names for a plan of one task and a run with
+// no plan rows), or of the owning architect where the phase is the architect's or has no role.
+// Delivered means a delivery credited a launch. A first publish
 // with no named holder credits none, so the notice can be retried or passed to the next owner.
 // Once a launch is credited, no other phase owner is assigned the notice. SentLaunch is the
 // latest credited launch (workflow's launchReached), or 0 if none is known. A later launch
@@ -3636,6 +3611,8 @@ type Store interface {
 	// admit's Admission.Apply). An issue whose architect has no row is absent from the answer,
 	// which reads as the zero entry.
 	ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PhaseEntry, error)
+	// PhasesOf reads each issue's phase rows in one statement.
+	PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error)
 	// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace).
 	// The entry facts it writes on the architect's row alone: a phase worker's entry is its run's,
 	// and a worker's row keeps the entry columns as they stand (Postgres.PutPhase).
@@ -3701,12 +3678,19 @@ type Store interface {
 	// cannot: a tree that has stopped with its work merged is exactly the tree such a caller
 	// reports. It loads no settled heads, and PutPullRequest refuses its records.
 	PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PullRequest, error)
+	// ProjectionPullRequests reads each issue's merge and task pull requests in one statement.
+	// It loads no settled heads, and PutPullRequest refuses its records.
+	ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error)
 	// PutPullRequest writes pr as the pull request of its issue's branch pr.Branch, in place of the
 	// row the record holds for that branch and leaving every other branch's row as it was, what it
 	// remembers of its settled heads with it; pr.Task is read and never written (PullRequest.Task).
 	// It refuses a record that a list read or a row read made, which loads none of that memory
 	// (PullRequest.SettledHeads says why).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	// DeletePullRequest deletes the row of issue's pull request on branch, the table's key, whatever
+	// its state, and keeps its clock as a clear does; a branch the record holds no row for deletes
+	// nothing.
+	DeletePullRequest(ctx context.Context, tx pgx.Tx, issue, branch string) error
 	// SetPullRequestBaseMoved writes the BaseMoved of issue's pull request on branch, the table's
 	// key, after, and no other field, so it leaves the pull request of each other task of the issue
 	// as it was: the one write a list read's record calls for (workflow's basePush), which
@@ -3839,9 +3823,10 @@ type Store interface {
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
-	// such an issue, with the oldest start of its role the outbox holds and the wake of a
-	// released pod coming back for it, and each role of such an issue the outbox holds a start
-	// of that no claim of the project is on. It is what the admission pass reads for the slots
+	// such an issue, with the oldest start of it the outbox holds and the wake of a released
+	// pod coming back for its role, and each claim a start of such an issue stands for that the
+	// project holds no row of. A start is read for the claim its row names, else for its role's
+	// own claim (SuperviseRequest.ClaimOf). It is what the admission pass reads for the slots
 	// reading of the tick notice, and what the daemon's state source reads for its projection,
 	// so the two read a holder's roles through one statement. The slots are the ones the
 	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
@@ -3977,13 +3962,16 @@ type Store interface {
 	// its claim and hold are cleared instead, so the tree it stands in now names it. A row whose
 	// task reached no architect tells nothing and hands over instead (ReleaseKeptClaims).
 	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
-	// ClaimSession is the session claims records for token, "" and no error when the token holds
-	// no row. The workflow reads it for the claim of the worker on the reviewer's step (workflow's
-	// reviewersClaim), in the reviewer's first round as in every later one, to tell the reviewer's
-	// own review from another review-App session's by the Legion footer each carries
-	// (PullRequestReview.LegionSession). The session is recorded there when the reviewer's agent
-	// registers; the claim the outbox makes holds none until then.
-	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, error)
+	// ClaimSession is the session claims records for token and the agent whose session it is
+	// (claims.session_agent, supervise.Claim.SessionAgent, "" where the claim records none), "", ""
+	// and no error when the token holds no row. The workflow reads the session for the claim of the
+	// worker on the reviewer's step (workflow's reviewersClaim), in the reviewer's first round as in
+	// every later one, to tell the reviewer's own review from another review-App session's by the
+	// Legion footer each carries (PullRequestReview.LegionSession). The session is recorded there
+	// when the reviewer's agent registers; the claim the outbox makes holds none until then. A
+	// step's entry reads both: where the session is another agent's than the step's, the record it
+	// writes names no session (workflow's baselineTold).
+	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -4147,6 +4135,11 @@ type Store interface {
 	StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (Run, error)
 	// Run reads exactly the stored run ref names, whether open or ended, refusing a zero ref.
 	Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error)
+	// Run-owned wait writes are fenced by the stored run reference and the declaration id.
+	PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error
+	EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error)
+	RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error)
+	WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
 	// RunOfNotice resolves the wire notice at the issue's current generation.
 	RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error)
 	// LatestRun is the latest run of place on issue, whatever its mark, and true; false where the
@@ -4254,6 +4247,11 @@ type Store interface {
 	// nil where the generation has no plan rows: an issue that ran before plans, and a generation
 	// no plan reached yet.
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
+	// PlansOf is the plan of each of issues at the issue's own generation, by issue, as Plan
+	// answers it, a plan that holds no task among them, read in one statement whatever the number of
+	// issues; an issue with no plan rows at its generation has no entry. It is read beside PhasesOf
+	// for the same callers.
+	PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error)
 	// PlanStepsOf is every plan_steps row of issue, of every generation, each with the name of its
 	// agent, ordered by generation, task and place: the earlier rows NameAgents names a version's
 	// agents from.
@@ -4270,11 +4268,17 @@ type Store interface {
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
-	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands, with its branch, the needs whose join conflicted, its
-	// step's wait and what its start kept for after that wait, and every name from gave a task;
-	// without, each task waiting at no act with its counts at 0, no branch, no step wait and no
-	// kept start. It writes nothing where from has no plan rows.
+	// PlanAdded is the tasks version of the document artifactID of the plan of issue at
+	// generation recorded it added (PlanVersion.Added), [] where it added none or the store holds
+	// no such version: what register_plan answers once the fact of a give of it is taken.
+	PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error)
+	// CarryPlan copies the plan of issue at from to to, each version with its givers and the tasks
+	// it recorded it added: with carried, each task where it stands, with its branch, the needs
+	// whose join conflicted (join_conflicts), whether its join branch merged into its branch
+	// (join_unmerged), the attempt of its join (join_attempt), its step's wait and what its start
+	// kept for after that wait, and every name from gave a task; without, each task waiting at no
+	// act with its counts at 0, no branch, no step wait and no kept start.
+	// It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -4304,8 +4308,11 @@ type Store interface {
 	// SetStepWait writes what the step at a running task's place waits for, since at;
 	// StepWaitNone with a nil at ends its wait.
 	SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error
+	// WaitForJoin writes that the step at a running task's place waits for the join of its task's
+	// needs, since at, and answers the attempt of that join, one more than the task's last.
+	WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error)
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
-	// its agent, kept for the start after the wait.
+	// its join or its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
 	// SetStartReadmission writes the person's re-admission the next start of a task waiting at no
 	// act names, which that start reads from the task's row.
@@ -4316,16 +4323,28 @@ type Store interface {
 	// IssuesWithAgentWaiters is each of keys whose run holds a step that waits for its agent, in
 	// one query for all of keys.
 	IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
+	// IssuesWithJoinWaiters is each issue whose current plan holds a running task waiting for its join.
+	IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
 	// the generation has given no task, even one a later version removed. The one task of a plan of
 	// one takes the issue's own branch again where the generation gave each of its names to the one
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
-	AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (string, error)
-	// SetJoinConflicts writes the needs of task whose merge into its branch GitHub refused as a
-	// conflict, in place of what the task held.
-	SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) error
+	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)
+	// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the
+	// task a plan of one held alone (plan_branches.one_task), true where it gave none: where it
+	// did, AssignTaskBranch gives the issue's own branch again to the task a plan holds alone.
+	GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
+	// SetJoinResult writes, in place of what the task held, the needs of task whose merge into the
+	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
+	// refused as a conflict the merge of task's join branch into its own branch.
+	SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error
+	// Attestation evidence survives phase clears and is keyed independently for each input.
+	SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
+	SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error
+	PutAttestation(ctx context.Context, tx pgx.Tx, evidence Attestation) error
+	Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error)
 	// ReturnCounts is the counts of returns of task: on the task for a generation with plan rows,
 	// on the implementer's phases row for one with none.
 	ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (ReturnCounts, error)
@@ -4335,6 +4354,8 @@ type Store interface {
 	// PlanTasksOf is every task of the plan of each issue of the Dispatch project at the issue's
 	// current generation, in one read; an issue with no plan rows at that generation has none.
 	PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
+	// TaskActsOf reads every act of the project's current plans, by issue and task ID.
+	TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error)
 	// GatesOf is every design gate issue holds, by step: one entry for each step the issue's
 	// architect has registered. An issue with no gate at all gives an empty map, and a step with
 	// no row has no entry.
@@ -4672,6 +4693,16 @@ type Store interface {
 	// lease or its next_at: the branch the row creates may not exist on GitHub yet. It is
 	// OutboxQueued of that kind.
 	BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	// TaskBranchQueued says whether the outbox still holds a task_branch row of task of issue at
+	// generation that serves the join of attempt, whatever its lease or its next_at: that join has
+	// not ended.
+	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
+	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
+	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
+	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
+	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
+	// stopped task's step may still run.
+	StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, before int64) (bool, error)
 	// OutboxQueued says whether the outbox still holds a row of kind for issue, whatever its lease
 	// or its next_at, the row a lane runs now among them.
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
@@ -5027,11 +5058,20 @@ type RoleClaim struct {
 	// already written when the stop was recorded (admit's stopOutlivedStart). It says nothing about
 	// a claim that is not retired now, which is the only state that reader looks at.
 	RetiredAtWriteMark int64
-	// GivenEntry is the phase entry of the last task this claim was queued
+	// Role is the claim's own role (claims.role, supervise.Claim.Role), the role whose entries
+	// GivenEntry and Handshake are. A RoleRun read for a step of another role, which a claim whose
+	// agent works steps of two roles is, reads that role's entry through GivenEntryOf.
+	Role claim.Role
+	// GivenEntry is the phase entry of the last task of the claim's own role this claim was queued
 	// (supervise.Claim.GivenEntry), and 0 for a claim that has been queued no task carrying one.
 	// Its reader is the admission pass, which tells a claim behind the entry its role's phases
-	// row names — one owed that entry's work — from one already holding it.
+	// row names — one owed that entry's work — from one already holding it, through
+	// GivenEntryOf.
 	GivenEntry int64
+	// RoleEntries is what the claim records of the entries of each other role whose step's task it
+	// was queued (supervise.Claim.RoleEntries, claims.role_entries), none for a claim that works
+	// its own role alone.
+	RoleEntries supervise.RoleEntries
 	// LastReady is when the claim's agent last said it could be prompted (supervise.Claim.LastReady,
 	// last_ready), and the zero time for a claim whose agent never has. The ready of every launch
 	// writes it, a relaunch's included (supervise's ready). Its readers are the first stall arm
@@ -5056,6 +5096,15 @@ type RoleClaim struct {
 	// confirmation where there is one.
 	Handshake supervise.EntryHandshake
 	Pending   *supervise.Delivery
+}
+
+// GivenEntryOf is the entry of role's last task the claim was queued (supervise.GivenEntryOf):
+// GivenEntry for the claim's own role, and what RoleEntries records of any other, 0 for a role
+// whose task it was never queued. Every reader that weighs a run's claim against a role's entry
+// reads it for that role, so a claim whose agent works steps of two roles is never weighed against
+// the other role's entry.
+func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
+	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger
@@ -5249,8 +5298,10 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // of that pull request is owed, the one case whose hold names the worker of a run. The store's idle
 // view calls it through the reader the daemon hands it (store.IdleRecords), since that package
 // cannot import this one.
-func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, key string, standing pods.StepStanding, claims []pods.IdleClaim) error {
-	return FillIdleClaimsAt(ctx, store, tx, IssueStanding(key, standing), standing.Phase, claims)
+func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, key string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+	issue := IssueStanding(key, standing)
+	issue.Generation = generation
+	return FillIdleClaimsAt(ctx, store, tx, issue, standing.Phase, claims)
 }
 
 // FillIdleClaimsAt is FillIdleClaims for a caller that holds the issue's running steps already
@@ -5263,40 +5314,71 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	if err != nil {
 		return err
 	}
-	var entries []Run
-	for _, held := range claims {
-		if held.Role != claim.RoleArchitect {
-			entries, err = store.EntryRuns(ctx, tx, []string{issue.Key})
-			if err != nil {
-				return err
-			}
-			break
-		}
-	}
-	pr, err := store.MergePullRequestRow(ctx, tx, issue.Key)
+	entries, err := store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return err
 	}
-	var runs []Run
-	if pr != nil {
-		if _, owed := OwedMergeForward(*pr, at); owed {
-			if runs, err = store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
-				return err
+	open, err := store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	prs, err := store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	merge, err := store.MergePullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	for i := range claims {
+		var run Run
+		found := false
+		claims[i].WorkTask, claims[i].WorkRole, claims[i].WorkPhase = "", "", ""
+		claims[i].WaitStanding = false
+		for _, candidate := range open {
+			if candidate.Claim == claims[i].Token && candidate.Ref.Generation() == issue.Generation {
+				run, found = candidate, true
+				if current, ok := run.Phase(); ok {
+					claims[i].WorkTask, claims[i].WorkRole, claims[i].WorkPhase = run.Ref.Task().String(), run.Role, current
+				}
+				break
 			}
 		}
-	}
-	merged := MergedInMerging(pr, at)
-	for i := range claims {
+		if !found {
+			for _, candidate := range entries {
+				if candidate.Claim == claims[i].Token && (!found || candidate.StartedAt.After(run.StartedAt) ||
+					candidate.StartedAt.Equal(run.StartedAt) && candidate.Entry.Entry > run.Entry.Entry) {
+					run, found = candidate, true
+				}
+			}
+		}
+		if found && run.Wait != nil && run.Wait.EndedAt == nil {
+			cause, err := WaitEndCause(ctx, store, tx, issue, run)
+			if err != nil {
+				return err
+			}
+			claims[i].WaitStanding = cause == ""
+		}
+		heldAt, pr := at, merge
 		if claims[i].Role == claim.RoleArchitect {
 			row := ArchitectRow(rows)
 			claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
-		} else {
-			row := RoleRowNow(rows, entries, issue.Key, claims[i].Role)
-			run, _ := RoleEntryRun(entries, issue.Key, claims[i].Role)
+		} else if found {
+			row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
 			claims[i].RowEntry, claims[i].RowCompleted = run.Entry.Entry, row.Completed()
+			if phaseAt, ok := run.Phase(); ok {
+				heldAt = phaseAt
+			}
+			pr = nil
+			for j := range prs {
+				if prs[j].Branch == run.Branch {
+					pr = &prs[j]
+					break
+				}
+			}
 		}
-		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, runs, at, claims[i].Role)
-		claims[i].MergedInMerging = merged
+		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)
+		claims[i].MergedInMerging = MergedInMerging(merge, at)
 	}
 	return nil
 }

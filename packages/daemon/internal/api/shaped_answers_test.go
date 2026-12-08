@@ -1382,21 +1382,27 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 					t.Errorf("a PauseFailure was shaped to %+v at the floor, want its Failure alone", shaped)
 				}
 			case AnswerPlanRegister:
-				// A task that runs carries `running` from the running-step entry on, and a caller
-				// below it is served the task without it, on a copy: the body the route built
-				// keeps it.
-				taken := PlanRegisterResponse{Plan: RegisteredPlan{Version: 2, Tasks: []RegisteredTask{
-					{ID: "a", Steps: []string{"implementer"}, Running: []RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}}}}}
+				// A task that runs carries `running` from the running-step entry on, and each task
+				// `needs` and the plan `added` from the several-tasks entry on; a caller below an
+				// entry is served the answer without what it added, on a copy: the body the route
+				// built keeps it.
+				needs, added := []string{}, []string{"a"}
+				taken := PlanRegisterResponse{Plan: RegisteredPlan{Version: 2, Added: &added, Tasks: []RegisteredTask{
+					{ID: "a", Steps: []string{"implementer"}, Needs: &needs, Running: []RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}}}}}
 				below, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract)-1, entryNumber(runningStepContract)-1)
-				if shaped, isTaken := below.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running != nil {
-					t.Errorf("register_plan's answer served below the running-step entry = %+v, want its task without `running`", below)
+				if shaped, isTaken := below.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running != nil || shaped.Plan.Tasks[0].Needs != nil || shaped.Plan.Added != nil {
+					t.Errorf("register_plan's answer served below the running-step entry = %+v, want its task without `running` or `needs`, and no `added`", below)
 				}
-				if taken.Plan.Tasks[0].Running == nil {
+				if taken.Plan.Tasks[0].Running == nil || taken.Plan.Tasks[0].Needs == nil || taken.Plan.Added == nil {
 					t.Error("the shaping wrote the task of the body the route built: the tasks are copied before one is written")
 				}
 				at, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract), entryNumber(runningStepContract))
-				if shaped, isTaken := at.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running == nil {
-					t.Errorf("register_plan's answer served at the running-step entry = %+v, want its task with `running`", at)
+				if shaped, isTaken := at.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running == nil || shaped.Plan.Tasks[0].Needs != nil || shaped.Plan.Added != nil {
+					t.Errorf("register_plan's answer served at the running-step entry = %+v, want its task with `running` and without `needs`, and no `added`", at)
+				}
+				several, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(severalTasksContract), entryNumber(severalTasksContract))
+				if !reflect.DeepEqual(several, any(taken)) {
+					t.Errorf("register_plan's answer served at the several-tasks entry = %+v, want the body the route built, `needs` and `added` with it", several)
 				}
 			case AnswerRegister:
 				registration := claim.RegisterResponse{ClaimToken: "legion-legion-legion-208-architect", PromptAgents: []string{"oracle"}, Replaces: "ses_before"}

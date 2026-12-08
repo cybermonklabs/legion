@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -219,10 +218,8 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 // decide, and held from each, and in reviewing after a technical handoff at the head; not in
 // testing, reviewing otherwise, retro, merging or an acceptance no step of the task follows, where
 // an active round or the merger's merge needs no extra GitHub call. It reads, in one read-only
-// transaction, the phase and hold of pr's task and that task's line
-// (workflow.StandingOfPullRequest), never the issue's aggregate phase copy. The workflow decides
-// the conflict on the same scope (workflow's mergeability). In reviewing it reads the reviewer's
-// row now (record.RoleRowNow: the row of the step of its run of the highest entry), since a
+// transaction, the phase, hold and line of pr's task, never the issue's aggregate phase copy.
+// In reviewing it reads that task's reviewer row (workflow.ConflictReviewer), since a
 // confirmation can find a reviewer already done; an issue with no reviewer's row reads the zero
 // row, which reviewed no head. A pull request whose issue the record does not hold reads nothing.
 func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record.PullRequest) (bool, error) {
@@ -234,16 +231,13 @@ func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record
 		}
 		var reviewer *record.PhaseRow
 		if at == phase.Reviewing {
-			rows, err := w.records.Phases(ctx, tx, pr.Issue)
+			row, reviewing, err := workflow.ConflictReviewer(ctx, w.records, tx, pr)
 			if err != nil {
 				return err
 			}
-			entries, err := w.records.EntryRuns(ctx, tx, []string{pr.Issue})
-			if err != nil {
-				return err
+			if reviewing {
+				reviewer = &row
 			}
-			row := record.RoleRowNow(rows, entries, pr.Issue, claim.RoleReviewer)
-			reviewer = &row
 		}
 		reads = classify.ConflictReadsHeadChecks(at, hold, line, reviewer, pr)
 		return nil

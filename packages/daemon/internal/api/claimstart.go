@@ -139,12 +139,12 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		s.logRequestFailure(r, err, "api: read the issue of a phase worker to retry", "claim", token)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record: %v", c.Issue, err), nil, true
 	}
-	held, heldOfRole, err := s.heldTaskOfClaim(r.Context(), recorded, c.Role, c.Token)
+	held, heldOfClaim, err := s.heldTaskOfClaim(r.Context(), recorded, c.Role, c.Token)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the held tasks of a phase worker to retry", "claim", token)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's plan: %v", c.Issue, err), nil, true
 	}
-	works := heldOfRole
+	works := heldOfClaim
 	if !works {
 		if works, err = s.worksPhase(r.Context(), recorded, c.Role); err != nil {
 			s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
@@ -155,13 +155,12 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		return 0, "", nil, false
 	}
 	working := record.StandsAt(*recorded)
-	if heldOfRole {
+	if heldOfClaim {
 		working = held.From
 	}
-	// Each fact carries the retried claim's token whole, the role's own included, so the workflow
-	// can refuse a retry whose step another claim works now (workflow's stepMovedRefusal).
+	// The workflow fences the retry by the actual claim, including the role's own claim.
 	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token})
-	if heldOfRole || recorded.Phase == phase.Held {
+	if heldOfClaim || recorded.Phase == phase.Held {
 		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: held.Task, Claim: c.Token}
 	}
 	result, err := s.apply(r.Context(), "api", requestFactID("operator/retry"), fact)

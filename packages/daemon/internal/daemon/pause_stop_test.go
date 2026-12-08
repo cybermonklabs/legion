@@ -333,12 +333,10 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 	}
 }
 
-// The pause's stop arms the open phase worker's backstop for the step's worker alone
-// (store.OwnsBackstop, the one rule a release's arm and the backstop's cancel read too): where
-// a numbered agent `…-implementer-2` works the implementer's step, a stop of the role's own claim —
-// a second claim of the role, not the worker — arms none, so the role's one backstop row is not
-// taken by a non-worker claim ahead of the worker that owes the phase. The control is the role-keyed
-// arm the stop dropped, which armed one for any open-worker role's claim, the own claim included.
+// The pause's stop arms a backstop only for the step's worker (store.OwnsBackstop). Where a numbered
+// agent works the implementer's step, stopping the role's own claim arms none. Backstops are
+// keyed by claim, so neither stopping nor waking that non-worker can take the worker's row.
+// The control is arming every released claim of an open role without the worker check.
 func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleImplementer)
@@ -1140,9 +1138,9 @@ func TestAPauseStopCarriesOnlyAStandingSignOffMarkOnTheLaunchItOwes(t *testing.T
 	}
 }
 
-// A `suspend` row takes one role of a released pod over and drops that role's backstop alone
-// (decision 17): another role's backstop is all that brings that role back. An issue's close
-// still drops every backstop of the issue, since the issue's work is over.
+// A suspend takes over one claim in a released pod and drops that claim's backstop alone
+// (store.CancelPodBackstopsOf). Another claim may have no other wake. An issue's close still
+// drops every backstop of the issue, since its work is over.
 func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1150,8 +1148,8 @@ func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 	releasedClaim(t, sup, claim.RoleImplementer)
 	releasedClaim(t, sup, claim.RoleArchitect)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
-		if _, err := pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, due_at)
-			values ('legion', $1, $2, now() + interval '1 hour')`, pauseIssue, string(role)); err != nil {
+		if _, err := pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, claim, role, due_at)
+			values ('legion', $1, $2, $3, now() + interval '1 hour')`, pauseIssue, string(mustClaimToken(t, pauseIssue, role)), string(role)); err != nil {
 			t.Fatalf("arm the %s's backstop: %v", role, err)
 		}
 	}

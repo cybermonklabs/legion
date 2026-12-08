@@ -142,17 +142,9 @@ type childrenHold struct {
 //     its head and its base, and of what to do with a merge of it begun or not (R10): in the
 //     phase-ended message where the phase the move ends is that role's, and otherwise in one role
 //     message on that role's topic (record.DroppedMergeForward.RoleMessageBody), addressed as
-//     mergeForward addresses its ask
-//     (addressRoles). The phase-ended message of any other worker carries it too, and tells that
-//     worker to write and push nothing more, since the role asked may be merging in the
-//     workspace they share (record.PhaseEnded.Message). Where that worker's claim is the claim
-//     the role message reaches (childrenHold.EndedClaim), one agent on both steps as the steps of
-//     one key make it, the role message tells it the dropped merge forward, and its phase-ended
-//     message carries none, so it tells that agent to commit and push what it has, as the role
-//     message does of a merge it has begun: the merging is its own. A
-//     merge forward that landed, one on a pull request that closed, and one withdrawn are dropped
-//     with no word of it: a role told to merge nothing for the head, or a pull request that takes
-//     no push, leaves no merge to finish.
+//     mergeForward addresses its ask: the recorded worker of that task's run. When the stopped
+//     worker holds that same claim, only the role message names the dropped merge forward.
+//     Otherwise its phase-ended message also tells it not to write in the shared workspace.
 //
 // A released role gets nothing of that role message, which the outbox ends with no publish and no
 // wake as it ends every role message to a released role (the daemon's outbox.roleMessage).
@@ -245,14 +237,21 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
 	if err := e.notice(ctx, tx, issue.Key, awaitingChildrenNotice(issue.Key, from, hold)); err != nil {
 		return err
 	}
-	// oneAgent is whether the claim the dropped merge forward was asked of is the claim whose phase
-	// the move ends (hold.EndedClaim), one agent on both steps as the steps of one key make it, so
-	// that agent is told the dropped merge forward by the role message alone, and its phase-ended
-	// message tells it to commit and push what it has, as to a worker no merge forward was asked of:
-	// the other form would tell it to write nothing because the role asked, itself, may be merging.
+	// The role the dropped merge forward was asked of is told at its task's planned step, or its
+	// last recorded task row if the plan removed that place (mergeForwardAskedWorkerOf). oneAgent
+	// is whether that claim is the claim whose phase the move ends (hold.EndedClaim, the agent of
+	// the ended step of s's task), one agent on both steps as the steps of one key make it, so that
+	// agent is told the dropped merge forward by the role message alone, and its phase-ended
+	// message tells it to commit and push what it has, as to a worker no
+	// merge forward was asked of: the other form would tell it to write nothing because the role
+	// asked, itself, may be merging.
 	oneAgent := false
 	if dropped != nil && hold.Ended != dropped.Role {
-		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: dropped.Role, row: issue.Key}}, nil, nil)
+		to := roleRecipient{issue: issue.Key, role: dropped.Role, row: issue.Key}
+		if to.claim, err = e.mergeForwardAskedWorkerOf(ctx, tx, s, dropped.Role); err != nil {
+			return err
+		}
+		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{to}, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -336,8 +335,8 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 // pull request has merged. A merge into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, so its children hold the start
 // as an unmerged issue's do. The guard of a move between phases reads it after the phase the issue
-// leaves (childrenHolding); the restart of a stopped task at its first step reads it alone
-// (startAtFirstStep), since that start is raised from held whatever place the stop stood at.
+// leaves (childrenHolding); a start of a task's step reads it alone (childrenHoldingTaskStart),
+// since that start is raised whatever place the task stood at.
 func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue record.Issue, to phase.Phase, pr *record.PullRequest) ([]record.OpenChild, error) {
 	if !record.OpenChildHolds(to) || record.IssueMerged(pr) {
 		return nil, nil
@@ -345,21 +344,26 @@ func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue reco
 	return e.childrenOpen(ctx, tx, issue, nil)
 }
 
-// childrenHoldingSamePhaseStart is R9's guard on a start of the step s's task stands in, which a
-// retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase worker
-// (holdPromotedStart) each make: the open Dispatch children of the issue that hold it
-// (childrenHoldingStart, which holds no start once the pull request has merged, other than into
-// another issue's branch), none where the role of that step stands on an entry R9 exempts
-// (samePhaseExempt). The pull request is that of s's task (scopePullRequest), read whole, which it
-// answers too: the retry composes its task from it, reads its review round on it and hands it to
-// the move a settled round makes (settleRound, transition), whether or not children hold the start.
-func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, *record.PullRequest, error) {
-	issue := s.issue
+// childrenHoldingTaskStart reads the open Dispatch children that hold a start of this task at to,
+// and this task's pull request. A merged pull request holds no start.
+func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) ([]record.OpenChild, *record.PullRequest, error) {
 	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
 		return nil, nil, err
 	}
-	open, err := e.childrenHoldingStart(ctx, tx, issue, s.at(), pr)
+	open, err := e.childrenHoldingStart(ctx, tx, s.issue, to, pr)
+	return open, pr, err
+}
+
+// childrenHoldingSamePhaseStart is R9's guard on a start of the phase this task stands in, which a
+// retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase worker
+// (holdPromotedStart) each make: the open Dispatch children of the issue that hold it
+// (childrenHoldingTaskStart), none where the role of that step stands on an entry R9 exempts
+// (samePhaseExempt). The pull request is that of s's task, read whole, which it answers too: the
+// retry composes its task from it, reads its review round on it and hands it to the move a settled
+// round makes (settleRound, transition), whether or not children hold the start.
+func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, *record.PullRequest, error) {
+	open, pr, err := e.childrenHoldingTaskStart(ctx, tx, s, s.at())
 	if err != nil || len(open) == 0 {
 		return nil, pr, err
 	}
@@ -414,14 +418,14 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	if err := e.moveTask(ctx, tx, &moved, to, place, record.TaskRunning); err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, moved, nil)
+	at, err := e.standingPart(ctx, tx, moved, nil, readPull(pr))
 	if err != nil {
 		return err
 	}
 	// The wait is written on the issue as the move found it, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: to, Task: task(moved.issue, at, handoff, pr, reason),
+	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: to, Task: task(moved.issue, at, handoff, reason),
 		Cause: heldCause(trigger, from, replaced, reason), Open: open,
 		Summary: replaced.Summary, Verdict: replaced.Verdict, Readmission: readmissionIn(ctx, issue.Key)})
 }
@@ -584,7 +588,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	w := s.walk
 	hold := childrenHold{Start: stands, Open: open}
 	if stands == phase.Accepting {
-		at, err := e.standingPart(ctx, tx, s, nil)
+		at, err := e.standingPart(ctx, tx, s, nil, readPull(pr))
 		if err != nil {
 			return false, err
 		}
@@ -596,7 +600,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		hold.Task, hold.Cause = task(issue, at, report, pr, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
+		hold.Task, hold.Cause = task(issue, at, report, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
 	} else {
 		if hold.Task, err = e.entryWork(ctx, tx, s, entry); err != nil {
 			return false, err
@@ -868,15 +872,16 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 			continue
 		}
 		e.logOnCommit(ctx, parentReturnsLine, "issue", issue.Key,
-			"tree", issue.Tree, "task", c.back.walk.Task, "held", c.held.Start, "to", c.back.workPhase(), "merged", c.merged)
+			"tree", issue.Tree, "task", c.back.walk.Task, "held", c.held.Start, "to", c.back.workPhase(), "merged", c.prMerged())
 		if err := e.clearHandoff(ctx, tx, c.back.issue, c.back.walk, c.role); err != nil {
 			return err
 		}
 		// The return's start tells the task its wait held as written, as a move back out of
-		// awaiting_children; where the step's agent does a step of another task, the step waits for
-		// it and keeps that task and that mark (Engine.start).
+		// awaiting_children, on the pull request the return read (childrenBack.pr); where the step's
+		// agent does a step of another task, the step waits for it and keeps that task and that mark
+		// (Engine.start).
 		if err := e.start(ctx, tx, c.back, c.role, record.WaitedStart{StartTask: c.work, StepWaitFrom: phase.AwaitingChildren, StartMovedBack: true,
-			Readmission: c.held.Readmission}); err != nil {
+			Readmission: c.held.Readmission}, readPull(c.pr)); err != nil {
 			return err
 		}
 	}
@@ -890,7 +895,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 			continue
 		}
 		why := "its pull request merged during the wait"
-		if !c.merged {
+		if !c.prMerged() {
 			why = fmt.Sprintf("its walk holds no step between the implementer's and %s", c.back.workPhase())
 		}
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: AwaitingChildrenNoticeKind, Role: claim.RoleArchitect, Phase: phase.AwaitingChildren,
@@ -905,18 +910,25 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 // childrenBack is one start the return out of awaiting_children sends (ReturnFromChildren): back,
 // the scope of the task it is of, and held, the wait that start was held on (waitingStarts); then,
 // once the task is taken back (goBack), back moved where the return takes it, the role the return
-// starts there and the task it gives that role, whether it starts a worker at all (starts),
-// whether the pull request of the task merged during the wait, and whether the return moved the
-// task instead onto a step whose role the engine's deployment no longer defines (stopped), at the
-// place lost, for which the return sends nothing. The return stops that task at lost after its
-// one write of the issue.
+// starts there and the task it gives that role, whether it starts a worker at all (starts), the
+// pull request of the task as the return read it (pr), whose merge during the wait prMerged reads,
+// and whether the return moved the task instead onto a step whose role the engine's deployment no
+// longer defines (stopped), at the place lost, for which the return sends nothing. The return
+// stops that task at lost after its one write of the issue.
 type childrenBack struct {
-	back                    TaskScope
-	held                    record.ChildrenWait
-	role                    claim.Role
-	work                    string
-	lost                    record.TaskPlace
-	starts, merged, stopped bool
+	back            TaskScope
+	held            record.ChildrenWait
+	role            claim.Role
+	work            string
+	pr              *record.PullRequest
+	lost            record.TaskPlace
+	starts, stopped bool
+}
+
+// prMerged says whether the pull request of c's task, as the return read it (pr), merged during
+// the wait. A merge into another issue's branch is no merge of the parent.
+func (c childrenBack) prMerged() bool {
+	return record.IssueMerged(c.pr)
 }
 
 // waitingStarts is the start the wait on children of issue holds (record.Issue.ChildrenWait) for
@@ -949,9 +961,8 @@ func (e *Engine) waitingStarts(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // goBack takes the task of c back from awaiting_children to where the return takes the start c
 // holds (ReturnFromChildren), and composes what the return starts there, prs being every pull
-// request of the issue's tasks (record.Store.TaskPullRequestRows). It moves the task (moveTask),
-// and fills in c's role, task and pull request's merge; or, where the step it moved the
-// task to names a role the engine's deployment no longer defines, marks c stopped at that step
+// request of the issue's tasks (record.Store.TaskPullRequestRows). It moves the task and fills in
+// its pull request, role and task, or marks a step whose role the deployment no longer defines
 // (childrenBack.lost). It writes no status and stops no task: ReturnFromChildren writes the issue
 // and its status once, and then stops that task (stopLostRole).
 func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []record.PullRequest) error {
@@ -959,14 +970,11 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 	// The pull request the return reads is that of the task whose start it sends: its row alone
 	// among each task's (pullRequestOfTaskIn), the issue's own for a plan of one task and a run with
 	// no plan rows.
-	pr := pullRequestOfTaskIn(prs, s.pullRequestTask())
+	c.pr = pullRequestOfTaskIn(prs, s.pullRequestTask())
 	w := s.walk
 	back := s
 	back.issue.SetChildrenWait(nil)
-	// A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of
-	// the parent, which returns as an unmerged parent does.
-	merged := record.IssueMerged(pr)
-	rebuilt := !merged && record.ReturnsPastImplementing(held.Start)
+	rebuilt := !c.prMerged() && record.ReturnsPastImplementing(held.Start)
 	to := held.Start
 	// The run's task goes where the return goes, as a move into that phase moves it: an issue with
 	// plan rows stood at the place of the held start through the wait (awaitChildren), and a return
@@ -988,7 +996,7 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 	// stopped here: a stop writes the issue, and a later task can still hold its start. The return
 	// writes the issue once, then stops the task (ReturnFromChildren).
 	if lost, ok := back.walk.lostAt(place, e.cfg.Deployment); ok {
-		c.back, c.merged, c.stopped, c.lost = back, merged, true, lost
+		c.back, c.stopped, c.lost = back, true, lost
 		return nil
 	}
 	// The role the return starts is read on the walk moveTask moved: the role the step at the task's
@@ -1003,33 +1011,21 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 	tells := back.workPhase() == phase.Accepting
 	work := ""
 	if starts || tells {
-		at, err := e.standingPart(ctx, tx, back, nil)
+		at, err := e.standingPart(ctx, tx, back, nil, readPull(c.pr))
 		if err != nil {
 			return err
 		}
-		if work, err = e.returnTask(ctx, tx, held, back.issue, back.walk, at, pr, rebuilt); err != nil {
+		if work, err = e.returnTask(ctx, tx, held, back.issue, back.walk, at, rebuilt); err != nil {
 			return err
 		}
 	}
-	c.back, c.role, c.work, c.starts, c.merged = back, role, work, starts, merged
+	c.back, c.role, c.work, c.starts = back, role, work, starts
 	return nil
 }
 
-// returnTask is the task the return out of awaiting_children hands the role it starts, back being
-// the issue whose task the return takes to the phase at names (ReturnFromChildren), as it is
-// composed: the start decorates it once (start). rebuilt is a held testing, reviewing or accepting
-// that comes back on an open pull request as the first step of the walk after the implementer's
-// (record.ReturnStep): its task is built as a transition builds one (task) over the implementer's
-// phases row, so it carries the Handoff line of the implementer's last handoff, which that step's
-// worker reads, with a reason that names the step it starts, the held start and its reason. Every
-// other start goes back on the task it held, which carries the reason its transition wrote. Either
-// task names the children of held that merged during the wait (mergedChildren).
-// at is the standing of the work in the phase back's task goes back to (standingPart), which a
-// task built here carries as every start's task does and whose phase it names (Standing.phase),
-// and w the walk of back's run, which the implementer's row is read on (phaseRowOn).
-func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.ChildrenWait, back record.Issue, w Walk, at Standing, pr *record.PullRequest,
-	rebuilt bool,
-) (string, error) {
+// returnTask composes the return's task before the start decorates it. A rebuilt return uses the
+// implementation report and the task-specific standing; other returns retain the held task.
+func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.ChildrenWait, back record.Issue, w Walk, at Standing, rebuilt bool) (string, error) {
 	merged, err := e.mergedChildren(ctx, tx, back.Key, held.Children)
 	if err != nil {
 		return "", err
@@ -1058,7 +1054,7 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 	if merged != "" {
 		reason += ". " + merged
 	}
-	return task(back, at, implementer, pr, reason), nil
+	return task(back, at, implementer, reason), nil
 }
 
 // mergedChildren names each of children, the children a wait of parent was on

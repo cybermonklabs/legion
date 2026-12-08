@@ -430,6 +430,25 @@
           "mode": "random",
           "drawnAt": "2126-09-21T18:42:11Z"
         }
+      ],
+      "tasks": [
+        {
+          "id": "default",
+          "state": "waiting",
+          "needs": [],
+          "pullRequest": {
+            "repo": "acme/widgets",
+            "number": 1247,
+            "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+            "state": "open",
+            "mergeState": "blocked",
+            "reviewDecision": "changes_requested"
+          },
+          "counts": {
+            "pass": 3,
+            "rounds": 2
+          }
+        }
       ]
     },
     "LEGION-209": {
@@ -1148,7 +1167,24 @@
       },
       "phaseEntry": 1,
       "treeMovedAt": "2126-09-22T08:36:09Z",
-      "quietHours": 0.6975
+      "quietHours": 0.6975,
+      "tasks": [
+        {
+          "id": "a",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "step",
+          "branch": "legion/LEGION-240",
+          "position": 2,
+          "role": "checker",
+          "agent": "checker",
+          "counts": {
+            "pass": 0,
+            "rounds": 0
+          }
+        }
+      ]
     },
     "LEGION-241": {
       "key": "LEGION-241",
@@ -1210,7 +1246,24 @@
         "reason": "Its phase is held and its checker is stranded at failed, so nothing will wake it."
       },
       "treeMovedAt": "2126-09-22T08:12:47Z",
-      "quietHours": 1.0869444444444445
+      "quietHours": 1.0869444444444445,
+      "tasks": [
+        {
+          "id": "a",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "step",
+          "branch": "legion/LEGION-241",
+          "position": 2,
+          "role": "checker",
+          "agent": "checker",
+          "counts": {
+            "pass": 0,
+            "rounds": 0
+          }
+        }
+      ]
     }
   },
   "pendingStatusWrites": [],

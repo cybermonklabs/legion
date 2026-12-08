@@ -24,8 +24,8 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
-// StartWork is the work a workflow start brings its claim back for: the phase and the run its
-// outbox row was queued for (record.SuperviseRequest's Phase and Generation), which the spawn, the
+// StartWork is the work a workflow start brings its claim back for: the phase, run and optional
+// task its outbox row was queued for (record.SuperviseRequest), which the spawn, the
 // rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
 // The start's runner judges it on its own read of the record, which the workflow's move of the
 // issue does not wait on: a move that commits after that read and before the claim is brought back
@@ -41,15 +41,16 @@ import (
 // plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
 // leaves the claim's session behind first where it is another agent's, and records Agent as the
 // agent of the session it begins or takes (Claim.SessionAgent, revive). The claim keeps the
-// start's phase and run (Claim.Start) and not its agent, which that record holds: a launch's wait
-// judges the work, and the session's agent is decided at the admission alone.
+// start's phase, run and plan task (Claim.Start) and not its agent, which that record holds: a
+// launch's wait judges the work, and the session's agent is decided at the admission alone.
 type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
+	PlanTask   string
 	Agent      plan.AgentID
 }
 
-// kept is start as the claim keeps it (Claim.Start): its phase and run, with no agent.
+// kept is start as the claim keeps it (Claim.Start): its phase, run and plan task, with no agent.
 func (start StartWork) kept() StartWork {
 	start.Agent = ""
 	return start
@@ -67,7 +68,7 @@ var ErrStartLeft = errors.New("this start's step no longer stands: its run ended
 // (stepStands), nil where it is or names none, and the read's error where the record could not be
 // read. It runs under the machine's lock, before anything of the claim changes.
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation})
+	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
 	if err != nil {
 		return err
 	}

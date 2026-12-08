@@ -136,8 +136,8 @@ func TestTheLaunchTotalsMigrationLeavesEveryRowReadable(t *testing.T) {
 	}
 }
 
-// The way back of the release that counts each step's models leaves a store the release before
-// runs on, and the roll forward adds the table and the column again, empty. The way back takes the
+// This test starts with every migration applied, then runs only the launch-totals way back.
+// The roll forward adds its table and column again, empty. The way back takes the
 // two new keys off each queued step_record row, which the release before refuses to decode. It
 // drops the start totals, which a start of the release before would leave in place for the next
 // run, and the table of launches, and it deletes the migration's version row. The control: before

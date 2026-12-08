@@ -709,6 +709,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
 		// tree closes.
 		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
+		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
@@ -1640,14 +1641,14 @@ type plan struct {
 	// nil without a workflow.
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings
-	// the one there to the head of the issue's pull request, at every reviewer launch
-	// (workflowRuntime.ensureReviewClone); nil without a workflow.
+	// the one there to the head of the pull request of the reviewer's task (reviewHead), at every
+	// reviewer launch (workflowRuntime.ensureReviewClone); nil without a workflow.
 	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
-	// reviewHead is the head of an issue's pull request the store records, which a reviewer's
+	// reviewHead is the head of the reviewer's pull request as the store records it, which a reviewer's
 	// launch is given to review (workflowRuntime.reviewHead, specs.reviewHead), and which every
 	// send to a live reviewer, and every message held for one, is held to (supervise's
 	// Deps.ReviewHead); nil without a workflow.
-	reviewHead func(ctx context.Context, issue string) (string, error)
+	reviewHead func(ctx context.Context, issue string, token claim.Token) (string, error)
 	// owner is the architect that owns a claim on an issue that is not its tree's root, read from
 	// the claims the store records at each launch (workflowRuntime.owningArchitect), which the
 	// launch's addressing names; nil without a workflow.
@@ -1691,6 +1692,8 @@ type plan struct {
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
 	// tree closes.
 	stepStands           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
+	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
@@ -2807,6 +2810,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Secrets:                   p.secretsEnroller,
 		Registrar:                 p.secretsRegistrar,
 		StepStands:                p.stepStands,
+		WaitHolds:                 p.waitHolds,
+		WaitTaskCurrent:           p.waitTaskCurrent,
 		LookHolds:                 p.lookHolds,
 		RetroWakeHolds:            p.retroWakeHolds,
 		RetroAfterCloseHolds:      p.retroAfterCloseHolds,
@@ -3855,6 +3860,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// of an issue's status to coordinate with, and the server takes a set of its own.
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
+	// The working copy a completion's remedy names is the one the engine's task text names
+	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
+	// branch.
+	var workingCopyArg func(record.Issue, string) string
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -3874,6 +3883,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		giveUps = replays
 		stateRun = workflow.stateRun
 		acceptance, issueLocks = workflow.engine, workflow.issueLocks
+		workingCopyArg = workflow.engine.WorkingCopyArg
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.
@@ -3929,6 +3939,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Experiments:        cfg.ExperimentsDeclared(),
 		ClaimReady:         claimReadyHook(keeper, claimReady),
 		HandoffCompleted:   handoffCompleted,
+		WorkingCopyArg:     workingCopyArg,
 		PromptAgents:       promptAgents(p.roleReferences),
 		CapabilityReported: s.capabilityReported,
 		RoleHoldersChanged: roleHoldersChanged,
@@ -4604,10 +4615,9 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 // serializedTx runs write in one Transact under the lock every fact applies under
 // (intake.SerializeFacts), so no fact applies with a copy of a record read before write wrote it
 // or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
-// (renamePass.write), the refresher's read of the live records (refreshLive) and the write of a
-// task's join conflicts (writeJoinConflicts). write runs on the transaction's context, where its
-// commit hooks register (store.OnCommit). A lock not taken is the error what names, wrapping the
-// lock's own.
+// (renamePass.write) and the refresher's read of the live records (refreshLive). write runs on the
+// transaction's context, where its commit hooks register (store.OnCommit). A lock not taken is the
+// error what names, wrapping the lock's own.
 func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {

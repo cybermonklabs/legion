@@ -53,6 +53,7 @@ type projectionStore struct {
 	// planTasks is the task of each issue that has plan rows at its generation, as
 	// record.Store.PlanTasksOf answers them.
 	planTasks []record.PlanTask
+	taskActs  map[string]map[string]record.RunningStep
 	// branchRefusals is the refusal of each issue's branch row at the generation it stands in, as
 	// record.Store.BranchRefusals answers them.
 	branchRefusals []record.BranchRefusal
@@ -66,6 +67,10 @@ func (s projectionStore) RankState(context.Context, pgx.Tx, string) (record.Rank
 
 func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.PlanTask, error) {
 	return s.planTasks, nil
+}
+
+func (s projectionStore) TaskActsOf(context.Context, pgx.Tx, string) (map[string]map[string]record.RunningStep, error) {
+	return s.taskActs, nil
 }
 
 func (s projectionStore) BranchRefusals(context.Context, pgx.Tx, string) ([]record.BranchRefusal, error) {
@@ -134,13 +139,11 @@ func (s projectionStore) EntryRuns(context.Context, pgx.Tx, []string) ([]record.
 	return s.runs.entries, nil
 }
 
-// PullRequestsOf is the pull request of each of issues this store holds, by issue, as the real
-// store reads them in one statement: an issue with none has no entry.
-func (s projectionStore) PullRequestsOf(_ context.Context, _ pgx.Tx, issues []string) (map[string]record.PullRequest, error) {
-	requests := make(map[string]record.PullRequest, len(issues))
+func (s projectionStore) ProjectionPullRequests(_ context.Context, _ pgx.Tx, issues []string) (map[string]record.ProjectedPullRequests, error) {
+	requests := make(map[string]record.ProjectedPullRequests, len(issues))
 	for _, issue := range issues {
 		if pr := s.pullRequests[issue]; pr != nil {
-			requests[issue] = *pr
+			requests[issue] = record.ProjectedPullRequests{Merge: pr}
 		}
 	}
 	return requests, nil
@@ -1568,7 +1571,7 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Status: "in_progress",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key,
 			Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: running,
-				Phase: at, Agent: claim.Agent(running)}},
+				Phase: at, Agent: claim.Agent(running), RunsAsAgent: claim.Agent(running)}},
 			ObservedStepRole: observed}
 	}
 	held := issue("LEGION-71", phase.Held, checker)

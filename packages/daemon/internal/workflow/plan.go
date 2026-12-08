@@ -27,25 +27,27 @@ func PlanID(issue string, generation uint64) string {
 	return uuid.NewSHA1(planRecordNamespace, []byte(fmt.Sprintf("%s/%d", issue, generation))).String()
 }
 
-// planNode is the plan node of issue's run: the plan w walks, as Dispatch records it under
-// the run's one id (PlanID). Its source is the version in force's (record.PlanVersion.Source):
-// owner, with the document and the version of it Legion took, or default, the project's default
-// steps, with neither. Its task is the run's one task, with its steps in order, each a role or
-// `role:key` (plan.Step.String), and the tasks it needs, each by the id register_plan resolved
+// planNode is the plan node of issue's run: the plan walks walk, one walk for each task of the plan
+// in task id order (walksOf), as Dispatch records it under the run's one id (PlanID). Its source is
+// the version in force's (record.PlanVersion.Source), which each walk carries: owner, with the
+// document and the version of it Legion took, or default, the project's default steps, with
+// neither. It holds each task of the plan, with its steps in order, each a role or `role:key`
+// (plan.Step.String), and the tasks it needs, each by the id register_plan resolved
 // (record.PlanTask.Needs), [] where it needs none: the one record of the needs that Dispatch
-// serves. The node is written at the start of the work and again, whole, at each later version
-// Legion takes (planGiven): Dispatch replaces all four fields for a version above the one it
-// holds. Both read w with its plan rows: the start's first step writes them (planFirstStep), and a
-// version taken is one. A run with no plan rows walks today's line, so its node is the task
-// default of today's steps (record.TodaysSteps), which needs none: a hand-over's carry of an orphan
-// that ran before plans (WritePlan).
-func planNode(issue record.Issue, w Walk) record.PlanRecord {
+// serves, which refuses a need naming a task the node does not hold. The node is written at the
+// start of work and again, whole, at each later version Legion takes. Both read every task's walk
+// with its plan rows. A run with no plan rows has the default task of record.TodaysSteps.
+func planNode(issue record.Issue, walks []Walk) record.PlanRecord {
 	node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: record.PlanSourceDefault}
-	needs := append([]string{}, w.Needs...)
-	if w.Version.Source == record.PlanSourceOwner {
-		node.Source, node.PlanDocument = record.PlanSourceOwner, &record.PlanDocument{ArtifactID: w.Version.ArtifactID, Version: w.Version.Version}
+	if len(walks) > 0 && walks[0].Version.Source == record.PlanSourceOwner {
+		version := walks[0].Version
+		node.Source, node.PlanDocument = record.PlanSourceOwner, &record.PlanDocument{ArtifactID: version.ArtifactID, Version: version.Version}
 	}
-	node.Tasks = []record.PlanRecordTask{{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}}
+	node.Tasks = make([]record.PlanRecordTask, len(walks))
+	for i, w := range walks {
+		needs := append([]string{}, w.Needs...)
+		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
+	}
 	return node
 }
 
@@ -209,15 +211,9 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // no plan from its owner (passOverOwners): version 0 of the source default, given now, with no
 // document and no giver, and one task, default, whose block names no steps and so runs the
 // project's default steps (Config.DefaultSteps), waiting at no act. Its steps are named from
-// earlier, every plan_steps row of the issue, and held, the lasting record of the names its keys
-// held (record.NameAgents), so a step keeps the name its place had and a name a key held stays
-// that key's, even after the rows of the key's plan went (an earlier owner's plan, or an owner's
-// plan the group passed over, at this first step, among them). The default steps cannot be refused
-// as an owner's version is: an agent whose name a key holds is given a name of its own instead, the
-// role with the first free number (record.NameAgents). Each start runs its step on the claim the
-// step runs as (record.StepRunClaim), which the design news follows
-// (record.RunningStep.RunsAsAgent). On an issue whose plans name no key, each
-// step is named for its role.
+// earlier plan steps, held key names and claim sessions (record.NameAgents). A retained key keeps
+// its name even when the earlier plan's rows went away. Another agent takes the first free
+// numbered role name instead. Starts use that stored name (record.StepRunClaim).
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
@@ -361,31 +357,31 @@ func listed(words []string, conjunction string) string {
 }
 
 // WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from the
-// walk of the task of its plan that merges (mergingScope), where the run's work starts: at the
-// run's move out of admitted (startReady at the gate's opening, which queues it on the walk of the
-// first task it starts, after that task's status, writePlanOn; and transition's TriggerGateOpened
-// for a run with no plan rows), after the first step has settled the plan (planFirstStep), and at a
-// hand-over's carry, which re-admits an orphan at a new generation in the phase it ran in elsewhere
-// (admit's readmit), so that run never leaves admitted, after the carry has written its plan rows
-// (record.Store.CarryPlan). A record key that is no issue key writes nothing (recordsSteps), and
-// reads no walk.
+// walk of each task of its plan (readWalks), where the run's work starts: at the run's move out of
+// admitted (startReady at the gate's opening, which queues it on the walks of the plan as the
+// first task it starts left them, after that task's status, writePlanOn; and transition's
+// TriggerGateOpened for a run with no plan rows), after the first step has settled the plan
+// (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation in
+// the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
+// carry has written its plan rows (record.Store.CarryPlan). A record key that is no issue key
+// writes nothing (recordsSteps), and reads no walk.
 func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
-	s, err := e.mergingScope(ctx, tx, issue)
+	walks, err := readWalks(ctx, e.store, tx, issue)
 	if err != nil {
 		return err
 	}
-	return e.writePlanOn(ctx, tx, issue, s.walk)
+	return e.writePlanOn(ctx, tx, issue, walks)
 }
 
-// writePlanOn is WritePlan on w, the walk of issue's run as its caller read it.
-func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
+// writePlanOn is WritePlan on walks, the walk of each task of issue's run as its caller read them.
+func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, planNode(issue, w))
+	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks))
 }
 
 // rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in

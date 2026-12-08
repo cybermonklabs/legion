@@ -39,6 +39,7 @@ const (
 	WakeFollowedTopic = "followed_topic"
 	WakeBackstop      = "backstop"
 	WakePause         = "pause"
+	WakeWaitTime      = "wait_time"
 )
 
 // RetroWakeWindow is how long after the last retro Legion ran after a close in a tree ended the
@@ -81,10 +82,14 @@ func RetroWakeHoldsSQL(root, now string) string {
 // read again.
 type IdleClaim struct {
 	// Token is the claim's token, which names its agent. The rule reads it to tell the worker of a
-	// role's step, the claim of the open run the role works (IdleView.Runs), from another claim of
-	// that role.
-	Token          claim.Token
-	Role           claim.Role
+	// step, as record.FillIdleClaims reads its stored run, from another claim of that role.
+	Token claim.Token
+	Role  claim.Role
+	// WorkTask, WorkRole and WorkPhase identify the work of this claim's open stored run. They
+	// are projections for the pod rules, not stored identities or another worker resolver.
+	WorkTask       string
+	WorkRole       claim.Role
+	WorkPhase      phase.Phase
 	State          supervise.ClaimState
 	PluginContract int
 	// HasProcess is whether the claim's row still records a locator, the process its role was
@@ -110,11 +115,14 @@ type IdleClaim struct {
 	// delivered serves that task's run and entry. Each is 0 for a claim that serves none.
 	ServingGeneration uint64
 	ServingEntry      int64
-	// RowEntry and RowCompleted are the claim's role's phases row: the entry it stands on and
-	// whether it records the role's completion (record.PhaseRow.Entry, record.PhaseRow.Completed),
-	// 0 and false where the role has no row.
+	// RowEntry and RowCompleted are the phases row of the step the claim runs, else its role's row
+	// now (record.FillIdleClaims): the entry it stands on and whether it records the role's
+	// completion (record.PhaseRow.Entry, record.PhaseRow.Completed), 0 and false where the role has
+	// no row.
 	RowEntry     int64
 	RowCompleted bool
+	// WaitStanding is read from this claim's stored run, never written on the claim.
+	WaitStanding bool
 	// MergeForwardHeld is whether a merge forward of the issue's pull request holds the claim's
 	// role at the phase the issue stands in (record.MergeForwardHolds).
 	MergeForwardHeld bool
@@ -166,12 +174,17 @@ type IdleClaim struct {
 }
 
 // ReadServing sets c's ServingGeneration and ServingEntry to what of, the claim c is read from,
-// serves while its issue stands at run generation in phase at (supervise.Claim.ServingAt): the
-// run and the entry the owed answer reads too. The store's idle view reads them so
-// (store's readIdleView), for the reminder hold (workflow's IdleRelease), and so does the backstop
-// of a released or pause-stopped worker (internal/daemon's getsBackstop).
+// serves for c.Role while its issue stands at run generation in phase at (supervise.Claim.ServingAt).
+// That is the role whose phases row supplies RowEntry, just as the owed and completion routes
+// compare the served entry with the row of the role whose step the claim works. The store's idle
+// view reads them so (store's readIdleView), for the reminder hold (workflow's IdleRelease), and so
+// does the backstop of a released or pause-stopped worker (internal/daemon's getsBackstop).
 func (c *IdleClaim) ReadServing(of supervise.Claim, generation uint64, at phase.Phase) {
-	c.ServingGeneration, c.ServingEntry = of.ServingAt(generation, at)
+	role := c.Role
+	if c.WorkTask != "" {
+		role = c.WorkRole
+	}
+	c.ServingGeneration, c.ServingEntry = of.ServingAt(generation, at, role)
 }
 
 // Live is whether the claim still holds its place in the pod: a failed, retired or already
@@ -359,16 +372,16 @@ func QueuedStartStandsSQL(row string) string {
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
-// StoppedColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld), the place it
-// stands at (record.TaskPlace's Kind and Position), and one plan step of the task: the step at the
-// place for a step, and for a retro and a merge the task's last step of the type implementation,
-// which runs its retro. That step's agent works a step and a retro. A merge is the merger's own,
-// which no plan step names, and its row carries the step for the one read of a merge as the retro:
-// a parent held for its children before both, which stands at its retro on every line
-// (record.RunningOf). Role, Key, Agent and At are that step's role, agent key, agent name and place
-// (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where the task has no
-// such step: a retro or a merge of a task with no step of the type implementation. It holds the
-// rows as the store keeps them and decides nothing: record.RunningOf reads the steps from them.
+// StoppedColumn, ActsColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld),
+// the place it stands at (record.TaskPlace's Kind and Position), and one plan step of the task:
+// the step at the place for a step, and for a retro and a merge the task's last step of the type
+// implementation, which runs its retro. That step's agent works a step and a retro. A merge is the
+// merger's own, which no plan step names, and its row carries the step for the one read of a merge
+// as the retro: a parent held for its children before both, which stands at its retro on every
+// line (record.RunningOf). Role, Key, Agent and At are that step's role, agent key, agent name and
+// place (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where the task
+// has no such step: a retro or a merge of a task with no step of the type implementation. It holds
+// the rows as the store keeps them and decides nothing: record.RunningOf reads the steps from them.
 type RunningRow struct {
 	Task     string `json:"task"`
 	Held     bool   `json:"held"`
@@ -401,6 +414,12 @@ func StoppedColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`)
 }
 
+// ActsColumn is RunningColumn's read of every task of the run that stands at an act, whatever its
+// state and its wait: a step that waits and a stopped one among them (record's TaskActsOf).
+func ActsColumn(key, generation string) string {
+	return stepsColumn(key, generation, `true`, `t.task`)
+}
+
 // AgentWaitersColumn is RunningColumn's read of the tasks of the run in the state running whose
 // step waits for its agent (plan_tasks.step_wait is agent) instead, the step that has waited
 // longest first: by the moment its wait began (plan_tasks.step_wait_since), then by task id
@@ -409,8 +428,8 @@ func AgentWaitersColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`)
 }
 
-// stepsColumn is the read RunningColumn, StoppedColumn and AgentWaitersColumn make, of the tasks
-// the SQL condition which names, over their alias t, in the SQL order order names.
+// stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
+// the tasks the SQL condition which names, over their alias t, in the SQL order order names.
 func stepsColumn(key, generation, which, order string) string {
 	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
@@ -424,8 +443,8 @@ func stepsColumn(key, generation, which, order string) string {
 		`and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)), '[]') end`
 }
 
-// DecodeRunning reads what RunningColumn and StoppedColumn answer: planned is false for NULL, a
-// run with no plan rows, and rows is the array otherwise, in its order.
+// DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
+// for NULL, a run with no plan rows, and rows is the array otherwise, in its order.
 func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {
 		return nil, false, nil
@@ -473,14 +492,6 @@ type IdleView struct {
 	LingerUntil *time.Time
 	Root        IdleRoot
 	Claims      []IdleClaim
-	// Runs is the claim of each open run of the issue (record.Run.Claim), keyed by the role that
-	// works it (RunRoleSQL), the first in task, kind and place order where a role works two, the
-	// order record.Store.OpenRuns reads them in; nil where the issue has none open. The worker of a
-	// role's step is read from it as every reader of a role's worker reads it, the claim of the open
-	// run the role works, where it is a claim of Project, else the role's own token: two claims of
-	// one issue can hold one role (the agent of a key on a step of another role, beside that role's
-	// own claim of an earlier version of the plan), and only one of them runs the role's step.
-	Runs map[claim.Role]claim.Token
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
@@ -580,15 +591,6 @@ type IdleView struct {
 	// (Standing.RetroHolds), and the idle release, not a close, stops the architect once its turn
 	// ends. The store's idle view fills it.
 	RetroHolds bool
-}
-
-// WorkerOf is the claim of role's open run where it belongs to Project, else the role's own token.
-func (v IdleView) WorkerOf(role claim.Role) (claim.Token, error) {
-	worker, works := v.Runs[role]
-	if of, named := worker.Project(); works && named && of == v.Project {
-		return worker, nil
-	}
-	return claim.NewToken(v.Project, v.Issue, role)
 }
 
 // IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person

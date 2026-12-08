@@ -121,9 +121,9 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 		must(t, err)
 		b, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "b")
 		must(t, err)
-		branchA, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, a.String())
+		branchA, err := records.AssignTaskBranch(ctx, tx, a)
 		must(t, err)
-		branchB, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, b.String())
+		branchB, err := records.AssignTaskBranch(ctx, tx, b)
 		must(t, err)
 		if branchA == branchB {
 			t.Fatalf("tasks a and b were both given %s, want a branch each", branchA)
@@ -216,7 +216,7 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 			issue.Key, int64(issue.Generation), b.String()); err != nil {
 			t.Fatalf("take b's branch off its row: %v", err)
 		}
-		replaced, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, b.String())
+		replaced, err := records.AssignTaskBranch(ctx, tx, b)
 		must(t, err)
 		if replaced == branchA || replaced == branchB {
 			t.Fatalf("b's next branch is %s, want one neither task held (a %s, b %s)", replaced, branchA, branchB)
@@ -246,9 +246,9 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1,
 			BlockText: "A task stopped before its first run.", State: record.TaskWaiting})
 		putPlan(t, tx, version, tasks, steps)
-		branch, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, "a")
-		must(t, err)
 		a, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "a")
+		must(t, err)
+		branch, err := records.AssignTaskBranch(ctx, tx, a)
 		must(t, err)
 		b, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "b")
 		must(t, err)

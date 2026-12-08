@@ -173,6 +173,7 @@ type Run struct {
 	StartTotals   *StartTotals
 	OwnerTold     OwnerTold
 	NoticeEndedAt time.Time
+	Wait          *RunWait
 }
 
 // ClaimOf is the claim that runs r, and true, where that claim is a claim of project, the project's
@@ -295,7 +296,7 @@ var runRole = pods.RunRoleSQL("step_starts")
 // alias, as runRole names it.
 var runColumns = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
-	owner_told_launch, owner_told_session, owner_notice_ended_at, ` + runRole
+	owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait, ` + runRole
 
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -910,10 +911,10 @@ func scanRun(row pgx.Row) (Run, error) {
 	var repo *string
 	var number *int
 	var at, ended *time.Time
-	var kept, totals []byte
+	var kept, totals, waiting []byte
 	if err := row.Scan(&run.Ref.task.issue, &generation, &run.Ref.task.id, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
-		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &launch, &run.OwnerTold.Session, &ended, &run.Role); err != nil {
+		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &launch, &run.OwnerTold.Session, &ended, &waiting, &run.Role); err != nil {
 		return Run{}, err
 	}
 	run.Ref.task.generation = uint64(generation)
@@ -936,6 +937,12 @@ func scanRun(row pgx.Row) (Run, error) {
 		run.StartTotals = new(StartTotals)
 		if err := json.Unmarshal(totals, run.StartTotals); err != nil {
 			return Run{}, fmt.Errorf("read the start totals of %s: %w", run.Ref.describe(), err)
+		}
+	}
+	if waiting != nil {
+		run.Wait = new(RunWait)
+		if err := json.Unmarshal(waiting, run.Wait); err != nil {
+			return Run{}, fmt.Errorf("read the declared wait of %s: %w", run.Ref.describe(), err)
 		}
 	}
 	return run, nil

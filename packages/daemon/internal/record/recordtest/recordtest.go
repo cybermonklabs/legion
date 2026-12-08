@@ -422,7 +422,7 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 		}
 	}
 	if place.Started() {
-		if _, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task.Task); err != nil {
+		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
 			return err
 		}
 	}

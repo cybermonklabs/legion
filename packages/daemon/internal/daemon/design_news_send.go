@@ -684,9 +684,11 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 // moveBackOf is the phases a move back of issue, standing in accepting, reaches, read from the
 // line of its task (workflow.MoveBackTargets over workflow.LineOf), which the answer of its news
 // names. It is the one reader of them for both forms that name that answer, the holder form and
-// the root architect's line for a member it answers itself. A line that holds no accepting, or no
-// phase before it that a move back reaches, is an error, so no news goes out with an answer that
-// names no move back.
+// the root architect's line for a member it answers itself. A task whose line holds no step before
+// its acceptance (a task that needs other tasks and runs `acceptance:owner` first) has none, and
+// its answer is the sign-off alone. A line that holds no accepting, or steps before it of which a
+// move back reaches none, is an error, so no news goes out with an answer for a phase the issue is
+// not in or one that names no move back.
 func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]phase.Phase, error) {
 	line, err := workflow.LineOf(ctx, records, tx, issue)
 	if err != nil {
@@ -733,9 +735,9 @@ func readMemberClaims(ctx context.Context, tx pgx.Tx, records record.Store, clai
 		case holder.Token == rootArchitect.Token:
 			told[key] = memberTelling{state: workflow.NewsYouAnswer}
 		case holder.Role == claim.RoleArchitect:
-			told[key] = memberTelling{state: holderTold(holder.Run, holder.Entry), architect: holder.Issue.Key}
+			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry), architect: holder.Issue.Key}
 		default:
-			told[key] = memberTelling{state: holderTold(holder.Run, holder.Entry)}
+			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry)}
 		}
 	}
 	return told, nil

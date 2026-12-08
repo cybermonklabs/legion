@@ -32,10 +32,10 @@ const stepWaitWaits = `select task || ' waits for ' || quote_literal(step_wait) 
 	', started for ' || quote_literal(start_reason) from plan_tasks where issue = 'LEGION-208' order by task`
 
 // 20261204000200 lets the step at a running task's place wait for its agent, since a moment, and
-// keeps the reason of a start of that step that waits for its agent. The database is one the
-// release before wrote, migrated through every version below this one (the newest of them
-// 20261204000100_task_held), with a plan written in that release's columns by plain SQL:
-// step_wait is unknown before the migration, which is what shows the fixture is the old shape. No
+// keeps the reason of a start of that step that waits for its agent. The test migrates through
+// stepWaitVersion-1, whose newest stamp is 20261204000100_task_held, and seeds a plan by plain SQL
+// in those columns. step_wait is unknown before the migration, which is what shows the fixture's
+// schema is below it. No
 // release before this one wrote a wait, so each task the migration finds, running, held and stopped
 // alike, keeps where it stands and reads no wait, no moment and no reason its start kept. A task as
 // the release before writes it (its record's PutPlan, which names none of the three columns) is
@@ -44,9 +44,9 @@ const stepWaitWaits = `select task || ' waits for ' || quote_literal(step_wait) 
 // gives, run after task a's step waited for its agent with a reason its start was given, drops the
 // three columns and deletes the version row, leaves each task where it stood, and the release
 // before's write of a task lands after it. Migrate then adds the columns again, with no wait on any
-// task. The way back runs again with no error, as each project's session of a rollback runs it:
-// where the columns are gone, and where plan_tasks is gone, which the way back of 20261117034837
-// drops.
+// task. The test reruns only this way-back block with its columns already gone, then after
+// dropping plan_tasks by plain SQL. These missing-object checks do not run a full release
+// rollback.
 //
 // The fault it catches is a column added with no default, which refuses the release before's write
 // of a task on a database the two releases share (its control: start_reason not null with no
@@ -101,9 +101,9 @@ func TestMigrationStepWaitLeavesEveryTaskWaitingForNothing(t *testing.T) {
 		t.Fatalf("the steps after the migration = %v, want %v: no release before this one wrote a wait", got, noWait)
 	}
 	for sql, constraint := range map[string]string{
-		`update plan_tasks set step_wait = 'join', step_wait_since = now() where task = 'a'`: "plan_tasks_step_wait_check",
-		`update plan_tasks set step_wait = 'agent' where task = 'a'`:                         "plan_tasks_step_wait_since_check",
-		`update plan_tasks set step_wait_since = now() where task = 'a'`:                     "plan_tasks_step_wait_since_check",
+		`update plan_tasks set step_wait = 'review', step_wait_since = now() where task = 'a'`: "plan_tasks_step_wait_check",
+		`update plan_tasks set step_wait = 'agent' where task = 'a'`:                           "plan_tasks_step_wait_since_check",
+		`update plan_tasks set step_wait_since = now() where task = 'a'`:                       "plan_tasks_step_wait_since_check",
 	} {
 		if err := exec(sql); !refusedBy(err, "23514", constraint) {
 			t.Errorf("%s = %v, want the check %s to refuse it (23514)", sql, err, constraint)
@@ -141,8 +141,8 @@ func TestMigrationStepWaitLeavesEveryTaskWaitingForNothing(t *testing.T) {
 		t.Fatalf("the steps after the roll forward = %v, want %v", got, want)
 	}
 
-	// The way back of 20261117034837 drops plan_tasks, and a project's session after the first
-	// runs this way back again once the table is gone.
+	// Drop this migration's columns again, then plan_tasks by plain SQL, and rerun the block.
+	// This checks the missing-table case without running the plan-tables way back.
 	if err := exec(wayBack); err != nil {
 		t.Fatalf("run the way back to drop the columns again: %v", err)
 	}
