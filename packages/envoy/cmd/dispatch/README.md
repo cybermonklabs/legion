@@ -7565,7 +7565,7 @@ Each item below names a path with its method and identity, then its purpose.
   Arm a fault on this process's writes of the document's next version and on their payments of the block index its latest version still owes (`docs.Service.WriteAfterPayingOwedBlockIndex`, Reference graph, above):
   `failed-payment` fails each pass that pays it once the pass has written the document's rows and before it commits, so the rows roll back and the write is refused `409 EARLIER_VERSION_INDEX_OWED`;
   `paid-inside` has the write open its transaction with no payment before it and pay from its read of the debt under the owner lock instead, inside that transaction, where the pool refuses the payment's first read (`store.ErrNestedAcquire`);
-  and `gone-on` lets the write go on over a payment that failed.
+  and `gone-on` lets the write go on over a pass that failed to pay.
   Faults armed for one document add up and stay armed until the process ends: `TestTheRoutesPayAnOwedVersionBeforeTheyWrite` arms `failed-payment` for one of its documents, and its two controls arm `paid-inside` for the edit route's document and `gone-on` beside `failed-payment`.
   `204` once armed, an armed fault included, `400 FAULT_INPUT` for another fault.
   Not mounted otherwise.

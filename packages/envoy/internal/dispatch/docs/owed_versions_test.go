@@ -33,7 +33,8 @@ const owedVersionsControlEnv = "DISPATCH_TEST_OWED_VERSIONS_CONTROL"
 
 // owedControl is a negative control of TestAnOwedVersionKeepsItsIndexWhenTheNextVersionIsWritten:
 // a mutant of the version write that the test builds from its own try of the write's transaction
-// (owedVersionsRig.write), never a mode of the write path it tests.
+// (owedVersionsRig.write), or, for owedControlGoneOn, a fault armed on the write path through its
+// test hook (FaultGoneOn).
 type owedControl string
 
 const (
@@ -118,9 +119,10 @@ func owedVersionMarkdown() string {
 // it; the document owes nothing; and its rows equal the paid-first document's. Each variant logs
 // the blocks of each version and how long the payment's pass held the document owner's lock.
 //
-// The negative controls run from owedVersionsControlEnv on the same build, each a mutant the test
-// builds of its own write (owedControl), and each must fail on a data assertion, never on a refusal
-// alone, at each of the words owedControlFailures names for it.
+// The negative controls run from owedVersionsControlEnv on the same build (owedControl): gone-on
+// arms a test hook of the write path (FaultGoneOn), and each other control is a mutant the test
+// builds of its own write. Each must fail on a data assertion, never on a refusal alone, at each of
+// the words owedControlFailures names for it.
 //
 // Each case of owedVersionRules, on a fresh document, holds one of the payment's rules, which its
 // function's comment states.
@@ -925,8 +927,7 @@ type owedVersionRule struct {
 	require func(t *testing.T, rig *owedVersionsRig)
 }
 
-// owedVersionRules are the cases of the payment's rules, each a subtest of
-// TestAnOwedVersionKeepsItsIndexWhenTheNextVersionIsWritten on a rig of its own.
+// owedVersionRules are the cases of the payment's rules.
 var owedVersionRules = []owedVersionRule{
 	{"a failed payment", requireAFailedPaymentRefusesTheWrite},
 	{"a write between the payment and the lock", requireAWriteBetweenThePaymentAndTheLockIsPaid},
@@ -1144,9 +1145,7 @@ func indexedVersionsOf(t *testing.T, rig *owedVersionsRig, document string) []in
 // The debt a write's payment kept is one document's: the read under the owner's lock of another
 // document that owes its index at the same version number answers owed (OwesBlockIndex), as it
 // must for an upload whose try finds, under its name, another document than the one its payment
-// kept. The case writes document b's version n of more than the bound's blocks, which owes its
-// index, and reads b under its owner's lock twice: with the debt of another document, a, at version
-// n kept, which must answer owed, and with b's own debt at n kept, which must answer not owed.
+// kept.
 func TestADebtKeptOfOneDocumentKeepsNoneOfAnother(t *testing.T) {
 	t.Parallel()
 	rig := newOwedVersionsRig(t, owedControlNone)

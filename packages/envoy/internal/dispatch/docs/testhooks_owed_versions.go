@@ -20,8 +20,8 @@ import (
 // their payments of the block index the document's latest version still owes
 // (ArmOwedVersionFaultForTest, which PUT /api/v1/artifacts/{id}/_test/owed-version-faults/{fault}
 // calls): the payment's failure, which a write must refuse; a write that pays inside its own
-// transaction; and a write that goes on over a payment that failed. A fault stays armed for its
-// document until the process ends, and the faults armed for one document add up.
+// transaction; and a write that goes on over a pass that failed to pay. A fault stays armed for
+// its document until the process ends, and the faults armed for one document add up.
 type OwedVersionFault string
 
 const (

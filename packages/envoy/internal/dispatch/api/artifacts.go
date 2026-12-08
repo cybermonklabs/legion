@@ -2146,7 +2146,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if _, held := specWriterDocumentName(artifact); held {
 		writer = s.specWriterOf(r, actor)
 	}
-	// The edit's transaction runs through docs.Service.WriteAfterPayingOwedBlockIndex.
 	if err := s.deps.Docs.WriteAfterPayingOwedBlockIndex(r.Context(), artifact.ID, func(kept docs.KeptDebt) string {
 		return s.applyEditsInTransaction(w, r, input, actor, personScoped, artifact, writer, release, kept)
 	}); err != nil {

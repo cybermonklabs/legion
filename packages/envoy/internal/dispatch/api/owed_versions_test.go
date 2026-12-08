@@ -149,13 +149,19 @@ func armOwedFault(t *testing.T, handler http.Handler, document string, fault doc
 	}
 }
 
-// owedLinesOf is each line of logs that holds message and names document, trimmed.
-func owedLinesOf(logs *storetest.LockedLog, message, document string) []string {
+// owedLinesOf is each line of logs that holds message, names document and holds each of fields,
+// each as a whole field of the line (artifact=<document>, version=2), trimmed.
+func owedLinesOf(logs *storetest.LockedLog, message, document string, fields ...string) []string {
 	var lines []string
 	for line := range strings.Lines(logs.Lines(message)) {
-		if strings.Contains(line, "artifact="+document) {
-			lines = append(lines, strings.TrimSpace(line))
+		held := strings.Fields(line)
+		if !slices.Contains(held, "artifact="+document) {
+			continue
 		}
+		if slices.ContainsFunc(fields, func(field string) bool { return !slices.Contains(held, field) }) {
+			continue
+		}
+		lines = append(lines, strings.TrimSpace(line))
 	}
 	return lines
 }
@@ -648,10 +654,10 @@ func (rig *owedRig) moveLiveTextAhead(t *testing.T, document string) {
 // service logged that a payment left version's debt because the live text is ahead of it.
 func (rig *owedRig) requireTheKeptPayment(t *testing.T, document string, version int) {
 	t.Helper()
-	skipped := owedLinesOf(rig.logs, owedLiveAheadLine, document)
-	if len(skipped) == 0 || !strings.Contains(skipped[0], "version="+strconv.Itoa(version)) {
+	skipped := owedLinesOf(rig.logs, owedLiveAheadLine, document, "version="+strconv.Itoa(version))
+	if len(skipped) == 0 {
 		t.Fatalf("no line of the document service says %q naming document %s and version %d, so no payment kept that version's debt, and the case proves nothing; its lines naming the document: %q",
-			owedLiveAheadLine, document, version, skipped)
+			owedLiveAheadLine, document, version, owedLinesOf(rig.logs, owedLiveAheadLine, document))
 	}
 	t.Logf("the payment kept version %d's debt: %s", version, skipped[0])
 }
@@ -790,9 +796,9 @@ func TestAWriteOverAnOwedDocumentWhoseLiveTextIsAheadGoesOnAndLogsTheSkip(t *tes
 				t.Errorf("the write goes on: %s answered %d (%s) and left version %d the latest, want %d and version 3 written over version 2's debt",
 					tc.name, answer.Code, answer.Body.String(), latest, tc.wantStatus)
 			}
-			if skipped := owedLinesOf(rig.logs, owedLiveAheadLine, document); len(skipped) == 0 || !strings.Contains(skipped[0], "version=2") {
+			if skipped := owedLinesOf(rig.logs, owedLiveAheadLine, document, "version=2"); len(skipped) == 0 {
 				t.Errorf("the skip is logged: no line of the document service says %q naming document %s and version 2; its lines naming the document: %q",
-					owedLiveAheadLine, document, skipped)
+					owedLiveAheadLine, document, owedLinesOf(rig.logs, owedLiveAheadLine, document))
 			} else {
 				t.Logf("the skip is logged: %s", skipped[0])
 			}
@@ -884,7 +890,7 @@ func requireAPaidLandingAndTheWrite(t *testing.T, rig *owedRig, tc owedVersionWr
 		t.Logf("the landed version: the payments paid versions %v, each at its own number, and document_indexed_versions holds %v", paid, indexed)
 	}
 	raced, refusals := owedLinesOf(rig.logs, owedRacedLine, document), owedLinesOf(rig.logs, owedRefusedLine, document)
-	if len(raced) != 1 || !strings.Contains(raced[0], "attempt=1") || len(refusals) != 0 {
+	if len(raced) != 1 || len(owedLinesOf(rig.logs, owedRacedLine, document, "attempt=1")) != 1 || len(refusals) != 0 {
 		t.Errorf("the tries: %s rolled back %d tries (%q) and was refused %d times (%q), want two tries: the first rolled back, and the second wrote",
 			tc.name, len(raced), raced, len(refusals), refusals)
 	} else {
