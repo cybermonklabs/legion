@@ -92,19 +92,14 @@ func standing(issue record.Issue, atChecker bool) record.Issue {
 // the running step, which no phase of Legion's names (phase.RoleFor answers none for step):
 //   - a re-admission's promotion (startMidPhaseMembers) starts the checker of a member at step
 //     with its phase's work;
-//   - the roles a promotion brings back (promotedRoles) take the checker of a member at step and
-//     of one held from it, after Legion's six, so a checker that has run on a held member comes
-//     back with no task, as each role of Legion's that has run on a held member does;
+//   - a promotion brings back every stored claim (record.Store.IssueClaims), including a checker
+//     held from step or no longer working the member's current phase, beside Legion's own roles;
+//     only the worker of an open step receives that step's work;
 //   - the tick's silent list (silentWorkers, through phaseWorkersOf) names a silent checker of an
 //     issue at step, and the entry repair (owedEntryRoles, through the same selection) sends the
 //     checker of a slotted issue at step the work of the entry its phases row names;
 //   - the stalled-tree notice (stalledTreeReason) gives the checker the turn of a member at step
 //     and of one held from it, as it gives the tester the turn of a member at testing.
-//
-// The promotion of a member held from step is read through promotedRoles alone: the promotion
-// then starts that member's step record again (workflow.Engine.StartStepRecord), whose agent is
-// still read by phase (workflow's startAgent) and is none for step until the workflow's own task
-// reads the role there.
 func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 	t.Parallel()
 	t.Run("a promotion starts the checker", func(t *testing.T) {
@@ -126,26 +121,54 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		}
 	})
 
-	t.Run("the roles a promotion brings back", func(t *testing.T) {
+	t.Run("the stored claims a promotion brings back", func(t *testing.T) {
 		before := slices.Clone(claim.Roles)
-		withChecker := append(slices.Clone(claim.Roles), checker)
+		roles := append(slices.Clone(claim.Roles), checker)
 		for _, c := range []struct {
-			name   string
-			member record.Issue
-			want   []claim.Role
+			name     string
+			at       phase.Phase
+			heldFrom phase.Phase
+			planned  bool
 		}{
-			{"at step", standing(record.Issue{Phase: phase.Step}, true), withChecker},
-			{"held from step", standing(record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Step}}, true), withChecker},
-			{"at testing", standing(record.Issue{Phase: phase.Testing}, false), before},
-			{"held from testing", standing(record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}}, false), before},
-			{"at step with no plan rows", standing(record.Issue{Phase: phase.Step}, false), before},
+			{"at step", phase.Step, "", true},
+			{"held from step", phase.Held, phase.Step, true},
+			{"at testing", phase.Testing, "", false},
+			{"held from testing", phase.Held, phase.Testing, false},
+			{"at step with no plan rows", phase.Step, "", false},
 		} {
-			if got := promotedRoles(c.member); !slices.Equal(got, c.want) {
-				t.Errorf("%s: the roles a promotion brings back = %v, want %v", c.name, got, c.want)
-			}
+			t.Run(c.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				member := promoteMemberOfTasks(t, pool, func(t *testing.T, pool *pgxpool.Pool, key string) {
+					inTx(t, pool, func(tx pgx.Tx) {
+						ctx, records := context.Background(), record.NewStore()
+						issue, err := records.Issue(ctx, tx, key)
+						if err != nil || issue == nil {
+							t.Fatalf("read %s: %v", key, err)
+						}
+						issue.Phase = c.at
+						if c.heldFrom != "" {
+							issue.Hold = &record.Hold{From: c.heldFrom}
+						}
+						if err := records.PutIssue(ctx, tx, *issue); err != nil {
+							t.Fatalf("put %s at %s: %v", key, c.at, err)
+						}
+					})
+					if c.planned {
+						runAtCheckerStep(t, pool, key, 1)
+					}
+				}, roles...)
+				for _, role := range roles {
+					starts := roleStarts(t, pool, member, role)
+					work := c.at == phase.Step && c.planned && role == checker ||
+						c.at == phase.Testing && role == claim.RoleTester
+					if len(starts) != 1 || starts[0].Phase != c.at || (starts[0].Task != "") != work {
+						t.Errorf("the promotion's starts of %s's %s = %+v, want one at %s with work %t", member, role, starts, c.at, work)
+					}
+				}
+			})
 		}
 		if !slices.Equal(claim.Roles, before) {
-			t.Errorf("claim.Roles = %v after promotedRoles, want %v unchanged: promotedRoles must not mutate claim.Roles", claim.Roles, before)
+			t.Errorf("claim.Roles = %v after the promotion, want %v unchanged", claim.Roles, before)
 		}
 	})
 

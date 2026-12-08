@@ -83,7 +83,7 @@ import {
   LegionWaveReleaseResponse,
   legionStateMessage,
 } from "./legion-api";
-import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES } from "./legion-roles";
+import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
 
 test("a look's report names its check and carries no step's record or commit", () => {
@@ -551,14 +551,34 @@ test("every Go-written fixture parses to a value equal to the file", () => {
 
 // The populated state golden holds LEGION-220 with a start of `checker` that waits for its pod,
 // built before the deployment defined the role (the daemon's populatedOutbox), and LEGION-208 with
-// none: the key parses with its roles, and the issue no such start waits on carries no key.
-test("a served issue keeps the roles whose start waits for its pod", () => {
+// none: each start parses as its role and the token of the claim it starts, and the issue no such
+// start waits on carries no key.
+test("a served issue keeps each start that waits for its pod, by its role and its claim", () => {
   const state = fixture("state.json");
   expect(droppedFromState(state)).toBeUndefined();
   const issues = LegionStateResponse.parse(state).issues;
-  expect(issues["LEGION-220"]?.startWaitsForPod).toEqual(["checker"]);
+  expect(issues["LEGION-220"]?.startWaitsForPod).toEqual([
+    { role: "checker", token: roleToken("legion", "LEGION-220", "checker") },
+  ]);
   expect(issues["LEGION-208"]).toBeDefined();
   expect(issues["LEGION-208"]?.startWaitsForPod).toBeUndefined();
+});
+
+// A daemon below the start-wait token's entry, such as the release before it after a rollback,
+// serves each start of an issue's `startWaitsForPod` as its role alone, each role once
+// (`withoutStartWaitTokens` on that daemon's side). The state schema takes those bare roles as they
+// stand, so a plugin of this release still reads the whole state of that daemon.
+test("a served issue whose starts are bare roles still parses", () => {
+  const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const waiting = state.issues["LEGION-220"];
+  if (!Array.isArray(waiting?.startWaitsForPod)) {
+    throw new Error("state fixture lacks LEGION-220's startWaitsForPod");
+  }
+  waiting.startWaitsForPod = ["checker"];
+  expect(droppedFromState(state)).toBeUndefined();
+  expect(LegionStateResponse.parse(state).issues["LEGION-220"]?.startWaitsForPod).toEqual([
+    "checker",
+  ]);
 });
 
 // The drift gate on the bus's side: the payload of every envelope of a message golden parses to a
@@ -2778,6 +2798,22 @@ const CLOSE_WAIT = {
   unread: { cause: "no_read", since: "2026-11-27T06:00:00Z" },
 };
 
+test("an issue's checks carry each of its open production checks", () => {
+  const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const issue = state.issues["LEGION-207"];
+  if (issue === undefined || typeof issue.check !== "object" || issue.check === null) {
+    throw new Error("state fixture lacks LEGION-207's check");
+  }
+  const { check } = issue;
+  const older = { ...check, pullRequest: 1238, openedAt: "2026-09-22T07:40:12Z" };
+  issue.productionChecks = [older, check];
+  const parsed = LegionStateResponse.parse(state).issues["LEGION-207"];
+  expect(parsed?.productionChecks).toEqual([older, check]);
+  expect(parsed?.check).toEqual(check);
+  issue.productionChecks = [{ ...older, role: "" }, check];
+  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
+});
+
 // An issue whose work merged waits in `verifying` for what its close waits on, which the state
 // serves as `closeWait` (the verifying entry). No plugin code reads it (`LEGION_ANSWER_READS`),
 // so every member is optional, and none of its words is an enumeration: a state, an answer, a
@@ -2791,10 +2827,17 @@ test("an issue in verifying carries what its close waits on, every member option
     throw new Error("state fixture lacks LEGION-208");
   }
   waiting.phase = "verifying";
-  waiting.closeWait = structuredClone(CLOSE_WAIT);
+  const closeWait = {
+    ...CLOSE_WAIT,
+    productionChecks: [
+      { ...CLOSE_WAIT.production, openedAt: "2026-11-25T08:00:00Z" },
+      { generation: 3, merge: "second-merge", state: "open", openedAt: "2026-11-25T09:00:00Z" },
+    ],
+  };
+  waiting.closeWait = structuredClone(closeWait);
   const parsed = LegionStateResponse.parse(state);
   expect(parsed.issues["LEGION-208"]?.phase).toBe("verifying");
-  expect(parsed.issues["LEGION-208"]?.closeWait).toEqual(CLOSE_WAIT);
+  expect(parsed.issues["LEGION-208"]?.closeWait).toEqual(closeWait);
 
   const parses = () => LegionStateResponse.safeParse(state).success;
   waiting.closeWait = {};
@@ -2828,6 +2871,7 @@ test("an issue in verifying carries what its close waits on, every member option
     { nextChanges: -1 },
     { nextChanges: 1.5 },
     { production: { ...CLOSE_WAIT.production, generation: "3" } },
+    { productionChecks: [{ openedAt: "not a timestamp" }] },
     { beneath: [{ ...CLOSE_WAIT.beneath[0], key: "not an issue key" }] },
     { defects: [{ ...CLOSE_WAIT.defects[0], text: 7 }] },
     { unapproved: { ...CLOSE_WAIT.unapproved, checks: "c-removed" } },
@@ -3855,7 +3899,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand eight entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand nine entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
@@ -3868,8 +3912,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // serves each issue without its `startWaitsForPod` (`withoutStartWaitsForPod`); the roles of a
   // deployment's, entry 20261202111020's (`deploymentRolesContract`), which serves the state
   // golden's issues at step and its claims of a role of the deployment as a caller below that entry
-  // reads them (`belowDeploymentRoles`); and the slots-reading entry's, which takes off
-  // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`.
+  // reads them (`belowDeploymentRoles`); the start-wait token's, entry 20261203092931's
+  // (`startWaitTokenContract`), which serves each issue's `startWaitsForPod` as the roles of its
+  // starts (`withoutStartWaitTokens`), a list the start-waits-for-pod entry's band already leaves off
+  // below this caller; and the slots-reading entry's, which takes off `admission.slots`, `rank`,
+  // `rootRank`, and each slot's `state` and `since`.
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -3923,8 +3970,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // A caller below the P0 start's contract entry is served each issue without the two keys it
       // added (the daemon's `withoutResolvedPriority`), a caller below the repository correction's
       // entry without the four it added, a caller below the claim-left entry without its
-      // `claimLeft` (the daemon's `withoutClaimLeft`), and a caller below the start-waits-for-pod
-      // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`).
+      // `claimLeft` (the daemon's `withoutClaimLeft`), a caller below start-waits-for-pod without
+      // `startWaitsForPod`, and a caller below production-checks without its two lists.
       const {
         podHold: _podHold,
         priority: _priority,
@@ -3935,6 +3982,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangePending: _repoChangePending,
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
+        productionChecks: _productionChecks,
         startWaitsForPod: _startWaitsForPod,
         ...kept
       } = issue;
@@ -4994,7 +5042,16 @@ test("a claim, a registration and an operator's claim take a role of the deploym
     }).success
   ).toBeTrue();
   const stop = LegionStateResponse.shape.paused.unwrap().shape.waitsOn.element;
-  expect(stop.safeParse({ issue: "LEGION-241", role: "checker" }).success).toBeTrue();
+  expect(
+    stop.safeParse({
+      claim: "legion-legion-legion-241-checker",
+      issue: "LEGION-241",
+      role: "checker",
+    }).success
+  ).toBeTrue();
+  // `claim` is required: a stop served without it is refused, so the summary never reads an absent
+  // token (api/pause.go's PauseStopView.Claim has no omitempty).
+  expect(stop.safeParse({ issue: "LEGION-241", role: "checker" }).success).toBeFalse();
 
   expect(
     LegionClaimRequest.safeParse({ grantId: "grant-208", issue: "LEGION-209", role: "controller" })

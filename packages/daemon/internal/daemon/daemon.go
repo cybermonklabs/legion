@@ -4506,11 +4506,11 @@ func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue strin
 	return ids, err
 }
 
-func (s projectRecords) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, issue string) error {
-	if !s.ownsKey(record.OutboxKindCheckWake, issue) {
+func (s projectRecords) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check record.ProductionCheck) error {
+	if !s.ownsKey(record.OutboxKindCheckWake, check.Issue) {
 		return nil
 	}
-	return s.Store.DropUnfencedCheckWakes(ctx, tx, issue)
+	return s.Store.DropUnfencedCheckWakes(ctx, tx, check)
 }
 
 func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
@@ -4673,8 +4673,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	// The slots reading names the cap beside the slots in use, and reads each holder's roles
 	// through the statement the tick's own reading reads them through, the one that holds when a
-	// suspended or a retired claim stopped and what start of each role is on its way: each start
-	// row the outbox holds, a role's first included, and a released pod's wake
+	// suspended or a retired claim stopped and what start of each claim is on its way: each start
+	// row the outbox holds that names the claim, and a released pod's wake of it
 	// (record.Store.HolderClaims).
 	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken)
 	if err != nil {

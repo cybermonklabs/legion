@@ -44,6 +44,7 @@ export function goInDaemonModule(
   const directory = path.join(module, "cmd", "daemon-pane");
   // `go test` vets the package and runs its test binary in the package's own directory, which
   // only the overlay holds, so a test run makes that directory, empty, and removes it after.
+  // A partial source checkout may omit cmd/ when none of its sources are needed.
   const made = command === "test" && !existsSync(directory);
   try {
     const overlay = path.join(scratch, "overlay.json");
@@ -51,7 +52,7 @@ export function goInDaemonModule(
       Object.entries(files).map(([name, file]) => [path.join(directory, name), file])
     );
     writeFileSync(overlay, JSON.stringify({ Replace: replace }));
-    if (made) mkdirSync(directory);
+    if (made) mkdirSync(directory, { recursive: true });
     const go = ["go", command, "-overlay", overlay, "./cmd/daemon-pane", ...args];
     const result = Bun.spawnSync(go, {
       cwd: module,

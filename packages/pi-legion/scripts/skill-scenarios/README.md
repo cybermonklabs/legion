@@ -3,6 +3,10 @@
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
 `scored-job.sh` runs the owner-walk batch in a build Job.
 
+`daemon-pane.ts` runs the daemon's own functions through a Go overlay.
+For an overlay test, it creates a missing `cmd/daemon-pane` directory and its missing parents, so a partial source checkout can run it.
+It removes the empty test directory after the command ends.
+
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
