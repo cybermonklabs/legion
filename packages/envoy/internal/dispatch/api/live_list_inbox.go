@@ -41,12 +41,12 @@ const listInboxFloor = 2 * time.Second
 //   - issue: the event names an issue a listed ask is on, or, for an issue.updated whose changed
 //     holds closed_at, it reopens one in a project the reader sees;
 //   - document: the event names a document a listed ask is on, or the issue that owns it, which
-//     an event of an issue's document names in its place (events.Broker: one owner an event); a
-//     review of an issue's document names that issue, and moves the approval gate each row of the
-//     issue shows (approvalGate), whatever ask the review names;
-//   - project: the event names a project a listed ask is in: a move of its default assignee, or
-//     an update of the project, which moves the gated steps the approval gate of each of its rows
-//     shows;
+//     an event of an issue's document names in its place (events.Broker: one owner an event).
+//     A created primary or Verification document can fill an approval gate line
+//     (gateArtifactsTerms, approvalGate); an ordinary document's create cannot.
+//     A review of an issue's document moves the gate whatever ask the review names;
+//   - project: the event moves the default assignee or gated steps of a listed ask's project.
+//     A project.updated with absent or unreadable changed fields is kept for older writers;
 //   - own-snooze: the reader's own snooze or un-snooze (askSnoozeEvent);
 //   - none: no event of the type can move an Inbox row, for the reason its rule gives.
 //
@@ -78,7 +78,7 @@ var inboxMarkRules = map[string]inboxMarkRule{
 	"architecture.synced":                       {inboxRuleNone, "an architecture sync records its project's components, which no Inbox row shows"},
 	"artifact.approved":                         {inboxRuleDocument, ""},
 	"artifact.changes_requested":                {inboxRuleDocument, ""},
-	"artifact.created":                          {inboxRuleNone, "a new document holds no ask yet: an ask on it opens with an ask.opened of its own"},
+	"artifact.created":                          {inboxRuleDocument, ""},
 	"artifact.human_edited":                     {inboxRuleDocument, ""},
 	"artifact.removed":                          {inboxRuleDocument, ""},
 	"artifact.renamed":                          {inboxRuleDocument, ""},
@@ -278,6 +278,9 @@ func inboxTakesMark(view *listView, mark listMark) bool {
 			takes = inboxSetHolds(state.asks, key)
 		}
 	case inboxRuleIssue:
+		if mark.Type == "issue.updated" && !issueUpdateMovesInbox(mark.Changed) {
+			break
+		}
 		if mark.Type == "issue.updated" && changedHolds(mark.Changed, "closed_at") {
 			return inboxSeesProject(view, project)
 		}
@@ -286,11 +289,17 @@ func inboxTakesMark(view *listView, mark listMark) bool {
 			takes = inboxSetHolds(state.issues, key)
 		}
 	case inboxRuleDocument:
+		if mark.Type == "artifact.created" && !mark.GateDocument {
+			break
+		}
 		key = cmp.Or(mark.Document, mark.Issue)
 		if state != nil {
 			takes = inboxSetHolds(state.documents, mark.Document) || inboxSetHolds(state.issues, mark.Issue)
 		}
 	case inboxRuleProject:
+		if mark.Type == "project.updated" && !projectUpdateMovesInbox(mark.Changed) {
+			break
+		}
 		project = cmp.Or(mark.PayloadProject, project)
 		key = project
 		if state != nil {
@@ -333,6 +342,40 @@ func changedHolds(changed json.RawMessage, field string) bool {
 		return false
 	}
 	return slices.Contains(fields, field)
+}
+
+// projectUpdateMovesInbox skips only known fields that no Inbox read uses. Older writers carry
+// no changed list; an empty, malformed or unknown list cannot rule out a gated-steps update.
+func projectUpdateMovesInbox(changed json.RawMessage) bool {
+	var fields []string
+	if json.Unmarshal(changed, &fields) != nil || len(fields) == 0 {
+		return true
+	}
+	for _, field := range fields {
+		switch field {
+		case "key", "name", "open_asks", "default_repo", "proven_sessions", "rank_order", "created_at":
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// issueUpdateMovesInbox leaves out fields absent from the row, its priority, reach and gate.
+// Missing, malformed or unknown change metadata cannot rule out a visible change.
+func issueUpdateMovesInbox(changed json.RawMessage) bool {
+	var fields []string
+	if json.Unmarshal(changed, &fields) != nil || fields == nil {
+		return true
+	}
+	for _, field := range fields {
+		switch field {
+		case "status", "rank", "labels", "repo", "due_date", "components", "advances", "blocked_by", "external_links":
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // inboxRouteMoved answers, for roster, a listener answer the roster refresher read, whether an

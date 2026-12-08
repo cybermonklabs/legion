@@ -19,6 +19,7 @@ import type {
   PriorityUpdatedEventPayload,
   ProjectAccessChangedEventPayload,
   ProjectDefaultAssigneeUpdatedEventPayload,
+  ProjectUpdatedEventPayload,
   RepoProjectUpdatedEventPayload,
   SpecSourceUpdatedEventPayload,
 } from "./dispatch-api-core";
@@ -120,7 +121,10 @@ interface DispatchEventBase {
 
 export type DispatchEvent =
   | (DispatchEventBase & { readonly type: "project.created"; readonly payload: Project })
-  | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "project.updated";
+      readonly payload: ProjectUpdatedEventPayload;
+    })
   /** A retained event: no build writes it now. The type stays for the events an earlier build
    *  stored, which a reader of the event log still reads. */
   | (DispatchEventBase & {

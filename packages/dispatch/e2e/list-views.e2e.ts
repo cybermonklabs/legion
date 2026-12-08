@@ -44,6 +44,8 @@ import {
   listAgents,
   patchIssue,
   putProjectDefaultAssignee,
+  putProjectDefaultRepository,
+  putProjectProvenSessions,
   releaseEventWrite,
   rotateLiveSockets,
   setListSettings,
@@ -1379,8 +1381,8 @@ test("inbox: unseen project", async ({ browser }) => {
 
 // Fifty writes that can move no row - comments on an issue with no open ask, messages between
 // sessions and a document version with no ask - move the view's count of database reads by 0 and
-// send no frame.
-// SLOW(>=2s): fifty writes, then the window a mark of the last one would take.
+// send no frame. Unrelated project settings then get their own zero-read windows.
+// SLOW(>=2s): fifty writes and separate windows for the writes and each unrelated setting.
 test("inbox: writes that move no row", async ({ browser }) => {
   test.setTimeout(90_000);
   await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
@@ -1437,6 +1439,34 @@ test("inbox: writes that move no row", async ({ browser }) => {
     expect(writes).toBe(50);
     expect(still(await unmoved()), "reads or frames during the writes").toBe(true);
     await quietFor("the writes read nothing and send no frame", NO_READ_WINDOW_MS, unmoved, still);
+    for (const setting of [
+      {
+        name: "default repository",
+        write: async () => {
+          expect(await putProjectDefaultRepository("CORE", "acme/inbox-unrelated")).toEqual({
+            project: "CORE",
+            repo: "acme/inbox-unrelated",
+          });
+        },
+      },
+      {
+        name: "proven sessions",
+        write: async () => {
+          expect((await putProjectProvenSessions("CORE")).proven_sessions).toBe(true);
+        },
+      },
+    ]) {
+      const settingBefore = await readerReads("inbox", "database", { counted: true });
+      const settingFramesBefore = reader.frames.of("inbox").length;
+      await setting.write();
+      await quietFor(
+        `${setting.name} reads nothing and sends no frame`,
+        NO_READ_WINDOW_MS,
+        unmoved,
+        (seenNow) =>
+          seenNow.frames === settingFramesBefore && seenNow.reads === settingBefore
+      );
+    }
   } finally {
     await reader.context.close();
   }

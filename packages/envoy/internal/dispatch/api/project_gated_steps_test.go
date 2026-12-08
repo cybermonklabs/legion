@@ -373,10 +373,11 @@ func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
 		t.Fatalf("publish gated steps: status=%d body=%s", response.Code, response.Body.String())
 	}
 	event := lastProjectUpdate(t, database, "RANK")
-	wantKeys := []string{"created_at", "default_repo", "gated_steps", "key", "name", "open_asks", "proven_sessions", "rank_order"}
+	wantKeys := []string{"changed", "created_at", "default_repo", "gated_steps", "key", "name", "open_asks", "proven_sessions", "rank_order"}
 	if got := slices.Sorted(maps.Keys(event)); !slices.Equal(got, wantKeys) {
 		t.Errorf("project.updated keys = %v, want %v", got, wantKeys)
 	}
+	requireProjectChanged(t, event, "gated_steps")
 	if got := string(event["rank_order"]); got != `"board_rank_alone"` {
 		t.Errorf("project.updated rank_order = %s, want board_rank_alone", got)
 	}

@@ -236,7 +236,7 @@ export type ExternalLink = z.output<typeof ExternalLinkSchema>;
  *  writes it nowhere. */
 export type GatedStep = (typeof GATED_STEPS)[number];
 
-/** `project.created` and `project.updated` carry the project row itself. */
+/** The project row carried by `project.created`, before update-event metadata is added. */
 export const ProjectSchema = z
   .strictObject({
     key: z.string(),
@@ -263,6 +263,15 @@ export const ProjectSchema = z
     created_at: z.string(),
   })
   .readonly();
+
+/** `project.updated` keeps the project fields flat. `changed` names the JSON fields this write
+ *  moved: `gated_steps`, `default_repo` or `proven_sessions`. Older writers omit the list, so a
+ *  consumer that needs to rule out a field change must treat an absent list as unknown. */
+export const ProjectUpdatedEventPayloadSchema = ProjectSchema.unwrap()
+  .extend({ changed: z.array(z.string()).optional() })
+  .readonly();
+
+export type ProjectUpdatedEventPayload = z.output<typeof ProjectUpdatedEventPayloadSchema>;
 
 /** The `mapping` of a stored `settings.repo_project.updated` event. No current build writes
  *  these events. Dispatch keeps events from earlier builds as history. */

@@ -169,8 +169,10 @@ type relayedEvent struct {
 // payload's `login` and `project` as text. Cited is the asks the event's reference change names
 // (each entry of the payload's references_changed of kind ask, by its id, nil for none), whose
 // backlink count the write moved; CitedCut is whether that change cut asks past its limit
-// (references_changed_truncated_kinds names ask), so that it names fewer than it moved. Each
-// payload field reads as Postgres' ->> reads it, so a mark the read ahead read and one the
+// (references_changed_truncated_kinds names ask), so that it names fewer than it moved.
+// GateDocument says an artifact.created can fill an issue's approval gate, including an older
+// payload whose document role is decided by its slug (createdArtifactMovesInbox).
+// Each payload field reads as Postgres' ->> reads it, so a mark the read ahead read and one the
 // ordered feed built from the event are the same mark.
 type listMark struct {
 	ID                 int64
@@ -186,6 +188,7 @@ type listMark struct {
 	Login, PayloadProject    string
 	Cited                    []string
 	CitedCut                 bool
+	GateDocument             bool
 }
 
 // listAccessEvents are the event types that can move what a reader may see: a change of a
@@ -905,7 +908,10 @@ func (s *server) readMarksAhead(ctx context.Context, mark, limit int64, gaps []i
 			exists (select 1
 				from jsonb_array_elements(case when jsonb_typeof(e.payload->'references_changed_truncated_kinds') = 'array'
 					then e.payload->'references_changed_truncated_kinds' end) as cut (kind)
-				where cut.kind #>> '{}' = 'ask')
+				where cut.kind #>> '{}' = 'ask'),
+			case when e.type = 'artifact.created' then jsonb_build_object(
+				'primary', e.payload#>'{artifact,primary}', 'role', e.payload#>'{artifact,role}',
+				'slug', e.payload#>'{artifact,slug}', 'retired', e.payload#>'{artifact,retired}') end
 		from (
 			(select id from events where id > $1 order by id limit $2)
 			union all
@@ -925,13 +931,17 @@ func (s *server) readMarksAhead(ctx context.Context, mark, limit int64, gaps []i
 	for rows.Next() {
 		var row listMark
 		var changed []byte
+		var artifact []byte
 		if err := rows.Scan(&row.ID, &row.Type, &row.ActorKind, &row.ActorID, &row.OwnerSeq,
 			&row.Issue, &row.Document, &row.Project, &row.Ask, &changed, &row.Login, &row.PayloadProject,
-			&row.Cited, &row.CitedCut); err != nil {
+			&row.Cited, &row.CitedCut, &artifact); err != nil {
 			return nil, err
 		}
 		if changed != nil {
 			row.Changed = json.RawMessage(changed)
+		}
+		if row.Type == "artifact.created" {
+			row.GateDocument = createdArtifactMovesInbox(artifact, row.Issue)
 		}
 		found = append(found, row)
 	}
@@ -948,6 +958,9 @@ func markOf(event model.Event) listMark {
 	if event.IssueKey != nil {
 		mark.Issue = *event.IssueKey
 	}
+	if event.Type == "artifact.created" {
+		mark.GateDocument = mark.Issue != ""
+	}
 	if event.ArtifactID != nil {
 		mark.Document = *event.ArtifactID
 	}
@@ -963,6 +976,7 @@ func markOf(event model.Event) listMark {
 		Project    json.RawMessage `json:"project"`
 		References json.RawMessage `json:"references_changed"`
 		CutKinds   json.RawMessage `json:"references_changed_truncated_kinds"`
+		Artifact   json.RawMessage `json:"artifact"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
 		return mark
@@ -975,6 +989,9 @@ func markOf(event model.Event) listMark {
 	}
 	mark.Changed = payload.Changed
 	mark.Login, mark.PayloadProject = jsonText(payload.Login), jsonText(payload.Project)
+	if event.Type == "artifact.created" {
+		mark.GateDocument = createdArtifactMovesInbox(payload.Artifact, mark.Issue)
+	}
 	for _, element := range jsonElements(payload.References) {
 		var entry struct {
 			Kind json.RawMessage `json:"kind"`
@@ -991,6 +1008,33 @@ func markOf(event model.Event) listMark {
 		mark.CitedCut = mark.CitedCut || jsonText(kind) == "ask"
 	}
 	return mark
+}
+
+// createdArtifactMovesInbox keeps only creates that can fill an issue's approval gate.
+// documentPlays applies the same role and old-slug rule as gateArtifactsTerms. Missing or
+// malformed identity fields cannot prove an ordinary document, so they keep the mark.
+func createdArtifactMovesInbox(raw json.RawMessage, issue string) bool {
+	if issue == "" {
+		return false
+	}
+	var artifact struct {
+		Primary *bool  `json:"primary"`
+		Role    string `json:"role"`
+		Slug    string `json:"slug"`
+		Retired bool   `json:"retired"`
+	}
+	if json.Unmarshal(raw, &artifact) != nil || artifact.Primary == nil {
+		return true
+	}
+	if *artifact.Primary {
+		return true
+	}
+	if artifact.Role == "" && artifact.Slug == "" {
+		return true
+	}
+	return documentPlays(model.Artifact{
+		IssueKey: &issue, Role: artifact.Role, Slug: artifact.Slug, Retired: artifact.Retired,
+	}, model.ArtifactRoleVerification)
 }
 
 // jsonElements is the elements of raw where it is a JSON array, as jsonb_array_elements reads

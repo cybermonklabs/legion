@@ -446,6 +446,7 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 	for _, project := range []string{"PRIV", "HID"} {
 		accessChange(t, handler, inboxOther, accessHookInput{Op: accessHookVisibility, Project: project, Visibility: model.ProjectPrivate})
 	}
+	publishGatedSteps(t, handler, "TEST", []string{model.GatedStepCriteria, model.GatedStepSpec})
 
 	conn := newFakeLiveConn()
 	rig.subscribe(t, conn, inboxPerson(inboxReader), "i")
@@ -496,6 +497,14 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 			as(inboxReader, "retitle the issue", http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"title": "Child, renamed"}, http.StatusOK)},
 		{"an assignee move of a listed ask's issue", 1,
 			as(inboxReader, "assign the issue", http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"assignee": inboxOther}, http.StatusOK)},
+		{"a labels-only move of a listed ask's issue", 0,
+			as(inboxReader, "label the issue", http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"labels": []string{"inbox-rule"}}, http.StatusOK)},
+		{"a repository-only move of a listed ask's issue", 0,
+			as(inboxReader, "set the issue repository", http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"repo": "acme/widgets"}, http.StatusOK)},
+		{"a due-date-only move of a listed ask's issue", 0,
+			as(inboxReader, "date the issue", http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"due_date": "2030-01-02"}, http.StatusOK)},
+		{"a non-closing status move of a listed ask's issue", 0,
+			as(inboxReader, "start the issue", http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}, http.StatusOK)},
 		{"a claim of a listed ask's issue", 1, func(t *testing.T) {
 			requireStatus(t, "claim the issue", bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/claim", map[string]any{
 				"actor": claimActorBody("session-claimer", "Implementer"),
@@ -534,6 +543,34 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 		{"a review of the spec of a listed ask's issue", 1, func(t *testing.T) {
 			reviewDocument(t, handler, reviewed.PrimaryArtifactID, inboxReader, "approved", "")
 		}},
+		{"an ordinary document created on a listed ask's issue", 0, func(t *testing.T) {
+			artifact := createIssueDocument(t, handler, reviewed.Key, "notes.md", "# Notes\n\nAn ordinary document.\n")
+			if artifact.Primary || documentPlays(artifact, model.ArtifactRoleVerification) {
+				t.Fatalf("the ordinary document has a gate role: %+v", artifact)
+			}
+		}},
+		{"a project document created with the Verification slug", 0, func(t *testing.T) {
+			artifact := createProjectDocument(t, handler, "TEST", "verification.md", "# Verification\n")
+			if artifact.IssueKey != nil || documentPlays(artifact, model.ArtifactRoleVerification) {
+				t.Fatalf("the project document has an issue's gate role: %+v", artifact)
+			}
+		}},
+		{"a Verification document created on a listed ask's issue", 1, func(t *testing.T) {
+			artifact := createIssueDocument(t, handler, reviewed.Key, "verification.md", "# Verification\n\nCheck the work.\n")
+			if !documentPlays(artifact, model.ArtifactRoleVerification) {
+				t.Fatalf("the Verification document has no gate role: %+v", artifact)
+			}
+		}},
+		{"a write of the default repository of a listed ask's project", 0, func(t *testing.T) {
+			requireStatus(t, "set the default repository", dispatchRequest(t, handler, http.MethodPut,
+				"/api/v1/projects/TEST/default-repository", map[string]any{"repo": "acme/project"}, inboxReader), http.StatusOK)
+			requireProjectChanged(t, lastProjectUpdate(t, rig.database, "TEST"), "default_repo")
+		}},
+		{"a write of proven sessions of a listed ask's project", 0, func(t *testing.T) {
+			requireStatus(t, "turn proven sessions on", dispatchRequest(t, handler, http.MethodPut,
+				"/api/v1/projects/TEST/proven-sessions", nil, inboxReader), http.StatusOK)
+			requireProjectChanged(t, lastProjectUpdate(t, rig.database, "TEST"), "proven_sessions")
+		}},
 		// A write of a project's gated steps appends project.updated, and moves the approval gate
 		// of each of its rows.
 		{"a write of the gated steps of a listed ask's project", 1, func(t *testing.T) {
@@ -546,26 +583,94 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 			accessChange(t, handler, inboxOther, accessHookInput{Op: accessHookAdd, Project: "HID", Kind: "person", Principal: inboxReader})
 		}},
 	} {
-		rig.clock.Advance(listInboxFloor)
-		before := rig.readsOf(t, inboxReader)
-		marked, moved := rig.marksOf(t, row.name, func() { row.write(t) })
-		if row.reads == 0 {
-			if marked > 0 || moved > 0 {
-				t.Errorf("%s marked %d views and moved %d subscriptions, want none", row.name, marked, moved)
+		t.Run(row.name, func(t *testing.T) {
+			rig.clock.Advance(listInboxFloor)
+			before := rig.readsOf(t, inboxReader)
+			marked, moved := rig.marksOf(t, row.name, func() { row.write(t) })
+			if row.reads == 0 {
+				if marked > 0 || moved > 0 {
+					t.Errorf("%s marked %d views and moved %d subscriptions, want none", row.name, marked, moved)
+				}
+			} else {
+				switch {
+				case moved > 0:
+					// The subscription moved to a view of the reader's new viewer, which reads at once.
+				case marked > 0:
+					rig.passQuiet(t)
+				default:
+					t.Fatalf("%s marked no view and moved no subscription, want the reader's view to read again", row.name)
+				}
+				rig.awaitReads(t, row.name, inboxReader, before+1)
 			}
-		} else {
-			switch {
-			case moved > 0:
-				// The subscription moved to a view of the reader's new viewer, which reads at once.
-			case marked > 0:
-				rig.passQuiet(t)
-			default:
-				t.Fatalf("%s marked no view and moved no subscription, want the reader's view to read again", row.name)
+			if got := rig.readsOf(t, inboxReader); got != before+row.reads {
+				t.Errorf("%s: the reader's view read %d times, want %d", row.name, got-before, row.reads)
 			}
-			rig.awaitReads(t, row.name, inboxReader, before+1)
+		})
+	}
+}
+
+func TestAnInboxViewKeepsProjectUpdatesWithUnknownChangedFields(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, changed string
+		takes         bool
+	}{
+		{"older writer", "", true},
+		{"null", "null", true},
+		{"empty list", "[]", true},
+		{"not a list", `"gated_steps"`, true},
+		{"mixed list", `["default_repo", 1]`, true},
+		{"null entry", `["default_repo", null]`, true},
+		{"unknown field", `["new_gate_setting"]`, true},
+		{"gated steps", `["gated_steps"]`, true},
+		{"default assignee", `["default_assignee"]`, true},
+		{"default repository", `["default_repo"]`, false},
+		{"proven sessions", `["proven_sessions"]`, false},
+		{"unrelated fields", `["key", "name", "open_asks", "default_repo", "proven_sessions", "rank_order", "created_at"]`, false},
+		{"gate and unrelated fields", `["default_repo", "gated_steps"]`, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			view := &listView{
+				reader: "person:" + inboxReader, reading: true,
+				state: &inboxViewState{projects: map[string]struct{}{"TEST": {}}},
+			}
+			mark := listMark{Type: "project.updated", Project: "TEST", Changed: json.RawMessage(row.changed)}
+			if got := inboxTakesMark(view, mark); got != row.takes {
+				t.Errorf("changed %s takes a mark = %t, want %t", row.changed, got, row.takes)
+			}
+			if !row.takes && len(view.pendingMarks) != 0 {
+				t.Errorf("unrelated fields queued %d marks during the read, want none", len(view.pendingMarks))
+			}
+		})
+	}
+}
+
+func TestAnInboxViewSkipsOnlyKnownUnrelatedIssueChanges(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		changed string
+		takes   bool
+	}{
+		{"", true},
+		{"null", true},
+		{`["repo", null]`, true},
+		{`["repo", 7]`, true},
+		{`["future_field"]`, true},
+		{`[]`, false},
+		{`["status", "rank", "labels", "repo", "due_date", "components", "advances", "blocked_by", "external_links"]`, false},
+		{`["title", "repo"]`, true},
+		{`["assignee"]`, true},
+		{`["parent"]`, true},
+		{`["route"]`, true},
+		{`["resolved_priority", "priority_from"]`, true},
+	} {
+		view := &listView{state: &inboxViewState{issues: map[string]struct{}{"TEST-1": {}}}, reading: true}
+		mark := listMark{Type: "issue.updated", Issue: "TEST-1", Changed: json.RawMessage(row.changed)}
+		if got := inboxTakesMark(view, mark); got != row.takes {
+			t.Errorf("changed %s takes a mark = %t, want %t", row.changed, got, row.takes)
 		}
-		if got := rig.readsOf(t, inboxReader); got != before+row.reads {
-			t.Errorf("%s: the reader's view read %d times, want %d", row.name, got-before, row.reads)
+		if !row.takes && len(view.pendingMarks) != 0 {
+			t.Errorf("changed %s queued %d marks during the read, want none", row.changed, len(view.pendingMarks))
 		}
 	}
 }

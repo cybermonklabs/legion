@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -669,6 +670,31 @@ func TestAMarkReadAheadIsTheMarkTheOrderedFeedBuildsOfTheSameEvent(t *testing.T)
 		}, func(mark listMark) bool {
 			return mark.Type == "settings.project_default_assignee.updated" && mark.PayloadProject == "TEST"
 		}},
+		{"a project's gated steps", func(t *testing.T) {
+			publishGatedSteps(t, handler, "TEST", []string{model.GatedStepSpec})
+		}, func(mark listMark) bool {
+			return mark.Type == "project.updated" && mark.Project == "TEST" && changedHolds(mark.Changed, "gated_steps")
+		}},
+		{"a project's default repository", func(t *testing.T) {
+			setDefaultRepository(t, handler, "TEST", "acme/widgets")
+		}, func(mark listMark) bool {
+			return mark.Type == "project.updated" && mark.Project == "TEST" && changedHolds(mark.Changed, "default_repo")
+		}},
+		{"a project's proven sessions", func(t *testing.T) {
+			as(t, "turn proven sessions on", http.MethodPut, "/api/v1/projects/TEST/proven-sessions", nil, http.StatusOK)
+		}, func(mark listMark) bool {
+			return mark.Type == "project.updated" && mark.Project == "TEST" && changedHolds(mark.Changed, "proven_sessions")
+		}},
+		{"an ordinary issue document create", func(t *testing.T) {
+			createIssueDocument(t, handler, issue, "notes.md", "# Notes\n")
+		}, func(mark listMark) bool {
+			return mark.Type == "artifact.created" && mark.Issue == issue && !mark.GateDocument
+		}},
+		{"a Verification document create", func(t *testing.T) {
+			createIssueDocument(t, handler, issue, "verification.md", "# Verification\n")
+		}, func(mark listMark) bool {
+			return mark.Type == "artifact.created" && mark.Issue == issue && mark.GateDocument
+		}},
 		{"a reference change that names an ask", func(t *testing.T) {
 			requireStatus(t, "cite the ask in a comment", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+other+"/comments", map[string]any{
 				"body": "Waiting on dispatch://" + issue + "/ask/" + ask + ".", "actor": sessionActor(),
@@ -724,6 +750,59 @@ func TestAMarkReadAheadIsTheMarkTheOrderedFeedBuildsOfTheSameEvent(t *testing.T)
 			}
 			t.Errorf("%s: no mark of the write's events holds what the row is about: %s", row.name, strings.Join(described, "; "))
 		}
+	}
+}
+
+func TestArtifactCreateMarksUseTheSameGateIdentityOnBothPaths(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createPlainIssue(t, handler, "TEST")
+	for _, row := range []struct {
+		name, payload string
+		gate          bool
+	}{
+		{"ordinary", `{"artifact":{"primary":false,"slug":"notes"}}`, false},
+		{"primary", `{"artifact":{"primary":true,"slug":"spec"}}`, true},
+		{"Verification role", `{"artifact":{"primary":false,"role":"verification","slug":"renamed"}}`, true},
+		{"old Verification slug", fmt.Sprintf(`{"artifact":{"primary":false,"slug":%q}}`, model.RoleDocumentSlugs[model.ArtifactRoleVerification]), true},
+		{"role overrides slug", fmt.Sprintf(`{"artifact":{"primary":false,"role":"plan","slug":%q}}`, model.RoleDocumentSlugs[model.ArtifactRoleVerification]), false},
+		{"retired old slug", fmt.Sprintf(`{"artifact":{"primary":false,"slug":%q,"retired":true}}`, model.RoleDocumentSlugs[model.ArtifactRoleVerification]), false},
+		{"missing metadata", `{}`, true},
+		{"missing primary", `{"artifact":{"slug":"notes"}}`, true},
+		{"missing role and slug", `{"artifact":{"primary":false}}`, true},
+		{"malformed primary", `{"artifact":{"primary":"false","slug":"notes"}}`, true},
+		{"malformed role", `{"artifact":{"primary":false,"role":7,"slug":"notes"}}`, true},
+		{"malformed artifact", `{"artifact":[]}`, true},
+		{"malformed payload", `[]`, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := newestCommittedEvent(t, database)
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			event, err := events.NewBroker().Append(t.Context(), tx, issueOwner(issue).event(
+				"artifact.created", model.Actor{Kind: "user", ID: inboxReader}, json.RawMessage(row.payload)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			ordered, ahead := marksBothWays(t, served, database, before)
+			if len(ordered) != 1 || ordered[0].ID != event.ID {
+				t.Fatalf("the ordered feed built %v, want event %d alone", ordered, event.ID)
+			}
+			mark := ordered[0]
+			read, found := ahead[event.ID]
+			if !found || !reflect.DeepEqual(mark, read) {
+				t.Fatalf("ordered %s, ahead %s (found %t)", describeMark(mark), describeMark(read), found)
+			}
+			if mark.GateDocument != row.gate {
+				t.Errorf("GateDocument = %t, want %t", mark.GateDocument, row.gate)
+			}
+		})
 	}
 }
 

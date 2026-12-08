@@ -10,6 +10,7 @@ import {
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
   ProjectSchema,
+  ProjectUpdatedEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
@@ -77,6 +78,7 @@ const PAYLOAD_TYPES = [
   "Project",
   "ProjectAccessChangedEventPayload",
   "ProjectDefaultAssigneeUpdatedEventPayload",
+  "ProjectUpdatedEventPayload",
   "ReferenceChangesPayload",
   "RepoProjectUpdatedEventPayload",
   "RoleUndeliveredEventPayload",
@@ -133,12 +135,11 @@ const CONSTANT_LIST_TYPES = [
  * moves one of those shapes fails the typecheck by that name; a new exception must pass that
  * assertion too.
  */
-const SCHEMA_DERIVATIONS = 76;
+const SCHEMA_DERIVATIONS = 77;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
- *  definition and the split declares none of them: a `project.*` event carries the project row a
- *  project read answers with. A schema of their own here would be the second spelling this test
- *  exists to refuse. */
+ *  definition and the split declares none of them. Project update metadata is declared
+ *  separately from that HTTP row. */
 const TABLE_PAYLOAD_TYPES = ["Project"];
 
 /** Every module of the split, as one text with its whitespace collapsed, so a declaration Biome
@@ -385,6 +386,28 @@ test("the project event schema reads both rank orders and accepts older events",
     expect(ProjectSchema.parse({ ...project, rank_order })).toEqual({ ...project, rank_order });
   }
   expect(ProjectSchema.safeParse({ ...project, rank_order: "unknown" }).success).toBe(false);
+});
+
+test("project update metadata preserves flat project fields and older payloads", () => {
+  const project = {
+    key: "ACME",
+    name: "Acme",
+    open_asks: 0,
+    gated_steps: ["spec"],
+    default_repo: "acme/widgets",
+    proven_sessions: false,
+    rank_order: "priority_first",
+    created_at: "2026-11-29T09:00:00Z",
+  };
+  expect(ProjectUpdatedEventPayloadSchema.parse(project)).toEqual(project);
+  for (const field of ["gated_steps", "default_repo", "proven_sessions"]) {
+    const payload = { ...project, changed: [field] };
+    expect(ProjectUpdatedEventPayloadSchema.parse(payload)).toEqual(payload);
+    expect(ProjectSchema.safeParse(payload).success).toBe(false);
+  }
+  for (const changed of [null, "gated_steps", ["default_repo", 1]]) {
+    expect(ProjectUpdatedEventPayloadSchema.safeParse({ ...project, changed }).success).toBe(false);
+  }
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {

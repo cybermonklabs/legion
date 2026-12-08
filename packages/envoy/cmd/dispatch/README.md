@@ -2415,9 +2415,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new outer-frame member is additive: the live socket (`/ws/live`) ignores a member the frame does not declare (`decodeSocketClientFrame`).
   Older, non-list view kinds also keep their tolerance of view members they do not read.
   List view members (`agents`, `credential_requests`, `inbox`) are an exception: a member the kind does not read is `INVALID_FRAME` naming that member, even when its value is `false` or `null`.
-  A new frame type or view kind degrades on build N, which answers it `INVALID_FRAME`:
+  A new frame type or non-list view kind degrades on build N, which answers it `INVALID_FRAME`:
   the page then closes the socket and reconnects with the backoff of a lost socket (`refused` in `web/src/api/live-socket.ts`), until it reaches a process that serves the frame.
-  For a list view (`agents`, `credential_requests`, `inbox`) refused so, the page also reads the view's route once for each run of refusals in a row, with no timer, so it shows the list while it reconnects; the first subscription a process takes ends the run.
+  For a list view (`agents`, `credential_requests`, `inbox`) refused `INVALID_FRAME`, the page keeps the socket and its other subscriptions open, reads that view's route once per run of refusals, and shows those rows as not current, with no timer.
+  It sends that list subscription no more on the same socket; it subscribes again on the next socket, and the next valid view frame ends the run.
   A scoped `agents` view reads `GET /api/v1/agents/states`, an `agents` view with `all: true` reads `GET /api/v1/agents`, and the other two kinds read `GET /api/v1/credential-requests?approver=me` and `GET /api/v1/inbox`, respectively.
   A list view refused `OAUTH_SCOPE_REQUIRED` is never subscribed again, since no reconnect changes the credential.
   A delivery or events view's subscribe frame's `resume` is also an exception to the ignoring:
@@ -7787,7 +7788,13 @@ Each item below names a path with its method and identity, then its purpose.
     `asks` is the Inbox's rows as `GET /api/v1/inbox` answers them with `Dispatch-Trees: 1`, as the browser asks, keyed by `id`, in the route's order, at most 500: the priority each ask's issue resolves to, none last, a person's turn before an agent's, the newest of the last reply and the ask itself first, then `id` descending.
     `total` counts every row, and each row passes `access.ItemOwnerClause` over its ask's issue and document for the reader, whether or not the route applies that clause yet.
     The view's read is the route's own statement with the bound, which takes only the id, issue, document and project of each row past it, so a write that moves a row from past the bound into the first page marks the view too, and the row it pushes out leaves.
-    An event marks a view only where it can move a row of it for its reader: an event of an ask the view lists, an ask opened or an issue reopened in a project the reader sees, a comment or follow of a listed ask, an event of the issue or the document that holds a listed ask (the quiet `issue.updated` a priority above that issue writes among them, and a review of one of that issue's documents, which moves the `approval_gate` each row of the issue shows), a move of the default assignee of a listed ask's project or an update of that project (`project.updated`, whose gated steps the `approval_gate` reads), the reader's own snooze, and any event whose reference change names an ask the view lists or cut asks past its limit, since a row shows its ask's backlink count; every other event reads nothing.
+    An event marks a view only where it can move a row of it for its reader: an event of a listed ask, an ask opened or an issue reopened in a project the reader sees, a comment or follow of a listed ask, or a change of the issue or document that holds one.
+    Issue updates whose `changed` fields are all absent from the row, its priority, reach and gate make no read; title, assignee, route, parent and effective-priority changes still mark it, including the quiet `issue.updated` a priority above the issue writes.
+    A document review or a created primary or Verification document can move the issue's `approval_gate`; an ordinary document's create makes no read.
+    A move of the project's default assignee or gated steps marks its listed asks.
+    Project updates carry a flat project row plus `changed`: `default_repo` and `proven_sessions` updates make no read, while `gated_steps` updates can change the gate.
+    An absent, malformed or unknown change list is kept conservatively.
+    The reader's own snooze and any event whose reference change names a listed ask or cut asks past its limit also mark the view, since a row shows its ask's backlink count; every other event reads nothing.
     A change of what readers may see (`project.access_changed`, `access_group.changed`, `project.created`) marks no view: Dispatch resolves each subscription's reader again, moves each whose viewer moved to the view of its new viewer, which reads at once where it is new, and ends with `ended` `dropped` each whose viewer it cannot read.
     While a process holds an `agents` or an `inbox` view, one roster refresher on that process reads the stored listener answer each time that answer is 5 s old by its `sent_at` (`routeRosterTTL`), and every 5 s on its own clock where the process reads no stored answer, and marks each `inbox` view one of whose rows names a route whose state moved; each of its reads while an `agents` view stands counts as one `listener` read of the `agents` kind.
     A view reads no sooner than 2 s after its last read began, so a committed write that moves a row reaches the tab within 5 s, also while another owner's event write stays open.
@@ -7991,7 +7998,7 @@ Each item below names a path with its method and identity, then its purpose.
   A token scoped to another project turns the setting on with the `PUT`, as the shared token does, and its `DELETE` needs the `person` scope, as every caller's does.
   A token scoped to one project gets `403 PROJECT_SCOPE` for a project that does not exist and for a private project that it does not name, with one message for both (the project check, above).
   Any other caller gets `404 PROJECT_NOT_FOUND` for a project that does not exist.
-  A write that finds the setting as it asks changes nothing and appends no event; a change appends `project.updated`, with the project row and its writer.
+  A write that finds the setting as it asks changes nothing and appends no event; a change appends `project.updated`, with the flat project row, `changed: ["proven_sessions"]` and its writer.
   The answer is the project as `GET /api/v1/projects` lists it.
   `dispatch project-update --project <KEY> --proven-sessions on|off` sends the `PUT` or the `DELETE`.
   Only the project's roll-out issue turns it on, once the project's daemon and pods write with tokens of their own: turned on before that, it stops every architect write and every role-holder publication on the shared token until a person turns it off, which costs time and loses no data.
@@ -8015,7 +8022,7 @@ Each item below names a path with its method and identity, then its purpose.
   An issue of the project resolves to the default when neither the issue nor an issue above it names a repository.
   `repo` is read by the rule that reads an issue's own repository, and stored in lower case with no `.git`, under its new name where a rename pair renames it away.
   The answer is `{project, repo}`, where `repo` is the default the project holds now, or `null` for none.
-  A write of the value the project holds already changes nothing and appends no event, and a change appends `project.updated` with the project row.
+  A write of the value the project holds already changes nothing and appends no event, and a change appends `project.updated` with the flat project row and `changed: ["default_repo"]`.
   A body without `repo`, or a `repo` that is not a repository GitHub could hold, is `400 INVALID_PROJECT` naming `repo`, and an unknown project is `404 PROJECT_NOT_FOUND`.
   The default belongs to the deployment, so a project-scoped credential is refused it with `403 PROJECT_SCOPE_DEPLOYMENT`, the project this path names included.
   It needs no `person` scope: the credential the deployment configured writes it, and so does a person.

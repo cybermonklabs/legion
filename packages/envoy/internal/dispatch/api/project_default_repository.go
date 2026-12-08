@@ -94,7 +94,7 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 // project key names in tx, answering the project as tx holds it after the write and the
 // project.updated event for the caller to publish once tx commits. The update names
 // `default_repo is distinct from $2`: a value the row holds already changes no row and answers no
-// event. A change appends project.updated with the project row, as the gated steps' publish does.
+// event. A change appends project.updated with the flat project row and changed ["default_repo"].
 // The row is read in the transaction that wrote it, so the event carries the row as this write
 // left it, and a key no project carries is 404 PROJECT_NOT_FOUND. repo is the value parseIssueRepo
 // read, under the name renamedRepo gives it.
@@ -123,7 +123,9 @@ func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, a
 	if written.RowsAffected() == 0 {
 		return project, nil, nil
 	}
-	event, err := s.appendEvent(ctx, tx, projectOwner(project.Key).event("project.updated", actor, project))
+	event, err := s.appendEvent(ctx, tx, projectOwner(project.Key).event("project.updated", actor, projectUpdated{
+		Project: project, Changed: []string{"default_repo"},
+	}))
 	if err != nil {
 		return model.Project{}, nil, err
 	}

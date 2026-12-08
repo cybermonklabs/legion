@@ -167,20 +167,16 @@ func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent
 
 // writeProjectGatedSteps stores steps as project's gated steps in tx where they differ from the
 // list the row holds, setting *project to the row as the write leaves it, and appends
-// project.updated, answering the event for the caller to publish once tx commits. A list the row
-// already holds writes nothing and answers no event. project names the project by its Key; the
-// row is read again here, under the owner lock, and an unknown project is 404 PROJECT_NOT_FOUND
-// before anything is written. PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps) and
+// project.updated with the flat row and changed ["gated_steps"], answering the event for the caller
+// to publish once tx commits. A list the row already holds writes nothing and answers no event.
+// project names the project by its Key; the row is read again here, under the owner lock, and an
+// unknown project is 404 PROJECT_NOT_FOUND before anything is written.
+// PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps) and
 // PATCH /api/v2/projects/{key} (patchProjectV2) write the list through it alike.
 func (s *server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor model.Actor, project *model.Project, steps []string) (*model.Event, error) {
-	// The project's owner lock before its row's update, as every projects writer takes them
-	// (createIssue, putProjectDefaultAssignee, lockEventOwner). Taking the row first and the lock
-	// at the append below waited, holding the row, on an issue create that holds the lock in its
-	// read phase and waits for the row to number the issue: the daemon publishes this list at
-	// every boot, beside the creates of the project's sessions, and Postgres broke that cycle by
-	// failing one of the two (`deadlock detected`, 500). The lock assigns no transaction id; the
-	// update is the first statement that writes, and one that finds the list unchanged writes
-	// nothing.
+	// Take the project's owner lock before its row lock, as createIssue does: reversing that
+	// order can deadlock with a create that holds the owner lock while numbering the issue.
+	// The lock assigns no transaction id; the update is the first statement that writes.
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project.Key)); err != nil {
 		return nil, err
 	}
@@ -204,7 +200,9 @@ func (s *server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor mo
 		return nil, nil
 	}
 	project.GatedSteps = steps
-	event, err := s.appendEvent(ctx, tx, projectOwner(project.Key).event("project.updated", actor, *project))
+	event, err := s.appendEvent(ctx, tx, projectOwner(project.Key).event("project.updated", actor, projectUpdated{
+		Project: *project, Changed: []string{"gated_steps"},
+	}))
 	if err != nil {
 		return nil, err
 	}
