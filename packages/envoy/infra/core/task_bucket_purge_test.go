@@ -13,6 +13,7 @@ import (
 )
 
 func TestTheDaemonUserPurgesAKeyOfTheTaskBucket(t *testing.T) {
+	t.Parallel()
 	daemonSeed, daemonKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	grant := core.DaemonPermissions()

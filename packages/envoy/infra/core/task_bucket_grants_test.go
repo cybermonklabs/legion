@@ -33,6 +33,7 @@ var taskBucketConfig = jetstream.KeyValueConfig{
 // every call on the bucket, each refusal read as the server's own permissions violation naming the
 // subject, not taken from a timeout.
 func TestTaskBucketGrantsOnAServer(t *testing.T) {
+	t.Parallel()
 	daemonSeed, daemonKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
