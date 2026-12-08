@@ -293,6 +293,8 @@ async function readTable(table: Locator): Promise<TableReading> {
         cells.map(({ paragraph }) => paragraph.getBoundingClientRect().width)
       );
       document.documentElement.removeAttribute(attribute);
+      // A collapsed border is shared, and a cell's border box holds half of it.
+      const shared = getComputedStyle(element).borderCollapse === "collapse" ? 2 : 1;
       const columns = first.map(({ cell, em24, style }, column) => {
         const cells = rows.map((row) => {
           const found = row[column];
@@ -301,8 +303,6 @@ async function readTable(table: Locator): Promise<TableReading> {
         });
         const widths = oneLines.map((row) => row[column] ?? 0);
         const padding = px(style.paddingLeft) + px(style.paddingRight);
-        // A collapsed border is shared, and the cell's border box holds half of it.
-        const shared = getComputedStyle(element).borderCollapse === "collapse" ? 2 : 1;
         const borders = (px(style.borderLeftWidth) + px(style.borderRightWidth)) / shared;
         return {
           content: cell.getBoundingClientRect().width - padding - borders,
@@ -506,15 +506,18 @@ async function seedWidePlaces() {
     spec: `${tables.join("\n\n")}\n`,
     title: "Tables with long text",
   });
-  const comments: string[] = [];
-  const threads: { reply: string; root: string }[] = [];
-  for (const { markdown } of WIDE_TABLES) {
-    comments.push((await createComment(issue.key, { body: markdown }, { login: "bob" })).id);
-    const root = await createComment(issue.key, { body: "Report on the work." });
-    const reply = await createComment(issue.key, { body: markdown, reply_to: root.id }, AGENT);
-    threads.push({ reply: reply.id, root: root.id });
-  }
-  return { comments, issue, reference, threads };
+  // A table's comment and its thread's root are independent writes; a reply waits for its root.
+  const posts = await Promise.all(
+    WIDE_TABLES.map(async ({ markdown }) => {
+      const [comment, root] = await Promise.all([
+        createComment(issue.key, { body: markdown }, { login: "bob" }),
+        createComment(issue.key, { body: "Report on the work." }),
+      ]);
+      const reply = await createComment(issue.key, { body: markdown, reply_to: root.id }, AGENT);
+      return { comment: comment.id, reply: reply.id, root: root.id };
+    })
+  );
+  return { issue, posts, reference };
 }
 
 /** Reads one of the wide tables at `where`: R1's reads, then its own shape's. */
@@ -542,7 +545,7 @@ test("a Markdown table with long text takes the width of the spec page, the Conv
   page,
 }, testInfo) => {
   await page.setViewportSize(WIDE);
-  const { comments, issue, reference, threads } = await seedWidePlaces();
+  const { issue, posts, reference } = await seedWidePlaces();
 
   await page.goto(`/issues/${issue.key}/spec`);
   await pinFontFaces(page);
@@ -573,18 +576,18 @@ test("a Markdown table with long text takes the width of the spec page, the Conv
 
   await page.goto(`/issues/${issue.key}/conversation`);
   for (const [at, wide] of WIDE_TABLES.entries()) {
-    const id = comments[at];
-    if (id === undefined) throw new Error(`no comment holds table (${wide.name})`);
-    const turn = await expandedComment(page, id);
+    const post = posts[at];
+    if (post === undefined) throw new Error(`no comment holds table (${wide.name})`);
+    const turn = await expandedComment(page, post.comment);
     await readWideTable(`Conversation (${wide.name})`, turn.locator(POST_TABLE), wide, testInfo);
   }
 
   await page.goto("/");
   for (const [at, wide] of WIDE_TABLES.entries()) {
-    const thread = threads[at];
-    if (thread === undefined) throw new Error(`no thread holds table (${wide.name})`);
-    await selectRow(page, replyRowId(thread.root));
-    const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${thread.reply}"]`);
+    const post = posts[at];
+    if (post === undefined) throw new Error(`no thread holds table (${wide.name})`);
+    await selectRow(page, replyRowId(post.root));
+    const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${post.reply}"]`);
     await readWideTable(`Inbox (${wide.name})`, turn.locator(POST_TABLE), wide, testInfo);
   }
 });

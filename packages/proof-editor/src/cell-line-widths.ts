@@ -10,52 +10,37 @@
  * CSS has no width that is "the one-line width, up to 24em" and leaves the column free to grow
  * past it in Chromium, WebKit and Firefox alike: a box at `width: max-content; max-width: 24em`
  * gives the column that narrowest width, and caps it there too. So each cell carries its one-line
- * width as a length, the custom property `--proof-cell-line`, which the page's rules cap: on the
- * cell itself in a body the page paints (`"body"`), and on a hidden, empty box at the end of each
- * cell in the editor (`"editor"`, drawn by `./cell-line-widths-plugin.ts`), since a host writes
- * nothing into the editor's own DOM.
+ * width as a length, which the page's rules cap. In a body the page paints (`"body"`) it is the
+ * custom property `--proof-cell-line` on the cell itself. In the editor (`"editor"`) it is the
+ * `width` attribute of an empty `<svg>` in a hidden box at the end of each cell, drawn by
+ * `./cell-line-widths-plugin.ts`: a host writes nothing into the editor's own nodes, and nothing
+ * in the editor's DOM carries a style attribute, which a browser extension that recolours pages
+ * rewrites there.
  *
- * The width is read from a copy of the cell's blocks, put inside the cell's box and drawn at
- * `width: max-content`, so the copy takes every rule the words take - a header's weight, a code
- * span's face, a reference's title and its own cap - and it is taken out again in the same frame,
- * before the page draws: no copy stays in the page, its text, a document or a clipboard. A cell
- * is read again when what it draws changes, when a face loads, and when its table changes size
- * with a font of its own or is drawn for the first time, never on a selection or a scroll. Every
- * read waits for the next animation frame, which comes before that frame's paint, and reads all
- * the cells waiting on the page with one layout. While the reader composes text in the editor,
- * its cells wait for the composition's end: nothing is put in the editor's DOM meanwhile.
+ * The width is read from a copy of the cell's blocks, put inside a hidden box in the cell and
+ * drawn at `width: max-content`, so the copy takes every rule the words take - a header's weight,
+ * a code span's face, a reference's title and its own cap - and it is taken out again in the
+ * same frame, before the page draws: no copy stays in the page, its text, a document or a
+ * clipboard. The look of the box and of a copy is the page's (`.proof-cell-line`,
+ * `.proof-cell-line-copy`), so neither carries a style attribute. A cell is read again when what
+ * it draws changes, when a face loads, and when its table changes size with a font of its own or
+ * is drawn for the first time, never on a selection or a scroll. Every read waits for the next
+ * animation frame, which comes before that frame's paint, and reads every waiting cell and its
+ * copies in one layout. While the reader composes text in the editor, its cells wait for the
+ * composition's end: nothing is put in the editor's DOM meanwhile.
  */
 
-/** The custom property that holds a cell's one-line width, in pixels. */
+/** The custom property a body's cell holds its one-line width in, in pixels. */
 const CELL_LINE = "--proof-cell-line";
 
-/** The class of the box a cell's copies are read in, which in the editor also holds the width. */
+/** The class of the hidden box a cell's copies are read in, which the editor draws at the end of
+ *  each of its cells. */
 export const CELL_LINE_CLASS = "proof-cell-line";
 
-/** The box a cell's copies are read in: no height, hidden, out of reach of a press or a
- *  selection, and the containing block of the copies, so a copy widens no scroll box while it
- *  is read. */
-const BOX_STYLE: Readonly<Record<string, string>> = {
-  "-webkit-user-select": "none",
-  display: "block",
-  height: "0",
-  overflow: "hidden",
-  "pointer-events": "none",
-  position: "relative",
-  "user-select": "none",
-  visibility: "hidden",
-};
+/** The class of a copy of a cell's block while it is read. */
+const COPY_CLASS = "proof-cell-line-copy";
 
-/** A copy of one of a cell's blocks: its words on one line, whatever the cell's width. */
-const COPY_STYLE: Readonly<Record<string, string>> = {
-  left: "0",
-  margin: "0",
-  "max-width": "none",
-  "min-width": "0",
-  position: "absolute",
-  top: "0",
-  width: "max-content",
-};
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 
 /** Where cells keep their one-line widths: in the cell of a body, in the editor's box. */
 type CellLineHost = "body" | "editor";
@@ -87,15 +72,23 @@ let wholes = new Set<HTMLTableElement>();
 let frame: number | undefined;
 let sizes: ResizeObserver | undefined;
 
-/** The hidden box a cell's copies are read in: the editor draws one at the end of each cell, and
- *  a body's cell gets one for the read alone. */
-export function cellLineBox(document: Document): HTMLElement {
+/** The hidden box a cell's copies are read in, which a body's cell gets for the read alone. */
+function cellLineBox(document: Document): HTMLElement {
   const box = document.createElement("span");
   box.className = CELL_LINE_CLASS;
   box.setAttribute("aria-hidden", "true");
-  for (const [name, value] of Object.entries(BOX_STYLE)) {
-    box.style.setProperty(name, value, "important");
-  }
+  return box;
+}
+
+/** The box the editor draws at the end of each cell: the hidden box, holding an empty `<svg>`
+ *  whose `width` attribute is the cell's one-line width, none until the cell is read, and which
+ *  the page's rules cap at 24em. A presentation attribute holds it, being no style attribute. */
+export function editorCellLineBox(document: Document): HTMLElement {
+  const box = cellLineBox(document);
+  const line = document.createElementNS(SVG_NAMESPACE, "svg");
+  line.setAttribute("width", "0");
+  line.setAttribute("height", "0");
+  box.append(line);
   return box;
 }
 
@@ -225,7 +218,7 @@ interface CellRead {
   readonly copies: readonly HTMLElement[];
 }
 
-/** Reads every waiting cell: which have a box, then each one's copies, in one layout, then
+/** Reads every waiting cell: puts its copies in, reads every cell and copy in one layout, then
  *  takes the copies out and writes each width that changed. */
 function readWaitingCells(): void {
   frame = undefined;
@@ -233,34 +226,20 @@ function readWaitingCells(): void {
   const tables = wholes;
   waiting = new Map();
   wholes = new Set();
-  const undrawn = new Set<HTMLTableElement>();
-  const drawn: [HTMLTableCellElement, CellLines][] = [];
+  const placed: CellRead[] = [];
   for (const [cell, lines] of cells) {
     if (!lines.live || !cell.isConnected) continue;
     if (lines.composing) {
       waiting.set(cell, lines);
       continue;
     }
-    // A cell with no box is hidden or skipped: nothing is put in it, and its table is read
-    // again once it is drawn.
-    if (cell.getBoundingClientRect().width === 0) {
-      const table = cell.closest("table");
-      if (table !== null) undrawn.add(table);
-    } else {
-      drawn.push([cell, lines]);
-    }
-  }
-  const placed: CellRead[] = [];
-  for (const [cell, lines] of drawn) {
     const box = lines.host === "body" ? cellLineBox(cell.ownerDocument) : editorBox(cell);
     if (box === undefined) continue;
     const copies: HTMLElement[] = [];
     for (const block of cell.children) {
-      if (block === box || block.classList.contains(CELL_LINE_CLASS)) continue;
+      if (block.classList.contains(CELL_LINE_CLASS)) continue;
       const copy = block.cloneNode(true) as HTMLElement;
-      for (const [name, value] of Object.entries(COPY_STYLE)) {
-        copy.style.setProperty(name, value, "important");
-      }
+      copy.classList.add(COPY_CLASS);
       copies.push(copy);
     }
     box.append(...copies);
@@ -270,19 +249,38 @@ function readWaitingCells(): void {
     }
     placed.push({ box, cell, copies, lines });
   }
-  // Every copy on the page is read in one layout, before any is taken out.
+  // One layout for every cell and copy on the page, read before any copy is taken out. A copy's
+  // used width, not its box on screen, so a transform on an ancestor (an opening dialog's scale)
+  // changes no width.
   const read = placed.map((placing) => {
-    const widths = placing.copies.map((copy) => copy.getBoundingClientRect().width);
-    return { ...placing, width: Math.max(0, ...widths) };
+    const widths = placing.copies.map(
+      (copy) => Number.parseFloat(getComputedStyle(copy).width) || 0
+    );
+    const drawn = placing.cell.getBoundingClientRect().width > 0;
+    return { ...placing, drawn, width: Math.max(0, ...widths) };
   });
-  for (const { box, cell, copies, lines, width } of read) {
+  const undrawn = new Set<HTMLTableElement>();
+  for (const { box, cell, copies, drawn, lines, width } of read) {
     for (const copy of copies) copy.remove();
     if (lines.host === "body") box.remove();
+    // A cell with no box is hidden or skipped: nothing is written, and its table is read again
+    // once it is drawn.
+    if (!drawn) {
+      const table = cell.closest("table");
+      if (table !== null) undrawn.add(table);
+      continue;
+    }
     // Up to the layout's own 1/64 px, never under it: a column at a cell's width fits its line.
     const length = `${Math.ceil(width * 64) / 64}px`;
-    const holder = lines.host === "body" ? cell : box;
-    if (holder.style.getPropertyValue(CELL_LINE) !== length) {
-      holder.style.setProperty(CELL_LINE, length);
+    if (lines.host === "body") {
+      if (cell.style.getPropertyValue(CELL_LINE) !== length) {
+        cell.style.setProperty(CELL_LINE, length);
+      }
+    } else {
+      const line = box.firstElementChild;
+      if (line !== null && line.getAttribute("width") !== length) {
+        line.setAttribute("width", length);
+      }
     }
   }
   for (const table of undrawn) readerOf.get(table)?.pending.add(table);
@@ -304,16 +302,12 @@ function readWaitingCells(): void {
 
 /**
  * Keeps the one-line width of each table cell under `root` on the page while `root` is drawn,
- * for the page's table rules, and answers the call that stops. A body (`"body"`, the default)
- * that holds no table when it is drawn is a no-op: a body that gains one is drawn again. The
- * editor (`"editor"`) is watched from its first draw, since a table can be typed into it.
+ * for the page's table rules, and answers the call that stops. Its observer reads each cell a
+ * change of `root` reaches and each table it adds, so one call serves every paint of a body
+ * (`"body"`, the default), and the editor (`"editor"`) from its first draw.
  */
 export function drawCellLineWidths(root: HTMLElement, host: CellLineHost = "body"): () => void {
-  if (
-    typeof requestAnimationFrame !== "function" ||
-    typeof MutationObserver !== "function" ||
-    (host === "body" && root.querySelector("table") === null)
-  ) {
+  if (typeof requestAnimationFrame !== "function" || typeof MutationObserver !== "function") {
     return () => {};
   }
   const lines: CellLines = {
@@ -349,7 +343,14 @@ export function drawCellLineWidths(root: HTMLElement, host: CellLineHost = "body
     observer.disconnect();
     root.removeEventListener("compositionstart", compose);
     root.removeEventListener("compositionend", compose);
-    for (const table of [...lines.tables]) forget(lines, table);
+    // Nothing of this root waits for a read once it stops, whoever else still draws.
+    for (const [cell, reader] of waiting) {
+      if (reader === lines) waiting.delete(cell);
+    }
+    for (const table of [...lines.tables]) {
+      wholes.delete(table);
+      forget(lines, table);
+    }
     roots.delete(lines);
     if (roots.size > 0) return;
     sizes?.disconnect();
