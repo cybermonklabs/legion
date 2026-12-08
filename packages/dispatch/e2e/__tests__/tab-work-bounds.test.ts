@@ -1466,6 +1466,11 @@ describe("a renderer crash", () => {
       crashWords(`${log}[7:7:1204/225041.1:FATAL:v8/src/heap/heap.cc:9] Check failed: heap.\n`)
     ).toBe("Check failed: heap.");
     expect(crashWords("[1204/225001.000001:WARNING:x.cc:1] nothing of a crash\n")).toBeNull();
+    expect(
+      crashWords(
+        "[1208/202916.000001:ERROR:content/browser/child_process_launcher_helper_linux.cc:123] Failed to adjust OOM score of renderer with pid 10622: Permission denied (13)\n"
+      )
+    ).toBeNull();
     expect(crashWords("")).toBeNull();
   });
 });

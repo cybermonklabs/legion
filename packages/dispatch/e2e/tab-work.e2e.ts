@@ -553,8 +553,8 @@ async function signInStep(
         await act();
         doing(`settling ${change}`);
         await tracker.settle(change);
-        // The change's span is a time the claim is about: each tab's check of a lost sign-in.
         doing(`watching ${change} for ${SIGN_IN_SPAN_MS / 1000} s`);
+        // The change's span is a time the claim is about: each tab's check of a lost sign-in.
         await sleep(SIGN_IN_SPAN_MS);
         doing(`settling after watching ${change}`);
         await tracker.settle(change);

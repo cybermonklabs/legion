@@ -1408,8 +1408,8 @@ export function withCrashes(
 }
 
 /** What a line of Chromium's log holds where a process died: V8's line of its heap running out,
- *  a fatal error or a failed check. */
-const CRASH_LINE = /v8_oom\.cc|OOM|FATAL|Check failed/u;
+ *  a fatal error or a failed check — never Linux's container warning on adjusting OOM score. */
+const CRASH_LINE = /v8_oom\.cc|javascript OOM|Out of memory|FATAL|Check failed/u;
 
 /** Chromium's words of a crash: the newest line of its log `text` that says why a process died,
  *  with the log's `[pid:tid:time:LEVEL:file:line] ` prefix stripped; null where no line says. */
