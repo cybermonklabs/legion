@@ -3255,6 +3255,7 @@ func TestDispatchPodWithAzureFederationMatchesGolden(t *testing.T) {
 // deployment, its quota, its query deployment, and its size, text version and floor, and the next
 // embedder signs in with the current embedder's keyless sign-in, which renders as without it.
 func TestDispatchPodWithNextEmbedderMatchesGolden(t *testing.T) {
+	t.Parallel()
 	m, err := runDispatch(t, dispatchNextEmbedderArgs(), true)
 	require.NoError(t, err)
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-next-embedder.golden")
@@ -3435,6 +3436,7 @@ func setDispatchInput(args *gcp.DispatchArgs, input, value string) error {
 // build of Dispatch has no Vertex AI client (dispatchHasAVertexClient), the component has no
 // Vertex AI input either, and the two Vertex AI renders are not run.
 func TestDispatchRendersEveryEmbedderInput(t *testing.T) {
+	t.Parallel()
 	for _, render := range dispatchEmbedderRenders {
 		vertex := slices.ContainsFunc(render.rows, dispatchEmbedderInput.vertex)
 		if vertex && !dispatchHasAVertexClient {
