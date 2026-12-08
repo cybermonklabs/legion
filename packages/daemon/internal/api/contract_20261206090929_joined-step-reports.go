@@ -21,7 +21,9 @@ package api
 // Deployment TypeReview roles keep the shared-copy adoption exemption and each works in its own
 // clone. The built-in reviewer keeps its path; custom review roles use validated _<role> siblings.
 // A task branch keeps its branch identity but uses the review role's private checkout, never a
-// writer's task working copy. Review-head reads carry the role and select its recorded StepTask PR.
+// writer's task working copy. Review-head reads carry the role and the claim's token: they read
+// the pull request of the task of the step the token's agent runs (Issue.StepOfClaimAgent), and
+// only where that step runs as the role.
 // LEGION_REVIEW_CLONE=1 is a runtime-owned pod signal by which the image's git wrapper applies the
 // review safety rule; role-init recognizes a review clone by its LEGION_WORKSPACE layout and checks
 // it against the step's role, LEGION_ROLE. An older daemon sends no signal; a new image still
