@@ -75,19 +75,30 @@ Its check run is `model-<id> / model-<id>`.
 The router's `changes` job runs it where Bazel reaches a target of its unit: the Go comparison targets hold the closure of the code its README names, and `//.github/ci/jobs:model-<id>_steps` holds the model's directory, its scripts, actions, tool pins and the files its reporting steps read.
 The job ends with the outcomes step and the results step below, and then the `ci-ok-report` step, as every job of `ci.yaml` does, and its `timeout-minutes` is its limit: the model's checks end within 5 minutes on the CI runner, and a model whose checks do not fit runs them as legs of a matrix, each a job within that limit.
 
-Each step of the job is one checker command and one check, with the `id:` `check-<check id>`, where the check id is `<id>-<what it shows>`, and the model's README gives the same command line; no other step's id begins `check-`:
+Each checker step has one `id:` of the form `check-<check id>`, where the check id is `<id>-<what it shows>`.
+It runs one checker command and reports one check result.
+The model's README gives the same command line, and no other step's id begins `check-`:
 
-- a Quint model: the typecheck; the model's own tests; the hold properties in one simulator run with a fixed seed; each violate property, and each witness as the run of its negation, in one simulator run that must find a violation; each temporal property in TLC, one run for each, apart from the model's invariants; each planted fault applied alone with `git apply`, which must give a violation of the property it names, and reverted; the hold properties in TLC; and each Go test that holds code to the model.
+- a Quint model: the typecheck; the model's own tests; the hold properties together with the violate properties that this run keeps, in one simulator run with a fixed seed; each violate property that this run breaks, and each witness as the run of its negation, in a separate simulator run that must find a violation; each temporal property in TLC, one run for each, apart from the model's invariants; the planted faults; the hold properties in TLC; and each Go test that holds code to the model.
+  The fixture applies each planted fault alone with `git apply`, checks the named property's violation, and reverts the patch.
+  Plan-workflow instead selects a fault with `DROP` in a fixed-action `quint test`.
+  A property-breaking fault's test fails unless its named property breaks.
+  Its README documents each fault with no breaking property as a missing property or a rule the spec does not need.
   Each of these Quint checks is one call of [`.github/scripts/quint-check.sh`](../../.github/scripts/quint-check.sh), the same for every Quint model, from the model's directory; no model keeps a copy of it or a script of its own.
   Its kinds are `typecheck`, which runs `quint typecheck`; `test`, `quint test` at a seed and a count of samples; `hold`, one `quint run --invariants …` of a list of properties, which passes only where the `status` of Quint's `--out` JSON is `ok`; `violate`, one `quint run --invariant …` of one property or expression, which passes only on `violation`, and with `--tlc-fallback`, where the simulator gives `ok`, which is no verdict, runs TLC's own command on the module transpiled with the same invariant, which passes only on TLC's exit 12; and `tlc`, TLC's own command on the module Quint transpiles, which keeps TLC's trace and passes only on TLC's exit 0 for `hold`, and for `violation` only on 12, an invariant broken, or with `--temporal` only on 13, a temporal property broken; every other exit fails the step and the script names it.
   The script runs TLC itself rather than through `quint verify --backend=tlc`, whose `--out` reads `violation` for TLC's exits 10 to 14, an assumption, a deadlock, a liveness or an assertion break as well as an invariant's.
   A model with a temporal property gives it a step of its own, the `tlc` kind with `--temporal`, whose config holds one `PROPERTY` line for the property and no `INVARIANT` line, so that a broken invariant cannot stand for it: `quint-check.sh tlc hold --temporal <model>.qnt "$RUNNER_TEMP/traces/<id>-<property>-tlc.json" <property>`, the script's path spelled from the model's directory as its other steps spell it, at the job's TLC bounds (`--heap`, `--workers`), and for a planted fault that must break it, `tlc violation --temporal` with the same arguments after the patch is applied.
   Such a step runs only in CI or in a build Job, after the step that starts the Apalache server, as every TLC step does.
   The script reads the `--out` of Quint's simulator because Quint exits 1 for a violation and for an error alike, prints the trace of a violation, and its header gives each kind's arguments, options and exit statuses.
+  A hold check reports the grouped property-list result and names the properties checked.
+  A successful conjunction certifies every listed property within that run's bounds.
+  A failed group keeps its counterexample trace but does not certify the other properties.
   A step before the first TLC step starts the pinned `apalache-mc server` on `localhost:8822`, where Quint looks for one before it starts its own.
 - a Lean model: `lake build`; its axioms check; each Go test that compares code with the model; each Go fuzz test for its fast fuzz time; and each mutant applied alone with `git apply` and reverted, whose patch's `# caught-by:` line names what must catch it.
 
-Each check step is one check of [`.dispatch/spec/models.yaml`](../../.dispatch/spec/models.yaml): a `type: check` node of that id that serves the model's `type: requirement` node there, with `procedure: program` and `test: {runner: models, selector: "<id> <check id>", job: model-<id> / model-<id>}`, whose `job` names the job as GitHub names its check run.
+Each check step is a check of `.dispatch/spec`: fixture and airlock use [models.yaml](../../.dispatch/spec/models.yaml), and plan-workflow uses [plan-workflow.yaml](../../.dispatch/spec/plan-workflow.yaml).
+Its `type: check` node serves the model's `type: requirement` node in that file, with `procedure: program`.
+Its `test: {runner: models, selector: "<id> <check id>", job: model-<id> / model-<id>}` names the job's check run without its matrix leg.
 The outcomes step, `id: outcomes` with `if: ${{ !cancelled() }}` and `env: STEPS: ${{ toJSON(steps) }}`, runs [`.github/scripts/model-outcomes.sh`](../../.github/scripts/model-outcomes.sh) `<id> 'model-<id> / model-<id>'`, whose header gives its rules: it writes one line, `<check id>=<outcome>`, for each check step, its outcome as GitHub gives it, and fails the job, after it writes them, where a check step that ran has no check there or a check there has no step.
 The results step, `Report the results of this job's spec checks`, runs [`.github/actions/dispatch-results`](../../.github/actions/dispatch-results/README.md) with `if: ${{ !cancelled() }}`, `continue-on-error: true` and `outcomes: ${{ steps.outcomes.outputs.outcomes }}`, so that Dispatch holds each check's result at the commit the job tested: a step's success is a pass, its failure a fail, and any other outcome, `skipped` and `cancelled` among them, a check that could not run.
 
@@ -96,23 +107,35 @@ Each leg's check run is `formal-models-deep / formal-models-deep (<id>-<part>)`.
 It runs on the daily schedule on `main`, and on a dispatch of a branch: `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true`, with `-f formal-models-models='<id> ...'` to run the parts of those models alone.
 No pull request or merge group runs it, and no merge waits for it.
 The target `//.github/ci/jobs:formal-models-deep_steps` holds what its legs read; its own job condition, not a changed path, selects the deep run.
-Each part's check step prints the model, the commit and its bounds, and is one checker command, or one call of `quint-check.sh`, at the model's deep bounds:
+Each part runs one or more checker steps at the model's deep bounds.
+Each step prints the model, commit and bounds, and runs one checker command or one call of `quint-check.sh`:
 
-- a Quint model's simulator part: the `hold` kind with no `--seed`. Quint 0.35.0 prints a run's seed only where the run finds a violation, so the script draws a new seed, prints it and hands it to `--seed`, and writes it to `GITHUB_OUTPUT` with the path of the trace it keeps on a violation: `$RUNNER_TEMP/traces/<id>-hold-<property>-<seed>.itf.json` for a part of one property, and `$RUNNER_TEMP/traces/<id>-hold-<seed>.itf.json` for a part of several, since one run of several does not say which broke.
+- the fixture's simulator part: the `hold` kind with no `--seed`.
+  Quint 0.35.0 prints a run's seed only where the run finds a violation.
+  The script draws a new seed, prints it, passes it to `--seed`, and writes it to `GITHUB_OUTPUT`.
+  On a violation it also writes the trace path: `$RUNNER_TEMP/traces/<id>-hold-<property>-<seed>.itf.json` for one property, or `$RUNNER_TEMP/traces/<id>-hold-<seed>.itf.json` for several.
+  Plan-workflow's simulator instead passes fixed seed `0x6542`, 2,000 samples and 60 steps.
 - a Quint model's TLC part: the `tlc` kind, TLC's own command, `java … tlc2.TLC`, on the module `quint compile --target=tlaplus` writes against the pinned `apalache-mc server` a step before it starts, with `-dumpTrace json` at the path the call names, such as `$RUNNER_TEMP/traces/<id>-hold-tlc.json`, since Quint's TLC path keeps no trace.
 - a Go fuzz test: `go test -fuzz` for its deep fuzz time, from the committed seeds and the corpus the part restores and, on `main`, saves with `actions/cache`.
 
 A part that fails keeps its trace, or the input a fuzz test failed on, as an artifact of the run named by the model, the property or fuzz test, and the seed, and fails the run, which is the alert.
 
-Each fixture or airlock part's one check step has the id `check-<id>-<part>`, and is the check `<id>-<part>` of `.dispatch/spec/models.yaml`, in the same form, whose `job` is `formal-models-deep / formal-models-deep`, the check run's name with no leg; a plan-workflow part runs several check steps, each a check of `.dispatch/spec/plan-workflow.yaml` (`tests/models/plan-workflow/README.md`, "The deep run's parts").
+Each fixture or airlock part's one check step has the id `check-<id>-<part>`, and is the check `<id>-<part>` of `.dispatch/spec/models.yaml`, in the same form, whose `job` is `formal-models-deep / formal-models-deep`, the check run's name with no leg.
+A plan-workflow part runs one or more check steps declared in `.dispatch/spec/plan-workflow.yaml` (`tests/models/plan-workflow/README.md`, "The deep run's parts").
 The job ends with the outcomes step and with the results step.
-The outcomes step runs the script with the leg's model and, for a fixture or airlock part, `--leg <id>-<part>`, so that it takes the leg's one check step alone and none of the other legs' steps, which the leg skips; for a plan-workflow part, it passes the leg and the suffix that the part's read step writes (`OUTCOMES_LEG` and `OUTCOMES_SUFFIX`, as `--leg` and `--suffix`), so that it takes that part's several check steps.
+The outcomes step runs the script with the leg's model and, for a fixture or airlock part, `--leg <id>-<part>`, so that it takes the leg's one check step alone and none of the other legs' steps, which the leg skips.
+For a plan-workflow part, it passes the leg and the suffix that the part's read step writes (`OUTCOMES_LEG` and `OUTCOMES_SUFFIX`, as `--leg` and `--suffix`), selecting that part's checker steps.
 
-The model's README names its kind (Quint or Lean), its protocol, its owner issue, the code paths it models, its properties with the kind of each (hold, violate, witness or temporal), its planted faults or mutants with the one property or theorem each must break, the Go tests that hold code to it, its deep parts, its bounds at each depth, and the exact commands of each step of its job.
-A model's commands and bounds are held in several places, and a change of a command or a bound changes each place that holds it: the steps of its job and its deep parts in `ci-job-models.yaml`; its README, which gives each check step line for line; each check's `procedure_text` in `.dispatch/spec/models.yaml`, which gives its bounds; the `BAZEL_TARGETS` of its units and the steps targets in `.github/ci/jobs/BUILD.bazel`, which hold what the steps read; and the sections of `.github/ci-notes/ci.md` on its jobs, which give its bounds.
+The model's README names its kind (Quint or Lean), protocol, owner issue, modeled code paths, properties and their kinds (hold, violate, witness or temporal), and planted faults or mutants.
+For each fault it names the property or theorem that must break, or documents the missing property or unnecessary rule, as plan-workflow does.
+It also names the Go comparison tests, deep parts, bounds at each depth, and exact commands of each checker step.
+A change to a command or bound updates every place that holds it: the job and deep parts in `ci-job-models.yaml`, the model's README, and each check's `procedure_text` in its declaration file.
+Fixture and airlock use `.dispatch/spec/models.yaml`; plan-workflow uses `.dispatch/spec/plan-workflow.yaml`.
+Update the units' `BAZEL_TARGETS` and steps targets in `.github/ci/jobs/BUILD.bazel` for changed reads, and the job's bounds in `.github/ci-notes/ci.md`.
 The README's "Deep parts" gives each part's check step as a block, line for line, as it gives the fast job's steps.
 
-A new model adds its job to `ci-job-models.yaml` under a `ci.yaml` job of its own in this form, with `BAZEL_UNIT` and `BAZEL_TARGETS`, its steps target, an output of the `changes` job and a line in `ci-ok`'s `needs:` ([joining a job to the router](../../docs/solutions/github/join-a-job-to-the-ci-router.md)), its deep parts as legs of `formal-models-deep`, whose steps gate on `matrix.part`, with what they read in that job's steps target and its model in the map of that job's outcomes step, its checks in `.dispatch/spec/models.yaml` in the same form, under a requirement node of its own, its README, and a line in the table above.
+A new model adds its job to `ci-job-models.yaml` under a `ci.yaml` job of its own in this form, with `BAZEL_UNIT` and `BAZEL_TARGETS`, its steps target, an output of the `changes` job and a line in `ci-ok`'s `needs:` ([joining a job to the router](../../docs/solutions/github/join-a-job-to-the-ci-router.md)), its deep parts as legs of `formal-models-deep`, whose steps gate on `matrix.part`, with what they read in that job's steps target and its model in the map of that job's outcomes step, its checks under a requirement node in `.dispatch/spec`, its README, and a line in the table above.
+Fixture and airlock declare their checks in `models.yaml`; plan-workflow declares its checks in `plan-workflow.yaml`.
 A Quint model's steps target reads `.github/scripts/quint-check.sh`, so a change to the script runs every Quint model's job, and `formal-models-deep`'s steps target names it among what its legs read.
 
 For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.

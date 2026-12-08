@@ -817,17 +817,15 @@ jobs:
       models: ${{ inputs.formal-models-models }}
       ref-is-main: ${{ needs.changes.outputs.ref_is_main }}
 
+  # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
   model-plan-workflow:
     needs: changes
     if: needs.changes.outputs.model_plan_workflow == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-models.yaml
     secrets: *dispatch_results_secret
     with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: model-plan-workflow
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 

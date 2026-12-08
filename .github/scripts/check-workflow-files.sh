@@ -104,10 +104,14 @@
 #      start and bun's exit status beside it; a step that uses `harness-pool.sh start` to start
 #      the wrapper with no later step that runs `harness-pool.sh wait`; a job with no step that
 #      uses ./.github/actions/bun-test-reports-upload after its last bun test ends (after the
-#      pool's next wait step for a run the pool starts); the first such upload step if its name
-#      is not "Keep the bun test reports", its `if:` is not `always()`, or its `check-run-id` is
-#      not `${{ job.check_run_id }}`; and, once such a job exists, that action's own
-#      upload-artifact step when it does not upload `bun-test-reports/` as
+#      pool's next wait step for a run the pool starts); the first upload step after those runs
+#      end if its name is not "Keep the bun test reports", its `check-run-id` is not
+#      `${{ job.check_run_id }}`, or its `if:` is neither `always()` nor exactly
+#      `always() && matrix.<key> == '<value>'`. The gated form requires every detected bun test
+#      step and its next pool wait to hold the same matrix comparison as a term joined only
+#      by `&&`, with no `||`. Upload steps before the runs end are not selected, and a correct
+#      later upload does not excuse an invalid first one after them. The rule also refuses
+#      that action's own upload-artifact step when it does not upload `bun-test-reports/` as
 #      `bun-test-reports-<check-run-id>` with its hidden files. A step's refusal names the file,
 #      job, step number and name, and line. An action's refusal names its file and line, or only
 #      its file if it cannot be read. The rule is

@@ -6,7 +6,9 @@ text:
   - Every production run checks only the approved text, which states root spec version 40.
   - Version 37 runs only in the fixed-action tests of findings 1 to 7; the four variants have no modules or executions, and their measured results and traces remain historical evidence in the model's README.
   - The modules of the plan workflow model and its generators typecheck, and their tests pass.
-  - Each planted fault removes one rule of the model, and its test fails unless the property that the fault names breaks.
+  - Each planted fault removes one rule of the model.
+  - Each fault with a named breaking property has a fixed-action test that fails unless that property breaks.
+  - For each fault with no breaking property, the README explains the missing property or the rule the spec does not need.
   - Each committed value of a corpus plan is the output of its script, and a test fails when a committed value differs from that output.
 ---
 type: check
@@ -52,13 +54,13 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-checks-typecheck-sim-deep
   job: model-plan-workflow / model-plan-workflow
-claim: Quint typechecks the deep simulator module, with its plans of at least twelve tasks and three levels of parts, with no error.
+claim: Quint typechecks the deep simulator module, including sim12 plans with at least twelve step-bearing tasks plus sub-owner and added tasks and three levels of parts, with no error.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
   - From the model's directory, run the shared Quint script with the kind typecheck on the deep simulator module.
   - The check passes only when Quint exits 0.
 failing_example:
-  - A generated plan of twelve tasks that gives a step a role that the plan form does not define.
+  - A generated plan with twelve base step-bearing tasks that gives a step a role that the plan form does not define.
 ---
 type: check
 id: plan-workflow-checks-test-workflow
@@ -87,7 +89,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-checks-test-faults
   job: model-plan-workflow / model-plan-workflow
-claim: Every test of the faults test module passes, so each planted fault breaks the property that it names by fixed actions, in the unreduced and in the reduced model.
+claim: Every test of the faults test module passes, with each property-breaking fault tested there breaking its named property by fixed actions in the unreduced and reduced model.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
   - From the model's directory, run the shared Quint script with the kind test on the faults test module.
@@ -171,7 +173,9 @@ type: requirement
 id: plan-workflow-properties-are-reported-for-each-text
 kind: property
 text:
-  - In the approved text only, each job reports every property's result over its exhaustive plans or its fixed-seed simulator samples, with each counterexample's trace in its log.
+  - In the approved text only, each job reports every property's result over its exhaustive plans or fixed-seed simulator samples, with each counterexample's trace in its log.
+  - Hold checks report a grouped conjunction result and name every property checked.
+  - A successful conjunction certifies all listed properties within that run's bounds. A failed group does not certify the other properties.
   - Each hold run checks the 19 hold properties together with all five formerly violate properties; the exhaustive lists and timeouts remain provisional until the changed approved model is measured.
   - The deep run checks the setups, all 16 shards of the family of INFRA-1232 normal's shape (16,377 plans), the corpus parts and the simulator; no known family-plan break has an expected-violation run.
   - A property that breaks in the approved text is a finding with its plan and trace; historical variant measurements do not prove the approved text.
@@ -596,7 +600,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-simulator-hold-approved
   job: formal-models-deep / formal-models-deep
-claim: The 19 hold properties and all five formerly violate properties hold in every run that the simulator samples from the deep simulator module of the approved text, with plans of twelve tasks and three levels of parts among them, at seed 0x6542 and 60 steps.
+claim: The 19 hold properties and all five formerly violate properties hold in every sampled run of the approved deep simulator module at seed 0x6542 and 60 steps, with sim12 plans of at least twelve step-bearing tasks plus sub-owner and added tasks and three levels of parts among its inputs.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
   - From the model's directory, run the shared Quint script with the kind hold on the deep simulator module.
@@ -1193,7 +1197,9 @@ id: plan-workflow-corpus-plans-are-checked
 kind: property
 text:
   - The deep run's exhaustive parts check each corpus plan whose exhaustive check fits a part's bound, at one failed report for each step, in the approved text only; each other corpus plan runs in the deep run's fixed-seed simulator as a finding.
-  - Each plan's job or part reports every property's result and each counterexample's trace; the README preserves historical variant results without running those texts again.
+  - Each plan's job or part reports every property's result and keeps each counterexample's trace, with each hold check naming its grouped property list.
+  - A successful conjunction certifies all listed properties within that run's bounds. A failed group does not certify the other properties.
+  - The README preserves historical variant results without running those texts again.
 ---
 type: check
 id: plan-workflow-corpus-infra4681-normal-approved
