@@ -4,7 +4,9 @@ import {
   type AgentStreamFrame,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
+  type EventType,
   type InboxThreadKind,
+  type PayloadOf,
   type paths,
 } from "@legion/contracts";
 import type { Cookie } from "@playwright/test";
@@ -247,11 +249,14 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
+/** `answer`, when given, reads the server's answer whatever its status, in place of the refusal
+ *  on a status that is not ok and the JSON body: `readAsTheTab` keeps a refusal as an answer. */
 async function request<T>(
   path: string,
   method: string,
   body?: object,
-  options: ApiOptions = {}
+  options: ApiOptions = {},
+  answer?: (response: Response) => Promise<T>
 ): Promise<T> {
   const as = options.as ?? "user";
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -279,11 +284,56 @@ async function request<T>(
     method,
   });
 
+  if (answer !== undefined) return answer(response);
   if (!response.ok) {
     throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
   }
 
   return (response.status === 204 ? undefined : await response.json()) as T;
+}
+
+/** An answer as a tab's viewer reads it: its status, and its body parsed where it is JSON and kept
+ *  as its text where it is not. */
+export interface TabAnswer {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+/** The headers of a tab's read that change what the server answers it: the display tree of every
+ *  stored text (`Dispatch-Trees`, which the page's client sends on every read, web/src/api/
+ *  client.ts) and a text route's asks (`DISPATCH_ASKS_HEADER`). */
+const TAB_READ_HEADERS = ["Dispatch-Trees", DISPATCH_ASKS_HEADER] as const;
+
+/**
+ * Reads `pathWithQuery`, the path and query a tab's own request carried, as `login`, with that
+ * request's `Dispatch-Trees` and `Dispatch-Asks` from `tabHeaders` (named in any case) and no other
+ * header of the tab's: not its conditional `If-None-Match`, which the server would answer 304 with
+ * no body, and not its cookie, which `login`'s own replaces. It answers whatever the server
+ * answered, a refusal included, and does not throw on one. The tab-work measure reads each shown
+ * read of a tab so, before and after each window (`e2e/tab-work/reads.ts`).
+ */
+export function readAsTheTab(
+  pathWithQuery: string,
+  login: string,
+  tabHeaders: Readonly<Record<string, string>>
+): Promise<TabAnswer> {
+  const headers: Record<string, string> = {};
+  for (const name of TAB_READ_HEADERS) {
+    const sent = Object.entries(tabHeaders).find(
+      ([header]) => header.toLowerCase() === name.toLowerCase()
+    );
+    if (sent !== undefined) headers[name] = sent[1];
+  }
+  return request(pathWithQuery, "GET", undefined, { headers, login }, async (response) => {
+    const text = await response.text();
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // An answer that is no JSON is kept as its text, which the compare reads as it is.
+    }
+    return { body, status: response.status };
+  });
 }
 
 // Every wrapper below names its route's own path pattern, and reads that route's path
@@ -1393,6 +1443,29 @@ export function disconnectLiveSockets(options: ApiOptions = {}) {
 /** Forces every open live socket closed with 4001, as its bounded age does. */
 export function rotateLiveSockets(options: ApiOptions = {}) {
   return post("/api/v1/live/_test/rotate", {}, { as: "agent", ...options });
+}
+
+/**
+ * `POST /api/v1/events/_test/publish`: appends one event of `type` with `payload` through the
+ * server's own event write, so the event log and the live feed carry it as they carry any event of
+ * that type, and answers `{id, seq, type}`. `owner` is the issue or the project that owns the
+ * event, or `null` for a type the server writes with no owner (`priority.updated`,
+ * `user_agent_state.updated` and the message events addressed to a session). The server refuses a
+ * payload its type's contract (`EVENT_PAYLOAD_CONTRACTS`) does not read. Test-only endpoint
+ * (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh); in two-process mode the round-robin
+ * proxy sends it to one process, since the event it writes reaches both processes' sockets.
+ */
+export function publishTestEvent<T extends EventType>(
+  type: T,
+  owner: { issue: string } | { project: string } | null,
+  payload: PayloadOf<T>,
+  options: ApiOptions = {}
+) {
+  return post(
+    "/api/v1/events/_test/publish",
+    { body: { ...owner, payload, type } },
+    { as: "agent", ...options }
+  );
 }
 
 /**

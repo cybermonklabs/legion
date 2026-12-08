@@ -1,7 +1,8 @@
 // Package rank creates sortable fractional keys for Dispatch issue ordering.
 package rank
 
-const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+// Alphabet is the base-62 digits of a key, in the byte order a key sorts by.
+const Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 // Between returns a base-62 key that sorts strictly after prev and strictly
 // before next. An empty bound is unbounded. When a byte-order midpoint digit
@@ -31,7 +32,7 @@ func Between(prev, next string) string {
 	prevDigit := digit(prev[common])
 	nextDigit := digit(next[common])
 	if nextDigit-prevDigit > 1 {
-		return prev[:common] + string(alphabet[(prevDigit+nextDigit)/2])
+		return prev[:common] + string(Alphabet[(prevDigit+nextDigit)/2])
 	}
 	return prev[:common+1] + after(prev[common+1:])
 }
@@ -42,8 +43,8 @@ func Between(prev, next string) string {
 // the alphabet's largest ("z", index 61) and roll over into a new digit.
 func after(prev string) string {
 	for i := range len(prev) {
-		if d := digit(prev[i]); d < len(alphabet)-1 {
-			return prev[:i] + string(alphabet[d+1])
+		if d := digit(prev[i]); d < len(Alphabet)-1 {
+			return prev[:i] + string(Alphabet[d+1])
 		}
 	}
 	return prev + "U"
@@ -55,9 +56,9 @@ func before(next string) string {
 	}
 	upper := digit(next[0])
 	if upper > 1 {
-		return string(alphabet[upper/2])
+		return string(Alphabet[upper/2])
 	}
-	return string(alphabet[0]) + before(next[1:])
+	return string(Alphabet[0]) + before(next[1:])
 }
 
 func digit(char byte) int {

@@ -5709,6 +5709,57 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v1/events/_test/publish": {
+      "post": {
+        "description": "Test hook: {type, issue?, project?, payload, actor?} appends one event of type, any type of DISPATCH_EVENT_TYPES, through the server's own event write, so the event log and the live feed carry it as any event of that type, and answers {id, seq, type}. It takes exactly one of issue and project, the owner of the event, or neither for priority.updated, user_agent_state.updated and the message events addressed to a session, and a payload its type's contract reads (packages/contracts/schemas/dispatch-event-payloads.schema.json); 400 EVENT_TYPE_INPUT, EVENT_OWNER_INPUT or EVENT_PAYLOAD_INPUT otherwise, and 404 ISSUE_NOT_FOUND or PROJECT_NOT_FOUND for an owner no row holds. It changes no row but the event, its owner's event bookkeeping and the event's display trees.",
+        "operationId": "postApiV1EventsTestPublish",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishTestEventInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishTestEventAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v1/events/log": {
       "get": {
         "description": "Page the whole event log by id, whatever owns each event (an issue, a document, a project or none): the events with id \u003e after (default 0), oldest first, at most limit (1 to 1000, default 1000). An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it. At a cut the route pages only the events written at or before the cut, and no page reaches past the largest id among them. A post deleted after the cut answers its own events with no body, as it does now. A preview of it that another post's event holds keeps its text. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /*/payload/referenced_by_count, /*/payload/revision, /*/payload/options/*/id, /*/payload/answer/id, /*/payload/body. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
@@ -33939,6 +33990,61 @@
         "required": [
           "node",
           "excerpt"
+        ],
+        "type": "object"
+      },
+      "PublishTestEventAnswer": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type"
+        ],
+        "type": "object"
+      },
+      "PublishTestEventInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "payload": {},
+          "project": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "payload"
         ],
         "type": "object"
       },

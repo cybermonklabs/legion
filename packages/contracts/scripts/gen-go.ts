@@ -201,6 +201,7 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderEventPayloadsSchema, renderEventPayloadsSchemaGo } from "./gen-go-event-payloads";
 import { renderDispatchTools } from "./gen-go-tools";
 
 type ScalarKind = "string" | "integer" | "boolean";
@@ -1784,6 +1785,7 @@ const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
+const eventPayloadsSchema = renderEventPayloadsSchema();
 
 const outputs = [
   {
@@ -1832,6 +1834,19 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
     rendered: renderDispatchFrameSchemaGo(dispatchFrameSchema),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../schemas/dispatch-event-payloads.schema.json"),
+    rendered: eventPayloadsSchema,
+    language: "json",
+  },
+  {
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/internal/contracts/dispatch_event_payloads_generated.go"
+    ),
+    rendered: renderEventPayloadsSchemaGo(eventPayloadsSchema),
     language: "go",
   },
   {

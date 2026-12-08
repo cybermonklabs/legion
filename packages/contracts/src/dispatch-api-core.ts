@@ -426,3 +426,18 @@ export const ProjectAccessChangedEventPayloadSchema = z
 export type ProjectAccessChangedEventPayload = z.output<
   typeof ProjectAccessChangedEventPayloadSchema
 >;
+
+/** `project.controller_changed`: the project's controller session moved from `previous_session`
+ *  to `session`, either null for none, at `written_at` (`projectControllerChange` in the Go
+ *  route). */
+export const ProjectControllerChangedEventPayloadSchema = z
+  .strictObject({
+    previous_session: z.string().nullable(),
+    session: z.string().nullable(),
+    written_at: z.string(),
+  })
+  .readonly();
+
+export type ProjectControllerChangedEventPayload = z.output<
+  typeof ProjectControllerChangedEventPayloadSchema
+>;

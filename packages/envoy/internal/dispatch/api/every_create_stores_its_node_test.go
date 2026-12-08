@@ -392,6 +392,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/signins/{id}/revoke":                                     noObject,
 	"POST /api/v1/live/_test/disconnect":                                   noObject,
 	"POST /api/v1/live/_test/rotate":                                       noObject,
+	"POST /api/v1/events/_test/publish":                                    noObject,
 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,

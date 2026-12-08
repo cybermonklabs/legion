@@ -99,6 +99,88 @@ A person runs these tools by hand:
   Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
   The command checks `/healthz` before it sends queries and reports separate keyword and whole-search timings.
 
+## Data layer census
+
+`bun run census:data` counts breaches of the web app's data layer with the TypeScript compiler API over the production files reached from `web/src/main.tsx` and the non-test files of `e2e/` (`fetch-to-dispatch` reads every `.ts` and `.tsx` file of `packages/dispatch`, tests and e2e specs included, outside `node_modules`, dot-directories, the build output `web/dist`, and Playwright's `e2e/test-results`, `e2e/__recordings__` and `e2e/__screenshots__`).
+`isTestOrFixturePath` in `web/scripts/data-census/program.ts` defines test and fixture paths.
+The runner names it excludes include:
+
+- `e2e/playwright.config.ts` and the project patterns in `e2e/configurations.ts`: `.e2e.ts` anywhere in the path.
+
+- The Playwright fixture configs in `e2e/__tests__/fixtures/`: `.fixture.ts` and `.e2e.ts` names.
+
+- Playwright's defaults: `.spec` and `.test` names.
+
+- `bun test` defaults: `.test`, `_test`, `.spec` and `_spec` names.
+
+It also excludes test-support directories, fixture names and `.d.ts` declarations, as the function's comment specifies.
+
+Where `tsconfig.json` is a solution of programs, as it is here, the census reads `web/src/main.tsx` under the program that lists it (`web/tsconfig.app.json`) and takes the non-test files of `e2e/` from the browser tests' program (`e2e/tsconfig.json`).
+It reads both under one checker, so it is UNKNOWN where the two programs check under different options, or where either program is missing; options that only say whether and where `tsc -b` writes, such as `composite` and `outDir`, do not count.
+
+```bash
+bun run census:data --group wire
+bun run census:data --group reads
+```
+
+- **Groups (`--group wire|reads`, required):** `wire` counts 12 breach kinds (`assertion-of-any-or-unknown`, `hand-written-wire-type`, `api-path-literal`, `e2e-api-route-literal`, `fetch-to-dispatch`, `client-route-method`, `api-types-export`, `tab-storage-shape-import`, `zod-import`, `ajv-import`, `api-types-file`, `hand-written-shapes-file`) plus the `fetch-url-not-read` inventory.
+  `reads` counts 6 breach kinds (`query-key-literal`, `api-singleton-import`, `event-refresh-rule`, `api-imports-feature`, `event-head-read`, `shared-worker`) plus the `timer-read` inventory (not a breach).
+- **Output:** the count of files read (`files read: …`); one line that says what a breach is (`breach: a place where the web app reads server data in a way that INFRA-7103 removes`); each hit of a breach kind, with its kind, file, line and symbol; one `count <kind> <n>: …` line for each kind of the group, which gives after the count the kind's sentence that says what it counts; and each inventory, `inventory <kind> (<n>): …` with its sentence, followed by its entries.
+  `--json` prints the report as one JSON object: the file counts (`filesRead`, `productionFilesCount`, `allPackageFilesCount`), `group`, `breach`, `exitCode`, each kind's entries in `hits`, the `fetch-url-not-read` entries in `fetchUrlNotRead` (with no sentence), and each kind's role, sentence and count in `kinds`.
+- **Exit codes:** `0` when no breach kind is above `0` (an inventory never counts); `1` when any breach kind is above `0`; `2` when the arguments are invalid, which prints `error: …` and the usage.
+  It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read, an OpenAPI document is missing or does not parse as a JSON object, an import failed to resolve, a project file it reads (`tsconfig.json`, or a file that one references or extends) cannot be read or parsed, or another step of the census throws, whose error message is then the reason.
+- **The counts of a pull request:** no file keeps the counts, and no test compares them with any.
+  Each pull request of INFRA-7103 shows the counts of the same two commands run in a checkout of its base and in its head.
+
+## Measuring a tab's work
+
+`bun run measure:tab-work` measures what five tabs of one reader cost the real server, for each event type of `DISPATCH_EVENT_TYPES`, and prints one `tab-work` line for each page.
+The tabs are A's issue page, the Inbox with its reading pane on one of A's asks, the board of project P, the agents page with one agent's view, and A's spec opened to read.
+Each window holds one event of its class, made by the product write that makes it or by the test hook that publishes an event of a given type, and a closing event on project M, which no tab shows.
+A window opens only once the measure's own subscription has received every event at or below the `event_head` that `GET /auth/whoami` answers just before it, and the tabs have flushed the work of each such event that reached that subscription after the clock last flushed, so that no earlier write's late event counts as the window's.
+A window that waits for this past 600 s is UNKNOWN, naming the first event the subscription did not receive or that the head could not be read.
+Every event above the head read just before the open was committed after that read, so it is in the window wherever the subscription received it, and a second event among them makes the window UNKNOWN.
+The reads an event changed are judged by the server's answers before and after the window, as the tab's viewer.
+
+```bash
+cd packages/dispatch
+run="$(mktemp -d "$TMPDIR/tab-work.XXXXXX")"
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  bun run measure:tab-work -- --shape ci --check requests,hidden,polls,lists,live,sign-in --out "$run/ci"
+```
+
+- `--shape ci|production|production-10x|empty` is the data shape of `e2e/shapes.ts`; `ci` when absent.
+- `--pages`, `--classes` and `--check` take comma-separated lists of pages, event types and bound groups (`requests`, `hidden`, `polls`, `lists`, `live`, `sign-in`, `sockets`); each is all of them when absent.
+- `--check` chooses the groups that decide the exit; every group that ran is printed.
+- `--out <dir>` is the run directory; without it the runner makes one under `$TMPDIR` and prints its path.
+- `--web <dir>` serves an already built `web/dist`, the base's for instance, and skips `build:web`.
+
+The runner builds the contracts and the web app, seeds a Postgres of its own under `$TMPDIR` (`DISPATCH_E2E_PG_BIN` names its binaries) with `dispatch-seed --counts`, starts one stack on it and runs `e2e/tab-work.e2e.ts` in Chromium.
+`bun run shapes:counts -- --shape <name> [--out <file>]` prints the resolved counts of a shape of `e2e/shapes.ts` as JSON, or writes them to `<file>`, the file `dispatch-seed --counts` reads.
+The runner exits 0 when every checked bound holds, 1 when one breaks, naming each breach, and 2 when a checked page, class or group counted nothing (UNKNOWN), and on a usage error, which includes a `DISPATCH_E2E_PROCESSES` other than `1` and a set `PLAYWRIGHT_BASE_URL`; an UNKNOWN whose one cause is a renderer crash of its own page that the run names as a breach exits 1, not 2.
+Uncounted list answers are UNKNOWN even beside counted answers for the same read, with a crash as their cause only when that crash prevented counting.
+The run captures original list response bodies through a dedicated page CDP Network session, with buffers bounded at 64 MiB per response and 128 MiB total per page; these limits do not allocate the buffers up front.
+It never repeats a request to count its answer.
+Buffer overflow, a failed body read or a body that holds no list leaves that original answer UNKNOWN; a later answer or crash cannot explain an earlier uncounted answer.
+A tab whose renderer crashes, which the run sees by Playwright's `page.on("crash")` alone, is a breach that names the page, the class or step and Chromium's own words: the run reads that tab no more, measures every other tab through every step and class, and prints each class and group the crashed tab could not then measure as UNKNOWN with that crash as its cause.
+A tab that, with no crash, receives no frame of a window's marker or no heartbeat in the time the run waits for one went silent: the run reads that tab no more but leaves it open.
+A tab whose renderer stops answering, with no crash, holds every call of the run's that waits on it, and each call of the page clock waits on every tab, so each such call after the load is bounded by the load's 600 s: where the bound passes, each tab that does not answer a probe of its own in 120 s stopped answering, and the run names it, where it stopped and the call, closes it and goes on, or fails naming the call where every tab answered.
+A tab that went silent or stopped answering breaks no bound: the run measures every other tab through every step and class, and prints each class and group that tab could not then measure as UNKNOWN naming where it was lost, with no crash as its cause, so the run exits 2.
+The `empty` shape holds no row, so its run is UNKNOWN and exits 2.
+The sign-in step runs its signed-out clock's 5 minutes in steps of 5 s and stops early once every settled signed-out tab has sent more than 1,000 `/auth/whoami` requests (the cap) or after 180 s of real time, and then reads each tab's count as a breach of at least that count that names where the clock stopped and why, or as UNKNOWN where the tab sent none.
+Its sign-out act accepts the one `window.confirm` the page asks while the act runs, which the page asks when another tab does not answer in 300 ms of real time what the sign-out would discard there (`OTHER_TABS_ANSWER_MS`); the `sign-in` group lists each confirm it accepted apart, as no breach, and the act dismisses any other dialog, so the step fails on it.
+The run directory holds `counts.json` and `subjects.json` (the shape and its rows), `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames, and the measure's own subscription).
+A run in a directory an earlier run wrote removes its `tab-work.jsonl`, `verdict.json` and `raw/` first.
+A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`e2e/signal-ignores.ts`), stops the stack, the runner's Postgres and the Playwright run before the runner ends.
+`e2e/tab-work/line.ts` says what each field of a line holds.
+
+Each `verdict.json` (version 2) holds a `run` object naming the checkout's `commit`, whether it was `dirty` (`"unknown"` where `git` is absent), and `web` (`"head build"` or the `--web` path).
+The git subprocesses that read `commit` and `dirty` ignore every inherited `GIT_*` variable, so they read this package's checkout.
+`bun run measure:tab-work:compare -- <run>/verdict.json [--against <other>/verdict.json]` prints a run's header, per-page totals, per-group counts, UNKNOWNs and grouped breaches, or its breach-by-breach difference against another run (normalizing UUIDs and `after=<digits>` in reads for the comparison while printing each breach's real read).
+
+A run at `production` or `production-10x` goes as a Job of the cluster's builds namespace, never in an issue pod, with the same command and counts: such a run beside other work in a pod's shared memory can end every process of the pod.
+A run in an issue pod is for `ci` and `empty` alone.
+
 ## Local instance
 
 `bun run dispatch:local`, from the repository root or from this package, brings up a seeded

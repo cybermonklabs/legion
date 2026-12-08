@@ -1,0 +1,1795 @@
+{
+  "between": "nothing",
+  "first": {
+    "body": [
+      {
+        "id": "92234cfa-1f73-4698-97c6-a657c12a16ac",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": "q1",
+        "block_artifact": {
+          "id": "3e15f91c-879d-49a5-8d80-dd2fde9410d9",
+          "slug": "spec",
+          "primary": true
+        },
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "kind": "question",
+        "question": "Which way does q1 settle?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 1,
+        "created_at": "2026-12-04T09:01:12.293054Z",
+        "referenced_by_count": 2,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which way does q1 settle?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Yes",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Yes"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "No",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "No"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "6b5a5455-9335-4f94-b0d6-d1948d2f3047",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": "q3",
+        "block_artifact": {
+          "id": "3e15f91c-879d-49a5-8d80-dd2fde9410d9",
+          "slug": "spec",
+          "primary": true
+        },
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "kind": "question",
+        "question": "Which way does q3 settle?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 3,
+        "created_at": "2026-12-04T09:01:12.293054Z",
+        "referenced_by_count": 2,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which way does q3 settle?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Yes",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Yes"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "No",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "No"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "02740299-f0d3-4114-ab01-db5f1d8e47ff",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": "q2",
+        "block_artifact": {
+          "id": "3e15f91c-879d-49a5-8d80-dd2fde9410d9",
+          "slug": "spec",
+          "primary": true
+        },
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "kind": "question",
+        "question": "Which way does q2 settle?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 2,
+        "created_at": "2026-12-04T09:01:12.293054Z",
+        "referenced_by_count": 2,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which way does q2 settle?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Yes",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Yes"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "No",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "No"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "104d4c00-dbdf-4fd3-b042-200316fc15ad",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": null,
+        "author": {
+          "kind": "session",
+          "id": "16239bb0-0d34-4e43-b1c5-8dcddb3318fe"
+        },
+        "kind": "question",
+        "question": "Subject question 4: which path settles this work?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 7,
+        "created_at": "2026-01-01T00:04:00Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Subject question 4: which path settles this work?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Kaid moid driep bab",
+            "description": "Peadr neb fab geb gyorn bab kraub poag",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Kaid moid driep bab"
+                    }
+                  ]
+                }
+              ]
+            },
+            "description_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Peadr neb fab geb gyorn bab kraub poag"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "Geob mub sob kriod",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Geob mub sob kriod"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "ecede0ab-aa55-40bb-8183-b149976bd27c",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": null,
+        "author": {
+          "kind": "session",
+          "id": "16239bb0-0d34-4e43-b1c5-8dcddb3318fe"
+        },
+        "kind": "question",
+        "question": "Subject question 3: which path settles this work?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 6,
+        "created_at": "2026-01-01T00:03:00Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Subject question 3: which path settles this work?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Breb plab gomb piult",
+            "description": "Kued ped skoat nyen trirk bib brab dab",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Breb plab gomb piult"
+                    }
+                  ]
+                }
+              ]
+            },
+            "description_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Kued ped skoat nyen trirk bib brab dab"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "Tab dab pliab dab",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Tab dab pliab dab"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "ecad5ad9-9b60-4347-92b3-59879aa26639",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": null,
+        "author": {
+          "kind": "session",
+          "id": "16239bb0-0d34-4e43-b1c5-8dcddb3318fe"
+        },
+        "kind": "question",
+        "question": "Subject question 2: which path settles this work?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 5,
+        "created_at": "2026-01-01T00:02:00Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Subject question 2: which path settles this work?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Fleab fab mab plob",
+            "description": "Bab drob plab bryeb kuib syag pleb drob",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Fleab fab mab plob"
+                    }
+                  ]
+                }
+              ]
+            },
+            "description_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Bab drob plab bryeb kuib syag pleb drob"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "Bib plub glaub flaub",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Bib plub glaub flaub"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "bda249a4-e5a1-4940-ba85-388338c4fea7",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": null,
+        "author": {
+          "kind": "session",
+          "id": "16239bb0-0d34-4e43-b1c5-8dcddb3318fe"
+        },
+        "kind": "question",
+        "question": "Subject question 1: which path settles this work?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 4,
+        "created_at": "2026-01-01T00:01:00Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Subject question 1: which path settles this work?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Bab plab skab bab",
+            "description": "Fab trail treb glib geaf bab mab rab",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Bab plab skab bab"
+                    }
+                  ]
+                }
+              ]
+            },
+            "description_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Fab trail treb glib geaf bab mab rab"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "Droabd bab skuarn tiep",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Droabd bab skuarn tiep"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "3b7c4a2d-03a2-40f5-bba7-55c953f6a844",
+        "issue_key": "SHAPE-2",
+        "artifact_id": null,
+        "block_id": null,
+        "author": {
+          "kind": "session",
+          "id": "16239bb0-0d34-4e43-b1c5-8dcddb3318fe"
+        },
+        "kind": "question",
+        "question": "Project question 1 on SHAPE-2: ready to proceed?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 8,
+        "created_at": "2026-01-01T00:05:00Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": "alice",
+        "asked_of_by": "bob",
+        "asked_of_at": "2026-01-01T00:05:00Z",
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Project question 1 on SHAPE-2: ready to proceed?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Beakl kib bread reb",
+            "description": "Roib brab dab meib brab mob plab sken",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Beakl kib bread reb"
+                    }
+                  ]
+                }
+              ]
+            },
+            "description_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Roib brab dab meib brab mob plab sken"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "Sob pleib vouf tiub",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Sob pleib vouf tiub"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-2",
+          "title": "Brab dab bab pliep sual brub skeabl",
+          "assignee": null
+        },
+        "priority": 1,
+        "resolved_priority": 1,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      }
+    ],
+    "status": 200
+  },
+  "logins": ["alice", "alice"],
+  "read": "GET /api/v1/inbox",
+  "second": {
+    "body": [
+      {
+        "id": "92234cfa-1f73-4698-97c6-a657c12a16ac",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": "q1",
+        "block_artifact": {
+          "id": "3e15f91c-879d-49a5-8d80-dd2fde9410d9",
+          "slug": "spec",
+          "primary": true
+        },
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "kind": "question",
+        "question": "Which way does q1 settle?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 1,
+        "created_at": "2026-12-04T09:01:12.293054Z",
+        "referenced_by_count": 2,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which way does q1 settle?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Yes",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Yes"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "No",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "No"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "6b5a5455-9335-4f94-b0d6-d1948d2f3047",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": "q3",
+        "block_artifact": {
+          "id": "3e15f91c-879d-49a5-8d80-dd2fde9410d9",
+          "slug": "spec",
+          "primary": true
+        },
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "kind": "question",
+        "question": "Which way does q3 settle?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 3,
+        "created_at": "2026-12-04T09:01:12.293054Z",
+        "referenced_by_count": 2,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which way does q3 settle?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Yes",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Yes"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "No",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "No"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "02740299-f0d3-4114-ab01-db5f1d8e47ff",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": "q2",
+        "block_artifact": {
+          "id": "3e15f91c-879d-49a5-8d80-dd2fde9410d9",
+          "slug": "spec",
+          "primary": true
+        },
+        "author": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "kind": "question",
+        "question": "Which way does q2 settle?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 2,
+        "created_at": "2026-12-04T09:01:12.293054Z",
+        "referenced_by_count": 2,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which way does q2 settle?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Yes",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Yes"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "No",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "No"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "104d4c00-dbdf-4fd3-b042-200316fc15ad",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": null,
+        "author": {
+          "kind": "session",
+          "id": "16239bb0-0d34-4e43-b1c5-8dcddb3318fe"
+        },
+        "kind": "question",
+        "question": "Subject question 4: which path settles this work?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 7,
+        "created_at": "2026-01-01T00:04:00Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Subject question 4: which path settles this work?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Kaid moid driep bab",
+            "description": "Peadr neb fab geb gyorn bab kraub poag",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Kaid moid driep bab"
+                    }
+                  ]
+                }
+              ]
+            },
+            "description_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Peadr neb fab geb gyorn bab kraub poag"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "Geob mub sob kriod",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Geob mub sob kriod"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "ecede0ab-aa55-40bb-8183-b149976bd27c",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": null,
+        "author": {
+          "kind": "session",
+          "id": "16239bb0-0d34-4e43-b1c5-8dcddb3318fe"
+        },
+        "kind": "question",
+        "question": "Subject question 3: which path settles this work?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 6,
+        "created_at": "2026-01-01T00:03:00Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Subject question 3: which path settles this work?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Breb plab gomb piult",
+            "description": "Kued ped skoat nyen trirk bib brab dab",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Breb plab gomb piult"
+                    }
+                  ]
+                }
+              ]
+            },
+            "description_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Kued ped skoat nyen trirk bib brab dab"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "Tab dab pliab dab",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Tab dab pliab dab"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "ecad5ad9-9b60-4347-92b3-59879aa26639",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": null,
+        "author": {
+          "kind": "session",
+          "id": "16239bb0-0d34-4e43-b1c5-8dcddb3318fe"
+        },
+        "kind": "question",
+        "question": "Subject question 2: which path settles this work?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 5,
+        "created_at": "2026-01-01T00:02:00Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Subject question 2: which path settles this work?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Fleab fab mab plob",
+            "description": "Bab drob plab bryeb kuib syag pleb drob",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Fleab fab mab plob"
+                    }
+                  ]
+                }
+              ]
+            },
+            "description_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Bab drob plab bryeb kuib syag pleb drob"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "Bib plub glaub flaub",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Bib plub glaub flaub"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "bda249a4-e5a1-4940-ba85-388338c4fea7",
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "block_id": null,
+        "author": {
+          "kind": "session",
+          "id": "16239bb0-0d34-4e43-b1c5-8dcddb3318fe"
+        },
+        "kind": "question",
+        "question": "Subject question 1: which path settles this work?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 4,
+        "created_at": "2026-01-01T00:01:00Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Subject question 1: which path settles this work?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Bab plab skab bab",
+            "description": "Fab trail treb glib geaf bab mab rab",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Bab plab skab bab"
+                    }
+                  ]
+                }
+              ]
+            },
+            "description_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Fab trail treb glib geaf bab mab rab"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "Droabd bab skuarn tiep",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Droabd bab skuarn tiep"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-1",
+          "title": "Brab dain dab pab floen bab bryeb",
+          "assignee": null
+        },
+        "priority": 0,
+        "resolved_priority": 0,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      },
+      {
+        "id": "3b7c4a2d-03a2-40f5-bba7-55c953f6a844",
+        "issue_key": "SHAPE-2",
+        "artifact_id": null,
+        "block_id": null,
+        "author": {
+          "kind": "session",
+          "id": "16239bb0-0d34-4e43-b1c5-8dcddb3318fe"
+        },
+        "kind": "question",
+        "question": "Project question 1 on SHAPE-2: ready to proceed?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "open",
+        "opened_event_id": 8,
+        "created_at": "2026-01-01T00:05:00Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": "alice",
+        "asked_of_by": "bob",
+        "asked_of_at": "2026-01-01T00:05:00Z",
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Project question 1 on SHAPE-2: ready to proceed?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Beakl kib bread reb",
+            "description": "Roib brab dab meib brab mob plab sken",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Beakl kib bread reb"
+                    }
+                  ]
+                }
+              ]
+            },
+            "description_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Roib brab dab meib brab mob plab sken"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "Sob pleib vouf tiub",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Sob pleib vouf tiub"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "issue": {
+          "key": "SHAPE-2",
+          "title": "Brab dab bab pliep sual brub skeabl",
+          "assignee": null
+        },
+        "priority": 1,
+        "resolved_priority": 1,
+        "priority_from": null,
+        "last_reply": null,
+        "snoozed_until": null,
+        "thread": {
+          "replies": [],
+          "edits": [],
+          "answers": [],
+          "followers": [],
+          "claimant": null,
+          "route": null,
+          "route_status": null,
+          "route_holder": null,
+          "route_status_reason": null
+        }
+      }
+    ],
+    "status": 200
+  }
+}

@@ -1,0 +1,344 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// publishTestEventInput is the body of POST /api/v1/events/_test/publish and of POST
+// /api/v2/_test/events/publish: the event's type, the issue or the project that owns it (neither
+// for a type the broker appends with no owner, publishedPayloads), its payload, and, for a bearer
+// that proves no session of its own, the session that writes it (recordedActor).
+type publishTestEventInput struct {
+	Type    string          `json:"type" required:"true"`
+	Issue   *string         `json:"issue"`
+	Project *string         `json:"project"`
+	Payload json.RawMessage `json:"payload" required:"true"`
+	Actor   *model.Actor    `json:"actor"`
+}
+
+// publishTestEventAnswer is the hook's answer: the event it appended, by its id, its sequence on
+// its owner (0 for an event with no owner) and its type.
+type publishTestEventAnswer struct {
+	ID   int64  `json:"id"`
+	Seq  int    `json:"seq"`
+	Type string `json:"type"`
+}
+
+// publishedPayload is how the hook appends the payload of one type that the broker reads as a Go
+// type: ownerless for a type the broker appends with no owner, whose key it reads from the payload
+// (events.EventOwnerKey), and decode, which reads the payload into that Go type.
+type publishedPayload struct {
+	ownerless bool
+	decode    func(payload json.RawMessage) (any, error)
+}
+
+// publishedPayloads are the types whose payload the broker requires to be a Go type of its own:
+// ask.opened's model.AskEventPayload, whose opened_event_id the insert records
+// (events.Broker.QueueAppend), and the types it appends with no owner - a priority's write, a
+// viewer's state on one session, and the message events addressed to a session - whose key it
+// reads from that type (events.EventOwnerKey). Every other payload is appended as the JSON object
+// it was given, which every reader decodes as it decodes a stored payload.
+var publishedPayloads = map[string]publishedPayload{
+	"ask.opened":               {decode: decodeEventPayload[model.AskEventPayload]},
+	"priority.updated":         {ownerless: true, decode: decodeEventPayload[model.PriorityEventPayload]},
+	"user_agent_state.updated": {ownerless: true, decode: decodeEventPayload[model.UserAgentStateEventPayload]},
+	"message.created":          {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.answered":         {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.edited":           {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.deleted":          {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.delivery":         {ownerless: true, decode: decodeEventPayload[model.MessageDeliveryEventPayload]},
+	"message.accepted":         {ownerless: true, decode: decodeEventPayload[model.MessageAcceptedEventPayload]},
+	"message.withdrawn":        {ownerless: true, decode: decodeEventPayload[model.MessageWithdrawnEventPayload]},
+}
+
+// decodeEventPayload reads payload into T, refusing a member T does not declare, so the Go type
+// the broker appends carries the whole payload its contract read.
+func decodeEventPayload[T any](payload json.RawMessage) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var value T
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+// eventPayloadSchemaID is the id the hook compiles contracts.DispatchEventPayloadsSchemaJSON under.
+const eventPayloadSchemaID = "urn:dispatch:event-payloads"
+
+// eventPayloadSchemas is the payload contract of each type of contracts.DispatchEventTypes, by type:
+// the $defs entry of that type in contracts.DispatchEventPayloadsSchemaJSON, which
+// packages/contracts renders from EVENT_PAYLOAD_CONTRACTS (gen-go-event-payloads.ts). It is
+// compiled once, by the first call of the hook, so a process with no test hooks never compiles it.
+var eventPayloadSchemas = sync.OnceValues(func() (map[string]*jsonschema.Schema, error) {
+	document, err := jsonschema.UnmarshalJSON(strings.NewReader(contracts.DispatchEventPayloadsSchemaJSON))
+	if err != nil {
+		return nil, fmt.Errorf("the event payload schema is not JSON: %w", err)
+	}
+	compiler := jsonschema.NewCompiler()
+	if err := compiler.AddResource(eventPayloadSchemaID, document); err != nil {
+		return nil, fmt.Errorf("the event payload schema: %w", err)
+	}
+	schemas := make(map[string]*jsonschema.Schema, len(contracts.DispatchEventTypes))
+	for _, eventType := range contracts.DispatchEventTypes {
+		schema, err := compiler.Compile(eventPayloadSchemaID + "#/$defs/" + eventType)
+		if err != nil {
+			return nil, fmt.Errorf("the payload contract of %s does not compile: %w", eventType, err)
+		}
+		schemas[eventType] = schema
+	}
+	return schemas, nil
+})
+
+// payloadSchemaPrinter writes a refusal of the payload schema in English.
+var payloadSchemaPrinter = message.NewPrinter(language.English)
+
+// payloadRefusal is the EVENT_PAYLOAD_INPUT of a payload that eventType's contract does not read.
+// It names the first place the contract refuses, as a JSON pointer into the request's body
+// (/payload/...), and what the contract holds there: the refused leaves are sorted by place, since
+// the validator reaches an object's members in no fixed order, and of two at one place the
+// validator's first is named.
+func payloadRefusal(eventType string, refused *jsonschema.ValidationError) error {
+	leaves := payloadRefusalLeaves(refused)
+	slices.SortStableFunc(leaves, func(a, b *jsonschema.ValidationError) int {
+		return slices.Compare(a.InstanceLocation, b.InstanceLocation)
+	})
+	first := leaves[0]
+	var at strings.Builder
+	at.WriteString("/payload")
+	for _, token := range first.InstanceLocation {
+		at.WriteString("/" + pointerToken.Replace(token))
+	}
+	return errorf(apicode.EventPayloadInput, "payload is no %s payload at %s: %s",
+		eventType, at.String(), first.ErrorKind.LocalizedString(payloadSchemaPrinter))
+}
+
+// payloadRefusalLeaves is each refusal of refused that has no cause of its own.
+func payloadRefusalLeaves(refused *jsonschema.ValidationError) []*jsonschema.ValidationError {
+	if len(refused.Causes) == 0 {
+		return []*jsonschema.ValidationError{refused}
+	}
+	var leaves []*jsonschema.ValidationError
+	for _, cause := range refused.Causes {
+		leaves = append(leaves, payloadRefusalLeaves(cause)...)
+	}
+	return leaves
+}
+
+// lockPublishedOwner takes the owner lock of the issue or the project input names and reads its row
+// under it, as every writer of an owner does before it appends (store.LockOwnerAndRead): an issue
+// or a project no row holds is 404 ISSUE_NOT_FOUND or PROJECT_NOT_FOUND. An event with no owner
+// takes no lock, as the broker takes none for it.
+func (s *server) lockPublishedOwner(ctx context.Context, tx pgx.Tx, input publishTestEventInput) error {
+	switch {
+	case input.Issue != nil:
+		if _, err := s.lockIssue(ctx, tx, *input.Issue); errors.Is(err, pgx.ErrNoRows) {
+			return errorf(apicode.IssueNotFound, "no issue %s", *input.Issue)
+		} else if err != nil {
+			return err
+		}
+	case input.Project != nil:
+		err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(*input.Project),
+			`select true from projects where key = $1`, []any{*input.Project}, new(bool))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errProjectNotFound()
+		}
+		return err
+	}
+	return nil
+}
+
+// publishedAskID is the ask an event of an ask-state type (askEventKinds) names by its payload's
+// id, or the refusal of an id that no read of the event could show: every read of such an event
+// reads the ask that id names (attachAskEventFields), through a uuid column (refs'
+// askPartRowsStatement), and a read that fails stops the live feed's relay at that event. So the
+// id is a uuid, in the canonical spelling the server writes one in.
+func publishedAskID(eventType string, payload json.RawMessage) (string, error) {
+	var named struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(payload, &named); err != nil {
+		return "", errorf(apicode.EventPayloadInput, "payload is no %s payload: %v", eventType, err)
+	}
+	if parsed, err := uuid.Parse(named.ID); err != nil || parsed.String() != named.ID {
+		return "", errorf(apicode.EventPayloadInput,
+			"payload is no %s payload at /payload/id: %q is no ask id, which is a uuid in its canonical spelling", eventType, named.ID)
+	}
+	return named.ID, nil
+}
+
+// requireOpenedAsk refuses an ask event other than ask.opened whose ask the log holds no first
+// event of: every read of an ask event names the ask's first event (attachAskEventFields,
+// applyOpenedEventIDs, events.OpenedEventIDs) and fails where there is none, which stops the live
+// feed's relay at that event and holds back every event after it. An ask.opened is its own ask's
+// first event (events.Broker.QueueAppend), so it may name an ask no row holds, as the measure's
+// Inbox line publishes one.
+func requireOpenedAsk(ctx context.Context, tx pgx.Tx, eventType, askID string) error {
+	opened, err := events.OpenedEventIDs(ctx, tx, []string{askID})
+	if err != nil {
+		return err
+	}
+	if _, held := opened[askID]; !held {
+		return errorf(apicode.EventPayloadInput,
+			"payload names ask %s, which no ask.opened event opens: publish its ask.opened before a %s of it", askID, eventType)
+	}
+	return nil
+}
+
+// publishTestEvent is POST /api/v1/events/_test/publish and POST /api/v2/_test/events/publish,
+// {type, issue?, project?, payload, actor?}: it appends one event of type, any type of
+// contracts.DispatchEventTypes, on the issue or the project the body names (neither for a type the
+// broker appends with no owner), with payload, through the server's own event write
+// (s.appendEvent, then s.publish once it commits), so the event log and the live feed carry it as
+// they carry any event of that type, and answers {id, seq, type}. It changes no row but the event,
+// its owner's bookkeeping that the broker's insert writes, and the display trees s.publish stores
+// for its texts. So a browser test makes an event of a type no single write of the harness makes.
+//
+// It refuses a type outside the list (400 EVENT_TYPE_INPUT), two owners, an owner on a type with
+// none, no owner on a type that takes one, or an ownerless payload the broker's rule files under
+// no key, a message not addressed to a session among them (400 EVENT_OWNER_INPUT, with the
+// broker's reason, events.EventOwnerKey), a payload its type's contract does not read (400
+// EVENT_PAYLOAD_INPUT, naming the first place it fails), an ask event whose id is no uuid, or,
+// but for ask.opened, names an ask no event of the log opens (400 EVENT_PAYLOAD_INPUT:
+// publishedAskID, requireOpenedAsk), and an issue or a project no row holds (404
+// ISSUE_NOT_FOUND, PROJECT_NOT_FOUND). The event is the caller's, or the
+// session the body's actor names for a bearer that proves none (recordedActor), as e2e/api.ts sends
+// an agent's call. It writes once, on the process the call reached: each process's event stream
+// relay reads the event out of the shared log and carries it to its own sockets. Test-only: mounted
+// only under Deps.TestHooksEnabled.
+func (s *server) publishTestEvent(w http.ResponseWriter, r *http.Request) {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	var input publishTestEventInput
+	if err := decodeJSONTestHook(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// contracts.DispatchEventTypes is sorted, which a binary search needs.
+	if _, known := slices.BinarySearch(contracts.DispatchEventTypes, input.Type); !known {
+		writeError(w, r, apicode.EventTypeInput,
+			fmt.Sprintf("type must be an event type Dispatch writes (DISPATCH_EVENT_TYPES): %q is not one", input.Type))
+		return
+	}
+	rule := publishedPayloads[input.Type]
+	switch {
+	case input.Issue != nil && input.Project != nil:
+		writeError(w, r, apicode.EventOwnerInput, "an event has one owner: name its issue or its project, not both")
+		return
+	case rule.ownerless && (input.Issue != nil || input.Project != nil):
+		writeError(w, r, apicode.EventOwnerInput,
+			fmt.Sprintf("%s is appended with no owner: name neither an issue nor a project", input.Type))
+		return
+	case !rule.ownerless && input.Issue == nil && input.Project == nil:
+		writeError(w, r, apicode.EventOwnerInput,
+			fmt.Sprintf("%s is appended on its owner: name its issue or its project", input.Type))
+		return
+	}
+	schemas, err := eventPayloadSchemas()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The body decoded, so the payload is one JSON value, or absent, which the contract reads as
+	// null.
+	var given any
+	if len(input.Payload) > 0 {
+		if given, err = jsonschema.UnmarshalJSON(bytes.NewReader(input.Payload)); err != nil {
+			writeError(w, r, apicode.EventPayloadInput, fmt.Sprintf("payload is no JSON value: %v", err))
+			return
+		}
+	}
+	var refused *jsonschema.ValidationError
+	if err := schemas[input.Type].Validate(given); errors.As(err, &refused) {
+		s.writeHandlerError(w, r, payloadRefusal(input.Type, refused))
+		return
+	} else if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// UnmarshalJSON keeps each number as it was written (json.Number), so the object is appended
+	// with the very values it was given.
+	payload := given
+	if rule.decode != nil {
+		if payload, err = rule.decode(input.Payload); err != nil {
+			writeError(w, r, apicode.EventPayloadInput,
+				fmt.Sprintf("payload is no %s payload the server writes: %v", input.Type, err))
+			return
+		}
+	}
+	var askID string
+	if askEventKinds[input.Type] {
+		if askID, err = publishedAskID(input.Type, input.Payload); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	actor, err := recordedActor(r, caller, human, input.Actor)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	event := model.Event{
+		IssueKey: input.Issue, ProjectKey: input.Project, Type: input.Type, Actor: actor, Payload: payload,
+	}
+	// The broker's own rule of what owns an event (events.EventOwnerKey), asked before any
+	// transaction opens: an ownerless payload that names no session to file it under, or a
+	// priority.updated that names no priority, is an owner the event cannot take.
+	if _, err := events.EventOwnerKey(event); err != nil {
+		writeError(w, r, apicode.EventOwnerInput,
+			fmt.Sprintf("%s names no owner the server can file it under: %v", input.Type, err))
+		return
+	}
+
+	ctx := r.Context()
+	tx, err := s.begin(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if err := s.lockPublishedOwner(ctx, tx, input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if askID != "" && input.Type != "ask.opened" {
+		if err := requireOpenedAsk(ctx, tx, input.Type, askID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	event, err = s.appendEvent(ctx, tx, event)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(ctx, event)
+	WriteJSON(w, http.StatusOK, publishTestEventAnswer{ID: event.ID, Seq: event.Seq, Type: event.Type})
+}

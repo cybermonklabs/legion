@@ -67,7 +67,7 @@ func TestBetweenRepeatedMidpointsStayOrderedBoundedAndAvoidSmallestTrailingDigit
 		if maxLen := 2 + index/32; len(got) > maxLen {
 			t.Fatalf("midpoint %d = %q has length %d, want at most %d", index, got, len(got), maxLen)
 		}
-		if got[len(got)-1] == alphabet[0] {
+		if got[len(got)-1] == Alphabet[0] {
 			t.Fatalf("midpoint %d = %q ends in the smallest alphabet digit", index, got)
 		}
 		previous = got
@@ -156,11 +156,11 @@ func TestBetweenRandomizedInsertionsStayOrderedAndValid(t *testing.T) {
 				t.Fatalf("after insertion %d, list not strictly sorted at index %d: %q >= %q", insertion, index, list[index-1], got)
 			}
 			for _, char := range got {
-				if !strings.ContainsRune(alphabet, char) {
+				if !strings.ContainsRune(Alphabet, char) {
 					t.Fatalf("after insertion %d, key %q contains non-base62 character %q", insertion, got, char)
 				}
 			}
-			if got[len(got)-1] == alphabet[0] {
+			if got[len(got)-1] == Alphabet[0] {
 				t.Fatalf("after insertion %d, key %q ends in the smallest alphabet digit", insertion, got)
 			}
 		}

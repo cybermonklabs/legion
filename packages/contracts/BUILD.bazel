@@ -103,6 +103,8 @@ filegroup(
 filegroup(
     name = "reads_dispatch_harness",
     srcs = glob(["fixtures/live/**"]) + [
+        # e2e/tab-work/classes.ts reads the hook payload templates.
+        "fixtures/event-payloads.json",
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
         "schemas/dispatch-openapi.json",
@@ -371,6 +373,17 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/event-payloads.json",
+    ],
+    visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

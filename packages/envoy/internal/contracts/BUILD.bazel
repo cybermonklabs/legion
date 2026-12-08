@@ -4,6 +4,7 @@ go_library(
     name = "contracts",
     srcs = [
         "dedupe.go",
+        "dispatch_event_payloads_generated.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "dispatch_tools_generated.go",
@@ -80,6 +81,7 @@ exports_files(
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "dispatch_event_payloads_generated.go",
         "dispatch_frame_generated.go",
         "dispatch_tools_generated.go",
         "generated.go",

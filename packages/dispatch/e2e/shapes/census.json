@@ -1,0 +1,49 @@
+{
+  "subject_issue": {
+    "comments": {
+      "count": 463,
+      "date": "2026-11-29",
+      "source": "dispatch://INFRA-7690/spec@v4 R1 and dispatch://INFRA-7103/spec R5: the issue of the shape of dispatch://INFRA-3862 on 2026-11-29 holds 463 comments."
+    },
+    "candidates": {
+      "count": 152,
+      "date": "2026-11-29",
+      "source": "dispatch://INFRA-7690/spec@v4 R1 and dispatch://INFRA-7103/spec R5: 152 of the 463 comments of dispatch://INFRA-3862 on 2026-11-29 write a # candidate."
+    },
+    "asks": {
+      "count": 57,
+      "date": "2026-11-29",
+      "source": "dispatch://INFRA-7690/spec@v4 R1 and dispatch://INFRA-7103/spec R5: dispatch://INFRA-3862 held 60 asks on 2026-11-29. These are the 57 that no question block of its spec opens; the other 3 are block_asks, as the production shape of e2e/question-map-load.e2e.ts seeded them at 6fe28d84."
+    },
+    "block_asks": {
+      "count": 3,
+      "date": "2026-11-29",
+      "source": "dispatch://INFRA-7690/spec@v4 R1 and dispatch://INFRA-7103/spec R5: of the 60 asks of dispatch://INFRA-3862 on 2026-11-29, the 3 that the question blocks of its spec open, as the production shape of e2e/question-map-load.e2e.ts seeded them at 6fe28d84."
+    },
+    "spec_bytes": {
+      "count": 45793,
+      "date": "2026-11-29",
+      "source": "dispatch://INFRA-7690/spec@v4 R1 and dispatch://INFRA-7103/spec R5: the spec of dispatch://INFRA-3862 on 2026-11-29 is 45,793 bytes."
+    }
+  },
+  "project_issues": {
+    "count": 6369,
+    "date": "2026-11-30",
+    "source": "dispatch://INFRA-7103/spec R5 (a project of 6,369 issues) and F-dispatch-web-09 of dispatch://INFRA-6727/artifact/findings-md, the register checked on 2026-11-30: the largest project, INFRA, held 6,369 of the 14,759 issues."
+  },
+  "roster_agents": {
+    "count": 1616,
+    "date": "2026-11-30",
+    "source": "dispatch://INFRA-7103/spec R5 (a roster of 1,616 agents) and F-dispatch-web-06 of dispatch://INFRA-6727/artifact/findings-md, the register checked on 2026-11-30: GET /api/v1/agents answered 1,616 live rows in 719,766 bytes."
+  },
+  "other_open_asks": {
+    "count": 95,
+    "date": "2026-12-04T04:07:05Z",
+    "source": "GET /api/v2/asks?state=open&limit=200, paged with offset, read through the API on 2026-12-04T04:07:05Z with Dispatch serving 27e1d7d46385609815ad105be1fdf5466c481393 (dispatch deploys --repo cybermonklabs/legion): total 155, the open asks that every person's Inbox read answers, and at most 50 of them waiting on one person (waiting_on_person). This count is the 155 less the subject issue's 60 open asks (asks and block_asks), so a seeded Inbox read answers 155 rows."
+  },
+  "reader_waiting_asks": {
+    "count": 50,
+    "date": "2026-12-04T04:07:05Z",
+    "source": "GET /api/v2/asks?state=open&limit=200, paged with offset, read through the API on 2026-12-04T04:07:05Z with Dispatch serving 27e1d7d46385609815ad105be1fdf5466c481393 (dispatch deploys --repo cybermonklabs/legion): of the 155 open asks (total), the most that waited on one person (waiting_on_person) was 50."
+  }
+}

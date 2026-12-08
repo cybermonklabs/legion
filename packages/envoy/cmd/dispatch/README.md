@@ -99,6 +99,11 @@ Each item below names a variable, then its purpose.
   `POST /api/v1/artifacts/{id}/_test/emptied-task` appends, with no editor, a task item whose first paragraph is empty and that holds a list, as a document already stored holds one;
   and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
   The first four act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
+  `POST /api/v1/events/_test/publish` `{type, issue?, project?, payload, actor?}` appends one event of `type`, any type of `DISPATCH_EVENT_TYPES`, through the server's own event write, so the event log and the live feed carry it as they carry any event of that type, and answers `{id, seq, type}`: a browser test makes with it an event of a type that no single write of the harness makes.
+  It takes exactly one of `issue` and `project`, the event's owner, or neither for `priority.updated`, `user_agent_state.updated` and the message events addressed to a session, which the server writes with no owner, and a payload that its type's contract reads (`packages/contracts/schemas/dispatch-event-payloads.schema.json`, which the server embeds).
+  It refuses a type outside the list with `400 EVENT_TYPE_INPUT`, an owner the type does not take with `400 EVENT_OWNER_INPUT`, a payload the contract does not read with `400 EVENT_PAYLOAD_INPUT`, which names the first place that fails, and an issue or a project that does not exist with `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND`.
+  An ask event's `id` is a uuid, and every ask event but `ask.opened` names an ask that an event of the log already opens: each read of an ask event reads the ask's first event, so the hook refuses any other with `400 EVENT_PAYLOAD_INPUT`, naming the id, while an `ask.opened` may open an ask that no row holds.
+  It changes no row but the event, the owner's event bookkeeping that the event's insert writes (an issue's `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, and a project's `last_seq` alone) and the display trees the server stores for the event's texts, and it writes on the process the call reached alone, since every process carries an event of the shared log to its own sockets.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
   Leave unset in every real deployment.
 
@@ -1743,7 +1748,7 @@ That is about 285,000 vectors at `--scale 1`, the count the rule before windows 
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--scale <f> | --counts <file> [--subjects <file>]] [--no-migrate]
 ```
 
 `--database-url` is required.
@@ -1755,6 +1760,27 @@ Seed replies inherit their parent's owner and ask thread.
 The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
 It refuses a database that already holds a `projects` or an `issues` row, naming what it found:
 it writes fixed keys, so a second run over the same rows would fail halfway through.
+
+`--counts <file>` seeds one named shape in place of the default data set, the shape a measure of the web app's work runs on (`packages/dispatch/e2e/shapes.ts`).
+`<file>` is the resolved counts of a shape, which `bun run shapes:counts --shape <ci|production|production-10x|empty> --out <file>` writes in `packages/dispatch`.
+The command decodes it strictly, and refuses a field it does not name.
+`--counts` takes no `--scale`, and it refuses a database that already holds a row, as the default data set does.
+The shape holds two people, `alice` (the reader) and `bob`; project `SHAPE` with `project_issues` issues whose default assignee is `bob`, among them the subject issue A (`SHAPE-1`) and `SHAPE-2`; and project `MARK` with one issue, which no measured page shows.
+A's spec is `subject_issue.spec_bytes` bytes of markdown with `subject_issue.block_asks` question blocks.
+It is written through the document service as an issue's create writes it (`docs.New`, `Join`, `SeedText`, `QueueVersion`, `IndexDocumentReferences`), so it carries its document state and reads back whole, which the documents of the default data set do not (below).
+The service then settles it at once, so the question blocks are asks, and the block index tick (`ReconcileBlockIndex`) drains what that leaves owed.
+A holds `subject_issue.comments` comments by `alice` and `bob` in turn, `subject_issue.candidates` of them with a `#` candidate in the rule of `commentBody` in `e2e/question-map-load.e2e.ts`, one comment that holds a GitHub issue URL alone, which the page draws as a card, and a link to one pull request.
+The next comment without a candidate cites `SHAPE-3`, or `SHAPE-2` where `SHAPE` has two issues, so the issue page reads that issue's summary as it loads.
+Where `SHAPE` has a third issue no comment of A cites `SHAPE-2`, so the measure's own comment that cites it adds a reference the page did not hold.
+A holds `subject_issue.asks` open asks, which wait on `bob`.
+`other_open_asks` more open asks are on other issues of `SHAPE`, and the first `reader_waiting_asks` of those, at most `other_open_asks`, are handed to `alice`, so the Inbox read answers `inbox_open_asks` rows.
+No other issue of the shape holds a document.
+Every row goes through the writers and the server's own indexers of the default data set, every event is already published, and the owed work is settled as the default data set's is.
+The rows the document service writes carry the database's clock and the ids it mints for A's block asks, which two seeds of one counts file do not share.
+Every other row is the same in both.
+The roster is no table of Dispatch: its `roster_agents` session ids go in the subjects file, for the measure to write into the fake Envoy listener.
+`--subjects <file>` writes that file as JSON: the reader's and the other person's logins (`reader`, `other_person`), the keys of the two projects (`project`, `marker_project`), the issue keys (`subject_issue`, `second_issue`, `marker_issue`), the spec's slug, artifact id and block ids (`spec_slug`, `spec_artifact_id`, `block_ids`), the id of A's first open ask (`subject_ask_id`), A's pull request and the URL of its card comment (`pull_request_url`, `github_card_url`), and the roster's session ids (`roster_sessions`, UUIDs).
+At the `empty` shape the command migrates the database and writes no row, and the subjects file holds `"empty": true` with every other field empty.
 
 It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's
@@ -2171,6 +2197,7 @@ What the two processes share, and what each keeps to itself:
   `quiesce` therefore answers only once no process has a document open.
   A published frame larger than one notification's 8000 bytes travels in several, sent in one transaction.
   That connection is one more per process outside the shared pool, under the test hooks alone.
+  The event publish hook (`POST /api/v1/events/_test/publish`) notifies no other process: the event it appends is a row of the shared log, which every process's event stream relay carries to its own sockets, so the call writes on the process it reached alone, and the browser suite's two-process proxy sends it to one process (`packages/dispatch/e2e/round-robin-proxy.ts`).
 
 - The registry of live server processes is shared.
   Each process stamps its `server_processes` row every 5 seconds, on a one-connection pool of its own, and counts as live while that heartbeat is within 15 seconds of the database's `now()`;
@@ -3946,7 +3973,7 @@ The three triggers of `20261206010101` take it shared (`priority_members_lock_sh
 So appends that commit at once do not wait for each other, and each waits only for a recompute or a fill batch: a recompute that read the issue before the write committed has committed before the trigger updates the issue's rows, and one that runs after it reads the write.
 The four take it through `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while they waited; every write of the server runs under it.
 `events_session_title` takes the lock too, as `priority_members_lock_shared` takes it, before it upserts the session's row of `session_titles` (`20261206010101`; the paragraphs below say why).
-Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every event a session appends with a title in its origin takes the lock at its commit, whatever its owner: an issue, a document, a project, or none (a message to a session, a priority's write; `eventOwnerKey` in `internal/dispatch/events/broker.go`).
+Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every event a session appends with a title in its origin takes the lock at its commit, whatever its owner: an issue, a document, a project, or none (a message to a session, a priority's write; `EventOwnerKey` in `internal/dispatch/events/broker.go`).
 So a message, a document's event or a project's event of an agent waits at its commit, as an append to an issue does, for each recompute and each batch of the fills that holds the lock or asked for it first, the fields fill's last batch included, which reads all of `priority_members` to delete the rows whose issue is gone; in a transaction a twin marked, the title takes the lock exclusive and waits for every holder.
 An event of a person, or of a session whose origin carries no title, takes the lock only where it is an issue's, through `issues_priority_members_pair`.
 
@@ -7699,6 +7726,16 @@ Each item below names a path with its method and identity, then its purpose.
 
   Feed every process's in-memory agent relay;
   `as=drop` ends agent views as `dropped`, so the page subscribes again and rebuilds from the replay; not mounted otherwise.
+
+- `/api/v1/events/_test/publish` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  `{type, issue?, project?, payload, actor?}` appends one event of `type`, any type of `DISPATCH_EVENT_TYPES`, through the server's own event write, and answers `{id, seq, type}`: the event log and the live feed carry it as they carry any event of that type.
+  `issue` or `project` names the event's owner, exactly one of them, and neither for `priority.updated`, `user_agent_state.updated` and the message events addressed to a session, which the server writes with no owner;
+  `payload` is read by its type's contract (`packages/contracts/schemas/dispatch-event-payloads.schema.json`), and `actor` names the session a bearer that proves none writes as, as on every write.
+  `400 EVENT_TYPE_INPUT` for a type outside the list, `400 EVENT_OWNER_INPUT` for an owner the type does not take, `400 EVENT_PAYLOAD_INPUT` for a payload the contract does not read, naming the first place that fails, and `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND` for an owner that does not exist.
+  An ask event whose `id` is no uuid, or, but for `ask.opened`, names an ask no event of the log opens is `400 EVENT_PAYLOAD_INPUT` too, naming the id: each read of an ask event reads the ask's first event.
+  It changes no row but the event, the owner's event bookkeeping (an issue's `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, a project's `last_seq` alone) and the display trees of the event's texts, and it writes on the process the call reached alone.
+  Not mounted otherwise.
 
 - `/api/v1/writes/_test/slow` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 

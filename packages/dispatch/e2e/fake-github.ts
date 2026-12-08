@@ -108,6 +108,9 @@ interface FakeRepo {
   /** A repository Dispatch's App is not installed on: every read of it answers, but the
    *  installation lookup is GitHub's 404, so the server can reach no token for it. */
   readonly installation_missing?: boolean;
+  /** Issues keyed by number, which a reference's GitHub card reads (`features/refs/Unfurl.tsx`);
+   *  a number not here answers GitHub's 404. */
+  readonly issues?: Record<string, { readonly title: string; readonly body?: string }>;
 }
 
 /** Deterministic commit sha for a repository's current files. */
@@ -288,10 +291,11 @@ const server = Bun.serve({
       });
     }
 
-    // GitHub's issues read answers for a pull request too, as the issue every pull request is,
-    // with a `pull_request` member that says so: a reference card asks it for a pull request's
-    // address (`web/src/features/refs/Unfurl.tsx`) and reads its title and body. A seeded pull
-    // request answers here; any other number falls through to the 404 at the end.
+    // GitHub's issues read answers for an issue, and for a pull request too, as the issue every
+    // pull request is, with a `pull_request` member that says so: a reference card asks it for an
+    // issue's or a pull request's address (`web/src/features/refs/Unfurl.tsx`) and reads its title
+    // and body. A seeded pull request or issue answers here; any other number answers GitHub's
+    // 404.
     const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
     if (request.method === "GET" && issue !== null) {
       const fullName = `${issue[1]}/${issue[2]}`;
@@ -312,6 +316,17 @@ const server = Bun.serve({
           updated_at: seeded.updated_at ?? "2026-01-01T00:00:00Z",
         });
       }
+      const seededIssue = repos.get(fullName)?.issues?.[issue[3] ?? ""];
+      if (seededIssue !== undefined) {
+        return Response.json({
+          body: seededIssue.body ?? "",
+          html_url: `https://github.com/${fullName}/issues/${issue[3]}`,
+          number: Number(issue[3]),
+          state: "open",
+          title: seededIssue.title,
+        });
+      }
+      return Response.json({ message: "Not Found" }, { status: 404 });
     }
 
     const checkRuns = url.pathname.match(

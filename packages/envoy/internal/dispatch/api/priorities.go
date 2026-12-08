@@ -616,7 +616,7 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 // priorityEvent is the `priority.updated` each of the three writes appends in its own
 // transaction, after the store wrote the priority_nodes row, so a write the store refused rolls
 // back with no event. It names no owner: a priority belongs to no project, issue or document, and
-// the broker keys it by the priority (events.eventOwnerKey). So it wakes nobody and the outbox
+// the broker keys it by the priority (events.EventOwnerKey). So it wakes nobody and the outbox
 // publishes it nowhere (events.Quiet); what it is for is every other reader's open priorities
 // page, priority page and navigation rail, which the live socket carries it to and which refetch
 // on it (packages/dispatch/web/src/api/event-refresh.ts).

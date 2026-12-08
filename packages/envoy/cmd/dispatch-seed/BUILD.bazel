@@ -10,6 +10,7 @@ go_library(
         "report.go",
         "run.go",
         "settle.go",
+        "shape.go",
         "sizes.go",
         "term_statistics.go",
         "text.go",
@@ -20,6 +21,7 @@ go_library(
         "write_events.go",
         "write_items.go",
         "write_priorities.go",
+        "write_shape.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-seed",
     visibility = ["//visibility:private"],
@@ -57,6 +59,7 @@ go_test(
     name = "dispatch-seed_test",
     srcs = [
         "ask_nodes_test.go",
+        "counts_test.go",
         "decision_step_tick_test.go",
         "keyword_fill_test.go",
         "refusal_test.go",
@@ -94,4 +97,13 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
     ],
+)
+
+# The counts the Bun tests of //packages/dispatch read by relative path
+# (e2e/__tests__/shapes.test.ts).
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = glob(["testdata/counts-*.json"]),
+    visibility = ["//packages/dispatch:__pkg__"],
 )

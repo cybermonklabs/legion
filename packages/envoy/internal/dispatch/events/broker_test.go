@@ -869,7 +869,7 @@ func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
 		{new("TEST-1"), issueOwnerPrefix + "TEST-1"},
 	} {
 		event.IssueKey = owner.issue
-		key, err := eventOwnerKey(event)
+		key, err := EventOwnerKey(event)
 		if err != nil || key != owner.key || !Quiet(event) || broker.Notify(event) {
 			t.Fatalf("owner = %q (%v), quiet = %t, notify = %t; want %q and no wake", key, err, Quiet(event), broker.Notify(event), owner.key)
 		}

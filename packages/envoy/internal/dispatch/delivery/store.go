@@ -71,7 +71,7 @@ func GetSettings(ctx context.Context, q Querier) (DeliverySettings, error) {
 // transaction: putDeliverySettings (api/settings_delivery.go) deliberately does not wrap this in
 // a transaction+event+publish the way sibling settings routes do, since delivery_settings is a
 // true singleton with no project/issue/artifact to own an event against (see that handler's own
-// doc comment and events/broker.go's eventOwnerKey).
+// doc comment and events/broker.go's EventOwnerKey).
 func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySettings, actor model.Actor) (DeliverySettings, error) {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {

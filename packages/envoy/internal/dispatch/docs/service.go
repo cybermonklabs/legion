@@ -2655,9 +2655,11 @@ func (s *Service) ScheduleSettlement(artifactID string) {
 // SettleNow arms the document's settlement to run at once rather than at the end of the settle
 // window (settleAfter with no delay): it replaces the timer a write armed, and a settlement with
 // nothing owed writes nothing. A settlement armed this way waits for the room's appends as any
-// other does (settleRoomWithin). Nothing in production calls it. It exists for tests that hold a
+// other does (settleRoomWithin). Nothing in the serving binary calls it. Tests call it to hold a
 // write unsettled across a window wide enough to land another write in it: once that write has
-// landed, the test settles the document now instead of waiting the window out.
+// landed, the test settles the document now instead of waiting the window out. cmd/dispatch-seed
+// calls it once it has written a --counts shape's subject spec, so the spec's question blocks are
+// asks before the seed goes on (settleShapeSpec).
 func (s *Service) SettleNow(artifactID string) {
 	s.settleAfter(artifactID, 0)
 }

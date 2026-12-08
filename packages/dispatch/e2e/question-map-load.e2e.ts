@@ -8,11 +8,13 @@
  * (`useTextReferences`). The new page's rows read none (`node-row-words`), so a reader there
  * makes no such request to count.
  *
- * The data has a shape, named by `DISPATCH_E2E_QUESTION_MAP_SHAPE` (`SHAPES` below): `ci`, the
+ * The data has a shape, named by `DISPATCH_E2E_QUESTION_MAP_SHAPE`, and the issue the row seeds
+ * takes the counts of that shape's subject issue in the shapes module (`e2e/shapes.ts`): `ci`, the
  * default, which the browser lane runs; `production`, the shape of a large issue in production,
  * which a measurement runs on the build before a change and the build after it; and `empty`, whose
- * comments write no `#` candidate, so the load reads no question map of a source and the row says
- * UNKNOWN rather than passing on a page that made no request it could count.
+ * issue has no comment, so the load reads no question map of a source and the row says UNKNOWN
+ * rather than passing on a page that made no request it could count. `RUNS` below says how the row
+ * runs at each of the three.
  *
  * Each class window opens and closes the same way, and no wait in it is a fixed time. It opens
  * with the page clock moved `SETTLE_MS` on, so no fetch of the window before holds a query inside
@@ -72,49 +74,49 @@ import {
   rotateLiveSockets,
 } from "./api";
 import { issueReferenceName } from "./reference-surfaces";
+import { shapeNamed } from "./shapes";
 import { expect, type Page, type Request, type Response, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
+/** The counts of the shape's subject issue that the row seeds, and the rounds it runs. The
+ *  issue's asks are `asks` created through the API and the asks of the question blocks `A_BLOCKS`
+ *  of its spec, which are the subject issue's `block_asks` at `ci` and `production`; at `empty`
+ *  the row keeps those blocks, which its block windows need, and its spec is then the blocks
+ *  alone. */
 interface Shape {
   readonly comments: number;
   readonly candidates: number;
   readonly asks: number;
   readonly specBytes: number;
   readonly repeats: number;
-  /** The row's own budget, where the suite's 60 s is too short for what the shape seeds and
-   *  writes; absent, the row runs under the suite's. */
-  readonly timeoutMs?: number;
 }
 
-/** `production` is the shape of a large issue in production: 463 comments, 152 of which write a
- *  `#` candidate, 60 asks - the 57 below and the spec's three block asks - and a spec of 45,793
- *  bytes, with three question blocks added so the events of a block can be measured. It seeds and
- *  writes far more than `ci`, so its row takes a budget of its own. */
-const SHAPES: Readonly<Record<string, Shape>> = {
-  ci: { asks: 4, candidates: 12, comments: 24, repeats: 2, specBytes: 4_096 },
-  empty: { asks: 4, candidates: 0, comments: 24, repeats: 2, specBytes: 4_096 },
-  production: {
-    asks: 57,
-    candidates: 152,
-    comments: 463,
-    repeats: 5,
-    specBytes: 45_793,
-    timeoutMs: 300_000,
-  },
+/** How the row runs at each shape it takes, which says nothing of what the data holds: `repeats`,
+ *  the rounds of the six classes, and `timeoutMs`, the row's own budget where the suite's 60 s is
+ *  too short for what the shape seeds and writes; absent, the row runs under the suite's.
+ *  `production` seeds and writes far more than `ci`, so its row takes a budget of its own. */
+const RUNS: Readonly<Record<string, { readonly repeats: number; readonly timeoutMs?: number }>> = {
+  ci: { repeats: 2 },
+  empty: { repeats: 2 },
+  production: { repeats: 5, timeoutMs: 300_000 },
 };
 
 function selectedShape(rowTimeoutMs?: number): { shape: Shape; shapeName: string } {
   const shapeName = process.env.DISPATCH_E2E_QUESTION_MAP_SHAPE || "ci";
-  const shape = SHAPES[shapeName];
-  if (shape === undefined) {
+  const run = Object.hasOwn(RUNS, shapeName) ? RUNS[shapeName] : undefined;
+  if (run === undefined) {
     throw new Error(
-      `DISPATCH_E2E_QUESTION_MAP_SHAPE is ${shapeName}, which is none of ${Object.keys(SHAPES).join(", ")}`
+      `DISPATCH_E2E_QUESTION_MAP_SHAPE is ${shapeName}, which is none of ${Object.keys(RUNS).join(", ")}`
     );
   }
-  const timeoutMs = shape.timeoutMs ?? rowTimeoutMs;
+  const { asks, candidates, comments, spec_bytes } = shapeNamed(shapeName).subject_issue;
+  const timeoutMs = run.timeoutMs ?? rowTimeoutMs;
   if (timeoutMs !== undefined) test.setTimeout(timeoutMs);
-  return { shape, shapeName };
+  return {
+    shape: { asks, candidates, comments, repeats: run.repeats, specBytes: spec_bytes },
+    shapeName,
+  };
 }
 
 /** The page time after the closing comment's frame by which every refresh the events before it
@@ -171,8 +173,9 @@ interface ExpectedEvent {
 const FILLER =
   "the ledger and the mirror each keep a clock of their own, and a reader compares the two. ";
 
-/** A spec of exactly `bytes` bytes: a heading, prose, and the question blocks `blocks`. The prose
- *  writes no `#` and no word shaped like an issue key, so the spec cites nothing. */
+/** A spec of exactly `bytes` bytes: a heading, prose, and the question blocks `blocks`; at 0 bytes
+ *  (the `empty` shape's), the question blocks alone. The prose writes no `#` and no word shaped
+ *  like an issue key, so the spec cites nothing. */
 function specOf(title: string, bytes: number, blocks: readonly string[]): string {
   const head = `# ${title}\n\n`;
   const tail = blocks
@@ -181,6 +184,7 @@ function specOf(title: string, bytes: number, blocks: readonly string[]): string
         `:::ask{#${id} urgency="med" multiple="false"}\nWhich way does ${id} settle?\n\n- Yes\n- No\n:::\n`
     )
     .join("\n");
+  if (bytes === 0) return tail;
   const room = bytes - head.length - tail.length - 2;
   const paragraphs: string[] = [];
   for (let size = 0, n = 1; size < room; n += 1) {
@@ -381,7 +385,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
   for (let index = 0; index < shape.comments; index += 1) {
     comments.push((await createComment(a.key, { body: commentBody(shape, index) })).id);
   }
-  const lastComment = comments.at(-1) ?? "";
+  const lastComment = comments.at(-1);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -425,10 +429,13 @@ test("question-map requests for each event, by event class, and the entry chunk 
     await expect.poll(() => assets.has(entry), { message: `no answer to ${entry}` }).toBe(true);
     const entryHeaders = (await assets.get(entry)?.allHeaders()) ?? {};
     await page.clock.runFor(SETTLE_MS);
-    await expect(
-      page.locator(`[data-turn="comment:${lastComment}"]`),
-      "the load draws the last comment"
-    ).toBeVisible();
+    // The `empty` shape's issue has no comment to draw.
+    if (lastComment !== undefined) {
+      await expect(
+        page.locator(`[data-turn="comment:${lastComment}"]`),
+        "the load draws the last comment"
+      ).toBeVisible();
+    }
     await everyMapAnswered(requests, "the load");
     const load = [...requests];
     const sourceReads = load.filter((request) => request.kind !== "artifact").length;

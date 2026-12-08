@@ -316,6 +316,18 @@ export const AskAnsweredEventPayloadSchema = z
 
 export type AskAnsweredEventPayload = z.output<typeof AskAnsweredEventPayloadSchema>;
 
+/** An `ask.resolved` payload: the ask row, closed, with the resolution every resolved ask
+ *  carries. */
+export const AskResolvedEventPayloadSchema = z
+  .strictObject({
+    ...askEventPayloadFields,
+    state: z.literal("resolved"),
+    resolution: AskResolutionSchema,
+  })
+  .readonly();
+
+export type AskResolvedEventPayload = z.output<typeof AskResolvedEventPayloadSchema>;
+
 export const WrittenAskEditEventPayloadSchema = z
   .strictObject({
     ...askEventPayloadFields,

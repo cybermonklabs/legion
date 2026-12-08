@@ -1,0 +1,2058 @@
+[
+  {
+    "type": "architecture.sync_failed",
+    "source": "writer packages/envoy/internal/dispatch/architecture/importer.go:924",
+    "payload": {
+      "repo": "acme/platform",
+      "branch": "main",
+      "error": "read architecture.yaml at main: components[3] names no id"
+    }
+  },
+  {
+    "type": "architecture.synced",
+    "source": "writer packages/envoy/internal/dispatch/architecture/importer.go:763",
+    "payload": {
+      "repo": "acme/platform",
+      "branch": "main",
+      "commit": "6fe28d84c1a9e07b3d5f2a6c8e4b19d7a0c3f5e2",
+      "components": 12
+    }
+  },
+  {
+    "type": "artifact.approved",
+    "source": "writer packages/envoy/internal/dispatch/docs/approval_review.go:111",
+    "payload": {
+      "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+      "name": "Design notes",
+      "version": 2,
+      "kind": "person",
+      "actor": {
+        "kind": "user",
+        "id": "alice@example.com"
+      },
+      "reason": null,
+      "ask_id": "4f6a2c1e-8b3d-4e5f-9a7b-2c1d0e9f8a6b",
+      "content_sha256": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab",
+      "content_sha256_source": "insert"
+    }
+  },
+  {
+    "type": "artifact.changes_requested",
+    "source": "writer packages/envoy/internal/dispatch/docs/approval_review.go:113",
+    "payload": {
+      "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+      "name": "Design notes",
+      "version": 2,
+      "kind": "person",
+      "actor": {
+        "kind": "user",
+        "id": "alice@example.com"
+      },
+      "reason": "The plan names no step that rolls the migration back.",
+      "ask_id": "4f6a2c1e-8b3d-4e5f-9a7b-2c1d0e9f8a6b"
+    }
+  },
+  {
+    "type": "artifact.created",
+    "source": "writer packages/envoy/internal/dispatch/api/artifacts.go:1052",
+    "payload": {
+      "artifact": {
+        "id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+        "issue_key": "ACME-1",
+        "project": "ACME",
+        "session_id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+        "ref_key": "ACME-1/design-notes",
+        "slug": "design-notes",
+        "name": "Design notes",
+        "kind": "doc",
+        "primary": false,
+        "created_by": {
+          "kind": "session",
+          "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+          "origin": {
+            "host": "build-7",
+            "machine": "build-7",
+            "cwd": "/work/acme/platform"
+          },
+          "owner": "alice@example.com"
+        },
+        "created_at": "2026-11-20T09:02:11.734120Z",
+        "versions": [
+          {
+            "number": 1,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "session",
+                "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+                "origin": {
+                  "host": "build-7",
+                  "machine": "build-7",
+                  "cwd": "/work/acme/platform"
+                },
+                "owner": "alice@example.com"
+              }
+            ],
+            "created_at": "2026-11-20T09:02:11.734120Z",
+            "size": 2140
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "artifact.human_edited",
+    "source": "writer packages/envoy/internal/dispatch/docs/edit_notices.go:373",
+    "payload": {
+      "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+      "name": "Design notes",
+      "from_version": 2,
+      "to_version": 3,
+      "editors": ["alice@example.com"],
+      "diff": "--- v2\n+++ v3\n@@ -4,3 +4,3 @@\n The importer reads one source at a time.\n-It keeps the last commit.\n+It keeps the last commit and the last error.\n \n",
+      "diff_truncated": false
+    }
+  },
+  {
+    "type": "artifact.removed",
+    "source": "writer packages/envoy/internal/dispatch/api/artifact_removal.go:180",
+    "payload": {
+      "artifact": {
+        "id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+        "issue_key": "ACME-1",
+        "project": "ACME",
+        "session_id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+        "ref_key": "ACME-1/importer-design-notes",
+        "slug": "importer-design-notes",
+        "name": "Importer design notes",
+        "kind": "doc",
+        "primary": false,
+        "created_by": {
+          "kind": "session",
+          "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+          "origin": {
+            "host": "build-7",
+            "machine": "build-7",
+            "cwd": "/work/acme/platform"
+          },
+          "owner": "alice@example.com"
+        },
+        "created_at": "2026-11-20T09:02:11.734120Z",
+        "versions": [
+          {
+            "number": 1,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "session",
+                "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+                "origin": {
+                  "host": "build-7",
+                  "machine": "build-7",
+                  "cwd": "/work/acme/platform"
+                },
+                "owner": "alice@example.com"
+              }
+            ],
+            "created_at": "2026-11-20T09:02:11.734120Z",
+            "size": 2140
+          },
+          {
+            "number": 2,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "session",
+                "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+                "origin": {
+                  "host": "build-7",
+                  "machine": "build-7",
+                  "cwd": "/work/acme/platform"
+                },
+                "owner": "alice@example.com"
+              }
+            ],
+            "created_at": "2026-11-20T09:41:57.118302Z",
+            "size": 2512
+          }
+        ],
+        "approval": {
+          "state": "draft",
+          "latest_version": 2
+        }
+      }
+    }
+  },
+  {
+    "type": "artifact.renamed",
+    "source": "writer packages/envoy/internal/dispatch/api/artifact_rename.go:116",
+    "payload": {
+      "artifact": {
+        "id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+        "issue_key": "ACME-1",
+        "project": "ACME",
+        "session_id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+        "ref_key": "ACME-1/importer-design-notes",
+        "slug": "importer-design-notes",
+        "name": "Importer design notes",
+        "kind": "doc",
+        "primary": false,
+        "created_by": {
+          "kind": "session",
+          "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+          "origin": {
+            "host": "build-7",
+            "machine": "build-7",
+            "cwd": "/work/acme/platform"
+          },
+          "owner": "alice@example.com"
+        },
+        "created_at": "2026-11-20T09:02:11.734120Z",
+        "versions": [
+          {
+            "number": 1,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "session",
+                "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+                "origin": {
+                  "host": "build-7",
+                  "machine": "build-7",
+                  "cwd": "/work/acme/platform"
+                },
+                "owner": "alice@example.com"
+              }
+            ],
+            "created_at": "2026-11-20T09:02:11.734120Z",
+            "size": 2140
+          },
+          {
+            "number": 2,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "session",
+                "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+                "origin": {
+                  "host": "build-7",
+                  "machine": "build-7",
+                  "cwd": "/work/acme/platform"
+                },
+                "owner": "alice@example.com"
+              }
+            ],
+            "created_at": "2026-11-20T09:41:57.118302Z",
+            "size": 2512
+          }
+        ],
+        "approval": {
+          "state": "draft",
+          "latest_version": 2
+        }
+      },
+      "previous_name": "Design notes"
+    }
+  },
+  {
+    "type": "artifact.version",
+    "source": "packages/envoy/internal/dispatch/textversions/testdata/payloads/artifact.version-9.json",
+    "payload": {
+      "diff": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor",
+      "name": "lorem ipsum ",
+      "version": {
+        "size": 31188,
+        "named": true,
+        "number": 2,
+        "authors": [
+          {
+            "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+            "kind": "session",
+            "owner": "alice@example.com",
+            "origin": {
+              "cwd": "lorem ipsum dolor sit amet l",
+              "host": "lor",
+              "machine": "lorem ipsum d",
+              "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem "
+            }
+          }
+        ],
+        "summary": "lorem ipsum dolor sit amet lorem ipsum ",
+        "created_at": "2026-10-31T13:45:40.906815Z"
+      },
+      "artifact_id": "ec1163c9-1ccb-4fb0-92d0-773174b4c92f",
+      "references_changed_truncated": true,
+      "references_changed_truncated_kinds": ["issue"]
+    }
+  },
+  {
+    "type": "ask.anchor_refreshed",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.anchor_refreshed-11094.json, with asked_of, asked_of_by and asked_of_at null as the writer (packages/envoy/internal/dispatch/docs/anchor_refresh.go:294) writes them on an ask nobody handed on: the event predates the three fields",
+    "payload": {
+      "anchor": {
+        "artifact_id": "9399696b-411e-4137-add9-fcb27181c2c6",
+        "block_id": "e83780a9-9b1f-4a3d-9a8b-7312d0db8ea0",
+        "mark_id": "b27d4e90-a6c4-41cd-8c0f-b3a6510b5dd7",
+        "orphaned": true,
+        "quote": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lo",
+        "version": 1
+      },
+      "anchor_artifact": {
+        "project": "ACME",
+        "slug": "lore",
+        "name": "lorem i",
+        "primary": true
+      },
+      "answer": null,
+      "artifact_id": null,
+      "author": {
+        "id": "01a16220-ec30-77ce-8b02-83d31fb7399a",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum do",
+          "host": "lor",
+          "machine": "lorem ipsum d",
+          "pane": "lore",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsu",
+          "tmux": "lorem i"
+        },
+        "owner": "alice@example.com"
+      },
+      "block_id": null,
+      "created_at": "2026-10-22T12:09:08.123611Z",
+      "edited_at": "2026-10-22T15:24:05.718504Z",
+      "id": "b27d4e90-a6c4-41cd-8c0f-b3a6510b5dd7",
+      "issue_key": "ACME-1",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": 10989,
+      "options": [
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ip",
+          "label": "lorem ipsum d"
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit",
+          "label": "lorem ipsum dolor "
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit ame",
+          "label": "lorem ipsum dolor si"
+        }
+      ],
+      "question": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum",
+      "referenced_by_count": 0,
+      "revision": 1,
+      "state": "open",
+      "urgency": "med",
+      "asked_of": null,
+      "asked_of_by": null,
+      "asked_of_at": null
+    }
+  },
+  {
+    "type": "ask.answered",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.answered-446813.json",
+    "payload": {
+      "anchor": null,
+      "answer": {
+        "at": "2026-11-12T19:07:34.333619Z",
+        "id": "b4",
+        "selected": [],
+        "text": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsu",
+        "user": "alice@example.com"
+      },
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "01a1ce31-8d12-74a0-91fa-85934f05ce2c",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum ",
+          "host": "lor",
+          "machine": "lorem i",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor"
+        },
+        "owner": "alice@example.com"
+      },
+      "block_id": null,
+      "created_at": "2026-11-12T06:27:05.51281Z",
+      "edited_at": null,
+      "id": "4a596aa0-a05d-455a-81b7-43304a09477e",
+      "issue_key": "ACME-1",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": 418266,
+      "options": [
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet l",
+          "id": "b2",
+          "label": "lorem "
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet l",
+          "id": "b3",
+          "label": "lorem ipsum dolor sit amet "
+        }
+      ],
+      "question": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lore",
+      "referenced_by_count": 0,
+      "references_changed": [
+        {
+          "id": "ffd63df8-a403-4ce7-af2b-d13d99bccad3",
+          "kind": "artifact",
+          "ref": "dispatch://ACME-1"
+        }
+      ],
+      "revision": 2,
+      "state": "answered",
+      "thread_logins": ["alice@example.com"],
+      "urgency": "high"
+    }
+  },
+  {
+    "type": "ask.asked_of",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.asked_of-616846.json",
+    "payload": {
+      "anchor": null,
+      "answer": null,
+      "artifact_id": "2fe36f5e-1d73-4f42-a03a-61fc9e75ae36",
+      "asked_of": "bob@example.com",
+      "asked_of_at": "2026-11-16T12:50:56.491045Z",
+      "asked_of_by": "alice@example.com",
+      "author": {
+        "id": "01a1e0b8-9d87-73ab-9d5e-1fd1e330d504",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lorem ipsum ",
+          "host": "lor",
+          "machine": "lorem ipsum dolor ",
+          "pane": "lore",
+          "session_title": "lorem ipsum dolor sit amet lor",
+          "tmux": "lorem ipsu"
+        },
+        "owner": "alice@example.com"
+      },
+      "block_artifact": {
+        "id": "2fe36f5e-1d73-4f42-a03a-61fc9e75ae36",
+        "primary": false,
+        "slug": "lorem ipsum dolor "
+      },
+      "block_id": "35092f1e-0ae5-481e-ac13-2c0afec658cb",
+      "created_at": "2026-11-16T07:24:14.33749Z",
+      "edited_at": null,
+      "id": "7a968cc8-2ee7-4117-9587-18506f3dcaa3",
+      "issue_key": null,
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": 604681,
+      "options": [
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum ",
+          "id": "b2",
+          "label": "lorem ipsum dol"
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet ",
+          "id": "b3",
+          "label": "lorem ipsum dolor sit amet lorem ipsum dolo"
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit ",
+          "id": "b4",
+          "label": "lorem ipsum dolor si"
+        }
+      ],
+      "question": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum",
+      "referenced_by_count": 0,
+      "revision": 2,
+      "state": "open",
+      "thread_logins": ["alice@example.com", "bob@example.com"],
+      "urgency": "high"
+    }
+  },
+  {
+    "type": "ask.edited",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.edited-446450.json",
+    "payload": {
+      "anchor": null,
+      "answer": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "01a1cef5-6871-717b-9e61-88b60b05ddb6",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor sit am",
+          "host": "lor",
+          "machine": "lorem ipsum dolor ",
+          "session_title": "lorem ipsum dolor sit amet "
+        }
+      },
+      "block_artifact": {
+        "id": "94de8bec-0c70-4b97-8d96-1cf642c6af31",
+        "primary": true,
+        "slug": "lore"
+      },
+      "block_id": "1651840e-f0ef-4056-8e07-7898dec95ea7",
+      "created_at": "2026-11-12T10:03:45.474521Z",
+      "edited_at": "2026-11-12T18:58:27.576813Z",
+      "edited_by": {
+        "id": "01a1cef5-6871-717b-9e61-88b60b05ddb6",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor sit am",
+          "host": "lor",
+          "machine": "lorem ipsum dolor ",
+          "session_title": "lorem ipsum dolor sit amet "
+        }
+      },
+      "id": "32f3087b-8d7d-4f78-b1a9-cd0e52179c7d",
+      "issue_key": "ACME-1",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": 425794,
+      "options": [
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem",
+          "id": "b2",
+          "label": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor si"
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet ",
+          "id": "b3",
+          "label": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor si"
+        }
+      ],
+      "previous": {
+        "multiple": false,
+        "options": [
+          {
+            "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem",
+            "label": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor si"
+          },
+          {
+            "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet ",
+            "label": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor si"
+          }
+        ],
+        "question": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ",
+        "urgency": "high"
+      },
+      "question": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsu",
+      "referenced_by_count": 8,
+      "revision": 2,
+      "state": "open",
+      "urgency": "high"
+    }
+  },
+  {
+    "type": "ask.follower_added",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.follower_added-4759.json",
+    "payload": {
+      "by": {
+        "id": "01a14bc2-bed5-712f-afc4-4cc4c2df0c9c",
+        "kind": "session",
+        "owner": "alice@example.com",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lorem ipsum ",
+          "host": "lor",
+          "pane": "lor",
+          "tmux": "lorem ipsum dolor",
+          "machine": "lorem ipsum d",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum"
+        }
+      },
+      "ask_id": "be6ee1ca-d00b-4e00-b31b-e051cf2bcb6e",
+      "session_id": "01a14bc2-bed5-712f-afc4-4cc4c2df0c9c"
+    }
+  },
+  {
+    "type": "ask.follower_removed",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.follower_removed-11851.json",
+    "payload": {
+      "by": {
+        "id": "01a15f9c-6bee-7127-b4f1-907ec8d3176d",
+        "kind": "session",
+        "owner": "alice@example.com",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet l",
+          "host": "lor",
+          "pane": "lore",
+          "tmux": "lorem i",
+          "machine": "lorem ipsum d",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum "
+        }
+      },
+      "ask_id": "d7f6598d-fefe-432e-9e4e-5292aaa44c33",
+      "session_id": "01a15f9c-6bee-7127-b4f1-907ec8d3176d"
+    }
+  },
+  {
+    "type": "ask.handed_back",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.handed_back-439125.json",
+    "payload": {
+      "anchor": null,
+      "answer": null,
+      "approval": {
+        "approved": {
+          "at": "2026-11-09T22:45:05.131494Z",
+          "by": {
+            "id": "alice@example.com",
+            "kind": "user"
+          },
+          "version": 9
+        },
+        "artifact_id": "b8d69f6a-4eb6-42ce-bee5-e963aac34d1d",
+        "documents": [
+          {
+            "artifact_id": "b8d69f6a-4eb6-42ce-bee5-e963aac34d1d",
+            "name": "lorem i",
+            "requested_version": 18,
+            "version": 18
+          },
+          {
+            "artifact_id": "fd7678fa-8187-4f41-8385-d6906c68ef36",
+            "name": "lorem ipsum dol",
+            "requested_version": 12,
+            "version": 12
+          }
+        ],
+        "name": "lorem i",
+        "requested_version": 18,
+        "version": 18
+      },
+      "approval_artifact": {
+        "project": "ACME",
+        "slug": "lore",
+        "name": "lorem i",
+        "primary": true
+      },
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "01a1cf7b-4a38-7301-ab10-17eac8b8d381",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet ",
+          "host": "lor",
+          "machine": "lorem ipsum dolor ",
+          "session_title": "lorem ipsum dolor sit amet "
+        }
+      },
+      "block_id": null,
+      "created_at": "2026-11-12T14:53:47.661078Z",
+      "edited_at": "2026-11-12T15:42:27.921556Z",
+      "id": "a8135f34-2dda-4843-9450-03aa65d95b06",
+      "issue_key": "ACME-1",
+      "kind": "approval",
+      "multiple": false,
+      "opened_event_id": 437258,
+      "options": [
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsu",
+          "id": "b2",
+          "label": "lorem i"
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor si",
+          "id": "b3",
+          "label": "lorem ipsum dol"
+        }
+      ],
+      "question": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lor",
+      "referenced_by_count": 0,
+      "revision": 9,
+      "state": "open",
+      "urgency": "high"
+    }
+  },
+  {
+    "type": "ask.opened",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.opened-630415.json",
+    "payload": {
+      "anchor": {
+        "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+        "block_id": "19a47fdd-a270-4e3b-bac8-159de93e2af0",
+        "mark_id": "092650be-1142-4f26-b35b-48245c86b925",
+        "orphaned": false,
+        "quote": "lorem ipsum dolor sit amet lorem ipsum dolor sit ame",
+        "version": 2
+      },
+      "anchor_artifact": {
+        "project": "ACME",
+        "slug": "lorem i",
+        "name": "lorem i",
+        "primary": false
+      },
+      "answer": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum ",
+          "host": "lor",
+          "machine": "lorem ipsum dolor sit amet"
+        },
+        "owner": "alice@example.com"
+      },
+      "block_id": null,
+      "created_at": "2026-11-16T20:02:54.807525Z",
+      "edited_at": null,
+      "id": "092650be-1142-4f26-b35b-48245c86b925",
+      "issue_key": "ACME-1",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": 630415,
+      "options": [
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dol",
+          "id": "b2",
+          "label": "lorem ipsum"
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem",
+          "id": "b3",
+          "label": "lorem ips"
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit",
+          "id": "b4",
+          "label": "lorem ipsum dolor sit "
+        }
+      ],
+      "question": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem i",
+      "referenced_by_count": 2,
+      "references_changed": [
+        {
+          "id": "ACME-1",
+          "kind": "issue"
+        }
+      ],
+      "revision": 1,
+      "state": "open",
+      "thread_logins": [],
+      "urgency": "med"
+    }
+  },
+  {
+    "type": "ask.resolved",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.resolved-640442.json",
+    "payload": {
+      "anchor": {
+        "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+        "block_id": "19a47fdd-a270-4e3b-bac8-159de93e2af0",
+        "mark_id": "092650be-1142-4f26-b35b-48245c86b925",
+        "orphaned": false,
+        "quote": "lorem ipsum dolor sit amet lorem ipsum dolor sit ame",
+        "version": 2
+      },
+      "anchor_artifact": {
+        "project": "ACME",
+        "slug": "lorem i",
+        "name": "lorem i",
+        "primary": false
+      },
+      "answer": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum ",
+          "host": "lor",
+          "machine": "lorem ipsum dolor sit amet"
+        },
+        "owner": "alice@example.com"
+      },
+      "block_id": null,
+      "created_at": "2026-11-16T20:02:54.807525Z",
+      "edited_at": null,
+      "id": "092650be-1142-4f26-b35b-48245c86b925",
+      "issue_key": "ACME-1",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": 630415,
+      "options": [
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dol",
+          "id": "b2",
+          "label": "lorem ipsum"
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem",
+          "id": "b3",
+          "label": "lorem ips"
+        },
+        {
+          "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit",
+          "id": "b4",
+          "label": "lorem ipsum dolor sit "
+        }
+      ],
+      "question": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem i",
+      "referenced_by_count": 2,
+      "resolution": {
+        "actor": {
+          "id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
+          "kind": "session",
+          "origin": {
+            "cwd": "lorem ipsum ",
+            "host": "lor",
+            "machine": "lorem ipsum dolor sit amet l",
+            "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor"
+          },
+          "owner": "alice@example.com"
+        },
+        "at": "2026-11-16T23:46:10.613384666Z",
+        "kind": "resolved",
+        "reason": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolo"
+      },
+      "revision": 1,
+      "state": "resolved",
+      "thread_logins": [],
+      "urgency": "med"
+    }
+  },
+  {
+    "type": "block.invalid",
+    "source": "writer packages/envoy/internal/dispatch/docs/ci_check.go:289",
+    "payload": {
+      "block_id": "7d0e3b52-91a4-4c6f-8e2d-5b7a9c1f3e64",
+      "version": 4,
+      "reason": "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one",
+      "disturbed_by": {
+        "kind": "user",
+        "id": "alice@example.com"
+      },
+      "block_type": "check"
+    }
+  },
+  {
+    "type": "block.repaired",
+    "source": "writer packages/envoy/internal/dispatch/docs/ask_blocks.go:893",
+    "payload": {
+      "block_id": "19a47fdd-a270-4e3b-bac8-159de93e2af0",
+      "version": 4,
+      "disturbed_by": {
+        "kind": "user",
+        "id": "alice@example.com"
+      }
+    }
+  },
+  {
+    "type": "child.added",
+    "source": "writer packages/envoy/internal/dispatch/api/issue_patch.go:1043",
+    "payload": {
+      "child_key": "ACME-2"
+    }
+  },
+  {
+    "type": "child.removed",
+    "source": "writer packages/envoy/internal/dispatch/api/issue_patch.go:1034",
+    "payload": {
+      "child_key": "ACME-2"
+    }
+  },
+  {
+    "type": "child.status",
+    "source": "writer packages/envoy/internal/dispatch/api/issue_patch.go:1022",
+    "payload": {
+      "child_key": "ACME-2",
+      "from": "in_progress",
+      "to": "testing"
+    }
+  },
+  {
+    "type": "comment.anchor_refreshed",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/comment.anchor_refreshed-106833.json",
+    "payload": {
+      "id": "39245e0d-0cd0-4bd4-9aa2-571ecf8cc06a",
+      "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit ",
+      "turn": null,
+      "anchor": {
+        "quote": "lorem ipsum dolor sit amet lorem ",
+        "mark_id": "39245e0d-0cd0-4bd4-9aa2-571ecf8cc06a",
+        "version": 1,
+        "block_id": "a53fb8c4-cbf6-436f-a2ec-b70d2bd06954",
+        "orphaned": false,
+        "artifact_id": "0f666ea2-e2e0-44bd-8f2e-c08eda5a894d"
+      },
+      "ask_id": null,
+      "author": {
+        "id": "01a17def-fc53-7797-831e-129920a0f2b7",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit am",
+          "host": "lor",
+          "machine": "lorem ipsum dolor sit ",
+          "session_title": "lorem ipsum dolor sit amet lor"
+        }
+      },
+      "mentions": [],
+      "reply_to": null,
+      "resolved": false,
+      "edited_at": null,
+      "issue_key": "ACME-1",
+      "created_at": "2026-10-29T08:32:02.731732Z",
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "project_key": "ACME",
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "lorem i",
+      "artifact_slug": "lore",
+      "suppress_route": false
+    }
+  },
+  {
+    "type": "comment.answered",
+    "source": "writer packages/envoy/internal/dispatch/api/comment_delivery.go:1811, a session's reply as packages/envoy/internal/dispatch/asof/testdata/payloads/comment.created-609415.json carries it, less mentions_decide_routes, which only the create writes",
+    "payload": {
+      "id": "f12c26f8-cada-45ce-82b9-5ebedd4278d2",
+      "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolo",
+      "turn": null,
+      "anchor": null,
+      "ask_id": null,
+      "author": {
+        "id": "01a1e35b-2248-746b-b56d-3bbdc18d819c",
+        "kind": "session"
+      },
+      "answers": "ecb0efea-e907-42c8-b99f-c842979178ad",
+      "mentions": [
+        {
+          "target": "role:lorem ipsum dolor sit amet l",
+          "delivery": "steer",
+          "session_id": "01a1cf1a-5130-7462-ac3e-bdb2eea4203d"
+        }
+      ],
+      "reply_to": "ecb0efea-e907-42c8-b99f-c842979178ad",
+      "resolved": false,
+      "edited_at": null,
+      "issue_key": "ACME-1",
+      "created_at": "2026-11-16T09:20:36.047186Z",
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "",
+      "thread_logins": [],
+      "suppress_route": false,
+      "thread_root_id": "ecb0efea-e907-42c8-b99f-c842979178ad",
+      "references_changed": [
+        {
+          "id": "3bca78b2-6f90-4fc9-8c89-289bab72e2ed",
+          "ref": "dispatch://ACME-2",
+          "kind": "artifact"
+        },
+        {
+          "id": "ACME-3",
+          "kind": "issue"
+        },
+        {
+          "id": "ACME-2",
+          "kind": "issue"
+        }
+      ]
+    }
+  },
+  {
+    "type": "comment.created",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/comment.created-696186.json",
+    "payload": {
+      "id": "9e92acbc-44e3-4ec7-bd31-54f744908c11",
+      "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum d",
+      "turn": null,
+      "anchor": null,
+      "ask_id": null,
+      "author": {
+        "id": "01a1de2a-c741-740a-922c-3b3dcff7e469",
+        "kind": "session"
+      },
+      "answers": "042a1457-f259-4f84-bfae-70847c6ee882",
+      "mentions": [
+        {
+          "target": "session:01a1de28-e1a9-747a-b364-36a0d04de354",
+          "delivery": "steer",
+          "session_id": "01a1de28-e1a9-747a-b364-36a0d04de354"
+        }
+      ],
+      "reply_to": "042a1457-f259-4f84-bfae-70847c6ee882",
+      "resolved": false,
+      "edited_at": null,
+      "issue_key": null,
+      "created_at": "2026-11-17T22:15:29.528706Z",
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": "d54983d3-fcdd-459b-885a-fa213f590237",
+      "project_key": "ACME",
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "",
+      "artifact_slug": "lorem ipsum dolor s",
+      "thread_logins": [],
+      "suppress_route": false,
+      "thread_root_id": "042a1457-f259-4f84-bfae-70847c6ee882",
+      "mentions_decide_routes": true
+    }
+  },
+  {
+    "type": "comment.deleted",
+    "source": "writer packages/envoy/internal/dispatch/api/comment_delete.go:288, the comment of packages/envoy/internal/dispatch/asof/testdata/payloads/comment.edited-679699.json as its delete leaves it: body cleared, deleted_at and deleted_by stamped, and the thread's logins",
+    "payload": {
+      "id": "00e45473-7839-489c-89a7-9604349ca627",
+      "body": "",
+      "turn": null,
+      "anchor": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice@example.com",
+        "kind": "user"
+      },
+      "answers": "ee1650fd-97af-4b58-9690-e9a60e0cd2f1",
+      "mentions": [],
+      "reply_to": "ee1650fd-97af-4b58-9690-e9a60e0cd2f1",
+      "resolved": false,
+      "edited_at": "2026-11-17T16:00:11.461792Z",
+      "issue_key": "ACME-1",
+      "created_at": "2026-11-17T15:59:57.11817Z",
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "",
+      "suppress_route": false,
+      "references_changed": [
+        {
+          "id": "ACME-2",
+          "kind": "issue"
+        }
+      ],
+      "deleted_at": "2026-11-21T10:14:03.512877Z",
+      "deleted_by": {
+        "id": "alice@example.com",
+        "kind": "user"
+      },
+      "thread_logins": []
+    }
+  },
+  {
+    "type": "comment.delivery",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/comment.delivery-14706.json",
+    "payload": {
+      "state": "sent",
+      "ask_id": null,
+      "target": "session:01a13c57-d826-7242-80fe-5f0670188b11",
+      "attempt": 1,
+      "delivery": "steer",
+      "reply_id": null,
+      "comment_id": "93ac4038-886e-4790-b671-b8d72bf73666",
+      "session_id": "01a13c57-d826-7242-80fe-5f0670188b11"
+    }
+  },
+  {
+    "type": "comment.edited",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/comment.edited-679699.json",
+    "payload": {
+      "id": "00e45473-7839-489c-89a7-9604349ca627",
+      "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum ",
+      "turn": null,
+      "anchor": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice@example.com",
+        "kind": "user"
+      },
+      "answers": "ee1650fd-97af-4b58-9690-e9a60e0cd2f1",
+      "mentions": [],
+      "reply_to": "ee1650fd-97af-4b58-9690-e9a60e0cd2f1",
+      "resolved": false,
+      "edited_at": "2026-11-17T16:00:11.461792Z",
+      "issue_key": "ACME-1",
+      "created_at": "2026-11-17T15:59:57.11817Z",
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "",
+      "suppress_route": false,
+      "references_changed": [
+        {
+          "id": "ACME-2",
+          "kind": "issue"
+        }
+      ]
+    }
+  },
+  {
+    "type": "comment.reopened",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/comment.reopened-399567.json",
+    "payload": {
+      "id": "b0113957-84c6-4a9e-90c5-6cefb2f98586",
+      "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ip",
+      "turn": null,
+      "anchor": {
+        "quote": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit am",
+        "mark_id": "lorem ipsum dolo",
+        "version": 17,
+        "block_id": "3df5f722-0925-4f09-8e33-3f1c06cb771c",
+        "orphaned": false,
+        "artifact_id": "dbcd3154-3aba-4f12-8247-94e869fc088c"
+      },
+      "ask_id": null,
+      "author": {
+        "id": "alice@example.com",
+        "kind": "user"
+      },
+      "answers": null,
+      "mentions": [],
+      "reply_to": null,
+      "resolved": false,
+      "edited_at": null,
+      "issue_key": "ACME-1",
+      "created_at": "2026-11-08T01:10:03.740959Z",
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "lorem ipsum dolor sit amet l",
+      "suppress_route": false
+    }
+  },
+  {
+    "type": "comment.resolved",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/comment.resolved-125010.json",
+    "payload": {
+      "id": "c8f25a23-bfef-4741-a8df-79316972f981",
+      "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit am",
+      "turn": null,
+      "anchor": {
+        "quote": "lorem ipsum dolor sit amet lorem ipsum ",
+        "mark_id": "c8f25a23-bfef-4741-a8df-79316972f981",
+        "version": 2,
+        "block_id": "071a4347-fd2d-4308-9fbd-5eb7cc5d5934",
+        "orphaned": false,
+        "artifact_id": "06a8baaf-d594-4142-8252-05a4cdd78acb"
+      },
+      "ask_id": null,
+      "author": {
+        "id": "01a183b6-7994-70a2-b003-ec0684df0b84",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor s",
+          "host": "lor",
+          "machine": "lorem ipsum dolor sit ",
+          "session_title": "lorem ipsum dolor sit amet lor"
+        }
+      },
+      "mentions": [],
+      "reply_to": null,
+      "resolved": true,
+      "edited_at": null,
+      "issue_key": null,
+      "created_at": "2026-10-30T15:16:32.542224Z",
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": "06a8baaf-d594-4142-8252-05a4cdd78acb",
+      "project_key": "ACME",
+      "reply_block": null,
+      "resolved_at": "2026-10-30T15:17:25.519299Z",
+      "resolved_by": {
+        "id": "01a183b6-7994-70a2-b003-ec0684df0b84",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lorem ipsum dolo",
+          "host": "lor",
+          "machine": "lorem ipsum dolor sit ",
+          "session_title": "lorem ipsum dolor sit amet lor"
+        }
+      },
+      "artifact_name": "lorem ipsum dolor sit amet l",
+      "artifact_slug": "lorem ipsum dolor sit amet l",
+      "suppress_route": false
+    }
+  },
+  {
+    "type": "decision.kept",
+    "source": "writer packages/envoy/internal/dispatch/api/decisions.go:814",
+    "payload": {
+      "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+      "block_id": "2b8f4d6a-0c1e-4a3b-9d5f-7e6c8a0b1d2f",
+      "changed_version": 3
+    }
+  },
+  {
+    "type": "deploy.recorded",
+    "source": "writer packages/envoy/internal/dispatch/delivery/deploys.go:130",
+    "payload": {
+      "repo": "acme/platform",
+      "program": "dispatch",
+      "commit": "6fe28d84c1a9e07b3d5f2a6c8e4b19d7a0c3f5e2",
+      "deployed_at": "2026-11-20T11:05:42.381920Z",
+      "source": "delivery_run"
+    }
+  },
+  {
+    "type": "document.retired",
+    "source": "writer packages/envoy/internal/dispatch/docs/retire.go:163, the retirement of an issue's Verification document that a person approved at its second version, as packages/envoy/internal/dispatch/api/retire_document_test.go retires one",
+    "payload": {
+      "artifact_id": "1db27127-e7e0-4d30-b9f1-e5f8d897de2f",
+      "ref_key": "ACME-1/verification-md",
+      "name": "verification.md",
+      "role": "verification",
+      "reason": "The spec's check blocks replace the Verification document.",
+      "superseded_approval": {
+        "review_id": "0d78ab4b-b429-407f-bca2-0138bbf1b1ee",
+        "approved_version": 2,
+        "approved_by": {
+          "kind": "user",
+          "id": "alice@example.com"
+        },
+        "kind": "person"
+      },
+      "versions_through": 2
+    }
+  },
+  {
+    "type": "handoff.recorded",
+    "source": "writer packages/envoy/internal/dispatch/api/handoffs.go:137",
+    "payload": {
+      "handoff_id": "5e2c7a91-3d4b-4f60-8a1e-9b7c2d0f4e38",
+      "phase": "plan",
+      "version": 1
+    }
+  },
+  {
+    "type": "issue.claimed",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/issue.claimed-10427.json, its reason, which the capture redacted, restored as takeover, the one eight-letter reason of a claim that names a previous claim",
+    "payload": {
+      "key": "ACME-1",
+      "repo": null,
+      "claim": {
+        "at": "2026-10-22T01:41:44.247598Z",
+        "actor": {
+          "id": "01a14db1-5568-7640-b39d-4b09c768ce73",
+          "kind": "session",
+          "owner": "alice@example.com",
+          "origin": {
+            "cwd": "lorem ipsum do",
+            "host": "lor",
+            "pane": "lore",
+            "tmux": "lorem i",
+            "machine": "lorem ipsum d",
+            "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem"
+          }
+        }
+      },
+      "reason": "takeover",
+      "status": "in_progress",
+      "resolved_repo": null,
+      "previous_claim": {
+        "at": "2026-10-17T18:46:02.562313Z",
+        "actor": {
+          "id": "01a14714-ff81-70e9-8976-605b12f9ab68",
+          "kind": "session",
+          "origin": {
+            "cwd": "lorem ipsum dolor sit amet lorem ips",
+            "host": "lor",
+            "pane": "lor",
+            "tmux": "lorem i",
+            "machine": "lorem ipsum d",
+            "session_title": "lorem ipsum dolor sit amet lorem ipsum dol"
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "issue.closed",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/issue.closed-660816.json",
+    "payload": {
+      "key": "ACME-1",
+      "rank": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor s",
+      "repo": null,
+      "claim": null,
+      "route": null,
+      "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor",
+      "labels": ["lorem ip"],
+      "number": 2306,
+      "parent": "ACME-2",
+      "status": "done",
+      "changed": ["status", "closed_at", "blocked_by"],
+      "project": "ACME",
+      "advances": [],
+      "assignee": "alice@example.com",
+      "last_seq": 30,
+      "priority": null,
+      "ancestors": ["ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-6"],
+      "closed_at": "2026-11-17T08:06:39.138691Z",
+      "blocked_by": [],
+      "components": {
+        "ids": [],
+        "mode": "inherit",
+        "reason": null,
+        "unknown": [],
+        "inherited_from": null
+      },
+      "created_at": "2026-11-16T07:37:26.08982Z",
+      "created_by": {
+        "id": "01a1e32e-3af0-7136-bf00-61130723dd25",
+        "kind": "session",
+        "owner": "alice@example.com",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lore",
+          "host": "lor",
+          "pane": "lore",
+          "tmux": "lorem ipsum dolor s",
+          "machine": "lorem ipsum",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum do"
+        }
+      },
+      "updated_at": "2026-11-17T08:06:39.154272Z",
+      "resolved_repo": null,
+      "thread_logins": [],
+      "external_links": [],
+      "plan_artifact_id": "",
+      "advances_revision": 0,
+      "references_changed": [
+        {
+          "id": "ACME-7",
+          "kind": "issue"
+        },
+        {
+          "id": "ACME-8",
+          "kind": "issue"
+        }
+      ],
+      "primary_artifact_id": "cb919c63-b278-4487-a9cb-f2646b996b4b",
+      "decisions_artifact_id": "",
+      "verification_artifact_id": ""
+    }
+  },
+  {
+    "type": "issue.created",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/issue.created-582508.json",
+    "payload": {
+      "key": "ACME-1",
+      "rank": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum d",
+      "repo": null,
+      "claim": null,
+      "route": null,
+      "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolo",
+      "forced": {
+        "past": ["ACME-2", "ACME-3", "ACME-4", "ACME-5"]
+      },
+      "labels": ["lorem ip"],
+      "number": 2129,
+      "parent": "ACME-6",
+      "status": "triage",
+      "changed": ["title", "status", "rank", "assignee", "parent", "labels"],
+      "project": "ACME",
+      "advances": [],
+      "assignee": "alice@example.com",
+      "last_seq": 1,
+      "priority": null,
+      "ancestors": ["ACME-6", "ACME-7"],
+      "closed_at": null,
+      "blocked_by": [],
+      "components": {
+        "ids": [],
+        "mode": "inherit",
+        "reason": null,
+        "unknown": [],
+        "inherited_from": null
+      },
+      "created_at": "2026-11-15T20:26:03.358255Z",
+      "created_by": {
+        "id": "01a1e0ca-c1f6-7276-9410-319e9ede3236",
+        "kind": "session",
+        "owner": "alice@example.com",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet l",
+          "host": "lor",
+          "pane": "lor",
+          "tmux": "lorem ipsum dolo",
+          "machine": "lorem ipsum",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum dolo"
+        }
+      },
+      "updated_at": "2026-11-15T20:26:03.358255Z",
+      "resolved_repo": null,
+      "external_links": [],
+      "plan_artifact_id": "",
+      "advances_revision": 0,
+      "primary_artifact_id": "6e43f518-7f94-4fb1-863b-7a5adaf1a6a1",
+      "decisions_artifact_id": "",
+      "verification_artifact_id": ""
+    }
+  },
+  {
+    "type": "issue.deployed",
+    "source": "writer packages/envoy/internal/dispatch/delivery/deployed.go:139",
+    "payload": {
+      "repo": "acme/platform",
+      "number": 6852,
+      "run_id": 19283746501,
+      "completed_at": "2026-11-20T11:04:57Z"
+    }
+  },
+  {
+    "type": "issue.pull_request_attribution_changed",
+    "source": "writer packages/envoy/internal/dispatch/delivery/pull_request_heads.go:435",
+    "payload": {
+      "repo": "acme/platform",
+      "number": 6852,
+      "url": "https://github.com/acme/platform/pull/6852",
+      "from": null,
+      "to": "ACME-1",
+      "source": "branch"
+    }
+  },
+  {
+    "type": "issue.pull_request_closed",
+    "source": "writer packages/envoy/internal/dispatch/prclose/records.go:316",
+    "payload": {
+      "repo": "acme/platform",
+      "number": 6852,
+      "url": "https://github.com/acme/platform/pull/6852",
+      "rule": "done",
+      "status": "done",
+      "since": "2026-11-19T16:20:05.204118Z",
+      "comment_id": 2519876543,
+      "comment_url": "https://github.com/acme/platform/pull/6852#issuecomment-2519876543"
+    }
+  },
+  {
+    "type": "issue.released",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/issue.released-4325.json, its reason, which the capture redacted, restored as released, the one eight-letter reason of a release",
+    "payload": {
+      "key": "ACME-1",
+      "repo": null,
+      "claim": null,
+      "reason": "released",
+      "status": "in_progress",
+      "resolved_repo": null,
+      "previous_claim": {
+        "at": "2026-10-16T19:41:46.880327Z",
+        "actor": {
+          "id": "01a14619-43f5-7503-a40f-545cae4b9a0f",
+          "kind": "session",
+          "origin": {
+            "cwd": "lorem ipsum dolor sit amet lor",
+            "host": "lor",
+            "pane": "lor",
+            "tmux": "lorem i",
+            "machine": "lorem ipsum d",
+            "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsu"
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "issue.role_holders_changed",
+    "source": "writer packages/envoy/internal/dispatch/api/issue_role_holders.go:502",
+    "payload": {
+      "key": "ACME-1",
+      "holders": [
+        {
+          "role": "planner",
+          "session": "01a1e5eb-b495-7213-8d40-53e9e7239103",
+          "recorded_at": "2026-11-20T08:12:44.902311Z"
+        },
+        {
+          "role": "implementer",
+          "session": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+          "recorded_at": "2026-11-20T09:01:03.118400Z"
+        }
+      ],
+      "previous_holders": [
+        {
+          "role": "planner",
+          "session": "01a1e5eb-b495-7213-8d40-53e9e7239103",
+          "recorded_at": "2026-11-20T08:12:44.902311Z"
+        }
+      ]
+    }
+  },
+  {
+    "type": "issue.updated",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/issue.updated-566695.json",
+    "payload": {
+      "key": "ACME-1",
+      "rank": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum ",
+      "repo": null,
+      "claim": {
+        "at": "2026-11-15T07:37:33.458239Z",
+        "actor": {
+          "id": "01a1de23-cecf-70b6-b657-c1bb3bf80345",
+          "kind": "session",
+          "owner": "alice@example.com",
+          "origin": {
+            "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor",
+            "host": "lor",
+            "pane": "lorem",
+            "tmux": "lorem ipsum dolor sit amet lorem",
+            "machine": "lorem ipsum"
+          }
+        }
+      },
+      "route": null,
+      "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet ",
+      "labels": ["lorem ip"],
+      "number": 2093,
+      "parent": "ACME-2",
+      "status": "needs_review",
+      "changed": ["blocked_by"],
+      "project": "ACME",
+      "advances": [],
+      "assignee": "alice@example.com",
+      "last_seq": 19,
+      "priority": null,
+      "ancestors": ["ACME-2", "ACME-3"],
+      "closed_at": null,
+      "blocked_by": ["ACME-4"],
+      "components": {
+        "ids": [],
+        "mode": "inherit",
+        "reason": null,
+        "unknown": [],
+        "inherited_from": null
+      },
+      "created_at": "2026-11-15T03:41:42.280257Z",
+      "created_by": {
+        "id": "01a1d0af-f5ea-75ce-b2d2-5363ce24dd46",
+        "kind": "session",
+        "owner": "alice@example.com",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet l",
+          "host": "lor",
+          "pane": "lorem",
+          "tmux": "lorem ipsum dolo",
+          "machine": "lorem ipsum",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum do"
+        }
+      },
+      "updated_at": "2026-11-15T08:38:08.795812Z",
+      "resolved_repo": null,
+      "external_links": [],
+      "plan_artifact_id": "",
+      "advances_revision": 0,
+      "references_changed": [
+        {
+          "id": "ACME-4",
+          "kind": "issue"
+        }
+      ],
+      "primary_artifact_id": "0f634de2-fdae-4399-bfb7-c5318ec81e94",
+      "decisions_artifact_id": "",
+      "verification_artifact_id": ""
+    }
+  },
+  {
+    "type": "message.accepted",
+    "source": "writer packages/envoy/internal/dispatch/api/message_delivery.go:188, the message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.created-125162.json taken by the session it names",
+    "payload": {
+      "message_id": "822bdfb1-b760-4282-bf67-6cfe9e00daa6",
+      "attempt": 1,
+      "session_id": "01a16553-3e04-7776-a285-c3590293cf71",
+      "accepted_as": "user_turn",
+      "target": "session:01a16553-3e04-7776-a285-c3590293cf71"
+    }
+  },
+  {
+    "type": "message.answered",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/message.answered-125165.json",
+    "payload": {
+      "id": "0ebaae58-42ee-4816-8b23-2163d3300a26",
+      "body": "lorem ipsum dolor sit ",
+      "author": {
+        "id": "01a16553-3e04-7776-a285-c3590293cf71",
+        "kind": "session",
+        "owner": "alice@example.com"
+      },
+      "target": "session:01a16553-3e04-7776-a285-c3590293cf71",
+      "issue_key": null,
+      "created_at": "2026-10-30T16:12:39.715692Z",
+      "deliveries": [],
+      "reply_body": "lorem ipsum d",
+      "in_reply_to": "822bdfb1-b760-4282-bf67-6cfe9e00daa6",
+      "reply_block": null,
+      "broadcast_id": null,
+      "thread_target": "session:01a16553-3e04-7776-a285-c3590293cf71"
+    }
+  },
+  {
+    "type": "message.created",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/message.created-125162.json",
+    "payload": {
+      "id": "822bdfb1-b760-4282-bf67-6cfe9e00daa6",
+      "body": "lorem ipsum d",
+      "author": {
+        "id": "alice@example.com",
+        "kind": "user"
+      },
+      "target": "session:01a16553-3e04-7776-a285-c3590293cf71",
+      "issue_key": null,
+      "created_at": "2026-10-30T16:12:38.945954Z",
+      "deliveries": [],
+      "in_reply_to": null,
+      "reply_block": null,
+      "broadcast_id": null
+    }
+  },
+  {
+    "type": "message.deleted",
+    "source": "writer packages/envoy/internal/dispatch/api/message_corrections.go:259, the issue message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.answered-81810.json, addressed to a session, as its delete leaves it: body cleared, deleted_at and deleted_by stamped, no reply_body, and the fields the writer adds since that capture",
+    "payload": {
+      "id": "34cc609f-8cee-416c-a569-9a0f421611b5",
+      "body": "",
+      "author": {
+        "id": "01a17ac4-1987-7342-9077-4fe187d5eee3",
+        "kind": "session"
+      },
+      "target": "session:01a17ac4-1987-7342-9077-4fe187d5eee3",
+      "issue_key": "ACME-1",
+      "created_at": "2026-10-27T05:21:44.525284Z",
+      "deliveries": [],
+      "in_reply_to": "4f5031ee-b806-4fd7-87f9-3f2706029922",
+      "broadcast_id": null,
+      "thread_target": "session:01a17ac4-1987-7342-9077-4fe187d5eee3",
+      "references_changed": [
+        {
+          "id": "ACME-2",
+          "kind": "issue"
+        }
+      ],
+      "edited_at": null,
+      "deleted_at": "2026-11-21T10:20:41.007215Z",
+      "deleted_by": {
+        "id": "01a17ac4-1987-7342-9077-4fe187d5eee3",
+        "kind": "session"
+      },
+      "reply_block": null,
+      "thread_logins": []
+    }
+  },
+  {
+    "type": "message.delivery",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/message.delivery-4502.json",
+    "payload": {
+      "error": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor ",
+      "state": "failed",
+      "title": "",
+      "target": "session:10483ba1-2434-4e2c-9b0c-f79f186768fa",
+      "attempt": 1,
+      "delivery": "aside",
+      "message_id": "4f89dd3c-03c6-4d97-8938-17f26bd8ddc0",
+      "session_id": "10483ba1-2434-4e2c-9b0c-f79f186768fa"
+    }
+  },
+  {
+    "type": "message.edited",
+    "source": "writer packages/envoy/internal/dispatch/api/message_corrections.go:172, the issue message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.answered-81810.json, addressed to a session, as its edit leaves it: edited_at stamped, and the fields the writer adds since that capture",
+    "payload": {
+      "id": "34cc609f-8cee-416c-a569-9a0f421611b5",
+      "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lore",
+      "author": {
+        "id": "01a17ac4-1987-7342-9077-4fe187d5eee3",
+        "kind": "session"
+      },
+      "target": "session:01a17ac4-1987-7342-9077-4fe187d5eee3",
+      "issue_key": "ACME-1",
+      "created_at": "2026-10-27T05:21:44.525284Z",
+      "deliveries": [],
+      "reply_body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit ame",
+      "in_reply_to": "4f5031ee-b806-4fd7-87f9-3f2706029922",
+      "broadcast_id": null,
+      "thread_target": "session:01a17ac4-1987-7342-9077-4fe187d5eee3",
+      "references_changed": [
+        {
+          "id": "ACME-2",
+          "kind": "issue"
+        }
+      ],
+      "edited_at": "2026-11-21T10:18:09.640533Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "reply_block": null,
+      "thread_logins": []
+    }
+  },
+  {
+    "type": "message.withdrawn",
+    "source": "writer packages/envoy/internal/dispatch/api/agent_interrupts.go:321, the message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.created-125162.json withdrawn from the queue of the session it names by a stop of that session's turn",
+    "payload": {
+      "message_id": "822bdfb1-b760-4282-bf67-6cfe9e00daa6",
+      "attempt": 1,
+      "session_id": "01a16553-3e04-7776-a285-c3590293cf71",
+      "target": "session:01a16553-3e04-7776-a285-c3590293cf71",
+      "turn_id": "5f0d2c1e-8a47-4b39-9e62-71c3a8d4f0b5"
+    }
+  },
+  {
+    "type": "priority.updated",
+    "source": "writer packages/envoy/internal/dispatch/api/priorities.go:625",
+    "payload": {
+      "id": "ship-the-weekly-report",
+      "change": "created"
+    }
+  },
+  {
+    "type": "project.access_changed",
+    "source": "writer packages/envoy/internal/dispatch/access/store.go:765",
+    "payload": {
+      "project": "ACME",
+      "change": "person_added"
+    }
+  },
+  {
+    "type": "project.controller_changed",
+    "source": "writer packages/envoy/internal/dispatch/api/project_controller.go:190",
+    "payload": {
+      "previous_session": null,
+      "session": "01a1e5eb-b495-7213-8d40-53e9e7239103",
+      "written_at": "2026-11-20T08:00:31.455102Z"
+    }
+  },
+  {
+    "type": "project.created",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/project.created-322373.json, its key, which the capture redacted, restored as the event's project ACME, and proven_sessions false, which the writer (packages/envoy/internal/dispatch/api/projects.go:195) writes since #4725, after the capture",
+    "payload": {
+      "key": "ACME",
+      "name": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem",
+      "open_asks": 0,
+      "created_at": "2026-11-10T00:44:06.468488Z",
+      "gated_steps": [],
+      "proven_sessions": false
+    }
+  },
+  {
+    "type": "project.updated",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/project.updated-318415.json, its key and gated step, which the capture redacted, restored as the event's project ACME and spec, the one four-letter gated step, and proven_sessions false, which the writer (packages/envoy/internal/dispatch/api/project_gated_steps.go:172) writes since #4725, after the capture",
+    "payload": {
+      "key": "ACME",
+      "name": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lo",
+      "open_asks": 0,
+      "created_at": "2026-10-17T19:14:13.807073Z",
+      "gated_steps": ["spec"],
+      "proven_sessions": false
+    }
+  },
+  {
+    "type": "result.recorded",
+    "source": "writer packages/envoy/internal/dispatch/api/results.go:653",
+    "payload": {
+      "result_id": "a3c9e1f7-5b2d-4d8e-b6a0-1f4e7c9d2b85",
+      "issue": "ACME-1",
+      "check_issue": "ACME-1",
+      "check_artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
+      "check_block_id": "7d0e3b52-91a4-4c6f-8e2d-5b7a9c1f3e64",
+      "check_version": 3,
+      "when": "before_merge",
+      "verdict": "pass",
+      "role": "tester",
+      "commit_sha": "6fe28d84c1a9e07b3d5f2a6c8e4b19d7a0c3f5e2"
+    }
+  },
+  {
+    "type": "result.retracted",
+    "source": "writer packages/envoy/internal/dispatch/api/results_retract.go:170",
+    "payload": {
+      "result_id": "a3c9e1f7-5b2d-4d8e-b6a0-1f4e7c9d2b85",
+      "issue": "ACME-1",
+      "check_issue": "ACME-1",
+      "check_block_id": "7d0e3b52-91a4-4c6f-8e2d-5b7a9c1f3e64",
+      "commit_sha": "6fe28d84c1a9e07b3d5f2a6c8e4b19d7a0c3f5e2",
+      "reason": "The run read the base commit, not the head of the pull request."
+    }
+  },
+  {
+    "type": "role.undelivered",
+    "source": "writer packages/envoy/internal/dispatch/outbox/role_expiry.go:204",
+    "payload": {
+      "event_id": 758301,
+      "event_type": "comment.created",
+      "role": "reviewer",
+      "keeps": 3,
+      "kept_at": "2026-11-20T09:15:00.120034Z",
+      "dropped_at": "2026-11-21T09:15:02.884512Z",
+      "reason": "expired"
+    }
+  },
+  {
+    "type": "settings.architecture_source.updated",
+    "source": "writer packages/envoy/internal/dispatch/api/architecture_source.go:200",
+    "payload": {
+      "source": {
+        "project": "ACME",
+        "repo": "acme/platform",
+        "branch": "main",
+        "enabled": true,
+        "created_by": {
+          "kind": "user",
+          "id": "alice@example.com"
+        },
+        "created_at": "2026-11-20T08:30:12.664031Z",
+        "last_sync_at": null,
+        "last_commit": null,
+        "last_error": null,
+        "components": 0
+      },
+      "deleted": false
+    }
+  },
+  {
+    "type": "settings.project_default_assignee.updated",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/settings.project_default_assignee.updated-563436.json",
+    "payload": {
+      "project": "ACME",
+      "assignee": "bob@example.com"
+    }
+  },
+  {
+    "type": "settings.repo_project.updated",
+    "source": "no writer at the base (a type kept for the events earlier builds stored); written from its last writer, packages/envoy/internal/dispatch/api/repo_projects.go:393 at 85f90626d~1, which #4457 (85f90626d) removed",
+    "payload": {
+      "mapping": {
+        "repo": "acme/platform",
+        "project": "ACME",
+        "default": true,
+        "renamed_to": null,
+        "created_by": {
+          "kind": "user",
+          "id": "alice@example.com"
+        },
+        "created_at": "2026-11-02T14:07:51.302117Z"
+      },
+      "deleted": false
+    }
+  },
+  {
+    "type": "settings.spec_source.updated",
+    "source": "writer packages/envoy/internal/dispatch/api/spec_source.go:125",
+    "payload": {
+      "source": {
+        "project": "ACME",
+        "repo": "acme/platform",
+        "branch": "main",
+        "enabled": true,
+        "created_by": {
+          "kind": "user",
+          "id": "alice@example.com"
+        },
+        "created_at": "2026-11-20T08:31:40.208117Z",
+        "updated_at": "2026-11-20T08:31:40.208117Z"
+      },
+      "deleted": false
+    }
+  },
+  {
+    "type": "subscription.remove_requested",
+    "source": "writer packages/envoy/internal/dispatch/api/subscribers.go:426",
+    "payload": {
+      "session_id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
+      "by": {
+        "kind": "user",
+        "id": "alice@example.com"
+      },
+      "topics": ["notifications.dispatch.issue.ACME.ACME-1.>"],
+      "pending": true
+    }
+  },
+  {
+    "type": "subscription.removed",
+    "source": "writer packages/envoy/internal/dispatch/api/subscribers.go:335",
+    "payload": {
+      "session_id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
+      "by": {
+        "kind": "user",
+        "id": "alice@example.com"
+      },
+      "topics": ["notifications.dispatch.issue.ACME.ACME-1.>"],
+      "pending": false,
+      "request_event_id": 758400
+    }
+  },
+  {
+    "type": "suggestion.accepted",
+    "source": "writer packages/envoy/internal/dispatch/api/comment_actions.go:586, the document comment of packages/envoy/internal/dispatch/asof/testdata/payloads/comment.resolved-125010.json as a suggestion a person accepted",
+    "payload": {
+      "id": "c8f25a23-bfef-4741-a8df-79316972f981",
+      "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit am",
+      "turn": null,
+      "anchor": {
+        "quote": "lorem ipsum dolor sit amet lorem ipsum ",
+        "mark_id": "c8f25a23-bfef-4741-a8df-79316972f981",
+        "version": 2,
+        "block_id": "071a4347-fd2d-4308-9fbd-5eb7cc5d5934",
+        "orphaned": false,
+        "artifact_id": "06a8baaf-d594-4142-8252-05a4cdd78acb"
+      },
+      "ask_id": null,
+      "author": {
+        "id": "01a183b6-7994-70a2-b003-ec0684df0b84",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor s",
+          "host": "lor",
+          "machine": "lorem ipsum dolor sit ",
+          "session_title": "lorem ipsum dolor sit amet lor"
+        }
+      },
+      "mentions": [],
+      "reply_to": null,
+      "resolved": true,
+      "edited_at": null,
+      "issue_key": null,
+      "created_at": "2026-10-30T15:16:32.542224Z",
+      "deliveries": [],
+      "suggestion": {
+        "replace_with": "It keeps the last commit and the last error.",
+        "accepted": true
+      },
+      "artifact_id": "06a8baaf-d594-4142-8252-05a4cdd78acb",
+      "project_key": "ACME",
+      "reply_block": null,
+      "resolved_at": "2026-11-21T10:31:12.508811Z",
+      "resolved_by": {
+        "kind": "user",
+        "id": "alice@example.com"
+      },
+      "artifact_name": "lorem ipsum dolor sit amet l",
+      "artifact_slug": "lorem ipsum dolor sit amet l",
+      "suppress_route": false
+    }
+  },
+  {
+    "type": "suggestion.rejected",
+    "source": "writer packages/envoy/internal/dispatch/api/comment_actions.go:588, the document comment of packages/envoy/internal/dispatch/asof/testdata/payloads/comment.resolved-125010.json as a suggestion a person rejected",
+    "payload": {
+      "id": "c8f25a23-bfef-4741-a8df-79316972f981",
+      "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit am",
+      "turn": null,
+      "anchor": {
+        "quote": "lorem ipsum dolor sit amet lorem ipsum ",
+        "mark_id": "c8f25a23-bfef-4741-a8df-79316972f981",
+        "version": 2,
+        "block_id": "071a4347-fd2d-4308-9fbd-5eb7cc5d5934",
+        "orphaned": false,
+        "artifact_id": "06a8baaf-d594-4142-8252-05a4cdd78acb"
+      },
+      "ask_id": null,
+      "author": {
+        "id": "01a183b6-7994-70a2-b003-ec0684df0b84",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor s",
+          "host": "lor",
+          "machine": "lorem ipsum dolor sit ",
+          "session_title": "lorem ipsum dolor sit amet lor"
+        }
+      },
+      "mentions": [],
+      "reply_to": null,
+      "resolved": true,
+      "edited_at": null,
+      "issue_key": null,
+      "created_at": "2026-10-30T15:16:32.542224Z",
+      "deliveries": [],
+      "suggestion": {
+        "replace_with": "It keeps the last commit and the last error.",
+        "accepted": false
+      },
+      "artifact_id": "06a8baaf-d594-4142-8252-05a4cdd78acb",
+      "project_key": "ACME",
+      "reply_block": null,
+      "resolved_at": "2026-11-21T10:31:12.508811Z",
+      "resolved_by": {
+        "kind": "user",
+        "id": "alice@example.com"
+      },
+      "artifact_name": "lorem ipsum dolor sit amet l",
+      "artifact_slug": "lorem ipsum dolor sit amet l",
+      "suppress_route": false
+    }
+  },
+  {
+    "type": "thread.follower_added",
+    "source": "writer packages/envoy/internal/dispatch/api/thread_followers.go:104",
+    "payload": {
+      "comment_id": "c8f25a23-bfef-4741-a8df-79316972f981",
+      "session_id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
+      "by": {
+        "kind": "user",
+        "id": "alice@example.com"
+      }
+    }
+  },
+  {
+    "type": "thread.follower_removed",
+    "source": "writer packages/envoy/internal/dispatch/api/thread_followers.go:102",
+    "payload": {
+      "comment_id": "c8f25a23-bfef-4741-a8df-79316972f981",
+      "session_id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
+      "by": {
+        "kind": "user",
+        "id": "alice@example.com"
+      }
+    }
+  },
+  {
+    "type": "user_agent_state.updated",
+    "source": "writer packages/envoy/internal/dispatch/api/state.go:388",
+    "payload": {
+      "login": "alice@example.com",
+      "session_id": "01a16553-3e04-7776-a285-c3590293cf71"
+    }
+  },
+  {
+    "type": "user_state.updated",
+    "source": "writer packages/envoy/internal/dispatch/api/state.go:258",
+    "payload": {
+      "login": "alice@example.com",
+      "state": {
+        "pinned": true,
+        "last_read_seq": 41,
+        "dismissed": [],
+        "seq": 3
+      },
+      "changed": ["pinned"]
+    }
+  },
+  {
+    "type": "user_thread_state.updated",
+    "source": "writer packages/envoy/internal/dispatch/api/inbox_read.go:585",
+    "payload": {
+      "login": "alice@example.com"
+    }
+  }
+]

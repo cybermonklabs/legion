@@ -1,0 +1,14 @@
+{
+  "subject_issue": {
+    "comments": 24,
+    "candidates": 12,
+    "asks": 4,
+    "block_asks": 3,
+    "spec_bytes": 4096
+  },
+  "project_issues": 63,
+  "roster_agents": 16,
+  "other_open_asks": 1,
+  "reader_waiting_asks": 1,
+  "inbox_open_asks": 8
+}

@@ -709,6 +709,57 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/events/publish": {
+      "post": {
+        "description": "Test hook: {type, issue?, project?, payload, actor?} appends one event of type, any type of DISPATCH_EVENT_TYPES, through the server's own event write, so the event log and the live feed carry it as any event of that type, and answers {id, seq, type}. It takes exactly one of issue and project, the owner of the event, or neither for priority.updated, user_agent_state.updated and the message events addressed to a session, and a payload its type's contract reads (packages/contracts/schemas/dispatch-event-payloads.schema.json); 400 EVENT_TYPE_INPUT, EVENT_OWNER_INPUT or EVENT_PAYLOAD_INPUT otherwise, and 404 ISSUE_NOT_FOUND or PROJECT_NOT_FOUND for an owner no row holds. It changes no row but the event, its owner's event bookkeeping and the event's display trees.",
+        "operationId": "postApiV2TestEventsPublish",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishTestEventInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishTestEventAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v2/_test/live/disconnect": {
       "post": {
         "description": "Test hook: close every open live socket on every process with 1012, as a restart does.",
@@ -42424,6 +42475,62 @@
         ],
         "type": "object"
       },
+      "PublishTestEventAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type"
+        ],
+        "type": "object"
+      },
+      "PublishTestEventInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "payload": {},
+          "project": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "payload"
+        ],
+        "type": "object"
+      },
       "PutArchitectureSourceInput": {
         "properties": {
           "actor": {
@@ -46468,6 +46575,9 @@
       "ENVOY_REFILLING": 503,
       "ENVOY_UNAVAILABLE": 503,
       "ENVOY_UNSUBSCRIBE_FAILED": 502,
+      "EVENT_OWNER_INPUT": 400,
+      "EVENT_PAYLOAD_INPUT": 400,
+      "EVENT_TYPE_INPUT": 400,
       "EXCLUDE_ISSUE_INPUT": 400,
       "EXTERNAL_LINK_TAKEN": 409,
       "EXTERNAL_PROJECT_MISMATCH": 400,

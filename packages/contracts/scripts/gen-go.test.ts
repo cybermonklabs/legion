@@ -24,6 +24,10 @@ const dispatchFrameOutputs = [
   resolve(import.meta.dir, "../schemas/dispatch-frame.schema.json"),
   resolve(import.meta.dir, "../fixtures/dispatch-frame-verdicts.json"),
 ];
+const eventPayloadsOutputs = [
+  resolve(import.meta.dir, "../schemas/dispatch-event-payloads.schema.json"),
+  resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_event_payloads_generated.go"),
+];
 // Every file the generator writes, so a copy of the whole set is checked and only the hand-edit
 // below is stale.
 const generated = [
@@ -34,6 +38,7 @@ const generated = [
   blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
+  ...eventPayloadsOutputs,
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");

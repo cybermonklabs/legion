@@ -1,0 +1,543 @@
+[
+  {
+    "direction": "sent",
+    "frame": {
+      "sub": "events",
+      "type": "subscribe",
+      "view": {
+        "kind": "events"
+      }
+    },
+    "order": 0,
+    "socket": 1
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "events_start",
+      "sub": "events",
+      "since": "8",
+      "replay_complete": false
+    },
+    "order": 1,
+    "socket": 1
+  },
+  {
+    "direction": "sent",
+    "frame": {
+      "sub": "agent",
+      "type": "subscribe",
+      "view": {
+        "kind": "agent",
+        "session_id": "f550e93f-68e3-405b-bdf1-8eab89bc8637"
+      }
+    },
+    "order": 2,
+    "socket": 1
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "agent",
+      "sub": "agent",
+      "event": "responder",
+      "data": {
+        "v": 1,
+        "responding": true
+      }
+    },
+    "order": 3,
+    "socket": 1
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "agent",
+      "sub": "agent",
+      "event": "replay",
+      "data": {
+        "frames": [
+          {
+            "kind": "message",
+            "message": {
+              "at": 1000,
+              "id": "m0",
+              "parts": [
+                {
+                  "text": "Turn 0: the relay carries this turn.",
+                  "type": "text"
+                }
+              ],
+              "role": "user",
+              "streaming": false
+            },
+            "seq": 1,
+            "v": 1
+          },
+          {
+            "kind": "message",
+            "message": {
+              "at": 2000,
+              "id": "m1",
+              "parts": [
+                {
+                  "text": "Turn 1: the relay carries this turn.",
+                  "type": "text"
+                }
+              ],
+              "role": "assistant",
+              "streaming": false
+            },
+            "seq": 2,
+            "v": 1
+          }
+        ],
+        "session_id": "f550e93f-68e3-405b-bdf1-8eab89bc8637",
+        "v": 1
+      }
+    },
+    "order": 4,
+    "socket": 1
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "agent",
+      "sub": "agent",
+      "event": "frame",
+      "data": {
+        "kind": "message",
+        "message": {
+          "at": 3000,
+          "id": "m2",
+          "parts": [
+            {
+              "text": "Turn 2: one frame more.",
+              "type": "text"
+            }
+          ],
+          "role": "assistant",
+          "streaming": false
+        },
+        "seq": 3,
+        "v": 1
+      }
+    },
+    "order": 5,
+    "socket": 1
+  },
+  {
+    "direction": "sent",
+    "frame": {
+      "sub": "refused",
+      "type": "subscribe",
+      "view": {
+        "kind": "agent",
+        "session_id": "not-a-uuid"
+      }
+    },
+    "order": 6,
+    "socket": 1
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "error",
+      "sub": "refused",
+      "code": "SESSION_ID_INPUT",
+      "message": "session_id must be a session uuid"
+    },
+    "order": 7,
+    "socket": 1
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "ended",
+      "sub": "agent",
+      "reason": "dropped"
+    },
+    "order": 8,
+    "socket": 1
+  },
+  {
+    "direction": "sent",
+    "frame": {
+      "sub": "agent",
+      "type": "unsubscribe"
+    },
+    "order": 9,
+    "socket": 1
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "heartbeat"
+    },
+    "order": 10,
+    "socket": 1
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "event",
+      "sub": "events",
+      "id": "9",
+      "event": {
+        "id": 9,
+        "issue_key": "SHAPE-1",
+        "artifact_id": null,
+        "project": "SHAPE",
+        "seq": 8,
+        "type": "comment.created",
+        "actor": {
+          "kind": "user",
+          "id": "bob",
+          "proven": true
+        },
+        "notify": true,
+        "created_at": "2026-12-04T09:01:51.534504Z",
+        "payload": {
+          "id": "124b6a50-1575-4d79-bbc9-c6ec91fd5263",
+          "body": "A capture note that cites SHAPE-2.",
+          "turn": null,
+          "anchor": null,
+          "ask_id": null,
+          "author": {
+            "id": "bob",
+            "kind": "user",
+            "proven": true
+          },
+          "answers": null,
+          "mentions": [],
+          "reply_to": null,
+          "resolved": false,
+          "edited_at": null,
+          "issue_key": "SHAPE-1",
+          "created_at": "2026-12-04T09:01:51.536856Z",
+          "deleted_at": null,
+          "deleted_by": null,
+          "deliveries": [],
+          "suggestion": null,
+          "artifact_id": null,
+          "reply_block": null,
+          "resolved_at": null,
+          "resolved_by": null,
+          "artifact_name": "",
+          "thread_logins": ["bob"],
+          "suppress_route": false,
+          "references_changed": [
+            {
+              "id": "SHAPE-2",
+              "kind": "issue"
+            }
+          ]
+        },
+        "trees": {
+          "payload.body": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "A capture note that cites SHAPE-2."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "order": 11,
+    "socket": 1
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "event",
+      "sub": "events",
+      "id": "10",
+      "event": {
+        "id": 10,
+        "issue_key": "SHAPE-2",
+        "artifact_id": null,
+        "project": "SHAPE",
+        "seq": 2,
+        "type": "ask.opened",
+        "actor": {
+          "kind": "user",
+          "id": "bob",
+          "proven": true
+        },
+        "notify": true,
+        "created_at": "2026-12-04T09:01:51.621899Z",
+        "payload": {
+          "anchor": null,
+          "answer": null,
+          "artifact_id": null,
+          "asked_of": null,
+          "asked_of_at": null,
+          "asked_of_by": null,
+          "author": {
+            "id": "bob",
+            "kind": "user",
+            "proven": true
+          },
+          "block_id": null,
+          "created_at": "2026-12-04T09:01:51.621899Z",
+          "edited_at": null,
+          "id": "7470586d-4b4c-4d91-ae48-c17ff1e7375d",
+          "issue_key": "SHAPE-2",
+          "kind": "question",
+          "multiple": false,
+          "opened_event_id": 10,
+          "options": [],
+          "question": "A capture question on B?",
+          "referenced_by_count": 0,
+          "revision": 1,
+          "state": "open",
+          "thread_logins": ["bob"],
+          "urgency": "med"
+        },
+        "trees": {
+          "payload.question": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "A capture question on B?"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "order": 12,
+    "socket": 1
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "event",
+      "sub": "events",
+      "id": "11",
+      "event": {
+        "id": 11,
+        "issue_key": "SHAPE-2",
+        "artifact_id": null,
+        "project": "SHAPE",
+        "seq": 3,
+        "type": "ask.opened",
+        "actor": {
+          "kind": "session",
+          "id": "e2e-seed"
+        },
+        "notify": false,
+        "created_at": "2026-12-04T09:01:51.803431Z",
+        "payload": {
+          "anchor": null,
+          "answer": null,
+          "artifact_id": null,
+          "asked_of": "bob",
+          "asked_of_at": "2026-11-16T20:02:54.807525Z",
+          "asked_of_by": "alice",
+          "author": {
+            "id": "f550e93f-68e3-405b-bdf1-8eab89bc8637",
+            "kind": "session",
+            "origin": {
+              "cwd": "lorem ipsum ",
+              "host": "lor",
+              "machine": "lorem ipsum dolor sit amet"
+            },
+            "owner": "alice@example.com"
+          },
+          "block_id": null,
+          "created_at": "2026-11-16T20:02:54.807525Z",
+          "edited_at": null,
+          "id": "b24666ec-3adb-41bd-bc22-3694ad0a40f8",
+          "issue_key": "SHAPE-2",
+          "kind": "question",
+          "multiple": false,
+          "opened_event_id": 11,
+          "options": [
+            {
+              "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dol",
+              "id": "b2",
+              "label": "lorem ipsum"
+            },
+            {
+              "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem",
+              "id": "b3",
+              "label": "lorem ips"
+            },
+            {
+              "description": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit",
+              "id": "b4",
+              "label": "lorem ipsum dolor sit "
+            }
+          ],
+          "question": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem i",
+          "referenced_by_count": 0,
+          "references_changed": [
+            {
+              "id": "ACME-1",
+              "kind": "issue"
+            }
+          ],
+          "revision": 1,
+          "state": "open",
+          "thread_logins": [],
+          "urgency": "med"
+        },
+        "trees": {
+          "payload.options.0.description": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dol"
+                  }
+                ]
+              }
+            ]
+          },
+          "payload.options.0.label": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "lorem ipsum"
+                  }
+                ]
+              }
+            ]
+          },
+          "payload.options.1.description": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem"
+                  }
+                ]
+              }
+            ]
+          },
+          "payload.options.1.label": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "lorem ips"
+                  }
+                ]
+              }
+            ]
+          },
+          "payload.options.2.description": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit"
+                  }
+                ]
+              }
+            ]
+          },
+          "payload.options.2.label": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "lorem ipsum dolor sit"
+                  }
+                ]
+              }
+            ]
+          },
+          "payload.question": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem i"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "order": 13,
+    "socket": 1
+  },
+  {
+    "closeCode": 4001,
+    "direction": "closed",
+    "order": 14,
+    "socket": 1
+  },
+  {
+    "direction": "sent",
+    "frame": {
+      "resume": {
+        "since": "11"
+      },
+      "sub": "events",
+      "type": "subscribe",
+      "view": {
+        "kind": "events"
+      }
+    },
+    "order": 15,
+    "socket": 2
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "events_start",
+      "sub": "events",
+      "since": "11",
+      "replay_complete": true
+    },
+    "order": 16,
+    "socket": 2
+  },
+  {
+    "closeCode": 1000,
+    "direction": "closed",
+    "order": 17,
+    "socket": 2
+  }
+]
