@@ -681,16 +681,34 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	return ask, events, nil
 }
 
+const askOwnerForTransitionQuery = `
+		select ` + askOwnerColumns + `,
+			case when not ` + events.AskOpenedEventExistsSQL + ` then a.id::text end
+		` + askOwnerByID
+
+// loadAskOwnerForTransition refuses a missing identity before the owner's closed-state check.
+// readAskForTransition resolves the canonical event id after the caller locks the owner.
+func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID string) (owner, error) {
+	var issueKey, artifactID, missingIdentityOf *string
+	if err := tx.QueryRow(ctx, askOwnerForTransitionQuery, askID).Scan(&issueKey, &artifactID, &missingIdentityOf); err != nil {
+		return owner{}, err
+	}
+	if missingIdentityOf != nil {
+		return owner{}, missingAskOpenedEvent(*missingIdentityOf)
+	}
+	return ownerOf(issueKey, artifactID), nil
+}
+
 // transitionAskTx reads an open ask under its owner's lock and applies a transition inside the
 // caller's transaction, leaving in held what it states on the ask's node; it appends no event. It
 // answers the ask's scope at the write beside it (readAskForTransition), which the transition's
 // event names.
 func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, error) {
-	unlockedAsk, err := s.loadAsk(ctx, tx, id)
+	own, err := s.loadAskOwnerForTransition(ctx, tx, id)
 	if err != nil {
 		return model.Ask{}, "", err
 	}
-	if err := s.requireOpenOwner(ctx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
+	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
 		return model.Ask{}, "", err
 	}
 	ask, scope, err := s.readAskForTransition(ctx, tx, id)
