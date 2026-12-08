@@ -3,7 +3,6 @@ package mergewindow_test
 import (
 	"fmt"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -70,9 +69,47 @@ func capTitle(n, limit int) string {
 	return fmt.Sprintf("Waiting for the queue cap: #%d waits for a place in a queue capped at %d", n, limit)
 }
 
-// requireWait fails the test unless #n waits for the queue cap at a head it is the first of.
-// Its title stays stable, its line names every part of the wait, and its figures explain why
-// its head cannot enter the queue, with no layer below it.
+// capWaitWords is what a line of a pull request that waits for the queue cap says it waits on:
+// the queue's length and cap, the places taken first and the pull requests that hold them, the
+// places given to heads above it in this pass, the places its head needs, and how many pull
+// requests wait above it, each count of 1 in the singular.
+func capWaitWords(length, limit int, taken []int, given, needed, above int) string {
+	entries := fmt.Sprintf("%d entries", length)
+	if length == 1 {
+		entries = "1 entry"
+	}
+	places := func(n int) string {
+		if n == 1 {
+			return "1 place"
+		}
+		return fmt.Sprintf("%d places", n)
+	}
+	takenBy := ""
+	if len(taken) > 0 {
+		numbers := make([]string, len(taken))
+		for k, number := range taken {
+			numbers[k] = fmt.Sprintf("#%d", number)
+		}
+		takenBy = " (by " + strings.Join(numbers, ", ") + ")"
+	}
+	waiting := fmt.Sprintf("%d pull requests wait", above)
+	switch above {
+	case 0:
+		waiting = "no pull request waits"
+	case 1:
+		waiting = "1 pull request waits"
+	}
+	return fmt.Sprintf("the queue holds %s and its cap is %d, with %s taken first%s and %s given to heads above it in this pass. Its head needs %s, and %s above it",
+		entries, limit, places(len(taken)), takenBy, places(given), places(needed), waiting)
+}
+
+// requireWait fails the test unless #n waits for the queue cap at a head it is the first of:
+// its title names the wait, #n and the cap; its line names the queue's length, the cap, the
+// places taken first with the pull requests that hold them, the places given to heads above it
+// in this pass, the places its head needs and how many pull requests wait above it; its figures
+// obey the sum rule, the queue's length and the places taken first, given and needed summing to
+// more than the cap unless a pull request waits above it; its head needs a place for each of its
+// pull requests that wait; and its verdict carries no layer below it.
 func requireWait(t *testing.T, verdicts []mergewindow.HeadVerdict, n, length, limit, above int) {
 	t.Helper()
 	requireKind(t, verdicts, n, mergewindow.WaitsForCap, capTitle(n, limit))
@@ -93,31 +130,7 @@ func requireWait(t *testing.T, verdicts []mergewindow.HeadVerdict, n, length, li
 	if w.Needed != needed {
 		t.Fatalf("#%d's head needs %d places, want %d for its waiting pull requests", n, w.Needed, needed)
 	}
-	requireLine(t, verdicts, n, "waits for the queue cap:")
-	figures := []string{
-		fmt.Sprintf(`\bqueue holds %d entr(y|ies)\b`, length),
-		fmt.Sprintf(`\bcap is %d\b`, limit),
-		fmt.Sprintf(`\b%d places? taken first\b`, len(w.Taken)),
-		fmt.Sprintf(`\b%d places? given to heads above it in this pass\b`, w.Given),
-		fmt.Sprintf(`\bhead needs %d places?\b`, w.Needed),
-	}
-	if above == 0 {
-		requireLine(t, verdicts, n, "no pull request waits above it")
-	} else {
-		figures = append(figures, fmt.Sprintf(`\b%d pull requests? waits? above it\b`, above))
-	}
-	for _, figure := range figures {
-		if !regexp.MustCompile(figure).MatchString(v.Line) {
-			t.Fatalf("#%d's line %q does not state %q", n, v.Line, figure)
-		}
-	}
-	if len(w.Taken) > 0 {
-		var numbers []string
-		for _, number := range w.Taken {
-			numbers = append(numbers, fmt.Sprintf("#%d", number))
-		}
-		requireLine(t, verdicts, n, "(by "+strings.Join(numbers, ", ")+")")
-	}
+	requireLine(t, verdicts, n, "waits for the queue cap: "+capWaitWords(length, limit, w.Taken, w.Given, w.Needed, above))
 }
 
 // requireWaitPlaces checks the taken, given and needed places independently of the other
