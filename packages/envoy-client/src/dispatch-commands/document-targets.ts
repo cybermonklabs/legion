@@ -16,6 +16,7 @@ import {
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
 import { normalizeUUID } from "./refs";
+import { newestVersion } from "./uploaded-file";
 
 /** The document `artifactReference` names among `artifacts`. A bare reference is an id, a slug,
  * then a filename; a `canonical` one, the document part of a dispatch:// reference, is a slug by
@@ -576,7 +577,7 @@ export function approvalLine(
  *  stays readable, the latest at its pinned address, which `dispatch doc-read --ref` reads. */
 export function retiredLine(resolved: ResolvedArtifact): string {
   const { artifact } = resolved;
-  const latest = Math.max(0, ...(artifact.versions ?? []).map((version) => version.number));
+  const latest = newestVersion(artifact.versions ?? [])?.number ?? 0;
   const saved =
     latest === 0
       ? ""
