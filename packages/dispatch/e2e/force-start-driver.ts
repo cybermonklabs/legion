@@ -578,6 +578,7 @@ async function browserCase(order: BrowserOrder) {
       if (req.headers().cookie !== undefined)
         throw new Error("shell cookie reached an agent API request");
       delete h.cookie;
+      delete h["dispatch-login"];
       delete h.authorization;
       delete h.dpop;
       Object.assign(h, await headers(c, req.method(), req.url()));
@@ -778,24 +779,30 @@ async function start(): Promise<boolean> {
  *  (`error`) and the real error, then each error no order caught, with every credential withheld
  *  (`detail`), and ends the driver. */
 async function serve() {
-  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
-    try {
-      const order: Order = OrderSchema.parse(JSON.parse(line));
-      failure = `${order.op}: real credential or consumer-visible assertion`;
-      const result = await act(order);
-      // A rejection no order caught is reported on the turn after it, so one passes first.
-      const turn = Promise.withResolvers<void>();
-      setImmediate(turn.resolve);
-      await turn.promise;
-      if (stray.length > 0) throw new Error("an error no order caught ends this driver");
-      process.stdout.write(`${safe(JSON.stringify({ ok: true, result: publicValue(result) }))}\n`);
-      if (order.op === "close") break;
-    } catch (error) {
-      const detail = [redact(describe(error)), ...stray].join("\ncaught by no order: ");
-      process.stdout.write(`${JSON.stringify({ ok: false, error: failure, detail })}\n`);
-      process.exitCode = 1;
-      break;
+  try {
+    for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+      try {
+        const order: Order = OrderSchema.parse(JSON.parse(line));
+        failure = `${order.op}: real credential or consumer-visible assertion`;
+        const result = await act(order);
+        // A rejection no order caught is reported on the turn after it, so one passes first.
+        const turn = Promise.withResolvers<void>();
+        setImmediate(turn.resolve);
+        await turn.promise;
+        if (stray.length > 0) throw new Error("an error no order caught ends this driver");
+        process.stdout.write(
+          `${safe(JSON.stringify({ ok: true, result: publicValue(result) }))}\n`
+        );
+        if (order.op === "close") break;
+      } catch (error) {
+        const detail = [redact(describe(error)), ...stray].join("\ncaught by no order: ");
+        process.stdout.write(`${JSON.stringify({ ok: false, error: failure, detail })}\n`);
+        process.exitCode = 1;
+        break;
+      }
     }
+  } finally {
+    await browser?.close();
   }
 }
 if (await start()) await serve();
