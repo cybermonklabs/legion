@@ -430,7 +430,7 @@ const manyEvents = (writer: string, others: string) =>
 const needsRow = (writer: string, row: string) =>
   `its write (${writer}) needs ${row}, which the shape does not hold and whose own writes are events of the issue`;
 const noHelper = (writer: string, what: string) =>
-  `no e2e/api.ts helper ${what} (${writer}), and a new helper's route literal would raise the census's e2e-api-route-literal count above its baseline`;
+  `no e2e/api.ts helper ${what} (${writer}), and a new helper's route literal would add one to the census's e2e-api-route-literal count, a breach kind INFRA-7103 removes`;
 
 function write<T extends EventType>(
   event: T,
