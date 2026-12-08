@@ -9,9 +9,9 @@
 #
 # live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]] runs five checks, each printing
 # `== <check>`, what it observed and `ok <check> (<s>s)`. The first that fails prints
-# `FAIL <check>: <why>` and ends the run non-zero: exit 2 for an input of the caller's, exit 1 for
-# every other failure. The one exception is proof, whose failure is printed and kept while teardown
-# still runs, so a driver that failed is read for the processes it left too; the run then exits 1.
+# `FAIL <check>: <why>` and ends the run non-zero: exit 2 for explicit input refusals, exit 1 for
+# every other failure. A failed proof still runs teardown. A driver's raw exit 2, including a Go
+# panic or timeout, is a proof failure; only its wrapper-owned input-error marker preserves exit 2.
 #
 #   prerequisites   go, git, bun, awk and python3; LEGION_TEST_PG_DSN, the PostgreSQL the daemon
 #                   migrates and runs on, on a loopback host, which nothing here starts or prints
@@ -243,6 +243,14 @@ live_rig_cleanup() {
     "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
 }
 
+# Only the driver's explicit preflight refusal may preserve exit 2 after teardown.
+live_rig_driver_exit() {
+  if [ "$1" -eq 2 ] && [ -s "$2" ]; then
+    return 2
+  fi
+  return 1
+}
+
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
   local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers removed
@@ -467,6 +475,7 @@ EOF
   # LEGION_E2E_LISTENER_BIN for a candidate (listener_env).
   : >"$evidence/daemon.log"
   rm -f "$evidence/proof.log"
+  local input_error="$work/driver-input-error"
   if [[ $slug == fork-route-* ]]; then
     export FORK_ROUTE_GATE_REAL
     FORK_ROUTE_GATE_REAL=$(command -v agent-secrets) || refuse "agent-secrets is not on PATH"
@@ -493,6 +502,7 @@ EOF
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     LEGION_E2E_RIG_MODEL="$choice" \
     LEGION_E2E_RIG_LEAVE_OUT="${LEGION_E2E_RIG_LEAVE_OUT:-}" \
+    LIVE_RIG_INPUT_ERROR_FILE="$input_error" \
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="${LIVE_RIG_TEST_TIMEOUT:-90m}" -test.v -test.run "$pattern" 2>&1 |
     tee "$evidence/proof.log" || live_rig_status=${PIPESTATUS[0]}
@@ -543,8 +553,9 @@ EOF
   pass
   if [ -n "$live_rig_proof_failed" ]; then
     check=proof
-    [ "$live_rig_status" -ne 2 ] || exit 2
-    exit 1
+    local classified=0
+    live_rig_driver_exit "$live_rig_status" "$input_error" || classified=$?
+    exit "$classified"
   fi
   run_end
 }

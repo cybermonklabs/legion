@@ -1,5 +1,4 @@
 # row case part mode prerequisites (tab separated; comma separated prerequisites; - means none)
-# Read-only parts, word for word from v17: S2; both facts of S9 (the approval of the safe current run, and no approval of a held run at a superseded head); S10; S16; the held negative of S21; the reopen half of S30; S37; S39; the held premise of S43 and of S44; the held and harness-approved branches of S48, S52, S54 and S57; S51; S53; S55; the held premise of S56; S58; S63; S64; the no-approval halves of S3, S17, S22 and S28; the held negatives of D6; and D9's delayed approval.
 # D6 and D9 are drill evidence, not state-table rows of this manifest.
 S1	controller	off	live	-
 S2	controller	held-approval	read-only	base:denial
@@ -100,6 +99,7 @@ S68	controller	ceiling	live	row:S6,base:entry
 S69	controller	read-total	live	row:S59,base:entry
 S70	controller	decision-retry	live	-
 S70	controller	verdict-retry	live	-
+S70	controller	cap-reached	live	-
 S70b	controller	changed-head	live	-
 S70b	controller	closed-state	live	-
 S70b	controller	changed-drill-key	live	-

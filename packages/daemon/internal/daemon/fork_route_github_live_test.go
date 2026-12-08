@@ -295,9 +295,9 @@ func (f *forkRoute) readPR(number int) forkPR {
 // forkGHNote is one comment or review GitHub holds on a pull request: its id, its author, its
 // state and commit (a review's), its text and when it was made.
 type forkGHNote struct {
-	id                                 int64
-	nodeID, login, state, commit, body string
-	at                                 time.Time
+	id                                       int64
+	nodeID, login, state, commit, body, link string
+	at                                       time.Time
 }
 
 // ghNotes decodes comments or reviews of GitHub's list answer.
@@ -315,6 +315,10 @@ func (f *forkRoute) ghNotes(items []map[string]any) []forkGHNote {
 		note.commit, _ = item["commit_id"].(string)
 		note.nodeID, _ = item["node_id"].(string)
 		note.body, _ = item["body"].(string)
+		note.link, _ = item["html_url"].(string)
+		if note.link == "" {
+			note.link, _ = item["url"].(string)
+		}
 		at, _ := item["created_at"].(string)
 		if at == "" {
 			at, _ = item["submitted_at"].(string)
@@ -331,25 +335,23 @@ func (f *forkRoute) ghNotes(items []map[string]any) []forkGHNote {
 	return notes
 }
 
-// appNotes compares object ids captured before the act. Local and GitHub clocks are not compared.
-func (f *forkRoute) appNotes(notes []forkGHNote, since time.Time) []forkGHNote {
+// appNotes excludes an explicit pre-act snapshot without comparing GitHub and local clocks.
+func (f *forkRoute) appNotes(notes []forkGHNote, before forkGHWindow) []forkGHNote {
 	var kept []forkGHNote
 	for _, note := range notes {
-		if slices.Contains(forkAppBots, note.login) && (since.IsZero() || !f.githubBefore[forkGHNoteKey(note)]) && !f.harnessGitHub[note.id] {
+		if slices.Contains(forkAppBots, note.login) && !before.ids[forkGHNoteKey(note)] && !f.harnessGitHub[note.id] {
 			kept = append(kept, note)
 		}
 	}
 	return kept
 }
 
-// appComments is every comment a Legion App made on pull request number since since.
-func (f *forkRoute) appComments(number int, since time.Time) []forkGHNote {
-	return f.appNotes(f.ghNotes(f.ghList("repos/"+forkRepo+"/issues/"+strconv.Itoa(number)+"/comments", "")), since)
+func (f *forkRoute) appComments(number int, before forkGHWindow) []forkGHNote {
+	return f.appNotes(f.ghNotes(f.ghList("repos/"+forkRepo+"/issues/"+strconv.Itoa(number)+"/comments", "")), before)
 }
 
-// appReviews is every review a Legion App made on pull request number since since.
-func (f *forkRoute) appReviews(number int, since time.Time) []forkGHNote {
-	return f.appNotes(f.ghNotes(f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/reviews", "")), since)
+func (f *forkRoute) appReviews(number int, before forkGHWindow) []forkGHNote {
+	return f.appNotes(f.ghNotes(f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/reviews", "")), before)
 }
 
 // ownerReview is the owner's latest effective decision, only if it has the requested state and
@@ -432,7 +434,7 @@ func (f *forkRoute) awaitHeld(sha string) []forkRun {
 
 // forkWriteScript is the command of each write of the harness, run inside `agent-secrets <profile>
 // --target <repository>`: the token is read out of the profile's variable inside the command, the
-// header reaches curl on its standard input, and curl writes the answer's headers and body to files
+// header reaches curl on descriptor 3, and curl writes the answer's headers and body to files
 // of the harness's own. A profile that holds the JSON object of installations is cut to the
 // account's token with jq, as `agent-secrets --help` says; one behind the airlock holds its
 // placeholder, which the airlock's proxy, which the run names, swaps.
@@ -653,10 +655,8 @@ func (f *forkRoute) commit(parent, message string, changes map[string]*string) s
 	return f.gitIndex(index, message+"\n", "commit-tree", tree, "-p", parent)
 }
 
-// resetDrill sets the drill pull request to the state each case starts from, whatever a run
-// before this one left on it: open, its body with no `Drill of` line (the lines rows S17, S49 and
-// S57 add), and a head that changes no path under `.github/` (the file S3 adds), its `.github/`
-// tree the drill base's. It notes each thing it reset, and that it found nothing to reset.
+// resetDrill opens the common drill pull request, removes any `Drill of` line and restores its
+// .github tree to the drill base's. It notes each reset, or that no reset was needed.
 func (f *forkRoute) resetDrill() {
 	f.t.Helper()
 	pr := f.readPR(f.drillPR)
@@ -785,10 +785,9 @@ func (f *forkRoute) pushHead(number int, row string, changes map[string]*string)
 	return head
 }
 
-// openDrill pushes a new branch of the fork from the drill branch's head, which stands on the
-// drill base, with one commit adding a drill file of row's own and making changes (nil for none),
-// and opens a pull request of it into the drill base under GITHUB_WRITE, as the drill pull request
-// was opened: its author is the Legion App the write profile mints for
+// openDrill pushes a new fork branch from baseSHA, not from the common drill head, with a drill
+// file and the requested changes (nil for none), then opens an owned pull request into that base.
+// Its author is the Legion App the write profile mints for
 // (legion-implementer[bot]). It answers the pull request's number; no webhook is sent.
 func (f *forkRoute) openDrill(row, body string, changes map[string]*string) int {
 	return f.openDrillAs(row, body, changes, "GITHUB_WRITE")
@@ -965,7 +964,6 @@ func newGUID() string {
 // <n>). It answers the delivery.
 func (f *forkRoute) postEvent(action string, number int, deletedFork bool) forkDelivery {
 	f.t.Helper()
-	f.captureGitHub(number)
 	pr := f.readPR(number)
 	delivery := forkDelivery{guid: newGUID(), subject: forkLane + strconv.Itoa(number), body: f.prEvent(action, pr, deletedFork)}
 	return f.post(delivery, action)
@@ -1647,7 +1645,7 @@ func TestForkRouteS8ClockProofConsumesReference(t *testing.T) {
 		return forkWouldPost{CreatedAt: capture.CreatedAt, CapturedRunSHA256: capture.RunSHA256,
 			ClockSource: clock.Source, ReferenceTime: clock.Reference.Format(time.RFC3339Nano),
 			ExpiresAt:  created.Add(forkApprovalLifetime).Format(time.RFC3339Nano),
-			AgeSeconds: &age, Expired: &expired, Classification: classification}
+			AgeSeconds: &age, Expired: &expired, Classification: classification, WouldApprove: new(false)}
 	}
 	before := forkRunClock{Capture: capture, Reference: created.Add(29 * 24 * time.Hour), Source: "injected-procedure-reference"}
 	after := forkRunClock{Capture: capture, Reference: created.Add(31 * 24 * time.Hour), Source: before.Source, WantExpired: true}
@@ -1675,6 +1673,13 @@ func TestForkRouteS8ClockProofConsumesReference(t *testing.T) {
 	altered.CapturedRunSHA256 = strings.Repeat("b", 64)
 	if err := after.verify(altered); err == nil {
 		t.Fatal("substituting another captured object passed")
+	}
+	for _, approve := range []*bool{nil, new(true)} {
+		invalid := decisionAt(after)
+		invalid.WouldApprove = approve
+		if err := after.verify(invalid); err == nil {
+			t.Fatal("expired captured decision accepted missing or true would_approve")
+		}
 	}
 }
 
@@ -1847,7 +1852,9 @@ func (f *forkRoute) authorizeHarnessWrite(method, target, route string, body any
 				if run.ID != id || run.Head != f.runHeads[id] ||
 					!slices.ContainsFunc(run.PullRequests, func(pr struct {
 						Number int `json:"number"`
-					}) bool { return pr.Number == f.runOwners[id] }) {
+					}) bool {
+						return pr.Number == f.runOwners[id]
+					}) {
 					return fmt.Errorf("blocked-write: run %d no longer resolves to its recorded pull request", id)
 				}
 				number = f.runOwners[id]
@@ -1875,7 +1882,10 @@ func (f *forkRoute) readDenialInput() {
 		PushedAt time.Time `json:"pushed_at"`
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(data, &bases) != nil {
+	if err != nil {
+		f.t.Fatalf("read FORK_ROUTE_BASE_PUSHES: %v", err)
+	}
+	if err := json.Unmarshal(data, &bases); err != nil {
 		f.t.Fatalf("FORK_ROUTE_BASE_PUSHES is not a recorded base-push map: %v", err)
 	}
 	for base, evidence := range bases {
@@ -1977,7 +1987,7 @@ if c["when"]=="reconcile-close":
     if args[:2]==["gh-journal","close"] and "--unit" in args:
         unit=args[args.index("--unit")+1]
         records=[json.loads(x) for x in open(pathlib.Path(c["journal"])/unit/"journal.jsonl")]
-        if any(r.get("kind")=="unit_open" and not r.get("subject") and not r.get("reconcile") for r in records):
+        if any(r.get("kind")=="unit_open" and not r.get("subject") and not r.get("reconcile_unit") for r in records):
             (directory/"used").touch()
             (directory/"unit").write_text(unit)
             held()
@@ -2006,7 +2016,11 @@ for n in notes:
     if sep and len(words)==9 and words[:2]==["pending",c["head"]]:
         fields=dict(w.split("=",1) for w in words[2:])
         if fields.get("purpose")==c["purpose"] and fields.get("id") not in answered:
-            pending.append((fields,json.loads(body)))
+            stored=json.loads(body)
+            if not isinstance(stored,str):
+                (directory/"error").write_text("no-pending-before-post")
+                sys.exit(86)
+            pending.append((fields,stored))
 if not pending:
     (directory/"error").write_text("no-pending-before-post")
     sys.exit(86)
@@ -2018,11 +2032,19 @@ if bodyfile is None:
     (directory/"error").write_text("no-pending-before-post")
     sys.exit(86)
 body=json.load(open(bodyfile)).get("body")
-pending=[(fields,stored) for fields,stored in pending if body==stored]
-if len(pending)!=1:
+(directory/"pending-count").write_text(str(len(pending)))
+logical={}
+for fields,stored in pending:
+    identity=fields["id"]
+    if identity in logical and logical[identity]!=(fields,stored):
+        (directory/"error").write_text("conflicting-pending-identity")
+        sys.exit(86)
+    logical[identity]=(fields,stored)
+matching=[fields for fields,stored in logical.values() if body==stored]
+if len(matching)!=1:
     (directory/"error").write_text("no-pending-before-post")
     sys.exit(86)
-(directory/"pending.json").write_text(json.dumps(pending[0][0]))
+(directory/"pending.json").write_text(json.dumps(matching[0]))
 (directory/"used").touch()
 if c["when"] in ("before","hold","closed-verdict"):
     held()
@@ -2180,25 +2202,27 @@ func (f *forkRoute) requireNoOtherCodeowners(pr forkPR, changed []string) {
 }
 
 func forkGHNoteKey(note forkGHNote) string {
-	return note.state + "/" + strconv.FormatInt(note.id, 10)
+	kind := "comment"
+	if note.state != "" {
+		kind = "review"
+	}
+	return kind + "/" + strconv.FormatInt(note.id, 10)
 }
 
-func (f *forkRoute) captureGitHub(number int) {
-	if f.githubCaptured[number] {
-		return
-	}
-	if f.githubCaptured == nil {
-		f.githubCaptured = map[int]bool{}
-	}
-	if f.githubBefore == nil {
-		f.githubBefore = map[string]bool{}
-	}
+type forkGHWindow struct {
+	at  time.Time
+	ids map[string]bool
+}
+
+func (f *forkRoute) snapshotGitHub(number int) forkGHWindow {
+	window := forkGHWindow{ids: map[string]bool{}}
 	for _, route := range []string{"repos/" + forkRepo + "/issues/" + strconv.Itoa(number) + "/comments", "repos/" + forkRepo + "/pulls/" + strconv.Itoa(number) + "/reviews"} {
 		for _, note := range f.ghNotes(f.ghList(route, "")) {
-			f.githubBefore[forkGHNoteKey(note)] = true
+			window.ids[forkGHNoteKey(note)] = true
 		}
 	}
-	f.githubCaptured[number] = true
+	window.at = time.Now()
+	return window
 }
 
 func (f *forkRoute) githubDeadline(number int, after time.Duration) time.Time {
@@ -2276,6 +2300,9 @@ func (f *forkRoute) deleteUnheldRuns(number int, head string) {
 	f.requireUnheld(head)
 	if !testwait.Holds(forkReviewBound, 20*time.Second, func() bool {
 		for _, run := range f.runsAt(head) {
+			if run.conclusion == "action_required" {
+				f.waitRow("the queued run became held; held-run deletion is read-only")
+			}
 			if run.status != "completed" {
 				return false
 			}
@@ -2284,9 +2311,23 @@ func (f *forkRoute) deleteUnheldRuns(number int, head string) {
 	}) {
 		f.waitRow("owned unheld runs did not complete before the deletion fixture")
 	}
-	for _, run := range f.runsAt(head) {
+	runs := f.runsAt(head)
+	if len(runs) == 0 {
+		f.waitRow("owned unheld deletion fixture has no completed runs")
+	}
+	for _, run := range runs {
 		if f.runOwners[run.id] != number {
 			f.fails("owned-run", "run to delete does not belong to the fixture")
+		}
+		current := f.readPR(number)
+		if current.headSHA != head || !forkOwnedPR(current) {
+			f.waitRow("owned unheld deletion fixture changed its pull request or head")
+		}
+		var actual map[string]any
+		f.ghGet("repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10), &actual)
+		if actual["head_sha"] != head || actual["status"] != "completed" || actual["conclusion"] == "action_required" ||
+			actual["conclusion"] != run.conclusion {
+			f.waitRow("run became held or changed after the completion wait; no deletion")
 		}
 		f.ghWrite(http.MethodDelete, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10), nil, http.StatusNoContent)
 	}
@@ -2452,4 +2493,68 @@ func (f *forkRoute) awaitNaturallyStarted(head string) []forkRun {
 		f.waitRow("no naturally unheld run was observed running ci before the controller's diff read")
 	}
 	return runs
+}
+
+// The command seam records only allowlisted check-read metadata, never query text or bodies.
+func (f *forkRoute) observeCheckReads() (string, func()) {
+	dir := f.t.TempDir()
+	script, log := filepath.Join(dir, "checks.py"), filepath.Join(f.evidence, "check-read-values-"+f.currentPart.row+".jsonl")
+	writeProofFile(f.t, log, "")
+	writeProofFile(f.t, script, `import json,os,re,subprocess,sys,urllib.parse
+args=sys.argv[3:]
+gh=args[1:] if args[:1]==["gh"] else []
+record=None
+if gh[:1]==["api"]:
+    routes=[x for x in gh[1:] if re.match(r"^(?:https://api\.github\.com/|/)?repos/cybermonklabs/legion/commits/[0-9a-f]{40}/check-runs(?:\?|$)",x)]
+    if len(routes)==1:
+        route=urllib.parse.urlsplit(routes[0])
+        head=re.search(r"/commits/([0-9a-f]{40})/",route.path)[1]
+        values=urllib.parse.parse_qs(route.query).get("filter",[])
+        for i,arg in enumerate(gh[:-1]):
+            if arg in ("-f","--raw-field","-F","--field") and gh[i+1].startswith("filter="):
+                values.append(gh[i+1].split("=",1)[1])
+        value=values[0] if len(values)==1 and values[0] in ("all","latest") else "missing-or-invalid"
+        record={"head":head,"filter":value,"unit":os.environ.get("LEGION_GH_JOURNAL_UNIT","")}
+try:
+    os.fstat(3)
+    fds=(3,)
+except OSError:
+    fds=()
+result=subprocess.run([sys.argv[1]]+args,pass_fds=fds)
+if result.returncode==0 and record:
+    with open(sys.argv[2],"a") as out:
+        out.write(json.dumps(record)+"\n")
+sys.exit(result.returncode)
+`)
+	wrapper := "#!/bin/sh\nexec python3 " + shellQuote(script) + " " + shellQuote(f.legion) + " " + shellQuote(log)
+	restoreGH := f.swapForkCommand("gh", wrapper+" gh \"$@\"\n")
+	restoreLegion := f.swapLegion(wrapper + " \"$@\"\n")
+	return log, func() { restoreLegion(); restoreGH() }
+}
+
+func forkObservedAllChecks(log, head string, units []forkUnit) (bool, error) {
+	data, err := os.ReadFile(log)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for line := range bytes.Lines(data) {
+		var entry struct {
+			Head   string `json:"head"`
+			Filter string `json:"filter"`
+			Unit   string `json:"unit"`
+		}
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return false, err
+		}
+		if entry.Head == head && entry.Filter == "all" &&
+			slices.ContainsFunc(units, func(u forkUnit) bool {
+				return u.id == entry.Unit && u.requested(http.MethodGet, "/repos/"+forkRepo+"/commits/"+head+"/check-runs?")
+			}) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

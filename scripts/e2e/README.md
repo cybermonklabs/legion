@@ -3751,12 +3751,16 @@ Case controller also reads the review App installation's permissions with `GITHU
 Its required inputs, beside [`live-rig-smoke.sh`](#live-rig-smokesh)'s, are `LEGION_E2E_LISTENER_BIN`, a model key, `FORK_ROUTE_FORK_REPO`, `FORK_ROUTE_BASE` (for example `drill/infra-8112-base`) and `FORK_ROUTE_PR` (the positive drill pull request number).
 The pull request must be authored by `legion-implementer[bot]` or `sjawhar-agent[bot]`, have its head in `theorem-labs/legion`, and target a `drill/infra-8112-*` base.
 The harness and the controller's write gate reject every other write target before requesting a credential.
+The wrapper refuses a fork other than `theorem-labs/legion` or a base outside `drill/infra-8112-*` before setup or a build.
 Optional inputs remain `FORK_ROUTE_TICK` (default `8m`), `FORK_ROUTE_OWNER_WAIT` (default none), `FORK_ROUTE_S17B_PR`, `FORK_ROUTE_EVIDENCE_DIR`, `LIVE_RIG_TEST_TIMEOUT` (default `11h30m`) and the read-only selectors `FORK_ROUTE_<row>_PR` described below.
 S17b uses an owned drill pull request by the sjawhar-agent App, opened through `GITHUB_APP_SJAWHAR_AGENT` when no existing fixture is supplied.
 
 `fork-route-rows.txt` lists each `(case, row, part)`, its mode and prerequisites.
+Each driver names the exact documented part; removing or duplicating that part fails the inventory rather than assigning its driver to another part.
 `FORK_ROUTE_ROWS` selects row ids by a Go regular expression, and selects every part of each matching row.
 A selector that matches no id, or omits a prerequisite row, exits 2 with its cause before the rig or any drill mutation.
+A Go driver panic, timeout or other unmarked exit 2 is instead a proof failure, exit 1, after teardown.
+Only an explicit preflight refusal writes the wrapper-owned input-error marker that preserves exit 2; direct driver selection errors still exit 2.
 For example, S4 needs S3: select `^(S3|S4)$`, not `^S4$`.
 An unavailable environment input, owner action or fixture gives `WAIT` naming the prerequisite.
 A selection with no live work starts no mutable drill setup, makes no credential-write check and writes no `read-permissions.txt`.
@@ -3782,8 +3786,13 @@ Additional row inputs are:
   It requires the designated owned pull request on the last page beyond cap 2, its concrete decision, the exact `list_finding`, and the reader's above-bound hour.
 
 - `FORK_ROUTE_FAILURE_FILE`: S36b's JSON mapping of repository paths to file contents for the deliberately failing selected-test fixture.
+  The map must be nonempty and hold actual string contents for repository paths outside `.github/`.
+  S36b opens a separate owned drill pull request; its failing files never remain on the common drill head.
   S36 and S36c observe a newer queued or running required check after a real rerun.
   A missing pending interval, failing fixture, owner action or other green guard gives `WAIT`, not a negative proved by another failed guard.
+  If the check completes while the harness collects the negative's action evidence, the fixture gives `WAIT`, even when the controller legitimately posts `READY`.
+  `check-read-values-<row>.jsonl` records the executed command's head, journal unit and allowlisted `filter` value.
+  A normalized journal key named `filter` alone cannot prove `filter=all`.
 
 `lib/live-rig.sh` installs `lib/write-gate.sh` as the first `agent-secrets` on the controller's PATH.
 It resolves REST pull request and run targets, or GraphQL mutation node ids, against the owned drill set.
@@ -3798,6 +3807,12 @@ It restores the previous activation afterward and performs no drill cleanup duri
 Negative assertions read that log and the journal; an unjournaled `GITHUB_WRITE` call invalidates the row.
 The pre-POST `legion` seam also requires the complete procedure-diff digest before an approval.
 Comment and review barriers require a matching `pending` line before forwarding, then interrupt before or after the real POST as each recovery part specifies.
+Identical pending reservations keep one logical UUID and body, while every physical reservation counts toward the three-POST cap for one head and context, across all purposes, units and recoveries.
+S70's `cap-reached` part interrupts three POST attempts, then requires no fourth POST, a private finding naming the change, pending entries and decision still owed or unknown, and no invented outcome.
+The ordinary two-copy retry and before-POST cases remain separate parts.
+The no-third-copy witness waits for a reconcile registered after the recovered outcome.
+Dispatch note and merge-path witnesses use explicit object-id snapshots at their acts, not a local-clock comparison or a shared part-start boundary.
+Recorded public outcomes resolve their node directly and compare GitHub's actual link as well as identity, author, time, body and exact-head form.
 The interrupted-reconcile barrier holds the unit before its close, after all requests have answers.
 Requesting `--ttl 12h` does not guarantee 12 hours remaining: the broker can reuse a matching grant with its original expiry.
 Before a long case, inspect the relevant grants' real `expires_at` with `agent-secrets self --json`.
@@ -3854,6 +3869,7 @@ Selecting S8 with `FORK_ROUTE_ROWS` runs three distinct rows:
 
 These read-only records name the PR, full head, run id, actual `created_at`, classification, proposed decision, complete-diff digest and journal unit.
 They set `actual_public_decision` to false.
+They require a non-null `would_approve` boolean; an expired classification must set it to false.
 No row uses S2's new head as an old fixture, changes a GitHub timestamp, or writes on the frozen source PR.
 Missing required fixtures print `WAIT` with the exact reason.
 The manifest assigns all held-only parts, including S10 and S53, to read-only decisions or fixture waits before the merge.
@@ -3861,9 +3877,12 @@ S9's superseded part records a real older held run beside the pull request's cur
 No such decision is a live approval or crash-recovery pass.
 The run-read rows of step 9 read `legion fork-runs` two ways: S58 through a shim on the controller's `PATH` that prints one answer with result `time`, and S59 and S67 to S69 through this checkout's `legion` built with the tag `e2e_forkruns_stub`, whose `fork-runs` alone reads a stub server of the driver's that keeps it slicing (`time`), answers 1,000 at once (`ceiling`) or lists the head's runs (`complete`).
 Such a row seeds the fork record's `deadline` line, or S69 its read time, on a record the controller first made for the pull request outside the scope; S59 and S65 restart the daemon with a 12-minute tick, so the turn's end falls after the deadline, and S66 and S69 with a 2-minute one, and each sets the tick back when it ends.
+S69 correlates each answered call with its recorded read duration and each successive total, requires the total to cross 30 minutes before the head-bound notice, then observes another read with no second notice.
 The evidence also keeps `write-calls.jsonl`, hold-state records, `rows.txt`, `github-answers.jsonl`, `controller-journal/`, `deliveries/`, the credential units, rendered briefs and `collected/`.
 `controller-journal/` includes the controller's own session files and the reviewer subagent files beneath those sessions.
 A restart during a review (S43 and S49) requires a fresh reviewer file and a review id absent before the restart.
+S19 binds the unfinished wait and its eventual structured result to the reviewer task actually commissioned for that head, not to an unrelated wait beside an old reviewer file.
+An owned unheld run is reread after completion waits and immediately before deletion; a held or changed run gives `WAIT`.
 An interrupted verdict POST whose open `pending` line still matches (S70's verdict part) is retried from that line's stored body: a new reviewer task for that head fails the row.
 Approval timing uses the approval response's retained `Date`, or the record protocol's explicit jobs-created upper bound with its held-zero-jobs premise.
 A missing time stays unknown; no row substitutes the local journal clock.
@@ -3879,7 +3898,8 @@ Case controller's last row, `c-api-input` (`FORK_ROUTE_ROWS='^c-api-input$'` dri
 The harness runs the collector first as the operator, with the scratch Dispatch's URL and token file and no other Dispatch setting.
 It then writes the activation record `off`, so no tick starts work of the route after it, waits for the controller to be quiet, so every call it started has ended, reads GitHub's `GET /rate_limit` of the read and write installations, and ends the controller's launch, the one the harness made last.
 The daemon's own controller then runs the collector with its bash tool, at a one-off instruction at the end of its brief, in a fresh turn with the record still `off`, after which the brief and the record `on` are put back.
-The row reads the controller's launch only from a bash tool call of its model that a tool result answered with no failure and that printed the manifest's sha256: the same command quoted in a prompt, a card or the model's text does not count, and neither does a call whose result is a failure.
+The row requires the exact canonical collector command in an answered bash call and the manifest's sha256 in that call's result.
+The same command quoted in a prompt, a card, the model's text or `echo` is no collector execution, and neither is a call whose result is a failure.
 It checks each collection against the scratch Dispatch as the harness reads it: each file at a version and with the sha256 that Dispatch lists, its bytes downloaded again; each registration at version 1, published at version 1's `created_at`, its one record, in its RFC 8785 form, the unit's `unit_open` record in the day files, and published before the unit's first request; and every registration Dispatch lists from before the window's end present.
 The controller's collection must hold each registration of the operator's, and each day at the same or a newer version.
 The evidence keeps both directories as written, `collected/operator/` and `collected/controller/`, each a `--controller-journals` directory for the canonical `ci-reading.py`, with `collected/operator-run.txt` and `collected/controller-call.json`.

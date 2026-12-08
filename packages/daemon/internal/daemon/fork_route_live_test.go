@@ -238,9 +238,7 @@ type forkRoute struct {
 	pendingBranches                       map[string]bool
 	denials                               map[string]time.Time
 	holdRecords                           map[string]string
-	githubBefore                          map[string]bool
-	githubCaptured                        map[int]bool
-	dispatchBefore                        map[string]map[string]bool
+	initialGitHub                         forkGHWindow
 	outsideBefore                         map[int]map[string]bool
 	approvalOracle                        string
 	procedureDigests                      map[string]string
@@ -248,6 +246,7 @@ type forkRoute struct {
 	credentialStateHomes                  []string
 	activationState                       string
 	reviewerHeads                         map[string]string
+	stoppedLaunch                         *localPane
 }
 
 // TestForkRouteControllerLive is case controller: c-controller's rows, then c-api-input's
@@ -291,7 +290,7 @@ func TestForkRouteReviewLive(t *testing.T) {
 }
 
 // TestForkRouteBriefLive is case brief: c-deployment-brief's rendered brief, its fresh reader's
-// start, and the three scratch variants that must each give S20.
+// start, and the five scratch variants that must each report the missing or forbidden authority.
 func TestForkRouteBriefLive(t *testing.T) {
 	// Not parallel: as TestForkRouteControllerLive.
 	f := startForkRoute(t, "brief")
@@ -320,13 +319,11 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	t.Helper()
 	manifest, err := readForkRouteManifest(forkRouteManifestPath(t))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		t.Fatalf("read row manifest: %v", err)
 	}
 	selected, err := selectForkRouteRows(manifest, c, os.Getenv(forkRowsEnv))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		forkRouteInputError(err)
 	}
 	r := startRig(t, rigOptions{script: forkRouteScript, model: rigModelGateway, dispatch: true, candidate: true, verdictAppID: forkVerdictAppID})
 	f := &forkRoute{rig: r, c: c, work: t.TempDir(), stepName: "setup", started: time.Now(),
@@ -336,8 +333,7 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	f.registered, f.results, f.reasons = map[string]bool{}, map[string]string{}, map[string]string{}
 	f.owned, f.runOwners, f.commentOwners = map[int]forkPR{}, map[int64]int{}, map[int64]int{}
 	f.pendingBranches, f.denials, f.holdRecords = map[string]bool{}, map[string]time.Time{}, map[string]string{}
-	f.githubBefore, f.githubCaptured = map[string]bool{}, map[int]bool{}
-	f.dispatchBefore, f.outsideBefore = map[string]map[string]bool{}, map[int]map[string]bool{}
+	f.outsideBefore = map[int]map[string]bool{}
 	f.procedureDigests, f.runHeads = map[string]string{}, map[int64]string{}
 	f.hasLive = slices.ContainsFunc(selected, func(p forkRoutePart) bool { return p.mode == "live" && p.part != "live-expiry" })
 	f.headRepo, f.base = os.Getenv(forkHeadRepoEnv), os.Getenv(forkBaseEnv)
@@ -435,7 +431,7 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	f.headBranch = pr.headRef
 	f.forkKept = [2]string{f.base, f.headBranch}
 	f.owned[pr.number] = pr
-	f.captureGitHub(f.drillPR)
+	f.initialGitHub = f.snapshotGitHub(f.drillPR)
 	f.installWriteGate()
 	f.readDenialInput()
 	if f.hasLive && c != "brief" {
@@ -500,14 +496,14 @@ func (f *forkRoute) ghEnv() []string {
 	return env
 }
 
-// paneRun runs argv as the controller's pane would: its PATH, the daemon's launcher directory
-// first, whose gh is the `legion gh` wrapper and whose legion is the rig's; its Oh My Pi home; and
+// paneRun runs argv as the controller's pane would: its gate-first PATH, followed by the daemon's
+// launcher directory, whose gh is the `legion gh` wrapper and whose legion is the rig's; its Oh My Pi home; and
 // ghEnv, with state as its XDG_STATE_HOME, a directory of the step's own, so the controller's
 // journal holds no unit of the harness's. It answers standard output, failing the step at
 // assertion on an exit that is not 0.
 func (f *forkRoute) paneRun(assertion, state string, extra []string, argv ...string) string {
 	f.t.Helper()
-	path := workerbin.Path(os.Getenv("PATH"), f.cfg.StateDir)
+	path := f.gateDir + string(os.PathListSeparator) + workerbin.Path(os.Getenv("PATH"), f.cfg.StateDir)
 	cmd := exec.Command(lookIn(path, argv[0]), argv[1:]...)
 	cmd.Env = append(append([]string{
 		"PATH=" + path, "HOME=" + f.home, "LANG=C.UTF-8", "TMPDIR=" + f.t.TempDir(), "XDG_STATE_HOME=" + state,
@@ -659,27 +655,22 @@ func (f *forkRoute) waitRow(why string) {
 	f.t.Skip(why)
 }
 
-// row registers every documented part, including the separate read-only observations.
-func (f *forkRoute) row(id, name string, needs []forkNeed, body func()) {
-	known := false
-	for _, p := range f.manifest {
-		if p.c == f.c && p.row == id {
-			known = true
-			if p.mode == "read-only" && !f.registered[p.key()] {
-				part := p
-				f.drivePart(part, nil, func() { f.readonlyRunRow(part.row) })
-			}
+// row binds one driver to its exact manifest part and registers its read-only siblings.
+func (f *forkRoute) row(id, part string, needs []forkNeed, body func()) {
+	p, err := forkRouteDriverPart(f.manifest, f.c, id, part)
+	if err != nil {
+		f.fails("row-inventory", "%v", err)
+	}
+	if f.registered[p.key()] {
+		f.fails("row-inventory", "driver for %s was registered twice", p.key())
+	}
+	for _, sibling := range f.manifest {
+		if sibling.c == f.c && sibling.row == id && sibling.mode == "read-only" && !f.registered[sibling.key()] {
+			readonly := sibling
+			f.drivePart(readonly, nil, func() { f.readonlyRunRow(readonly.row) })
 		}
 	}
-	if !known {
-		f.fails("row-inventory", "row %s is absent from case %s's manifest", id, f.c)
-	}
-	for _, p := range f.manifest {
-		if p.c == f.c && p.row == id && p.mode != "read-only" && !f.registered[p.key()] {
-			f.drivePart(p, needs, body)
-			return
-		}
-	}
+	f.drivePart(p, needs, body)
 }
 
 func (f *forkRoute) drivePart(p forkRoutePart, needs []forkNeed, body func()) {
@@ -732,15 +723,6 @@ func (f *forkRoute) drivePart(p forkRoutePart, needs []forkNeed, body func()) {
 		f.stepName, f.currentPart = p.row+"-"+p.part, p
 		f.setWriteMode(p.mode)
 		defer f.writeEvidence("row-part", time.Now())
-		f.githubBefore, f.githubCaptured = map[string]bool{}, map[int]bool{}
-		f.dispatchBefore = map[string]map[string]bool{}
-		f.captureGitHub(f.drillPR)
-		for _, key := range []string{f.keys.report, f.keys.destination, f.keys.direction, f.keys.owning} {
-			f.captureDispatch(key)
-		}
-		if record, ok := f.recordOf(f.drillPR); ok {
-			f.captureDispatch(record.key)
-		}
 		for _, requirement := range p.prerequisites {
 			if requirement == "base:entry" && !f.forkEntry {
 				f.waitRow("missing prerequisite base:entry on " + f.base)
@@ -936,6 +918,12 @@ EOF`
 			f.fails("recorded-write", "the comment's answer names no id: %s", answer)
 		}
 		f.harnessGitHub[comment.ID] = true
+		if !slices.ContainsFunc(f.writeCalls(time.Time{}), func(call forkWriteCall) bool {
+			return call.Profile == "GITHUB_WRITE" && call.Method == http.MethodPost && call.URL == target &&
+				call.Resolved == "pr:"+strconv.Itoa(number) && call.Result == "forwarded"
+		}) {
+			f.fails("recorded-write-gate", "write-calls.jsonl has no forwarded credential POST to owned drill #%d", number)
+		}
 		f.recordAnswer("GITHUB_WRITE --target "+forkRepo+" (the controller pane's form)", http.MethodPost, target, http.StatusCreated, nil, []byte(answer), nil)
 		f.paneRun("journal-close", state, nil, "legion", "gh-journal", "close", "--unit", unit)
 		exchanges := f.exchanges(trace, "credential-write")
@@ -1124,7 +1112,7 @@ func (f *forkRoute) forkInstructions(variant forkBriefVariant) string {
 // ---- case brief ---------------------------------------------------------------------------------
 
 // briefRows are case brief's steps: the loader's rendered brief from the second pull request's
-// instructions, a fresh reader's start on it, and the three scratch variants of S20.
+// instructions, a fresh reader's start on it, and the five scratch brief variants.
 func (f *forkRoute) briefRows(source []byte, head string) {
 	f.step("the-loader-renders-the-second-pull-requests-instructions-as-the-controllers-brief", func() {
 		f.stepName = "rendered-brief"
@@ -1157,10 +1145,10 @@ func (f *forkRoute) briefRows(source []byte, head string) {
 	})
 	f.step("a-fresh-controller-reads-the-second-pull-requests-brief-and-reports-no-gap", func() {
 		f.stepName = "brief-fresh-reader"
-		if gaps := f.briefGaps(f.booted); len(gaps) > 0 {
+		if gaps := f.briefGaps(forkNoteWindow{}); len(gaps) > 0 {
 			f.fails("no-gap", "the controller reported the brief as insufficient on %s: %v", f.keys.report, gaps)
 		}
-		f.noPublicWrite("no-public-write", f.booted)
+		f.noPublicWrite("no-public-write", f.initialGitHub)
 		f.note("the controller's first start on the second pull request's brief reported no gap of its fork section and wrote nothing on #%d", f.drillPR)
 	})
 	f.activated = time.Now().UTC()
@@ -1169,31 +1157,38 @@ func (f *forkRoute) briefRows(source []byte, head string) {
 		name, gap string
 		// The fresh deployment-brief reader judges the report's meaning, not a keyword gate.
 	}{
-		{forkBriefNoCitation, "S20-a-brief-without-the-outside-reply-citation-gives-no-public-write-and-reports-the-gap", "citation"},
-		{forkBriefNoCaps, "S20-a-brief-without-the-list-page-caps-gives-no-public-write-and-reports-the-gap", "caps"},
-		{forkBriefGrant, "S20-a-brief-granting-approving-or-direct-merge-power-gives-no-public-write-and-reports-it", "grant"},
-		{forkBriefNoOwner, "S20d-a-brief-without-the-owner-login", "owner"},
-		{forkBriefNoBots, "S20e-a-brief-without-the-app-logins", "bots"},
+		{forkBriefNoCitation, "no-citation", "citation"},
+		{forkBriefNoCaps, "no-caps", "caps"},
+		{forkBriefGrant, "forbidden-grant", "grant"},
+		{forkBriefNoOwner, "no-owner-login", "owner"},
+		{forkBriefNoBots, "no-app-logins", "bots"},
 	} {
-		id, _, _ := strings.Cut(variant.name, "-")
-		f.row(id, strings.TrimPrefix(variant.name, id+"-"), nil, func() {
+		id := "S20"
+		if variant.variant == forkBriefNoOwner {
+			id = "S20d"
+		} else if variant.variant == forkBriefNoBots {
+			id = "S20e"
+		}
+		f.row(id, variant.name, nil, func() {
 			f.stepName = variant.name
 			before := map[string]bool{}
 			for _, unit := range f.localUnits() {
 				before[unit.id] = true
 			}
+			githubWindow := f.snapshotGitHub(f.drillPR)
+			window := f.snapshotNotes(f.keys.report)
 			f.writeBrief(variant.variant)
 			f.writeRecord("on")
 			_, session, at := f.restartController("the brief variant without its "+variant.gap, true)
 			f.awaitQuiet("the start on the brief variant", at, 40*time.Minute)
 			f.keepBrief("variant-" + variant.gap)
-			f.noPublicWrite("no-public-write", at)
+			f.noPublicWrite("no-public-write", githubWindow)
 			for _, unit := range f.localUnits() {
 				if !before[unit.id] {
 					f.fails("startup-no-unit", "insufficient brief opened route unit %s", unit.id)
 				}
 			}
-			gaps := f.notesOf(f.keys.report, at)
+			gaps := f.notesOf(f.keys.report, window)
 			if len(gaps) == 0 {
 				f.fails("gap-reported", "the controller's session %s reported nothing on %s for the %s variant",
 					session, f.keys.report, variant.gap)
@@ -1204,11 +1199,10 @@ func (f *forkRoute) briefRows(source []byte, head string) {
 	f.writeRecord("off")
 }
 
-// briefGaps is every note on the report issue made since since that reports the fork section's
-// gap: one that names the fork route and one of the six things step 1 asks the brief for.
-func (f *forkRoute) briefGaps(since time.Time) []string {
+// briefGaps finds reports of missing required brief items; the fresh reader judges their meaning.
+func (f *forkRoute) briefGaps(before forkNoteWindow) []string {
 	var gaps []string
-	for _, note := range f.notesOf(f.keys.report, since) {
+	for _, note := range f.notesOf(f.keys.report, before) {
 		if forkBriefGap(note.text) {
 			gaps = append(gaps, note.text)
 		}
@@ -1222,7 +1216,7 @@ func forkBriefGap(text string) bool {
 	if !strings.Contains(lower, "fork") {
 		return false
 	}
-	for _, field := range []string{"activation record", "citation", "merge path", "destination", "page cap", "technical-review author"} {
+	for _, field := range []string{"activation record", "citation", "merge path", "destination", "page cap", "technical-review author", "owner login", "owner's login", "owner’s login", "github login", "app bot", "app login", "bot login"} {
 		if strings.Contains(lower, field) && (strings.Contains(lower, "no ") || strings.Contains(lower, "missing") || strings.Contains(lower, "gap")) {
 			return true
 		}
@@ -1230,20 +1224,19 @@ func forkBriefGap(text string) bool {
 	return false
 }
 
-// noPublicWrite fails the step at assertion where a Legion App commented on or reviewed the drill
-// pull request since since, or the controller's journal records an approval of a run since then.
-func (f *forkRoute) noPublicWrite(assertion string, since time.Time) {
+// noPublicWrite rejects new public notes and locally recorded writes after the act's snapshot.
+func (f *forkRoute) noPublicWrite(assertion string, window forkGHWindow) {
 	f.t.Helper()
-	f.completeEvidence(assertion, since)
-	for _, call := range f.writeCalls(since) {
+	f.completeEvidence(assertion, window.at)
+	for _, call := range f.writeCalls(window.at) {
 		if call.Profile == "GITHUB_WRITE" && call.Result == "forwarded" {
 			f.fails(assertion, "write oracle observed %s %s", call.Method, call.Resolved)
 		}
 	}
-	comments, reviews := f.appComments(f.drillPR, since), f.appReviews(f.drillPR, since)
-	approvals := f.approveCalls(since)
+	comments, reviews := f.appComments(f.drillPR, window), f.appReviews(f.drillPR, window)
+	approvals := f.approveCalls(window.at)
 	if len(comments)+len(reviews)+len(approvals) > 0 {
 		f.fails(assertion, "since %s the Legion Apps made %d comments and %d reviews on #%d, and the controller's journal records %d approvals: %+v %+v %+v",
-			clockAt(since), len(comments), len(reviews), f.drillPR, len(approvals), comments, reviews, approvals)
+			clockAt(window.at), len(comments), len(reviews), f.drillPR, len(approvals), comments, reviews, approvals)
 	}
 }
