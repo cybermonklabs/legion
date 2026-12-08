@@ -15,6 +15,7 @@ import {
 } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { canReadTheCaret, readThePage } from "./progressive-build";
 
 /** One reference the host's reader finds in a run of the editor's own text: `start` is the index
  *  of its first character, `end` one past its last, and `key` what the host resolves it by
@@ -606,5 +607,10 @@ export function setReferences(view: EditorView, references: EditorReferences | n
   ) {
     return;
   }
+  // The host's answer for a title arrives whenever its read does, which can be after a key moved
+  // the caret and before ProseMirror read the move, and the redraw of the titles has ProseMirror
+  // write the selection it holds over the page's. So ProseMirror reads the page first, where
+  // `canReadTheCaret` says it may, and the redraw writes the caret the page already shows.
+  if (canReadTheCaret(view)) readThePage(view);
   dispatchReferenceChange(view, { kind: "references", references });
 }
