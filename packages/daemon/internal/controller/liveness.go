@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // probeTimeout bounds one role lookup, so a hung listener answers Unknown rather than holding the

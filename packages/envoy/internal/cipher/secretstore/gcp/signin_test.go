@@ -10,12 +10,12 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func TestACredentialsFilesAccountPrintsOnlyWhereItIsAServiceAccounts(t *testing.T) {

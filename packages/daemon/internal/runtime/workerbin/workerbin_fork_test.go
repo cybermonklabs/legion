@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // The scripts Install writes run at once while the process forks beside the install: an agent runs

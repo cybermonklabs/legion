@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // SettlementResumeInterval is how often the server arms the settlements documents still owe that no

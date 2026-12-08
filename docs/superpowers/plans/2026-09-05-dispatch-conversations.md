@@ -1364,7 +1364,7 @@ In `packages/envoy/internal/dispatch/core/thread_test.go`, `TestRequestIDQueryMa
 - [ ] **Step 5: Run the core package tests**
 
 Run: `cd /home/ubuntu/legion/packages/envoy && go test ./internal/dispatch/core/`
-Expected: `ok  	github.com/sjawhar/envoy/internal/dispatch/core`. If `TestMarkerEscapesCommentDelimitersInValues` fails on the `--!>` case, check `forceDoubleQuotes` reached nested `Content` (mapping values are children of the mapping node).
+Expected: `ok  	github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/core`. If `TestMarkerEscapesCommentDelimitersInValues` fails on the `--!>` case, check `forceDoubleQuotes` reached nested `Content` (mapping values are children of the mapping node).
 
 - [ ] **Step 6: Commit**
 
@@ -1918,7 +1918,7 @@ import (
 
 	"github.com/google/go-github/v66/github"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapi"
 )
 
 // Prose caps. The reader is a human on a dashboard; longer than this is a

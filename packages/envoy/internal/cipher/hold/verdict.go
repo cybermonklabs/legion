@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/dispatchread"
 )
 
 // Kind is what one check of a person decided.

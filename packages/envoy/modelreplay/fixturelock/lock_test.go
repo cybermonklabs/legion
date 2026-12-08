@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/modelreplay"
-	"github.com/sjawhar/envoy/modelreplay/fixturelock"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay/fixturelock"
 )
 
 // clients matches CLIENTS in tests/models/fixture/fixture.qnt.

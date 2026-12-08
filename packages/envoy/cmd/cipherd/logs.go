@@ -16,9 +16,9 @@ import (
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc/grpclog"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/cipher/logmask"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logmask"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 )
 
 // setUpLogging is the first thing main does, so a subcommand that opens the store logs the same

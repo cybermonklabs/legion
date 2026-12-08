@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/shim"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // reapHelperEnv carries the plan of TestReapingShimHelper, the test binary re-executed to run one

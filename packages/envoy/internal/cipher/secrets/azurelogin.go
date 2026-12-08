@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/oidc/idtoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/idtoken"
 )
 
 // DefaultAzureTokenFile is the broker pod's projected ServiceAccount token for Azure federation.

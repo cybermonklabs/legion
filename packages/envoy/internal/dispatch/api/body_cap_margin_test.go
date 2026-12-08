@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks"
 )
 
 // What bounds an anchored comment is its document's margin budgets, not any bound on the length

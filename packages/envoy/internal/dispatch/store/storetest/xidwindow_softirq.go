@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 // A kernel that does not account interrupt time apart (CONFIG_IRQ_TIME_ACCOUNTING not set, or set

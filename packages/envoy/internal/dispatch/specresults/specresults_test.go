@@ -3,7 +3,7 @@ package specresults
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"
 )
 
 // TestTheSetBoundFitsTheChecksCache: notes.MaxSetSize is the bytes of the checks cache, which
