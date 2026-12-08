@@ -128,6 +128,22 @@ func awaitHeartbeat(t *testing.T, client *socketClient, while string) {
 	}
 }
 
+// awaitReadLoopAnswers sends client's socket a subscribe of a view kind no socket serves, which its
+// read loop refuses itself, at once (INVALID_FRAME), and waits for that refusal, letting heartbeats
+// through: the read loop is reading. A socket whose read loop a subscription's start held, waiting
+// on the horizon, reads no pong either, and loses its page once the hold outlasts two heartbeats;
+// it sends no refusal until the hold ends, and the wait for it, the binary's (testwait.Receive),
+// fails by name. Any other frame fails at once: nothing else is owed while the horizon is held.
+func awaitReadLoopAnswers(t *testing.T, client *socketClient, while string) {
+	t.Helper()
+	const probe = "read-loop-probe"
+	client.sendText(t, []byte(`{"type":"subscribe","sub":"`+probe+`","view":{"kind":"forecast"}}`))
+	frame := client.next(t, "the read loop's refusal of a view no socket serves "+while)
+	if refusal, ok := frame.(LiveError); !ok || refusal.Sub != probe || refusal.Code != "INVALID_FRAME" {
+		t.Fatalf("the socket sent %+v %s, want the read loop's INVALID_FRAME for %s", frame, while, probe)
+	}
+}
+
 // relayRead is one read reported by eventStreamRelay.afterRead: the safe horizon the read read
 // through and the gap it left open above that horizon.
 type relayRead struct {
@@ -271,9 +287,10 @@ func TestAColdSubscriptionIsSentAnIdStillOpenWhenItSubscribed(t *testing.T) {
 // for every event write of Dispatch's database open when it reads: another process's, or a
 // migration's. A subscription's events_start waits with it -- it names the point the relay hands
 // over at -- but the page's socket is its own: it stays open and heartbeats while that wait lasts,
-// as does one made meanwhile, so no page is dropped for a write it has nothing to do with. Once
-// the write ends, each is sent its events_start, whose replay is complete for a since of the log as
-// it stands, and the event committed during the hold.
+// and its read loop keeps reading, so its page's pongs keep it, as does one made meanwhile, so no
+// page is dropped for a write it has nothing to do with. Once the write ends, each is sent its
+// events_start, whose replay is complete for a since of the log as it stands, and the event
+// committed during the hold.
 func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
 	t.Parallel()
 	pings := clocktest.New(time.Now())
@@ -290,6 +307,8 @@ func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
 	sendEventsSubscribe(t, second, "events", &since)
 	beatPings(t, rig, pings, 2, "the next heartbeat of both sockets")
 	awaitHeartbeat(t, second, "while the first subscription waits on the held horizon")
+	awaitReadLoopAnswers(t, first, "while the horizon is held")
+	awaitReadLoopAnswers(t, second, "while the horizon is held")
 
 	renameIssue(t, rig.handler, issue, "Renamed while the horizon is held")
 	committed := eventHead(t, rig.database)
@@ -520,7 +539,9 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 
 // countEventsRead starts a count of the rows of events read, by a sequential scan of the table or
 // through its primary key: the cost of a read of the event log, whichever plan Postgres chose for
-// it. It answers the function that reads how many were read since the count began.
+// it. It answers the function that reads how many were read since the count began. Its connect and
+// statements run on testwait.Context(t), so one that stops answering fails the test by name at the
+// drain before the binary's deadline rather than holding it to the package's timeout.
 //
 // A backend keeps its statistics until it has been idle for up to ten seconds or exits, so each
 // reading ends every other connection to this database, and waits through testwait.Until for each
@@ -539,21 +560,22 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 // the count is for, is waited for until that transaction ends, and then ended too.
 func countEventsRead(t *testing.T, database *store.Store, project string) func() int64 {
 	t.Helper()
-	conn, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig.Copy())
+	ctx := testwait.Context(t)
+	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatalf("open the connection that counts the reads of events: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	testwait.Until(t, fmt.Sprintf("the %s project's search term statistics to be refreshed (its search_term_totals row)", project), func() (bool, bool) {
 		var refreshed bool
-		if err := conn.QueryRow(t.Context(), `select exists (select 1 from search_term_totals where project_key = $1)`, project).Scan(&refreshed); err != nil {
+		if err := conn.QueryRow(ctx, `select exists (select 1 from search_term_totals where project_key = $1)`, project).Scan(&refreshed); err != nil {
 			t.Fatalf("read search_term_totals: %v", err)
 		}
 		return refreshed, refreshed
 	})
-	spared := heldTransactionIDs(t, conn)
-	before := eventsTuplesRead(t, conn, spared)
-	return func() int64 { return eventsTuplesRead(t, conn, spared) - before }
+	spared := heldTransactionIDs(t, ctx, conn)
+	before := eventsTuplesRead(t, ctx, conn, spared)
+	return func() int64 { return eventsTuplesRead(t, ctx, conn, spared) - before }
 }
 
 // countedStore is a store on a database of the test's own, every pool of which pings each
@@ -571,9 +593,9 @@ func countedStore(t *testing.T) *store.Store {
 
 // heldTransactionIDs is each client backend of conn's database, other than conn's own, that holds
 // a transaction id, as the pair of its pid and that id (pg_stat_activity.backend_xid).
-func heldTransactionIDs(t *testing.T, conn *pgx.Conn) map[string]bool {
+func heldTransactionIDs(t *testing.T, ctx context.Context, conn *pgx.Conn) map[string]bool {
 	t.Helper()
-	rows, err := conn.Query(t.Context(), `
+	rows, err := conn.Query(ctx, `
 		select pid::text || ':' || backend_xid::text from pg_stat_activity
 		where datname = current_database() and backend_type = 'client backend' and backend_xid is not null
 			and pid <> pg_backend_pid()
@@ -595,13 +617,13 @@ func heldTransactionIDs(t *testing.T, conn *pgx.Conn) map[string]bool {
 // eventsTuplesRead is how many rows of events every statement of conn's database has read, once
 // every backend but conn's own and the transactions spared (countEventsRead) has exited and
 // flushed its statistics.
-func eventsTuplesRead(t *testing.T, conn *pgx.Conn, spared map[string]bool) int64 {
+func eventsTuplesRead(t *testing.T, ctx context.Context, conn *pgx.Conn, spared map[string]bool) int64 {
 	t.Helper()
 	testwait.Until(t, "every backend of the database but the spared transactions to end and flush its statistics (the transactions that hold a transaction id)", func() ([]string, bool) {
-		if others := unspared(heldTransactionIDs(t, conn), spared); len(others) > 0 {
+		if others := unspared(heldTransactionIDs(t, ctx, conn), spared); len(others) > 0 {
 			return others, false
 		}
-		rows, err := conn.Query(t.Context(), `
+		rows, err := conn.Query(ctx, `
 			select pid from (
 				select pid, pg_terminate_backend(pid) as terminated from pg_stat_activity
 				where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()
@@ -617,7 +639,7 @@ func eventsTuplesRead(t *testing.T, conn *pgx.Conn, spared map[string]bool) int6
 		}
 		if len(terminated) > 0 {
 			testwait.Until(t, "the terminated database backends to exit and flush their statistics", func() ([]int32, bool) {
-				still, err := conn.Query(t.Context(), `
+				still, err := conn.Query(ctx, `
 					select pid from pg_stat_activity
 					where datname = current_database() and pid = any($1)
 					order by pid
@@ -634,11 +656,11 @@ func eventsTuplesRead(t *testing.T, conn *pgx.Conn, spared map[string]bool) int6
 		}
 		// A transaction that took an id while the others were ended was not ended with them, and may
 		// hold a read; the next try waits for it.
-		others := unspared(heldTransactionIDs(t, conn), spared)
+		others := unspared(heldTransactionIDs(t, ctx, conn), spared)
 		return others, len(others) == 0
 	})
 	var read int64
-	if err := conn.QueryRow(t.Context(), `
+	if err := conn.QueryRow(ctx, `
 		select coalesce((select seq_tup_read from pg_stat_user_tables where relname = 'events'), 0)
 			+ coalesce((select idx_tup_read from pg_stat_user_indexes where indexrelname = 'events_pkey'), 0)
 	`).Scan(&read); err != nil {
