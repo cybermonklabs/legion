@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -340,7 +341,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		trimmed, err := checkedNATSURLs([]string{" nats://127.0.0.1:4222 ", "\t127.0.0.1:4223\n"})
 		require.NoError(t, err)
 		require.Equal(t, []string{"nats://127.0.0.1:4222", "127.0.0.1:4223"}, trimmed)
-		untrimmed, err := Dial("credential-printed-test", []string{" " + withPassword(plainPassword) + " "}, lookupOf(nil), WithConnectInBackground())
+		untrimmed, err := Dial("credential-printed-test", []string{" nats://legion:" + plainPassword + "@" + testport.Refused(t) + " "}, lookupOf(nil), WithConnectInBackground())
 		require.NoError(t, err, "a URL with white space around it was refused")
 		untrimmed.Close()
 	})
@@ -470,8 +471,9 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		admitting.Start(t)
 		requireLogged("the reconnect", [2]string{"printed-url-token-admitted", "envoy nats reconnected"})
 
-		// The token in the URL of a server nothing answers at: each failed dial is logged.
-		unanswered, err := Dial("printed-url-token-unanswered", []string{"nats://" + token + "@127.0.0.1:1"}, lookupOf(nil),
+		// The token in the URL of a server nothing answers at, a port the subtest holds refusing: each
+		// failed dial is logged.
+		unanswered, err := Dial("printed-url-token-unanswered", []string{"nats://" + token + "@" + testport.Refused(t)}, lookupOf(nil),
 			WithConnectInBackground(), WithReconnectWait(shortReconnectWait), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer unanswered.Close()

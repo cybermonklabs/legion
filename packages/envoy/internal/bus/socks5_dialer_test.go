@@ -76,7 +76,8 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 // attempt together, exercising concurrent access to the record under -race.
 func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 	t.Parallel()
-	dialer, err := socks5Proxy(proxiedLookup("127.0.0.1:1"))
+	refused := testport.Refused(t)
+	dialer, err := socks5Proxy(proxiedLookup(refused))
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
@@ -103,7 +104,7 @@ func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 		if err == nil {
 			t.Fatalf("connect %d through a dead proxy succeeded", i)
 		}
-		for _, want := range []string{SOCKS5ProxyEnvVar, "127.0.0.1:1", "connection refused"} {
+		for _, want := range []string{SOCKS5ProxyEnvVar, refused, "connection refused"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("connect %d error %q does not name %q", i, err, want)
 			}

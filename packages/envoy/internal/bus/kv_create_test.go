@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -127,7 +128,7 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 
 	t.Run("a connection that has not connected", func(t *testing.T) {
 		t.Parallel()
-		client, err := Connect([]string{"nats://127.0.0.1:1"}, answered(t, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())...)
+		client, err := Connect([]string{"nats://" + testport.Refused(t)}, answered(t, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())...)
 		if err != nil {
 			t.Fatalf("connect in the background: %v", err)
 		}
