@@ -17,6 +17,11 @@ The routes, each read from the case's directory ($CASE):
   repos/<o>/<r>/actions/artifacts/<id>/zip               a zip of uploads/<id>
 A list's page size is its per_page, in the route's query or a -f field. A file that is absent is
 GitHub's 404, and refuse-jobs or refuse-artifacts in the case's directory a 502 of that list.
+A file lag in the case's directory holds one `<name> <read> <run>` a line: run <run>'s artifacts
+list leaves the artifact <name> out until this run's artifacts list has been read <read> times,
+counted over the case's reads of this run's list in gh.calls, the read being answered included,
+as a list that lags a finished upload does. This run's reads are the clock for every run's list,
+so a family's list read after this run's read <read> holds the artifact, and one read before not.
 """
 import io
 import json
@@ -67,6 +72,7 @@ if run:
     print(source.read_text().strip())
     sys.exit(0)
 filters = {}
+hidden = set()
 if "/jobs" in path:
     if "/attempts/" not in path:
         raise RuntimeError(f"not this attempt's jobs endpoint: {route}")
@@ -75,6 +81,13 @@ elif path.endswith("/artifacts"):
     owner = path.split("/")[-2]
     field = "artifacts"
     source = case / ("artifacts.jsonl" if owner == "41" else f"artifacts-{owner}.jsonl")
+    lag = case / "lag"
+    if lag.is_file():
+        reads = sum(any(word.partition("?")[0].endswith("/actions/runs/41/artifacts") for word in line.split())
+                    for line in (case / "gh.calls").read_text().splitlines())
+        for name, first, lagged_run in (line.split() for line in lag.read_text().splitlines()):
+            if lagged_run == owner and reads < int(first):
+                hidden.add(name)
 elif path.endswith("/actions/workflows/ci.yaml/runs"):
     field, source = "workflow_runs", case / "runs.jsonl"
     filters = {key: fields[name] for name, key in (("event", "event"), ("branch", "head_branch"), ("head_sha", "head_sha")) if name in fields}
@@ -88,7 +101,8 @@ if (case / f"refuse-{field}").exists():
 if not source.is_file():
     not_found(f"no {source.name}")
 items = [json.loads(line) for line in source.read_text().splitlines()]
-items = [item for item in items if all(item.get(key) == value for key, value in filters.items())]
+items = [item for item in items if all(item.get(key) == value for key, value in filters.items())
+         and item.get("name") not in hidden]
 per_page = int(fields["per_page"] if "per_page" in fields else route.split("per_page=")[1].split("&")[0])
 pages = [items[start:start + per_page] for start in range(0, len(items), per_page)] or [[]]
 if "--paginate" not in args:

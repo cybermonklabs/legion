@@ -12,7 +12,10 @@
 # with Bun, so `packages/dispatch/e2e/leg-rows.ts#legRowFaults` decides every comparison. For the
 # skip report it records the results tree and prints the case's report lines and exit status.
 # A stand-in bazel-cache records the collect-invocation command and its CACHE_JOB and
-# CACHE_INVOCATION. No case starts Bazel, a browser, or a network request.
+# CACHE_INVOCATION. A stand-in sleep records its seconds in sleep.calls and returns at once, so a
+# step that waits for the run's artifacts list to show its own upload spends no time; a case's lag
+# file makes the stand-in gh leave an upload out of that list's first reads. No case starts Bazel,
+# a browser, or a network request.
 #
 # The family cases run `rows` in a replacement of one shard unit (REPLACES_RUN): this run, 41,
 # replays one entry of run 40, a merge group at the plan's head whose plan is the case's whole
@@ -61,13 +64,20 @@ set -euo pipefail
 [ "$*" = 'rev-parse HEAD' ] || { echo "unexpected git $*" >&2; exit 2; }
 printf '%040d\n' 1
 GIT
+cat > "$work/bin/sleep" <<'SLEEP'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$CASE/sleep.calls"
+SLEEP
 cat > "$work/bazel-cache" <<'CACHE'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s %s %s\n' "$CACHE_JOB" "$CACHE_INVOCATION" "$*" >> "$CASE/collect.calls"
 exit "$(cat "$CASE/collect-status")"
 CACHE
-chmod +x "$work/bin/bazel" "$work/bin/git" "$work/bazel-cache"
+chmod +x "$work/bin/bazel" "$work/bin/git" "$work/bin/sleep" "$work/bazel-cache"
+# The script each run_step runs: shard-owed.sh, or a control's copy of it (shard_owed_copy).
+shard_owed=$script_dir/shard-owed.sh
 
 # The plan's head, and the queue branch a merge group and its replacements run on.
 head=0000000000000000000000000000000000000001
@@ -202,6 +212,14 @@ upload_rows() {
   artifact "browser-rows-$entry-$a" "${3:-2026-12-01T10:10:00Z}"
   put_rows "$entry" "$CASE/uploads/$upload_id"
 }
+# lag <name> <read> [<run>]: run <run>'s artifacts list (this run's, 41, where none is given) leaves
+# the artifact <name> out until this run's artifacts list has been read <read> times, as a list that
+# lags a finished upload does (the stand-in gh's lag file).
+lag() { echo "$1 $2 ${3:-41}" >> "$CASE/lag"; }
+# sleeps: the seconds of each sleep the step ran, on one line; artifact_reads: how many reads of
+# this run's artifacts list it made.
+sleeps() { paste -sd ' ' "$CASE/sleep.calls" 2> /dev/null || true; }
+artifact_reads() { grep -c '/runs/41/artifacts' "$CASE/gh.calls" || true; }
 all_rows() {
   local entry
   for entry in x86-64-{1..3}; do
@@ -287,7 +305,20 @@ run_step() {
     GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT="$attempt" \
     GITHUB_REF="refs/heads/$queue" GITHUB_SHA="$head" \
     GITHUB_STEP_SUMMARY="$CASE/summary" GH_RETRY_SECONDS=0 JOB_TIMEOUT_MINUTES=60 RUNNER_ARCH=X64 \
-    bash "$script_dir/shard-owed.sh" "$1" 2>&1) || status=$?
+    bash "$shard_owed" "$1" 2>&1) || status=$?
+}
+# shard_owed_copy <name> <text> <replacement>: a control's copy of shard-owed.sh with the one
+# <text> it holds replaced, at $work/<name>/.github/scripts/shard-owed.sh, beside links to the
+# scripts it runs, under a root whose .github/actions is the checkout's, so the copy runs as the
+# script does; echoes its path, or fails, saying why, where the script does not hold <text>
+# exactly once.
+shard_owed_copy() {
+  local dir="$work/$1/.github/scripts"
+  mkdir -p "$dir"
+  ln -sf "$script_dir/gh-read.sh" "$script_dir/ci-replacement-family.sh" "$dir/"
+  ln -sfn "$repo/.github/actions" "$work/$1/.github/actions"
+  exact_copy "$script_dir/shard-owed.sh" "$dir/shard-owed.sh" "$2" "$3" || return 1
+  echo "$dir/shard-owed.sh"
 }
 no_act() {
   check "no Bazel invocation" "$(is "$(test -e "$CASE/bazel.calls" && echo yes || echo no)" no)"
@@ -777,5 +808,172 @@ run_step rows x86-64-2
 check "fails" "$(is "$status" 1)"
 check "names both plans' targets" "$(contains "$out" "::error::this run's plan gives shard (x86-64-2) the full-lane targets 3 4, and run 40's plan gives it 3")"
 no_act
+
+echo "case: the run lists this job's upload only from its second read: the step waits once, then acts as with no lag"
+# The run's artifacts list can lag a finished upload (run 48046054569's job 147414116684, the
+# header's "Its own items first"). Negative control: a copy with no waits, which reads the list
+# once, as the step did before the wait, and fails the target that passed.
+# lag_once <script>: every entry uploads its lists, and x86-64-1's step runs <script> while the
+# run's artifacts list shows x86-64-1's upload only from its second read; its targets passed.
+lag_once() {
+  new_case; rows_plan; all_rows
+  lag browser-rows-x86-64-1-1 2
+  shard_owed=$1 run_step rows x86-64-1
+}
+# lag_once_held: whether a run of lag_once holds: it exits 0 after one wait of 2 s and two reads of
+# the run's artifacts, with its own lists from its upload, and compares all six legs.
+lag_once_held() {
+  all_true "$(is "$status" 0)" "$(is "$(sleeps)" 2)" "$(is "$(artifact_reads)" 2)" \
+    "$(contains "$out" 'e2e_full_shard_1: its two row lists are in this job.s upload, browser-rows-x86-64-1-1$')" \
+    "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+}
+lag_once "$shard_owed"
+lag_held=$(lag_once_held)
+check "exits 0" "$(is "$status" 0)"
+check "waits once, 2 s" "$(is "$(sleeps)" 2)"
+check "names the item, the wait and the read" \
+  "$(contains "$out" "^the run does not list browser-rows-x86-64-1-1 yet; reading the run's artifacts again in 2 s (read 2 of 6)$")"
+check "reads the run's artifacts twice" "$(is "$(artifact_reads)" 2)"
+check "finds its lists in its upload" "$(contains "$out" 'e2e_full_shard_1: its two row lists are in this job.s upload')"
+check "and compares all six" "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+acted rows-0000 x86-64-1
+lagged_case=$CASE
+lagged_status=$status
+lagged_sources=$(grep '^shard (' <<<"$out" || true)
+new_case; rows_plan; all_rows
+run_step rows x86-64-1
+check "with no lag: no wait and one read" "$(is "$(sleeps):$(artifact_reads)" :1)"
+check "with no lag: the same exit status" "$(is "$status" "$lagged_status")"
+check "with no lag: the same items" "$(is "$(grep '^shard (' <<<"$out" || true)" "$lagged_sources")"
+check "with no lag: the same bytes compared" "$(diff -qr "$lagged_case/compared" "$CASE/compared" > /dev/null && echo true || echo false)"
+acted rows-0000 x86-64-1
+if copy=$(shard_owed_copy read-once 'own_waits=(2 4 8 16 30)' 'own_waits=()'); then
+  lag_once "$copy"
+  check "negative control: a copy that reads the run's artifacts once fails this case" \
+    "$(held "$lag_held" "$(lag_once_held)")"
+  check "negative control: on its one read it fails the target that passed, naming the unlisted upload" \
+    "$(all_true "$(is "$status:$(sleeps):$(artifact_reads)" 1::1)" \
+      "$(contains "$out" '::error:://packages/dispatch:e2e_full_shard_1 passed (PASSED.*: the run lists no browser-rows-x86-64-1-1\. A target')")"
+  no_act
+else
+  check "shard_owed_copy found the wait's schedule in shard-owed.sh" false
+fi
+
+echo "case: two entries' uploads land within the lag: the last entry's second read lists both, and it compares both"
+new_case; rows_plan; all_rows
+lag browser-rows-x86-64-2-1 2; lag browser-rows-x86-64-3-1 2
+run_step rows x86-64-3
+check "exits 0" "$(is "$status" 0)"
+check "waits once, naming its own upload" "$(all_true "$(is "$(sleeps)" 2)" \
+  "$(contains "$out" "^the run does not list browser-rows-x86-64-3-1 yet; reading the run's artifacts again in 2 s (read 2 of 6)$")")"
+check "reads the run's artifacts twice" "$(is "$(artifact_reads)" 2)"
+check "its own lists from its upload" "$(provenance x86-64-3 'browser-rows-x86-64-3-1 (id 203, attempt 1)')"
+check "the other entry's from the same second read" "$(provenance x86-64-2 'browser-rows-x86-64-2-1 (id 202, attempt 1)')"
+check "and compares all six" "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+acted rows-0000 x86-64-3
+
+echo "case: the run never lists this job's upload and its target passed: the step fails after the whole schedule"
+new_case; rows_plan; job x86-64-2; job x86-64-3
+run_step rows x86-64-1
+check "fails" "$(is "$status" 1)"
+check "the waits are the schedule" "$(is "$(sleeps)" '2 4 8 16 30')"
+check "reads the run's artifacts six times" "$(is "$(artifact_reads)" 6)"
+check "one line for each wait" \
+  "$(is "$(grep -c "^the run does not list browser-rows-x86-64-1-1 yet; reading the run's artifacts again in [0-9]* s (read [2-6] of 6)$" <<<"$out" || true)" 5)"
+check "the last names 30 s and read 6 of 6" "$(contains "$out" 'again in 30 s (read 6 of 6)$')"
+check "names the item, the reads and the wait" \
+  "$(contains "$out" '::error:://packages/dispatch:e2e_full_shard_1 passed (PASSED.*: the run lists no browser-rows-x86-64-1-1 after 6 reads over 60 s\. A target')"
+no_act
+
+echo "case: the run does not list this job's upload yet and its target did not pass: no wait, the notice"
+new_case; rows_plan
+jq -c '.testSummary.overallStatus = "FAILED"' \
+  "$CASE/temp/bazel-results/x86-64-browser-full-0000/bep.json" > "$CASE/bep.failed"
+mv "$CASE/bep.failed" "$CASE/temp/bazel-results/x86-64-browser-full-0000/bep.json"
+job x86-64-2; job x86-64-3; upload_rows x86-64-1
+lag browser-rows-x86-64-1-1 2
+run_step rows x86-64-1
+check "exits 0" "$(is "$status" 0)"
+check "no wait" "$(is "$(test -e "$CASE/sleep.calls" && echo yes || echo no)" no)"
+check "one read of the run's artifacts" "$(is "$(artifact_reads)" 1)"
+check "the notice names the unlisted upload" \
+  "$(contains "$out" "^::notice::the row lists of //packages/dispatch:e2e_full_shard_1 cannot be read from this job's upload (the run lists no browser-rows-x86-64-1-1), and the target did not pass (FAILED)")"
+no_act
+
+echo "case: skips: the run lists this job's item only from its second read, with RUN_OUTCOME success: the step waits once, then goes on"
+new_case; skips_plan; skip_local arm64-1
+job arm64-2; upload_skips arm64-1; upload_skips arm64-2
+lag skip-count-arm64-1-1 2
+run_step skips arm64-1
+check "passes" "$(is "$status" 0)"
+check "waits once, naming its item" "$(all_true "$(is "$(sleeps)" 2)" \
+  "$(contains "$out" "^the run does not list skip-count-arm64-1-1 yet; reading the run's artifacts again in 2 s (read 2 of 6)$")")"
+check "reads the run's artifacts twice" "$(is "$(artifact_reads)" 2)"
+check "then finds its item" "$(contains "$out" '^shard (arm64-1): the run lists its skip count item, skip-count-arm64-1-1$')"
+acted skips-0000 arm64-1
+new_case; skips_plan; skip_local arm64-1
+job arm64-2; upload_skips arm64-1; upload_skips arm64-2
+lag skip-count-arm64-1-1 2
+outcome=failure
+run_step skips arm64-1
+check "with RUN_OUTCOME failure: exits 0" "$(is "$status" 0)"
+check "with RUN_OUTCOME failure: no wait and one read" "$(is "$(sleeps):$(artifact_reads)" :1)"
+check "with RUN_OUTCOME failure: the notice" \
+  "$(contains "$out" '^::notice::the run lists no skip-count-arm64-1-1, and shard (arm64-1) ran its configuration groups with the outcome failure')"
+no_act
+new_case; skips_plan; job arm64-2
+run_step skips arm64-1
+check "never listed: fails after the whole schedule" "$(is "$status:$(sleeps):$(artifact_reads)" '1:2 4 8 16 30:6')"
+check "naming the item, the reads and the wait" \
+  "$(contains "$out" '^::error::shard (arm64-1) ran its configuration groups with the outcome success, and the run lists no skip-count-arm64-1-1 after 6 reads over 60 s: skip-count-arm64-1-1 is the item')"
+no_act
+
+echo "case: two replacements' uploads land within the lag: the last reads its family once its own upload is listed, and compares all six"
+# Negative control: a copy that reads the family before the wait for its own upload, whose family
+# read then lacks the other replacement's lists, and which acts on none.
+# lagged_replacements <script>: this run, 41, replays shard (x86-64-2) of run 40, which holds
+# x86-64-1's lists, and run 43 replays x86-64-3. Run 41's own upload is listed from its second read
+# of its artifacts, and run 43's lists from that read on; x86-64-2's step runs <script>.
+lagged_replacements() {
+  family_case x86-64-2
+  family_rows 40 x86-64-1
+  replacement 43 x86-64-3; family_rows 43 x86-64-3
+  lag browser-rows-x86-64-2-1 2; lag browser-rows-x86-64-3-1 2 43
+  shard_owed=$1 run_step rows x86-64-2
+}
+# lagged_replacements_held: whether a run of lagged_replacements holds: it exits 0 after one wait
+# and two reads of this run's artifacts, takes shard 5 and 6 from run 43, and compares all six.
+lagged_replacements_held() {
+  all_true "$(is "$status" 0)" "$(is "$(sleeps)" 2)" "$(is "$(artifact_reads)" 2)" \
+    "$(provenance x86-64-3 "run 43's browser-rows-x86-64-3-1 (attempt 1)")" \
+    "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+}
+lagged_replacements "$shard_owed"
+family_held=$(lagged_replacements_held)
+check "exits 0" "$(is "$status" 0)"
+check "waits once for its own upload" "$(all_true "$(is "$(sleeps)" 2)" \
+  "$(contains "$out" "^the run does not list browser-rows-x86-64-2-1 yet; reading the run's artifacts again in 2 s (read 2 of 6)$")")"
+check "reads this run's artifacts twice" "$(is "$(artifact_reads)" 2)"
+own_second=$(grep -n '/runs/41/artifacts' "$CASE/gh.calls" | sed -n '2s/:.*//p' || true)
+family_first=$(grep -n 'actions/runs/40' "$CASE/gh.calls" | sed -n '1s/:.*//p' || true)
+check "reads the family only after its own second read" \
+  "$([ -n "$own_second" ] && [ -n "$family_first" ] && [ "$family_first" -gt "$own_second" ] && echo true || echo false)"
+check "shard 1 and 2 from run 40" "$(provenance x86-64-1 "run 40's browser-rows-x86-64-1-1 (attempt 1)")"
+check "shard 3 and 4 from this run's own upload" "$(provenance x86-64-2 "this run's browser-rows-x86-64-2-1 (id [0-9]*, attempt 1)")"
+check "shard 5 and 6 from run 43" "$(provenance x86-64-3 "run 43's browser-rows-x86-64-3-1 (attempt 1)")"
+check "and compares all six legs" "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+acted rows-0000 x86-64-2
+if copy=$(shard_owed_copy family-first $'wait_for_own_item\n[ -z "$family" ] || read_family\n' \
+    $'[ -z "$family" ] || read_family\nwait_for_own_item\n'); then
+  lagged_replacements "$copy"
+  check "negative control: a copy that reads the family before its own wait fails this case" \
+    "$(held "$family_held" "$(lagged_replacements_held)")"
+  check "negative control: its family read lacks run 43's lists, so it exits 0 and acts on none" \
+    "$(all_true "$(is "$status" 0)" \
+      "$(contains "$out" 'Not seen: .*e2e_full_shard_5 (no run of the family holds them complete: run 43 lists no browser-rows-x86-64-3-<attempt>')")"
+  no_act
+else
+  check "shard_owed_copy found the own wait and the family read in shard-owed.sh" false
+fi
 
 summary "the shard entries' owed row lists and database skip items"

@@ -3,10 +3,11 @@
 # .github/workflows/ci.yaml and that no one of those jobs can make alone: the comparison of the
 # full-lane shard targets' row ids, and the count of the arm64 shards' database skips. Each is a
 # step of every shard job that owes it an item, under one rule: the step checks its own entry's
-# items first; it acts only once it sees every item the run owes; it never waits for another job;
-# and it takes each other entry's item from the newest attempt in which that entry's job ran. So
-# among the jobs that end success, the one whose upload completes last always acts, and neither
-# check needs a job of its own on the verdict's path.
+# items first, waiting a bounded time for the run's artifacts list to show them; it acts only once
+# it sees every item the run owes; it never waits for another job; and it takes each other entry's
+# item from the newest attempt in which that entry's job ran. So among the jobs that end success,
+# the one whose upload the run lists last always acts, and neither check needs a job of its own on
+# the verdict's path.
 #
 #   .github/scripts/shard-owed.sh rows
 #   .github/scripts/shard-owed.sh skip-item
@@ -57,16 +58,29 @@
 #
 # Its own items first. `rows` and `skips` read this attempt's jobs, then the run's artifacts, each
 # list every page, through `.github/scripts/gh-read.sh#gh_read`. The jobs are read first, so a job
-# that ends without its item between the two reads is read as still open. `rows` then downloads its
-# own entry's artifact of this attempt, and needs it to hold both lists of each full-lane target
-# ENTRY holds: it reads the upload and never the job's results, so an upload that leaves out one
-# target's lists fails here, and this holds when one entry holds every full-lane target too.
-# `skips` needs the run to list its own entry's artifact of this attempt. An own item that is
-# absent or cannot be read fails the step, with an ::error:: line naming it, when the target that
-# owes it passed (the label's testSummary in its group's bep.json says PASSED or FLAKY, a pass the
-# cache served included) or, for `skips`, when RUN_OUTCOME is success. Otherwise a ::notice:: line
-# names it and says that the target's own result decides, and the step goes on. So a job that ends
-# success has uploaded every item it owes.
+# that ends without its item between the jobs read and the last artifacts read is read as still
+# open. The run's artifacts list can lag a finished upload: in run 48046054569, job 147414116684
+# finalized its upload browser-rows-request_dispatch-browser_x86-64-browser-full_1-1 at
+# 11:46:42.48Z, the list its `rows` read by 11:46:43.77Z did not hold it, and the step failed a
+# target that passed; a read of the list minutes later held it, created at 11:46:42Z. So where the
+# list does not hold this job's own item of this attempt and that absence would fail the step (as
+# below), the step reads the list again after each wait of own_waits, 2, 4, 8, 16 and 30 s, six
+# reads over 60 s, a wide margin over that lag and far within the job's limit, and logs one line
+# for each wait, naming the item, the wait and the read. It stops at the read that lists the item;
+# where the last read does not, the absence fails the step as below, naming the reads and the
+# wait. Where the absence would not fail the step, it reads the list once and does not wait. It
+# waits for its own upload only, never for another job, and every later decision, the own
+# download, a replacement's read of its family, each other entry's item and whether it acts, comes
+# after the last read and takes this run's items from the list that read wrote. `rows` then
+# downloads its own entry's artifact of this attempt, and needs it to hold both lists of each
+# full-lane target ENTRY holds: it reads the upload and never the job's results, so an upload that
+# leaves out one target's lists fails here, and this holds when one entry holds every full-lane
+# target too. `skips` needs the run to list its own entry's artifact of this attempt. An own item
+# that is absent or cannot be read fails the step, with an ::error:: line naming it, when the
+# target that owes it passed (the label's testSummary in its group's bep.json says PASSED or FLAKY,
+# a pass the cache served included) or, for `skips`, when RUN_OUTCOME is success. Otherwise a
+# ::notice:: line names it and says that the target's own result decides, and the step goes on. So
+# a job that ends success has uploaded every item it owes.
 #
 # The other items: the newest attempt, the rule of #7184's `rows` mode. An entry's item is its
 # artifact of this attempt, which only this attempt's run of its job can make, or one of an earlier
@@ -81,10 +95,14 @@
 # read of the jobs, and fails the step naming it.
 #
 # When it acts. Only when it sees every owed item. Otherwise it names each item it did not see,
-# with its job's status, compares or counts nothing, does not wait, and exits 0, but for an item
-# whose job completed with the conclusion success, which fails the step, naming it: that job was
-# carried from an earlier attempt and runs no own step in this one (S16 of #7184). An item whose
-# job ended otherwise gets a notice that the job's own result decides the run.
+# with its job's status, compares or counts nothing, does not wait for them, and exits 0, but for
+# an item whose job completed with the conclusion success, which fails the step, naming it: that
+# job was carried from an earlier attempt and runs no own step in this one (S16 of #7184). An item
+# whose job ended otherwise gets a notice that the job's own result decides the run. Each entry
+# whose job ends success decided on a list that held its own item, so of those entries the one
+# whose item the run lists last read a list that held every other one's, and acts. A list read once
+# would not hold that: two entries whose uploads land within the lag can each read a list without
+# the other's item, and neither acts.
 #
 # A replacement's rows. A replacement of one shard unit runs again the one entry its replaced
 # merge_group run lost, and its plan holds that entry alone, so its own plan's owed set is a part.
@@ -92,15 +110,21 @@
 # 36): it reads the replaced run's family with .github/scripts/ci-replacement-family.sh, which
 # takes the replaced run and each other replacement of it at this head only once it has validated
 # it, and downloads each one's shard-plan and browser-rows-* into a directory of that run's own.
-# The replaced run's plan must be of this run's head, base and registry mode, and give ENTRY the
+# It reads the family only after the wait for its own item above, which it decides on this run's
+# own plan: the full-lane targets it gives ENTRY and their results in this job's results. The
+# replaced run's plan must be of this run's head, base and registry mode, and give ENTRY the
 # full-lane targets this run's plan gives it, or the step fails. ENTRY's item is this job's own
 # upload, as above. Each other owed entry's item is its newest complete source: of each run of the
 # family, that run's newest attempt's browser-rows-<entry>-<a>, complete where it holds both lists
 # of each of the entry's targets, and of those the one of the highest run id. An incomplete source
 # is none, and an entry that no run holds complete stays not seen: the step names it, acts on
-# none and exits 0, so the replacement whose upload completes last acts, and the comparison never
-# reruns a target it does not owe. Acting, it names the run, the artifact and the attempt each
-# entry's lists came from.
+# none and exits 0, and the comparison never reruns a target it does not owe. Each replacement
+# whose job ends success read its family after its own run listed its own item, so of those
+# replacements the one whose upload this repository lists last read a family that held every
+# other one's item, and acts. A family read before that wait would not hold that: the runs'
+# artifacts lists lag a finished upload (above), so two replacements whose uploads land within the
+# lag can each read a family without the other's item, and neither acts. Acting, it names the run,
+# the artifact and the attempt each entry's lists came from.
 #
 # Acting, `rows` copies every owed target's two lists, as the run's artifacts hold them, into one
 # directory, its own entry's from the copy its own check downloaded and the others' from their
@@ -144,6 +168,9 @@ unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 # (`tools/bazelci/cmd/bazel-shards/report.go#skipSuites`).
 counted_configurations=(arm64-envoy arm64-race-4200)
 full_lane_label='^//packages/dispatch:e2e_full_shard_([1-9][0-9]*)$'
+# The waits before each read of the run's artifacts after the first, while that list does not hold
+# this job's own item and its absence would fail the step (the header's "Its own items first").
+own_waits=(2 4 8 16 30)
 
 usage() {
   echo "::error::shard-owed.sh takes one mode: .github/scripts/shard-owed.sh rows, which compares" \
@@ -289,45 +316,16 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
 # A replacement of a shard unit owes the replaced run's whole owed set (the header's "A
-# replacement's rows"): its family's runs, each validated and downloaded apart, and that run's plan.
+# replacement's rows"): its family's runs, each validated and downloaded apart into $family, and
+# that run's plan, which read_family reads only once this run lists its own item.
 family=''
 if [ "$mode" = rows ] && [ -n "${REPLACES_RUN:-}" ]; then
   need GITHUB_REF GITHUB_SHA
   family="$scratch/family"
-  if ! "$script_dir/ci-replacement-family.sh" "$family" "$plan" '^(shard-plan|browser-rows-.+)$'; then
-    echo "::error::the read of the family of run $REPLACES_RUN, which this run replaces, failed," \
-      "so this step has no owed set to compare"
-    exit 1
-  fi
-  replaced_plan="$family/$REPLACES_RUN/shard-plan/shard-plan.json"
-  if ! jq -e --slurpfile own "$plan" '.head == $own[0].head and .ci_base_sha == $own[0].ci_base_sha
-      and .registry_mode == $own[0].registry_mode' "$replaced_plan" > /dev/null 2>&1; then
-    echo "::error::run $REPLACES_RUN, which this run replaces, holds no shard plan of this run's" \
-      "head, base and registry mode ($replaced_plan), so this step has no owed set to compare"
-    exit 1
-  fi
-  own_targets=${targets_of[$ENTRY]}
-  read_groups "$replaced_plan"
-  owe "$replaced_plan"
-  if [ "${targets_of[$ENTRY]:-}" != "$own_targets" ]; then
-    echo "::error::this run's plan gives shard ($ENTRY) the full-lane targets $own_targets, and" \
-      "run $REPLACES_RUN's plan gives it ${targets_of[$ENTRY]:-none}: this run replays no entry of" \
-      "that plan"
-    exit 1
-  fi
-  echo "the owed set is run $REPLACES_RUN's: its plan's ${#owed_entries[@]} entries that hold a" \
-    "full-lane shard target, of which this run replays shard ($ENTRY)"
 fi
 
 if [ "$mode" = rows ]; then
   prefix=browser-rows
-  # Every owed target's number, in numeric order.
-  numbers=()
-  for entry in "${owed_entries[@]}"; do
-    read -ra entry_numbers <<<"${targets_of[$entry]}"
-    numbers+=("${entry_numbers[@]}")
-  done
-  mapfile -t numbers < <(printf '%s\n' "${numbers[@]}" | sort -n)
 else
   prefix='skip-count'
 fi
@@ -346,9 +344,13 @@ read_list() {
 [ -n "$family" ] || read_list "this attempt's jobs" \
   "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=30" \
   '.jobs[] | {name, status, conclusion, started_at}' jobs
-read_list "the run's artifacts" \
-  "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
-  '.artifacts[] | {id, name, created_at, expired}' artifacts
+# read_artifacts: the run's artifacts list, into $scratch/artifacts.json, which choose reads.
+read_artifacts() {
+  read_list "the run's artifacts" \
+    "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+    '.artifacts[] | {id, name, created_at, expired}' artifacts
+}
+read_artifacts
 
 # choose <entry> <job JSON|null>: the entry's item, as the artifact's JSON with its attempt
 # added, or nothing: its artifact of this attempt, or, given its job, one of an earlier attempt
@@ -456,16 +458,88 @@ newest_complete() {
   return 1
 }
 
+# own_absence_fails: whether the absence of this job's own item fails the step: in `rows`, one of
+# ENTRY's full-lane targets passed (PASSED or FLAKY in its results); in `skips`, RUN_OUTCOME is
+# success.
+own_absence_fails() {
+  local n
+  if [ "$mode" = skips ]; then
+    [ "$RUN_OUTCOME" = success ]
+    return
+  fi
+  for n in ${targets_of[$ENTRY]}; do
+    case $(target_status "$n") in
+      PASSED | FLAKY) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# wait_for_own_item: sets own_item to this job's own item of this attempt in the run's artifacts
+# list, or to nothing, with own_absent saying why; where the list does not hold it and its absence
+# fails the step, it reads the list again after each of own_waits, until the list holds it.
+wait_for_own_item() {
+  local reads=1 waited=0 seconds
+  own_item=$(choose "$ENTRY" null)
+  own_absent="the run lists no $own_name"
+  if [ -n "$own_item" ] || ! own_absence_fails; then
+    return 0
+  fi
+  for seconds in "${own_waits[@]}"; do
+    reads=$((reads + 1))
+    echo "the run does not list $own_name yet; reading the run's artifacts again in $seconds s" \
+      "(read $reads of $((${#own_waits[@]} + 1)))"
+    sleep "$seconds"
+    waited=$((waited + seconds))
+    read_artifacts
+    own_item=$(choose "$ENTRY" null)
+    own_absent="the run lists no $own_name after $reads reads over $waited s"
+    [ -z "$own_item" ] || break
+  done
+}
+
+# read_family: a replacement's family and the replaced run's plan, whose owed set it takes for
+# this step's (the header's "A replacement's rows"); fails where the family read fails, or where
+# that plan is not of this run's head, base and registry mode or gives ENTRY other targets.
+read_family() {
+  if ! "$script_dir/ci-replacement-family.sh" "$family" "$plan" '^(shard-plan|browser-rows-.+)$'; then
+    echo "::error::the read of the family of run $REPLACES_RUN, which this run replaces, failed," \
+      "so this step has no owed set to compare"
+    exit 1
+  fi
+  replaced_plan="$family/$REPLACES_RUN/shard-plan/shard-plan.json"
+  if ! jq -e --slurpfile own "$plan" '.head == $own[0].head and .ci_base_sha == $own[0].ci_base_sha
+      and .registry_mode == $own[0].registry_mode' "$replaced_plan" > /dev/null 2>&1; then
+    echo "::error::run $REPLACES_RUN, which this run replaces, holds no shard plan of this run's" \
+      "head, base and registry mode ($replaced_plan), so this step has no owed set to compare"
+    exit 1
+  fi
+  own_targets=${targets_of[$ENTRY]}
+  read_groups "$replaced_plan"
+  owe "$replaced_plan"
+  if [ "${targets_of[$ENTRY]:-}" != "$own_targets" ]; then
+    echo "::error::this run's plan gives shard ($ENTRY) the full-lane targets $own_targets, and" \
+      "run $REPLACES_RUN's plan gives it ${targets_of[$ENTRY]:-none}: this run replays no entry of" \
+      "that plan"
+    exit 1
+  fi
+  echo "the owed set is run $REPLACES_RUN's: its plan's ${#owed_entries[@]} entries that hold a" \
+    "full-lane shard target, of which this run replays shard ($ENTRY)"
+}
+
 # Its own items. own_failed counts those whose absence fails the step; unseen holds one line per
-# owed item not seen, `<entry> <what>`.
-own_item=$(choose "$ENTRY" null)
+# owed item not seen, `<entry> <what>`. A replacement reads its family only once the wait is over,
+# deciding the wait on this run's own plan: ENTRY's targets, which the replaced plan must give it
+# too, and their results in this job's results.
 own_name="$prefix-$ENTRY-$attempt"
+wait_for_own_item
+[ -z "$family" ] || read_family
 own_failed=0
 unseen=()
 if [ "$mode" = rows ]; then
   own_dir=''
   if [ -z "$own_item" ]; then
-    why="the run lists no $own_name"
+    why=$own_absent
   else
     own_dir="$scratch/items/$own_name"
     if ! download "$own_item" "$own_dir"; then
@@ -505,8 +579,8 @@ elif [ -n "$own_item" ]; then
 else
   unseen+=("$ENTRY the skip count item $own_name (this job; its run's outcome $RUN_OUTCOME)")
   if [ "$RUN_OUTCOME" = success ]; then
-    echo "::error::shard ($ENTRY) ran its configuration groups with the outcome success, and the" \
-      "run lists no $own_name, the item of its counted invocations it owes to the count of the" \
+    echo "::error::shard ($ENTRY) ran its configuration groups with the outcome success, and" \
+      "$own_absent: $own_name is the item of its counted invocations it owes to the count of the" \
       "arm64 shards' database skips"
     own_failed=1
   else
@@ -594,8 +668,8 @@ if [ "${#unseen[@]}" -gt 0 ]; then
   if [ "${#waits[@]}" -gt 0 ]; then
     joined=$(printf '%s; ' "${waits[@]}")
     echo "::notice::this step does not see every owed item, so it acts on none and does not" \
-      "wait: the step of the entry, or the replacement, whose upload completes last acts. Not seen:" \
-      "${joined%; }"
+      "wait for them: the step of the entry, or the replacement, whose upload is listed last acts." \
+      "Not seen: ${joined%; }"
   fi
   [ "$carried" -eq 0 ] || exit 1
   exit 0
@@ -620,6 +694,13 @@ finish() {
 
 if [ "$mode" = rows ]; then
   item_of[$ENTRY]=$own_item
+  # Every owed target's number, in numeric order.
+  numbers=()
+  for entry in "${owed_entries[@]}"; do
+    read -ra entry_numbers <<<"${targets_of[$entry]}"
+    numbers+=("${entry_numbers[@]}")
+  done
+  mapfile -t numbers < <(printf '%s\n' "${numbers[@]}" | sort -n)
   lists="$scratch/lists"
   mkdir "$lists"
   for entry in "${owed_entries[@]}"; do
