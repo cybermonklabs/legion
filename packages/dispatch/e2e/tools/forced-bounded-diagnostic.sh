@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Forces the two timeout diagnostics, at the head or in another checkout that BASE_DIR names.
-# That checkout must hold packages/test-fixtures/src/bounded-run.test.ts and
-# packages/dispatch/e2e/acceptance/outside-agent-public.test.ts: the runner copies the head's two
-# tests into it. The generic child and the public T5 relay hold name their own forced timeout
-# rather than relying on machine load.
+# Forces the timeout diagnostics of two bounded rows: the generic bounded child in
+# packages/test-fixtures/src/bounded-run.test.ts and the public leg's T5 relay hold in
+# packages/dispatch/e2e/acceptance/outside-agent-public.test.ts. Each row names its own forced
+# timeout, so machine load does not decide its result. At the head, the script runs the checked-in
+# tests. In another checkout (BASE_DIR), it first copies three files from the head
+# (FORCED_HEAD_DIR): the two test files and acceptance/outside-agent-fixture.ts, which the public
+# test imports. That checkout must already have the moved acceptance tree and the
+# @legion/test-fixtures/bounded-run route. The script copies no bounded runner.
 set -u
 
 if [ "$PWD" = "${BASE_DIR:-}" ]; then
@@ -12,6 +15,8 @@ if [ "$PWD" = "${BASE_DIR:-}" ]; then
     packages/test-fixtures/src/bounded-run.test.ts
   cp "$FORCED_HEAD_DIR/packages/dispatch/e2e/acceptance/outside-agent-public.test.ts" \
     packages/dispatch/e2e/acceptance/outside-agent-public.test.ts
+  cp "$FORCED_HEAD_DIR/packages/dispatch/e2e/acceptance/outside-agent-fixture.ts" \
+    packages/dispatch/e2e/acceptance/outside-agent-fixture.ts
 fi
 
 run_forced() {

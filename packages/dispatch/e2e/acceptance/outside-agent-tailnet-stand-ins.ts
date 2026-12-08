@@ -16,6 +16,7 @@ import { closedPort } from "./host-fixtures";
 import {
   copyLeg,
   type LegRun,
+  legDirectories,
   publicRows,
   rowsOf,
   type Scratch,
@@ -876,8 +877,7 @@ exit ${standIns.publicExit ?? 0}
         browserRun?.run ?? publicLegCommand,
         browserRun !== undefined
       ),
-      HOME: scratch("home"),
-      ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+      ...legDirectories(scratch),
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_PINS: join(inputs, "pins.txt"),
       ...(pinsLocal ? {} : { OUTSIDE_PINS_REPO: deployRepository }),

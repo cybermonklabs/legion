@@ -85,7 +85,7 @@ credential-request feature is on, and tests seed its pending requests with
 deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts` have the
 switch).
 It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
-The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer.
+The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
 It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
 
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
@@ -313,7 +313,7 @@ CI's multiprocess job runs it on the harness's own Postgres instead, with the di
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2 \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
@@ -392,10 +392,13 @@ It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:
 reaches through it; any value other than `oidc` or unset is refused.
 
 `e2e/tools/forced-bounded-diagnostic.sh` forces two timeout diagnostics: a bounded child of `@legion/test-fixtures/bounded-run` that reaches its bound, and a T5 relay hold of the public leg that never closes.
+Each row names its own forced timeout, so its result does not rely on machine load.
 Run it from the repository root: `bash packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh`.
-It runs one row of each: the row of `packages/test-fixtures/src/bounded-run.test.ts` with that package's `bun run test`, and the row of the public leg's test, `outside-agent-public.test.ts` beside the acceptance drivers, with `bun test`.
-To run them in another checkout, set `BASE_DIR` to the directory you run it from and `FORCED_HEAD_DIR` to the root of a checkout of the head: the script then copies those two test files from the head before it runs them.
-That checkout must hold both test files at the paths the script names.
+It runs one row of each: the row of `packages/test-fixtures/src/bounded-run.test.ts` with that package's `bun run test`, and the row of the public leg's test, `packages/dispatch/e2e/acceptance/outside-agent-public.test.ts`, with `bun test`.
+To run them in another checkout, set `BASE_DIR` to the directory you run it from and `FORCED_HEAD_DIR` to the root of a checkout of the head.
+Before it runs the tests, the script copies three files from the head: those two test files and `packages/dispatch/e2e/acceptance/outside-agent-fixture.ts`, which the public test imports.
+That checkout must already have the moved acceptance tree and the `@legion/test-fixtures/bounded-run` route.
+The script copies no bounded runner, so the rows use the receiving checkout's own runner.
 It exits 0 when both rows pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
 ## Projects

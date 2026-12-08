@@ -24,7 +24,7 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-acceptance.test.ts` | The test that each leg prints UNKNOWN, never PASS, for a row whose target is absent, with its control; that `reap` stops each child shape the legs use and no other process; that `await_child` ends as its child ends and at its bound; and that the tailnet leg's own judgments hold against stand-ins. |
 | `outside-agent-public.test.ts` | The test that the public leg's own judgments (P6, P7, P9, P10 and T5's agent part) hold against stand-ins. |
 | `outside-agent-codex.test.ts` | The test that the Codex leg's rows hold against stand-ins, each beside the change that makes it fail, and that its stand-in model answers the requests Codex sends as the rows need. |
-| `outside-agent-fixture.ts` | What the test files share: where the legs are, the rows each prints, and the helpers that copy a leg and read its TSV. |
+| `outside-agent-fixture.ts` | What the test files share: where the legs are, the rows each prints, and the helpers that copy a leg, give it `HOME` and `TMPDIR`, and read its TSV. |
 | `outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
 | `outside-agent-stand-in-dispatch.ts` | The stand-in Dispatch those tests run in a process of its own, so no test worker's busy event loop holds its answers. It binds a port of the kernel's choosing and writes it to its state directory, and answers `/_ready` with a nonce the test passed it, so no other process can take its port first and no other run's stand-in passes for it. |
 | `host-fixtures.ts` | The host fixtures the tests share: `closedPort`, a port the test process holds bound and never listening so no other process can take it; `fakeHost`, the stand-in hosts of the edge check's tests; and `bash`, `curl` and `verdict`. |
@@ -539,6 +539,16 @@ bun test --randomize --timeout 60000 ./outside-agent-acceptance.test.ts
 bun test --randomize --timeout 60000 ./outside-agent-public.test.ts
 bun test --randomize --timeout 60000 ./outside-agent-codex.test.ts
 ```
+
+`outside-agent-acceptance.test.ts`, `outside-agent-public.test.ts` and `outside-agent-codex.test.ts` give every leg they run a `HOME` and a `TMPDIR` under the test file's scratch root.
+This includes the absent-target runs.
+`memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
+Each file's need starts from the peak that its scratch reached in a sampled whole-file run.
+Up to eight concurrent runs may share the host, so the need is eight times that peak.
+The file rounds that product up to a power-of-two number of MiB.
+The comment above each file's `memoryRoot` call gives its peak and its need.
+The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
+It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.
 
 The first test file runs each leg with no input, and with every input set and nothing behind
 them, and expects UNKNOWN for every row and exit 2. Its control runs a copy of each leg in
