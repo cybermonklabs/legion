@@ -12,6 +12,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -56,6 +57,11 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 		{"trimming headings past the limit", headings(17_001), headings(17_000), "-"},
 		{"a heading's text rewritten as heavy past the limit", headings(17_001), headings(17_000) + "# b\n", "-"},
 	} {
+		// A case's time is the weigh's own: the parse that measures markdown past a bound, 1.8 MB
+		// of prose or `)_` to the element guard, is what the case proves. The cases share nothing,
+		// but each keeps a CPU busy for its whole run, so they run one after another: beside each
+		// other on a machine of two CPUs, each took about twice as long and the file ended no
+		// sooner.
 		t.Run(test.name, func(t *testing.T) {
 			want := test.refusal
 			if want == "" {
@@ -131,13 +137,9 @@ func TestAMarginMayNotGrowPastWhatADocumentMayHold(t *testing.T) {
 		"this change would make it hold 1050141 bytes (it held 1050140)")
 }
 
-// seedByWriter writes artifactID's first live state, markdown's tree, as the writer client.
-func seedByWriter(t *testing.T, service *Service, artifactID string, client crdt.ClientID, markdown string) {
+// seedByWriter writes artifactID's first live state, tree, as the writer client.
+func seedByWriter(t *testing.T, service *Service, artifactID string, client crdt.ClientID, tree *pmdoc.Node) {
 	t.Helper()
-	tree, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
 	doc := crdt.New(crdt.WithClientID(client))
 	fragment := doc.GetXmlFragment(fragmentName)
 	doc.GetMap(marksMapName)
@@ -163,14 +165,30 @@ func seedByWriter(t *testing.T, service *Service, artifactID string, client crdt
 // whole: no answer is text of the document's, so none is weighed against what one upload may hold.
 func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.T) {
 	t.Parallel()
-	service, _ := newTestService(t)
-	service.settle = time.Hour
+	// No settlement may run before the test's last read but the ones it runs itself
+	// (settleCurrentGeneration), so its settle window is stagedAhead, and the bounds of its reads
+	// stand on a held clock that nothing moves.
+	service, _ := newTestServiceOnClock(t, nil, clocktest.Held())
+	service.settle = stagedAhead
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ask := func(id string) string {
 		return fmt.Sprintf(":::ask{#%s urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: now\n- No: later\n:::\n", id)
 	}
 	artifactID := createDocument(t, service.store, "One line.\n")
-	seedByWriter(t, service, artifactID, 1, strings.Repeat("word ", 230_000)+"\n\n"+ask("chosen")+"\n"+ask("resolved")+"\n"+ask("worded"))
+	// The document opens with one paragraph of 1,149,999 bytes of prose, a single text run, which
+	// takes it past the 1 MiB bound: the markdown "word " 230,000 times parses to that. Parsing
+	// that much markdown is no part of what the test proves, so the seed parses a one-word
+	// paragraph before the asks and makes its run the prose, the tree the whole markdown parses to.
+	tree, err := pmdoc.Parse("word\n\n" + ask("chosen") + "\n" + ask("resolved") + "\n" + ask("worded"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := tree.Children[0].Children[0]
+	if run.Type != "text" || run.Text != "word" {
+		t.Fatalf("the seed's first block opens with %#v, want the text run %q", run, "word")
+	}
+	run.Text = strings.TrimSuffix(strings.Repeat("word ", 230_000), " ")
+	seedByWriter(t, service, artifactID, 1, tree)
 	settleCurrentGeneration(t, service, artifactID)
 	before, err := service.Text(context.Background(), artifactID)
 	if err != nil {

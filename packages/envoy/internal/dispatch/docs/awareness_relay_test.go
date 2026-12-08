@@ -11,11 +11,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Awareness - readers' cursors and presence - crosses processes through the awareness relay
@@ -23,6 +25,17 @@ import (
 // applies the others' to a room of its own that a reader of its own is in. The tests here run two
 // services on one database, as production's two tasks are, each with its own document socket and
 // its own room sync.
+//
+// Each process pair here runs on a clocktest fake that nothing moves (clocktest.Held). No send a
+// test waits on times out, however loaded the machine: the relay arms the bound on each of its
+// sends (roomSyncSendTimeout) on the service's clock (relayClock), and the pair's socket writes
+// end at the test's give-up (process_pair_test.go). Each test's room sync runs its listener hub
+// on a clocktest fake that nothing moves (runAwarenessOnClock), so the hub's idle wait and ping
+// bound never end the connection a relayed marker crosses. Each pair's rooms keep an awareness
+// client they hear nothing from for stagedAhead (Server.AwarenessExpiry), because ygo's expiry
+// reads the wall clock and its end would drop a client a test still waits on. Nothing these tests
+// check waits for a timer of the service's clock. The coalesce window (awarenessCoalesceWindow)
+// is time.AfterFunc on the real clock.
 
 // The awareness client ids the readers below announce, as a Yjs provider announces its
 // document's client id.
@@ -31,9 +44,16 @@ const (
 	bobClient   uint64 = 2002
 )
 
-// runAwareness runs service's room sync, as cmd/dispatch does, and returns a channel that receives
-// each awareness notification once the service's relay has handled it.
+// runAwareness is runAwarenessOnClock on the real clock.
 func runAwareness(t *testing.T, service *Service) <-chan awarenessMessage {
+	t.Helper()
+	return runAwarenessOnClock(t, service, nil)
+}
+
+// runAwarenessOnClock runs service's room sync, as cmd/dispatch does, on a listener hub whose waits
+// run on hubClock (runRoomSyncOnClock), and returns a channel that receives each awareness
+// notification once the service's relay has handled it.
+func runAwarenessOnClock(t *testing.T, service *Service, hubClock clock.Clock) <-chan awarenessMessage {
 	t.Helper()
 	rs := newRoomSync(service)
 	relay := rs.awareness
@@ -51,7 +71,7 @@ func runAwareness(t *testing.T, service *Service) <-chan awarenessMessage {
 			t.Errorf("the test read no note of an awareness notification for %s", message.Room)
 		}
 	}
-	runRoomSync(t, rs)
+	runRoomSyncOnClock(t, rs, hubClock)
 	return handled
 }
 
@@ -60,7 +80,7 @@ func cursorOf(login string, at int) map[string]any {
 	return map[string]any{"user": map[string]any{"name": login}, "cursor": map[string]any{"anchor": at, "head": at}}
 }
 
-// holdsAwareness is a WaitForAwareness condition: client's state is want, compared as JSON values.
+// holdsAwareness is an AwaitAwareness condition: client's state is want, compared as JSON values.
 func holdsAwareness(client uint64, want any) func(map[uint64]json.RawMessage) bool {
 	encoded, _ := json.Marshal(want)
 	var wanted any
@@ -75,12 +95,31 @@ func holdsAwareness(client uint64, want any) func(map[uint64]json.RawMessage) bo
 	}
 }
 
-// lacksAwareness is a WaitForAwareness condition: client has no state.
+// lacksAwareness is an AwaitAwareness condition: client has no state.
 func lacksAwareness(client uint64) func(map[uint64]json.RawMessage) bool {
 	return func(states map[uint64]json.RawMessage) bool {
 		_, present := states[client]
 		return !present
 	}
+}
+
+// keepRelayedClientsOnTaskB turns task B's awareness expiry off: Server.AwarenessExpiry 0 starts
+// no expiry sweep, and ygo reads it as it makes each room, so this fails the test when task B
+// already holds one. A room of task B then keeps a client relayed to it until a removal of it
+// arrives, and a test whose reader on task B must lose alice's cursor calls it, so that the wait
+// for that ends on her relayed removal and on nothing else. Task B's expiry would not take her
+// from bob by itself: ygo hands a room's sockets an awareness change only from a peer's own frame
+// and from an injected one (provider/websocket peer.go, cluster.go), and an expiry is neither.
+// What it does is mark her removed at the clock she stands at once task B has heard nothing of
+// her for awarenessExpiry (30 s), after which her relayed removal at that clock is no news to the
+// room (the clock gate of awareness.ApplyUpdate) and never reaches bob: a relay slower than the
+// expiry, as on a loaded machine, would fail a correct run at the shared wait's give-up.
+func keepRelayedClientsOnTaskB(t *testing.T, pair processPair) {
+	t.Helper()
+	if rooms := pair.taskB.srv.Rooms(); len(rooms) > 0 {
+		t.Fatalf("task B already holds rooms %v, which keep the awareness expiry they were made with", rooms)
+	}
+	pair.taskB.srv.AwarenessExpiry = 0
 }
 
 // roomHoldsClient reports whether service's resident room of artifactID holds a state of client.
@@ -104,20 +143,18 @@ func setAwareness(t *testing.T, reader *docstest.Peer, client uint64, state any)
 // requireAwareness waits for reader to see states that hold, failing with what as the cause.
 func requireAwareness(t *testing.T, reader *docstest.Peer, holds func(map[uint64]json.RawMessage) bool, what string) {
 	t.Helper()
-	started := time.Now()
-	if err := reader.WaitForAwareness(roomWait(t), holds); err != nil {
+	if err := reader.AwaitAwareness(t, holds); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
-	t.Logf("%s: %v", what, time.Since(started).Round(time.Millisecond))
 }
 
 // A reader's cursor set on one process reaches a reader of the same document on the other, each
 // way, and so does its next move.
 func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.Held(), stagedAhead)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 
@@ -129,25 +166,35 @@ func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 3)), "alice's cursor moving on task A reaching bob on task B")
 }
 
-// Every reader who moves at the same moment on one process reaches the readers on the other
-// within a second, not only the last of them: ygo's outbound lane keeps one awareness blob per
-// room, latest only (internal/relaylane/lane.go), and each blob holds only the clients the
-// change it came from touched, so a relay that sent what that lane handed it would drop the
-// cursors it superseded until each client's next heartbeat - 15 s in a browser, and never for
-// the readers here, which send none.
+// Every reader who moves at the same moment on one process reaches the readers on the other, not
+// only the last of them: ygo's outbound lane keeps one awareness blob per room, latest only
+// (internal/relaylane/lane.go), and each blob holds only the clients the change it came from
+// touched, so a relay that sent what that lane handed it would drop the cursors it superseded
+// until each client's next heartbeat - 15 s in a browser, and never for the readers here, which
+// send none. The one other path a cursor of theirs has to bob is task A's answer to the query
+// task B sends as bob's open loads its room (RoomActivated, answer), which carries every client
+// task A's room holds: answered after the readers moved, it would bring all five at once and
+// hide a cursor the relay dropped, so they move only once task A has answered it. A cursor the
+// relay dropped then never reaches bob, and the wait for all five ends on their arrival and on
+// nothing else.
 func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
-	// Not parallel: it holds five readers' cursors to reaching a reader on the other process within
-	// one second, and among the package's parallel tests the relay took longer (envoy-go-docs-finalizers
-	// job 137379091221).
-	pair := newProcessPair(t)
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	t.Parallel()
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.Held(), stagedAhead)
+	handledA := runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	const movers = 5
 	readers := make([]*docstest.Peer, movers)
 	for reader := range readers {
 		readers[reader] = pair.openReader(t, pair.serverA, fmt.Sprintf("reader%d", reader))
 	}
 	bob := pair.openReader(t, pair.serverB, "bob")
+	// Task A's relay answers a query as it handles it (received), before the note this reads.
+	for {
+		message := testwait.Receive(t, "task A to answer the query task B sent as bob's open loaded its room", handledA)
+		if message.Room == pair.artifactID && message.Query && message.Sender == pair.taskB.relaySender() {
+			break
+		}
+	}
 
 	// Each reader announces its own client in the same instant, as a room of readers typing does.
 	start := make(chan struct{})
@@ -163,7 +210,7 @@ func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.
 		}()
 	}
 	close(start)
-	moved.Wait()
+	testwait.Returns(t, "the readers' announcements to be written", moved.Wait)
 
 	held := func(states map[uint64]json.RawMessage) bool {
 		for reader := range readers {
@@ -173,9 +220,7 @@ func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.
 		}
 		return true
 	}
-	if err := bob.WaitForAwareness(time.Second, held); err != nil {
-		t.Fatalf("the cursors %d readers on task A set at once did not all reach bob on task B within a second: %v", movers, err)
-	}
+	requireAwareness(t, bob, held, fmt.Sprintf("the cursors %d readers on task A set at once reaching bob on task B", movers))
 }
 
 // movingClient is the awareness client of the reader'th reader in the test above, as a provider
@@ -187,13 +232,14 @@ func movingClient(reader int) uint64 { return 3_000 + uint64(reader) }
 // they answer. The test's readers send no heartbeat, so nothing else would bring it.
 func TestAReaderOpeningSecondOnTheOtherProcessSeesTheFirstReadersAwareness(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.Held(), stagedAhead)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
-	waitFor(t, roomWait(t), "task A's room to hold alice's cursor", func() bool {
-		return roomHoldsClient(pair.taskA, pair.artifactID, aliceClient)
+	testwait.Until(t, "task A's room to hold alice's cursor", func() (bool, bool) {
+		held := roomHoldsClient(pair.taskA, pair.artifactID, aliceClient)
+		return held, held
 	})
 
 	bob := pair.openReader(t, pair.serverB, "bob")
@@ -205,13 +251,13 @@ func TestAReaderOpeningSecondOnTheOtherProcessSeesTheFirstReadersAwareness(t *te
 // it, asks for the other processes' readers' states as it joins: the load asked nobody.
 func TestAReaderJoiningAResidentRoomOnTheOtherProcessSeesTheFirstReadersAwareness(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	runAwareness(t, pair.taskA)
-	handledB := runAwareness(t, pair.taskB)
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.Held(), stagedAhead)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	handledB := runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
 	waitForAwarenessState(t, handledB, pair.artifactID, "alice's state reaching task B")
-	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+	if err := pair.taskB.warmLiveDocument(testwait.Context(t), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
 	if roomHoldsClient(pair.taskB, pair.artifactID, aliceClient) {
@@ -227,15 +273,16 @@ func TestAReaderJoiningAResidentRoomOnTheOtherProcessSeesTheFirstReadersAwarenes
 // states is relayed like any other change.
 func TestADisconnectOnOneProcessRemovesTheClientsAwarenessOnTheOther(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.Held(), stagedAhead)
+	keepRelayedClientsOnTaskB(t, pair)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
 	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 1)), "alice's cursor on task A reaching bob on task B")
 
-	alice.Close()
+	testwait.Returns(t, "alice's reader to stop once her socket is closed", alice.Close)
 	requireAwareness(t, bob, lacksAwareness(aliceClient), "alice leaving task A removing her from bob's reader on task B")
 }
 
@@ -244,22 +291,21 @@ func TestADisconnectOnOneProcessRemovesTheClientsAwarenessOnTheOther(t *testing.
 // though the close disconnects them and tears the room's relay down together.
 func TestARoomThisProcessClosesRemovesItsReadersAwarenessOnTheOther(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.Held(), stagedAhead)
+	keepRelayedClientsOnTaskB(t, pair)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
 	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 1)), "alice's cursor on task A reaching bob on task B")
 
-	if err := pair.taskA.srv.CloseRoom(pair.artifactID, true); err != nil {
-		t.Fatalf("close task A's room: %v", err)
+	var closed error
+	testwait.Returns(t, "task A's close of alice's room to return", func() { closed = pair.taskA.srv.CloseRoom(pair.artifactID, true) })
+	if closed != nil {
+		t.Fatalf("close task A's room: %v", closed)
 	}
-	select {
-	case <-alice.Ended:
-	case <-time.After(roomWait(t)):
-		t.Fatal("alice's socket outlived the close of her room")
-	}
+	testwait.Receive(t, "alice's socket to end with the close of her room", alice.Ended)
 	requireAwareness(t, bob, lacksAwareness(aliceClient), "task A closing alice's room removing her from bob's reader on task B")
 }
 
@@ -267,15 +313,10 @@ func TestARoomThisProcessClosesRemovesItsReadersAwarenessOnTheOther(t *testing.T
 // artifactID, which the relay has handled by then.
 func waitForAwarenessState(t *testing.T, handled <-chan awarenessMessage, artifactID, what string) {
 	t.Helper()
-	deadline := time.After(roomWait(t))
 	for {
-		select {
-		case message := <-handled:
-			if message.Room == artifactID && !message.Query {
-				return
-			}
-		case <-deadline:
-			t.Fatalf("%s: no awareness state for %s handled within %v", what, artifactID, roomWait(t))
+		message := testwait.Receive(t, fmt.Sprintf("%s: an awareness state for %s handled", what, artifactID), handled)
+		if message.Room == artifactID && !message.Query {
+			return
 		}
 	}
 }
@@ -285,9 +326,9 @@ func waitForAwarenessState(t *testing.T, handled <-chan awarenessMessage, artifa
 // reach - nor restamp the idle clock of - a room resident here with nobody reading it.
 func TestRelayedAwarenessNeitherLoadsNorKeepsARoomWithNoReaderOfItsOwn(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	runAwareness(t, pair.taskA)
-	handledB := runAwareness(t, pair.taskB)
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.Held(), stagedAhead)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	handledB := runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
@@ -296,7 +337,7 @@ func TestRelayedAwarenessNeitherLoadsNorKeepsARoomWithNoReaderOfItsOwn(t *testin
 		t.Fatal("alice's awareness loaded a room on task B, where nobody reads the document")
 	}
 
-	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+	if err := pair.taskB.warmLiveDocument(testwait.Context(t), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 2))
@@ -316,7 +357,7 @@ func TestRelayedAwarenessNeitherLoadsNorKeepsARoomWithNoReaderOfItsOwn(t *testin
 // reached task B.
 func TestAnAwarenessStateTooLargeToRelayIsDroppedAndCounted(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.Held(), stagedAhead)
 	// Each batch of the room that carries alice's client as a state rather than a removal offers
 	// that state to the size check once (awarenessNotifications), so these offers are what the
 	// drops counted below are owed against. The window is opened before either reader connects,
@@ -328,15 +369,16 @@ func TestAnAwarenessStateTooLargeToRelayIsDroppedAndCounted(t *testing.T) {
 			offered.Add(1)
 		}
 	}
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 
 	oversized := map[string]any{"user": map[string]any{"name": strings.Repeat("a", roomSyncPayloadLimit)}}
 	setAwareness(t, alice, aliceClient, oversized)
-	waitFor(t, roomWait(t), "task A's relay to count the oversized state", func() bool {
-		return pair.taskA.awarenessRelay.oversized.Load() >= 1
+	testwait.Until(t, "task A's relay to count the oversized state", func() (uint64, bool) {
+		dropped := pair.taskA.awarenessRelay.oversized.Load()
+		return dropped, dropped >= 1
 	})
 	const otherClient = aliceClient + 1
 	setAwareness(t, alice, otherClient, cursorOf("alice", 1))
@@ -350,8 +392,9 @@ func TestAnAwarenessStateTooLargeToRelayIsDroppedAndCounted(t *testing.T) {
 	// The drop is counted after this window has run, so a flush already in flight leaves the two
 	// counts apart until it reaches the size check: this waits for that flush rather than for a
 	// time, and a state sent instead of dropped never closes the gap.
-	waitFor(t, roomWait(t), "task A's relay to count a drop for every batch that carried the oversized state", func() bool {
-		return pair.taskA.awarenessRelay.oversized.Load() == offered.Load()
+	testwait.Until(t, "task A's relay to count a drop for every batch that carried the oversized state", func() (string, bool) {
+		dropped, carried := pair.taskA.awarenessRelay.oversized.Load(), offered.Load()
+		return fmt.Sprintf("%d drops counted for %d batches that carried it", dropped, carried), dropped == carried
 	})
 }
 
@@ -386,12 +429,17 @@ func relayedClients(service *Service, room string) int {
 // and refuses the rest (maxAwarenessClientsPerRoom), and the relay sends those in the few
 // notifications they fill, not one per client. What keeps such a frame from reaching a room at
 // all is the bound each socket is held to before ygo applies it (awareness_limit.go); this one
-// is applied to the room's awareness directly, as ygo's own expiry and removal paths do.
+// is applied to the room's awareness directly, as ygo's own expiry and removal paths do. No reader
+// holds task A's room, so task A's rooms stay resident for the test's run (holdRoomsResident),
+// held before the pair loads any: a room ygo's idle sweep retired on a slow run would hold none of
+// the frame's clients.
 func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	handledB := runAwareness(t, pair.taskB)
-	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
+	pair.taskA.srv.AwarenessExpiry, pair.taskB.srv.AwarenessExpiry = stagedAhead, stagedAhead
+	holdRoomsResident(t, pair.taskA)
+	handledB := runAwarenessOnClock(t, pair.taskB, clocktest.Held())
+	if err := pair.taskA.warmLiveDocument(testwait.Context(t), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
 	}
 	aw, resident := pair.taskA.srv.GetAwareness(pair.artifactID)
@@ -403,8 +451,9 @@ func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T
 	if err := aw.ApplyUpdate(awarenessStates(1, flood, 1, floodState), "a peer of task A"); err != nil {
 		t.Fatalf("apply a frame of %d awareness clients: %v", flood, err)
 	}
-	waitFor(t, roomWait(t), "task A's relay to be sending the bound's clients of the frame", func() bool {
-		return relayedClients(pair.taskA, pair.artifactID) == maxAwarenessClientsPerRoom
+	testwait.Until(t, "task A's relay to be sending the bound's clients of the frame", func() (int, bool) {
+		sending := relayedClients(pair.taskA, pair.artifactID)
+		return sending, sending == maxAwarenessClientsPerRoom
 	})
 	tracked, err := pair.taskA.heldAwarenessClients(pair.artifactID)
 	if err != nil {
@@ -414,28 +463,19 @@ func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T
 		t.Fatalf("task A's room tracks %d of the frame's %d clients, want the bound's %d", tracked, flood, maxAwarenessClientsPerRoom)
 	}
 
-	deadline := time.After(roomWait(t))
 	sends, relayed := 0, 0
 	for relayed < maxAwarenessClientsPerRoom {
-		select {
-		case message := <-handledB:
-			if message.Room != pair.artifactID || message.Query {
-				continue
-			}
-			sends++
-			update, err := base64.StdEncoding.DecodeString(message.Data)
-			if err != nil {
-				t.Fatalf("decode a relayed awareness update: %v", err)
-			}
-			entries, err := decodeAwarenessEntries(update)
-			if err != nil {
-				t.Fatalf("read a relayed awareness update: %v", err)
-			}
-			relayed += len(entries)
-		case <-deadline:
-			t.Fatalf("task B heard %d awareness clients in %d notifications within %v, want the bound's %d",
-				relayed, sends, roomWait(t), maxAwarenessClientsPerRoom)
+		message := testwait.Receive(t, fmt.Sprintf("task B to hear the bound's %d awareness clients, of which it has heard %d in %d notifications",
+			maxAwarenessClientsPerRoom, relayed, sends), handledB)
+		if message.Room != pair.artifactID || message.Query {
+			continue
 		}
+		sends++
+		entries, err := relayNotificationUpdate(message)
+		if err != nil {
+			t.Fatalf("read a relayed awareness update: %v", err)
+		}
+		relayed += len(entries)
 	}
 	if relayed > maxAwarenessClientsPerRoom || sends > maxAwarenessClientsPerRoom {
 		t.Fatalf("a frame of %d clients relayed %d of them in %d notifications, past the %d-client bound",
@@ -450,9 +490,9 @@ func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T
 // refused until the frame's clients have expired and been purged.
 func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.Held(), stagedAhead)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	aw, resident := pair.taskA.srv.GetAwareness(pair.artifactID)
@@ -464,14 +504,16 @@ func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 	if err := aw.ApplyUpdate(awarenessStates(1, flood, 1, floodState), "a peer of task A"); err != nil {
 		t.Fatalf("apply a frame of %d awareness clients: %v", flood, err)
 	}
-	waitFor(t, roomWait(t), "task A's relay to be sending the bound's clients of the frame", func() bool {
-		return relayedClients(pair.taskA, pair.artifactID) == maxAwarenessClientsPerRoom
+	testwait.Until(t, "task A's relay to be sending the bound's clients of the frame", func() (int, bool) {
+		sending := relayedClients(pair.taskA, pair.artifactID)
+		return sending, sending == maxAwarenessClientsPerRoom
 	})
 	if err := aw.ApplyUpdate(awarenessStates(1, flood, 1, "null"), "a peer of task A"); err != nil {
 		t.Fatalf("take the frame's %d awareness clients away: %v", flood, err)
 	}
-	waitFor(t, roomWait(t), "task A's relay to be sending none of the frame's clients once they have left", func() bool {
-		return relayedClients(pair.taskA, pair.artifactID) == 0
+	testwait.Until(t, "task A's relay to be sending none of the frame's clients once they have left", func() (int, bool) {
+		sending := relayedClients(pair.taskA, pair.artifactID)
+		return sending, sending == 0
 	})
 
 	// A client id of the joining reader's own: the frame claims 1 through flood, and a client the
@@ -542,7 +584,7 @@ func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) 
 // Every document socket's upgrade names the process serving it.
 func TestTheDocumentWebsocketUpgradeNamesItsProcess(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.Held(), stagedAhead)
 	reader := pair.openReader(t, pair.serverA, "alice")
 	if pair.taskA.hostname == "" {
 		t.Fatal("the service read no host name")

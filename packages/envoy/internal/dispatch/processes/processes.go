@@ -498,21 +498,7 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // admit is the registry's admission check, made in tx under registryLock, which its caller holds:
 // against every live process but id itself, it returns the refusal of the first whose key set does
 // not share instance's (keySetsShared) and writes nothing; when each shares, it writes id's row as
-// instance, or, where the row is there already (a lapsed heartbeat, Registration.renew), stamps its
-// heartbeat. The second result is a failure to reach a decision. The caller commits.
-//
-// The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
-// carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
-// and stamps the earlier build's mark (migration 20261115200014), which a registration of this
-// build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
-// column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake). In the same statement, fed by the server_processes row, it writes id's
-// rows in server_process_keyword_spec_vectors, with KeywordSpecVectors, and
-// server_process_excerpts_owed_by_document where they are not there already. A process with no
-// keyword row reads as 0 (EarlierKeywordSpecVectors); one with no excerpt row reads owed excerpts
-// from refs alone (ExcerptsOwedByRow). Neither fact is carried by Instance. Their tables, not
-// columns of server_processes, hold them so their migrations take no lock on server_processes,
-// which every page reads (migrations 20261202072449 and 20261205112557).
+// instance (writeRow). The second result is a failure to reach a decision. The caller commits.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -527,17 +513,39 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			return err, nil
 		}
 	}
-	if _, err := tx.Exec(ctx, `
+	return nil, writeRow(ctx, tx, id, instance, 0)
+}
+
+// writeRow is the registry's insert: it writes id's row as instance, its heartbeat stamped ahead
+// past the database's now(), or, where the row is there already (a lapsed heartbeat,
+// Registration.renew), stamps its heartbeat alone, at that same moment. admit writes with ahead
+// 0, so its row's heartbeat is now(), the column's default (migration 0135), and a conflict
+// stamps now(); StandInForTest writes a stand-in's further on.
+//
+// The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
+// carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
+// and stamps the earlier build's mark (migration 20261115200014), which a registration of this
+// build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
+// column's default, 0, is an earlier build's, which legion's startBlocked reads
+// (EarlierLegionIntake). In the same statement, fed by the server_processes row, it writes id's
+// rows in server_process_keyword_spec_vectors, with KeywordSpecVectors, and
+// server_process_excerpts_owed_by_document where they are not there already. A process with no
+// keyword row reads as 0 (EarlierKeywordSpecVectors); one with no excerpt row reads owed excerpts
+// from refs alone (ExcerptsOwedByRow). Neither fact is carried by Instance. Their tables, not
+// columns of server_processes, hold them so their migrations take no lock on server_processes,
+// which every page reads (migrations 20261202072449 and 20261205112557).
+func writeRow(ctx context.Context, db execer, id string, instance Instance, ahead time.Duration) error {
+	_, err := db.Exec(ctx, `
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			on conflict (instance) do update set heartbeat_at = now()
+				legion_state_intake, heartbeat_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + make_interval(secs => $11))
+			on conflict (instance) do update set heartbeat_at = excluded.heartbeat_at
 			returning instance
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-			select instance, $11::integer from registered
+			select instance, $12::integer from registered
 			on conflict (instance) do nothing
 		)
 		insert into server_process_excerpts_owed_by_document (instance)
@@ -545,10 +553,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors); err != nil {
-		return nil, err
-	}
-	return nil, nil
+		store.OwnerLockProtocol, LegionStateIntake, ahead.Seconds(), KeywordSpecVectors)
+	return err
 }
 
 // rotationAdvice is what every refusal tells the operator to do.
@@ -741,13 +747,16 @@ func (r *Registration) Deregister(ctx context.Context) error {
 	return nil
 }
 
-// execer is what deregister runs on: the registry's pool, or a transaction a test holds.
+// execer is what the registry's shared statements run on (writeRow, deregister): admit's
+// transaction, Deregister's own pool, the pool StandInForTest writes a stand-in on, or a
+// transaction a test holds.
 type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 // deregister deletes process id's server_processes row and its rows in both registration tables
-// in one statement (deregisterStatement).
+// in one statement (deregisterStatement): a process gone (Deregister), or a stand-in that leaves
+// (StandInForTest).
 func deregister(ctx context.Context, db execer, id string) error {
 	_, err := db.Exec(ctx, deregisterStatement, id)
 	return err
