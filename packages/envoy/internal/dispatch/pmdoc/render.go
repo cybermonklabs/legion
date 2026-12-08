@@ -1235,7 +1235,8 @@ func attrsHoldNul(attrs map[string]any) bool {
 
 // charactersWrittenTree is node with each character under it that markdown cannot carry as the
 // tree holds it written as markdown reads it back: each U+0000 as U+FFFD (withNulsWritten), and
-// each lone carriage return of code, raw HTML or front matter as a line feed (literalLineFeeds).
+// each lone carriage return of code, raw HTML or front matter as a line feed (literalLineFeeds),
+// and each code language's lines after its first as the code's first lines (codeBlockLineFeeds).
 // It is node itself where it writes none of them. literalBlocks is whether a code block or front
 // matter is written so too, as the rendering writes it (asWritten), or kept as the tree holds it,
 // as an exchange writes its text and attributes byte for byte (RenderExchange), which refuses
@@ -1267,13 +1268,14 @@ func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
 
 // literalLineFeeds is node with each lone carriage return (loneCRAt) of a literal it holds - a
 // code span's text, raw HTML, a code block's text and language, front matter - written as a line
-// feed, and node itself where it holds none. Every reader of stored text reads a raw lone carriage
-// return as a line ending (parseMarkdown), and a literal reads no character reference, so the
-// writer writes the line feed, behind the prefix of the containers around it as it writes every
-// line feed of code. A carriage return a line feed follows is half of a CR LF and stays. A code
-// block's language ends at its first line ending, as the fence's info string does, so the lines
-// after that ending are the code's first lines (codeBlockLineFeeds). Text outside code keeps its
-// carriage return, which the writer escapes as a character reference (needsInlineEscape).
+// feed, and node itself where it holds none and no code language holds a line ending. Every reader
+// of stored text reads a raw lone carriage return as a line ending (parseMarkdown), and a literal
+// reads no character reference, so the writer writes the line feed, behind the prefix of the
+// containers around it as it writes every line feed of code. A carriage return a line feed follows
+// is half of a CR LF and stays. A code block's language ends at its first line ending, as the
+// fence's info string does, whichever ending that is, so the lines after it are the code's first
+// lines (codeBlockLineFeeds). Text outside code keeps its carriage return, which the writer escapes
+// as a character reference (needsInlineEscape).
 func literalLineFeeds(node *Node) *Node {
 	switch node.Type {
 	case "text":
@@ -1300,13 +1302,14 @@ func literalLineFeeds(node *Node) *Node {
 }
 
 // codeBlockLineFeeds moves the lines after a language's first line ending into the code text.
-// They then take the code's container prefixes and count toward its fence length. This applies
-// only when the language holds a lone CR; other languages retain their spelling.
+// They then take the code's container prefixes and count toward its fence length. They are the
+// whole code where the block holds none, and the code's first lines otherwise, ended by a line
+// feed.
 func codeBlockLineFeeds(node *Node) *Node {
 	children, changed := textLineFeeds(node.Children)
 	core := attrsOf[CodeBlockAttrs](node.Attrs.Core)
 	language, held := core.Language.Get()
-	if !held || !holdsALoneCR(language) {
+	if !held || !strings.ContainsAny(language, "\r\n") {
 		if !changed {
 			return node
 		}
@@ -1316,14 +1319,19 @@ func codeBlockLineFeeds(node *Node) *Node {
 	core.Language = Some(strings.TrimSuffix(first, "\r"))
 	attrs := node.Attrs
 	attrs.Core = core
-	if len(children) > 0 && children[0].Type == "text" {
+	moved := rest
+	if !emptyCode(node) {
+		moved += "\n"
+	}
+	switch {
+	case len(children) > 0 && children[0].Type == "text":
 		if !changed {
 			children = slices.Clone(children)
 		}
 		text := children[0]
-		children[0] = &Node{Type: text.Type, Attrs: text.Attrs, Text: rest + "\n" + text.Text, Marks: text.Marks, Children: text.Children}
-	} else {
-		children = append([]*Node{{Type: "text", Text: rest + "\n"}}, children...)
+		children[0] = &Node{Type: text.Type, Attrs: text.Attrs, Text: moved + text.Text, Marks: text.Marks, Children: text.Children}
+	case moved != "":
+		children = append([]*Node{{Type: "text", Text: moved}}, children...)
 	}
 	return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: children}
 }

@@ -38,6 +38,18 @@ func TestLiveVersionsDoNotStoreLoneCR(t *testing.T) {
 			tree.Children[0].Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some("g\ro")}
 			return tree
 		}, "```g\no\nbody\n```\n"},
+		{"an empty code block's language", "```go\n```\n", func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children[0].Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some("g\ro")}
+			return tree
+		}, "```g\no\n```\n"},
+		{"a list item's code block language", "- x\n\n  ```go\n  body\n  ```\n", func(tree *pmdoc.Node) *pmdoc.Node {
+			for _, node := range tree.Children[0].Children[0].Children {
+				if node.Type == "code_block" {
+					node.Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some("g\ro")}
+				}
+			}
+			return tree
+		}, "- x\n\n  ```g\n  o\n  body\n  ```\n"},
 		{"inline HTML", "x <!-- a b --> y\n", func(tree *pmdoc.Node) *pmdoc.Node {
 			for _, node := range tree.Children[0].Children {
 				if node.Type == "html" {
