@@ -145,14 +145,14 @@ test("personWaitsOn sees a mark on a fetch paused before its query function ran,
   const answer = Promise.withResolvers<string>();
   const queryKey = ["person-waits", "paused"];
   let calls = 0;
-  const query = client.getQueryCache().build<string, Error, string, QueryKey>(client, {
+  const query = client.getQueryCache().build<unknown, Error, unknown, QueryKey>(client, {
     queryKey,
     queryFn: () => {
       calls += 1;
       return answer.promise;
     },
   });
-  let fetch: Promise<string> | undefined;
+  let fetch: Promise<unknown> | undefined;
   try {
     onlineManager.setOnline(false);
     fetch = query.fetch(undefined, { meta: readFetchMeta(BACKGROUND_READ) });
@@ -353,11 +353,11 @@ test("a promotion mark on an untagged paused fetch does not reach its replacemen
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.mount();
   const answer = Promise.withResolvers<string>();
-  const query = client.getQueryCache().build<string, Error, string, QueryKey>(client, {
+  const query = client.getQueryCache().build<unknown, Error, unknown, QueryKey>(client, {
     queryKey: ["person-waits", "replaced-paused"],
     queryFn: () => answer.promise,
   });
-  let next: Promise<string> | undefined;
+  let next: Promise<unknown> | undefined;
   try {
     onlineManager.setOnline(false);
     const first = query.fetch();
