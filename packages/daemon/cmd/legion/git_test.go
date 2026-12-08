@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -113,15 +114,39 @@ func trailerRunInput(t *testing.T, dir string, env []string, stdin io.Reader, na
 	return 0, out.String(), errb.String()
 }
 
-// fifoWriter is the shell that writes text into the FIFO at path, in the background: the writer
-// holds none of the command's output, and gives up after the whole of what is left of the test
-// binary's deadline less 30 s as t has it now (testwait.WholeRemaining), so a run where nothing
-// opens the FIFO leaves no writer behind past the test binary's deadline. A shorter limit fails a
-// slow run that does open it: the writer gives up first, and git then waits on the open until the
-// run's own limit. A run's limit is a share of what is left when it starts, after this, so the
-// writer outlasts it.
+// fifoWriter starts a writer owned by the shell that runs git. Its EXIT trap kills and reaps
+// the writer even when git never opens the FIFO, keeping git's status. The pid record lets the
+// test's cleanup check that each run ended its writer, and kill one a regression left behind.
 func fifoWriter(t *testing.T, path, text string) string {
-	return fmt.Sprintf(`(timeout %d sh -c 'printf "%s" > "%s"' >/dev/null 2>&1 &)`, int(testwait.WholeRemaining(t).Seconds()), text, path)
+	t.Helper()
+	pids := filepath.Join(t.TempDir(), "fifo-writer-pids")
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pids)
+		if os.IsNotExist(err) {
+			return // This row never ran.
+		}
+		if err != nil {
+			t.Errorf("read FIFO writers: %v", err)
+			return
+		}
+		for _, word := range strings.Fields(string(data)) {
+			pid, err := strconv.Atoi(word)
+			if err != nil || pid <= 0 {
+				t.Errorf("FIFO writer pid %q is not a positive integer", word)
+				continue
+			}
+			cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+			if os.IsNotExist(err) {
+				continue
+			}
+			t.Errorf("FIFO writer %d outlived its git run: cmdline %q, read error %v", pid, cmdline, err)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	return fmt.Sprintf(`{ { printf "%s" > "%s"; } >/dev/null 2>&1 &
+fifo_writer=$!
+printf '%%s\n' "$fifo_writer" >> %s
+trap 'status=$?; kill "$fifo_writer" 2>/dev/null; wait "$fifo_writer" 2>/dev/null; exit "$status"' EXIT; }`, text, path, shellprefix.Literal(pids))
 }
 
 // trailerRepo is a new repository under the test's temporary directory, made by git alone.

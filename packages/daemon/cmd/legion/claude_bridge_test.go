@@ -250,6 +250,9 @@ func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...stri
 	p.cmd = exec.Command(legionCopy(t), "claude-bridge", "--", claude, "--resume", "s")
 	p.cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+p.tmp, "CLAUDE_CONFIG_DIR="+t.TempDir(),
 		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready)
+	// programbound subtracts a 30 s margin: add it back when passing this parent's share
+	// to the copy, so the copy gets no fresh timeout of its own.
+	p.cmd.Env = append(p.cmd.Env, testDeadlineEnv+"="+time.Now().Add(testwait.Remaining(t)+30*time.Second).Format(time.RFC3339Nano))
 	p.cmd.Env = append(p.cmd.Env, env...)
 	p.cmd.Stdout, p.cmd.Stderr = stdout, stderr
 	// Its own process group, so the cleanup kills Claude Code with it whatever the bridge did.

@@ -42,7 +42,6 @@ type wholeBudgetWait struct {
 // is added here with its reason, or written as Remaining.
 var wholeBudgetWaits = []wholeBudgetWait{
 	{"cmd/legion/gh_proxy_fixture_test.go", "startCaptureProxy", 1, "the capture proxy's ReadHeaderTimeout, a server's timeout under the rows' waits on the gh and git it serves"},
-	{"cmd/legion/git_test.go", "fifoWriter", 1, "the background FIFO writer's timeout, which must outlast the run's own limit, a share read after it"},
 	{"cmd/legion/main_test.go", "healthzOn", 1, "the /healthz server's ReadHeaderTimeout, a server's timeout under the row's waits on the status it answers"},
 	{"cmd/legion/worker_shim_test.go", "TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild", 1, "exec's WaitDelay, the grace for the copy of a killed shim's pipes"},
 	{"cmd/legion/worker_shim_test.go", "TestWorkerShimStopsOnSIGHUP", 1, "exec's WaitDelay, the grace for the copy of the shim's last lines, which the agent's own minute bounds"},

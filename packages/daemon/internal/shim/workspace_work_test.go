@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -32,6 +33,9 @@ const workIssue = "INFRA-945"
 // working copy and no bookmark reaches is not counted. The read is the shim's own: Oh My Pi reads
 // nothing of it.
 func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
+	waitDelay := procgroup.WaitDelayBound
+	procgroup.WaitDelayBound = commandBudget(t)
+	t.Cleanup(func() { procgroup.WaitDelayBound = waitDelay })
 	for _, fixture := range []struct {
 		name string
 		// make leaves the workspace in the fixture's state and answers the work commits the read
@@ -219,7 +223,7 @@ func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 
 	p.sendLine(t, `{"type":"workspace-work","id":7,"issue":"INFRA-945","timeoutMs":1000}`)
 	shim.log.await(t, "refusing a malformed workspace-work frame", 1)
-	p.send(t, shimwire.WorkspaceWork{Issue: workIssue, TimeoutMs: 1000})
+	p.send(t, shimwire.WorkspaceWork{Issue: workIssue, TimeoutMs: int(commandBudget(t).Milliseconds())})
 	shim.log.await(t, "refusing a workspace-work frame", 1)
 	p.send(t, shimwire.GetState{ID: "after"})
 	if answer, ok := p.next(t).(shimwire.Response); !ok || answer.ID != "after" {
@@ -239,6 +243,9 @@ func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 // (ASVS v5.0.0-15.2.2). The connection then carries the next answer, and Oh My Pi reads nothing
 // of the read.
 func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.T) {
+	waitDelay := procgroup.WaitDelayBound
+	procgroup.WaitDelayBound = commandBudget(t)
+	t.Cleanup(func() { procgroup.WaitDelayBound = waitDelay })
 	bin := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\necho 'Error: the working copy is stale' >&2\nhead -c %d /dev/zero | tr '\\0' x >&2\nexit 3\n",
 		2*shimwire.MaxFrameBytes)
@@ -256,7 +263,7 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 	p := daemon.accept(t)
 	p.open(t)
 
-	p.send(t, shimwire.WorkspaceWork{ID: "read-2", Issue: workIssue, TimeoutMs: 120_000})
+	p.send(t, shimwire.WorkspaceWork{ID: "read-2", Issue: workIssue, TimeoutMs: int(commandBudget(t).Milliseconds())})
 	got, ok := p.next(t).(shimwire.WorkspaceWorkResult)
 	if !ok || got.ID != "read-2" || got.OK {
 		t.Fatalf("the shim answered %#v, want the refusal of read-2", got)
@@ -359,7 +366,7 @@ func (f *workFixture) read(mergedHeads ...string) shimwire.WorkspaceWorkResult {
 	f.t.Helper()
 	var got shimwire.WorkspaceWorkResult
 	f.ask(shimwire.TypeWorkspaceWork, func(p *peer) {
-		p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: 120_000, MergedHeads: mergedHeads})
+		p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: int(commandBudget(f.t).Milliseconds()), MergedHeads: mergedHeads})
 		var ok bool
 		got, ok = p.next(f.t).(shimwire.WorkspaceWorkResult)
 		if !ok || got.ID != "read-1" {

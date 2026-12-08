@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -57,7 +58,9 @@ func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
 // signal, ends Claude Code, and the bridge exits and removes its inbox.
 func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.T) {
 	t.Parallel()
-	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t))
+	// The input grace is this test's subject, so the copy keeps the product's timers.
+	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t),
+		testDeadlineEnv+"="+(time.Time{}).Format(time.RFC3339Nano))
 	p.blockOnAPrompt()
 	p.send(shimwire.GetState{ID: "s1"})
 	_ = p.stdin.Close()
@@ -89,7 +92,9 @@ func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
 	if err := os.WriteFile(toolCall, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := startClaudeBridge(t, "cat "+toolCall+"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout)
+	// This test waits for the product's flush timeout to leave the unread frame.
+	p := startClaudeBridge(t, "cat "+toolCall+"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout,
+		testDeadlineEnv+"="+(time.Time{}).Format(time.RFC3339Nano))
 	p.awaitFull("the bridge's stdout full, the shim reading none of it", shim)
 	state, left := p.hangUp()
 	if code := state.ExitCode(); code != 128+int(syscall.SIGTERM) {
