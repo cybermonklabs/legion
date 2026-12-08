@@ -119,3 +119,9 @@ packages/dispatch/e2e/fonts/**   quality-class=vendored
 **/__fixtures__/**               quality-class=test-data
 **/__recordings__/**             quality-class=test-data
 **/__snapshots__/**              quality-class=test-data
+
+planted-unset.txt -quality-class
+planted-bare.txt quality-class
+planted-bare.txt quality-class=text
+planted.unknown quality-class=planted-unknown
+planted.unknown quality-class=text

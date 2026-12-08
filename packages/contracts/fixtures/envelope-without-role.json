@@ -1,5 +1,5 @@
 {
-  "event_id": "evt-role-field",
+   "event_id": "evt-role-field",
   "source": "agent",
   "source_event_id": "agent.ses_sender.evt-role-field",
   "source_session": "ses_sender",

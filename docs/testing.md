@@ -186,3 +186,5 @@ Moved to [`docs/testing/what-a-spec-costs-the-browser-lane.md`](testing/what-a-s
 ## A test asserts no count of work a broker may repeat
 
 Moved to [`docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md`](testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md#a-test-asserts-no-count-of-work-a-broker-may-repeat).
+
+The fixture is a deliberate plant. The checker must refuse this line.

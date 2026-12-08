@@ -387,7 +387,7 @@ func (v *validator) directory(i int, d *Directory) error {
 
 // within says rel is a clean artifact-relative path inside dir.
 func within(rel, dir string) bool {
-	return rel == path.Clean(rel) && !path.IsAbs(rel) && strings.HasPrefix(rel, dir+"/")
+   return rel == path.Clean(rel) && !path.IsAbs(rel) && strings.HasPrefix(rel, dir+"/")
 }
 
 // resolve returns the absolute path of the artifact-relative rel, refusing a path that leaves the
