@@ -499,6 +499,14 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# The acceptance targets in //packages/envoy/scripts read these files until the directory moves
+# into that package. The empty glob remains valid after the move.
+# keep
+exports_files(
+    glob(["e2e/acceptance/**"], allow_empty = True),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 # Files the step targets of //.github/ci/jobs read: the leg rows the browser job's merge reads,
 # the retention tool the multiprocess job's step "Find the retention pair the roll rows need" runs,
 # and the visual run .github/scripts/check-ci-images.sh reads an image reference out of.

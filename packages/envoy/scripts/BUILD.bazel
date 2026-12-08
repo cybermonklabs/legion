@@ -667,10 +667,10 @@ go_srcs(
 # are files of //packages/dispatch, named here by their labels. The move puts the directory in this
 # package as dispatch-acceptance/: its map rewrites each label and the directory below, and no
 # Bazel package or aggregate changes. Each target runs from that directory with file arguments
-# relative to it, and reads the drivers, helpers and fixtures beside the tests, the workspace
+# relative to it, and reads the drivers, helpers and fixtures beside the tests and the workspace
 # packages their imports name (@legion/test-fixtures, @legion/envoy-client, which holds
-# @legion/cipher-client, and @legion/contracts), and the Dispatch API documents from which GEN_API
-# writes @legion/contracts' generated types in the copy, as the root install's postinstall does.
+# @legion/cipher-client, and @legion/contracts). Only the typecheck reads the Dispatch API
+# documents, from which GEN_API writes @legion/contracts' generated types in the copy.
 
 # The files of the acceptance directory that are no test file: its drivers, the helpers and
 # stand-ins its tests import or run, its fixtures, the documents that name the drivers' rows, and
@@ -722,7 +722,6 @@ _ACCEPTANCE_TESTS = [
 ]
 
 _ACCEPTANCE_SHARED = [
-    "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
     "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
@@ -740,7 +739,6 @@ _ACCEPTANCE_SHARED = [
     bun_script_test(
         name = name,
         timeout = "long",
-        before = GEN_API,
         command = [
             "bash",
             "-c",
@@ -777,7 +775,7 @@ bun_script_test(
         "-p",
         ".",
     ],
-    data = _ACCEPTANCE_SUPPORT + _ACCEPTANCE_TESTS + _ACCEPTANCE_SHARED,
+    data = _ACCEPTANCE_SUPPORT + _ACCEPTANCE_TESTS + _ACCEPTANCE_SHARED + ["//packages/contracts:api_documents"],
     directory = "packages/dispatch/e2e/acceptance",
 )
 
