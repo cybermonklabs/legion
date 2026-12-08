@@ -1,6 +1,6 @@
 # Testing
 
-Rules for this repository's tests that the code under test does not show.
+Rules for tests in this repository that the code under test does not show.
 
 Add a testing rule in a new file under [`docs/testing/`](testing/), rather than in this index.
 
