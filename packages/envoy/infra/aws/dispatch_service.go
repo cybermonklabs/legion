@@ -174,6 +174,18 @@ func (b *dispatchBuild) newService() error {
 	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{b.service}))...); err != nil {
 		return err
 	}
+	// A new credentials version is a new password, which the bootstrap sets on the login, so the
+	// tasks that run must start again to read it. The Command's create does nothing: a deployment
+	// made new, or adopted, already runs tasks that read the version it applies. Only a later
+	// version changes update's script, and the apply runs that script once the bootstrap has run.
+	roll := pulumi.All(b.cluster, b.service.Name, b.region, b.credentialsVersion.VersionId).ApplyT(func(v []any) string {
+		return rollOnNewLoginScript(v[0].(string), v[1].(string), v[2].(string), v[3].(string))
+	}).(pulumi.StringOutput)
+	if _, err := local.NewCommand(b.ctx, s.logical("roll-on-new-login"), &local.CommandArgs{
+		Create: pulumi.String("true"), Update: roll, Interpreter: pulumi.ToStringArray([]string{"/bin/bash", "-c"}),
+	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{b.service, b.bootstrap}))...); err != nil {
+		return err
+	}
 	if err := b.newPrivateDns(); err != nil {
 		return err
 	}

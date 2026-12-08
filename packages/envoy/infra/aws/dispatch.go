@@ -339,8 +339,8 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	seen := map[string]bool{}
 	for i, p := range args.Peers {
-		if !peerKeyRe.MatchString(p.Key) || seen[p.Key] || p.Key == "database" {
-			return dispatchSettings{}, core.InputErrorf(fmt.Sprintf("peers[%d].key", i), "peers[%d].key %q is not a distinct lowercase key (database is the database's own)", i, p.Key)
+		if !peerKeyRe.MatchString(p.Key) || seen[p.Key] || p.Key == "database" || p.Key == "https" {
+			return dispatchSettings{}, core.InputErrorf(fmt.Sprintf("peers[%d].key", i), "peers[%d].key %q is not a distinct lowercase key (database is the database's own, and https names the task's own HTTPS egress, <name>-task-egress-https)", i, p.Key)
 		}
 		seen[p.Key] = true
 		if p.Port < 1 || p.Port > 65535 {
@@ -429,6 +429,16 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		if !identifierRe.MatchString(in.v) {
 			return dispatchSettings{}, core.InputErrorf(in.input, "%s %q is not a PostgreSQL identifier the bootstrap takes: a lowercase letter or _, then lowercase letters, digits and _", in.input, in.v)
 		}
+	}
+	// The bootstrap signs in as the master and runs ALTER ROLE <databaseUser> ... PASSWORD: on the
+	// master's own name it would set the master's password to Dispatch's, or, refused, leave the
+	// password in the server's log with the statement that failed.
+	master := auroraMasterUsername
+	if args.ExistingDatabaseServer != nil {
+		master = args.ExistingDatabaseServer.MasterUsername
+	}
+	if s.databaseUser == master {
+		return dispatchSettings{}, core.InputErrorf("databaseUser", "databaseUser %q is the database server's master login, whose password the bootstrap would replace: give Dispatch a login of its own", s.databaseUser)
 	}
 	if len(s.physical("tg")) > 32 {
 		return dispatchSettings{}, core.InputErrorf("namePrefix", "%q is longer than the 32 characters a target group's name takes: shorten namePrefix or the component's name", s.physical("tg"))

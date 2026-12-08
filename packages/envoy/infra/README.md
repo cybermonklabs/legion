@@ -3433,10 +3433,10 @@ What each component does with an input you leave out:
 | `natsServiceArn` (listener) | The listener's service is ordered after nothing. |
 
 Still required, since nothing safe exists: `natsImage`, `tailscaleImage` and the listener's `image`
-(by digest, as `gcp:Dispatch` requires its images), the tailnet credentials and name
-(`tailnetClientSecretArn`, `tailnetTags`, `tailnetHostname`), the listener's `machineId`, `natsUrls`
-and `webhooks`, which says what the listener serves rather than what it runs on (`[]` for none),
-and each listed webhook's inputs.
+(pin each by digest: the components take a tag too, and a tag can move), the tailnet credentials
+and name (`tailnetClientSecretArn`, `tailnetTags`, `tailnetHostname`), the listener's `machineId`,
+`natsUrls` and `webhooks`, which says what the listener serves rather than what it runs on (`[]`
+for none), and each listed webhook's inputs.
 
 Each component also outputs what it runs on, named or made: `vpcId`, `subnetIds`,
 `securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
@@ -3527,7 +3527,7 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 | `clusterArn` | `<N>-cluster` | The ECS cluster. |
 | `executionRoleArn`, `taskRoleArn` | `<N>-execution-role`, `<N>-task-role` | The task's two roles, each named or made on its own. |
 | `permissionsBoundaryArn`, `iamPath`, `namePrefix` | none, `/`, none | What each role the component makes takes: a permissions boundary, an IAM path (starting and ending with `/`), and a prefix of its name (at most 38 characters; unset, Pulumi names the role from its logical name). Refused while both roles are named. |
-| `cloudMapNamespaceId`, `cloudMapNamespaceName` | `<N>.internal` | The private DNS namespace the service registers in, both or neither. |
+| `cloudMapNamespaceId`, `cloudMapNamespaceName` | `<N>.internal` | The DNS namespace the service registers in, both or neither. A private namespace answers only in its own VPC, so one you name needs your `vpcId` and `subnetIds` too: on a network the component makes, `internalUrl` does not resolve. A public namespace answers anywhere. |
 | `cloudMapServiceName` | `<N>` | The service's name in it. |
 | `cloudMapServiceLogicalName` | `<N>-cloudmap` | The Cloud Map service's logical name. |
 | `family`, `cpu`, `memory`, `platformVersion` | `<N>`, `512`, `1024`, `LATEST` | The task definition's family and size, and the service's Fargate platform version. |
@@ -3736,9 +3736,12 @@ from the ARN. The one value a component makes is the listener's API token, when 
 random token in Pulumi state, as a secret, and in the secret `<N>-api-token`, whose ARN the
 `apiTokenSecretArn` output names, so a client of the listener reads it from there.
 
-An execution role the component makes reads exactly the secrets its task injects. An execution role
-you name gets the listener's policies on the token and, with `seedSecretArn`, the seed; it must
-already be able to read the others: the tailnet OAuth client and the GitHub and Slack secrets.
+An execution role the component makes reads exactly the secrets its task injects: its policy names
+each ARN you give, as given. So give each secret's full ARN, with the six characters Secrets Manager
+adds after its name (`…:secret:example/envoy/tailnet-oauth-AbCdEf`). A partial ARN matches no secret,
+and the task does not start. An execution role you name gets the listener's policies on the token
+and, with `seedSecretArn`, the seed; it must already be able to read the others: the tailnet OAuth
+client and the GitHub and Slack secrets.
 
 An execution role a component makes is allowed `secretsmanager:GetSecretValue` on each secret you
 pass by ARN, and no KMS action. That is enough for a secret under the AWS-managed
@@ -3869,7 +3872,9 @@ nats = envoy_infra.aws.NatsService(
     tailscale_image="example.registry/tailscale@sha256:<digest>",
     tailnet_hostname="example-bus",
     tailnet_tags=["tag:example-bus"],
-    tailnet_client_secret_arn=f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth",
+    # A secret's full ARN, with the six characters Secrets Manager adds: a role the component makes
+    # may read exactly the ARN it is given, and a partial ARN matches no secret.
+    tailnet_client_secret_arn=f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth-AbCdEf",
     opts=components,
 )
 
@@ -4138,11 +4143,24 @@ digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or 
 group in your VPC; `tailnet` with them, since its node state's file system needs the component's
 own subnets; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
 shape; `privateDns` without `listener`; `signInClientSecretArn` without `signIn`; an empty
-`signIn.group`; a `broker.url` not on https; a peer key repeated, `database`, or with no group or
-port; a database name, user or master user that is not a PostgreSQL identifier; a capacity range
-Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
-bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
-input the Envoy components refuse for roles and tags, and any value holding an nkey seed.
+`signIn.group`; a `broker.url` not on https; a peer key repeated, `database` or `https` (the
+task's own HTTPS egress is `<N>-task-egress-https`), or with no group or port; a database name,
+user or master user that is not a PostgreSQL identifier; a `databaseUser` that is the server's
+master login (`masterUsername`, or `dispatch_admin` on the database the component makes), whose
+password the bootstrap would replace; a capacity range Aurora does not take; a name too long for a
+target group or a role, or, with no `namePrefix`, a bucket name too long for 63 characters once its
+`-<account id>-<region>` suffix is added; and every input the Envoy components refuse for roles and
+tags, and any value holding an nkey seed.
+
+### The login
+
+`databaseUser` is fixed once the database exists, since the database and every object in it belong
+to it: the bootstrap's first statement refuses a server whose Dispatch database another role owns,
+before it makes any role. A new password, which comes with a new version of
+`<N>-database-credentials`, reaches the login and the tasks: the version is a trigger of
+`<N>-database-bootstrap`, which sets the password, and `<N>-roll-on-new-login` then starts a new
+deployment of the service, whose tasks read the secret as they start. That Command does nothing when
+it is first made, so a new or adopted deployment starts no extra rollout.
 
 ### Moving an existing deployment onto it
 
@@ -4153,9 +4171,15 @@ cluster, load balancer listener, database server, the secrets it holds outside P
 role's boundary and path, the alarm topic and the metric namespaces. Build the resource policies
 you keep on those secrets first, from the role ARNs above, and pass them in `secretPolicies`. The
 test `TestDispatchReproducesTheOracle` holds the component to one such deployment's registrations,
-child by child; in its fixture the alarms' `TargetGroup` dimension and the start command's service
-name are stand-ins for what AWS computes (an auto-named ECS service gets a generated suffix), so a
-live preview, as below, is the proof for a real stack.
+child by child, with what the component changes on purpose: `<N>-bootstrap-task`'s command, which
+refuses a changed `databaseUser` and names the psql variables of `connectRoles` by index, and
+`<N>-database-bootstrap`'s triggers, which name the credentials' version. So the move's preview
+replaces `<N>-bootstrap-task` and
+`<N>-database-bootstrap`, which runs the bootstrap once more: its statements can run again with no
+effect. It also creates `<N>-roll-on-new-login`, which exists only in Pulumi state until a later
+password. In the fixture the alarms' `TargetGroup` dimension and the start command's service name
+are stand-ins for what AWS computes (an auto-named ECS service gets a generated suffix), so a live
+preview, as below, is the proof for a real stack.
 
 ## aws:SecretsBroker
 
@@ -4254,7 +4278,8 @@ child by child; a live preview, as below, is the proof for a real stack.
 A preview proves a move onto a component. Apply it only when the preview:
 
 - shows every adopted resource as `same`, and no step for its old root-level name;
-- updates, replaces and deletes nothing;
+- updates, replaces and deletes nothing, apart from what the component's own section says its move
+  replaces;
 - creates only what exists only in Pulumi state: the components themselves, and provider resources
   (`pulumi:providers:*`) such as an explicit provider you pass a component and the plugin's own
   default provider, `pulumi:providers:envoy-infra`;
