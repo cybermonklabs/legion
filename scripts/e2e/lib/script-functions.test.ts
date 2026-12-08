@@ -50,6 +50,7 @@ describe("sourcedLibraries", () => {
       `#!/usr/bin/env bash
 . "$root/packages/envoy/scripts/lib/pg-url.sh"
 . "$root/scripts/e2e/lib/rig.sh"
+. "$here/lib/omp-home.sh"
 `
     );
     const libraries = sourcedLibraries(fixture);
@@ -58,6 +59,7 @@ describe("sourcedLibraries", () => {
       join(import.meta.dir, "..", "..", "..", "packages/envoy/scripts/lib/pg-url.sh")
     );
     expect(libraries).toContain(join(import.meta.dir, "rig.sh"));
+    expect(libraries).toContain(join(import.meta.dir, "omp-home.sh"));
   });
 });
 
