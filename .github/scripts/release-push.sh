@@ -149,11 +149,13 @@
 #            stays a draft.
 # dispatch-floor: write dispatch-floor.json from this checkout's
 #            .github/dispatch-floor.yaml and <job-url>, then call add-asset
-#            for <tag>. On exit 3, download the existing asset and compare its
-#            bytes with the requested file: identical is success, different
-#            bytes or any failed read is an error, with no overwrite.
-#            It runs yq, jq, cmp, the shell and add-asset's tools, never
-#            dependency code. Its GitHub download also uses gh_wait_reset.
+#            for <tag>. On exit 3, download the existing asset and require its
+#            flat tag and commit strings to match this pin, and its job string
+#            to be a canonical proof job URL for $GITHUB_REPOSITORY. Keep that
+#            record even when a re-run has a different proof job URL.
+#            Invalid metadata, any failed read or any other upload error fails,
+#            with no overwrite. It runs yq, jq, the shell and add-asset's tools,
+#            never dependency code. Its GitHub download also uses gh_wait_reset.
 # release-section: write one section into the body of the GitHub release of
 #            <tag>, in $GITHUB_REPOSITORY: the <heading> line, a blank line and
 #            the bytes of <content-file>, which is '-' to read the content from
@@ -177,8 +179,8 @@
 #            `release-section` goes through gh_wait_reset of gh-read.sh,
 #            beside this file, which waits out a spent API budget within the
 #            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
-#            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk and
-#            getconf, reads /proc, and sources nothing. A `release` create
+#            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk
+#            and getconf, reads /proc, and sources nothing. A `release` create
 #            GitHub refuses after gh created the draft leaves the draft, which
 #            the step's re-run publishes, as any other failed upload does.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
@@ -1350,9 +1352,18 @@ case "$command" in
         gh_wait_reset gh release download "$tag" --repo "$repo" --pattern dispatch-floor.json \
           --output "$floor/existing.json" ||
           fail_error "could not read $tag's existing dispatch-floor.json for comparison"
-        cmp -s "$floor/dispatch-floor.json" "$floor/existing.json" ||
-          fail_error "$tag's dispatch-floor.json differs from the requested file; nothing was replaced"
-        echo "$tag already holds the identical dispatch-floor.json; nothing was replaced"
+        jq -se --argjson pin "$pin" --arg prefix "https://github.com/$repo/actions/runs/" '
+          length == 1 and (.[0] |
+            type == "object" and
+            (.tag | type == "string") and .tag == $pin.tag and
+            (.commit | type == "string") and .commit == $pin.commit and
+            (.job | if type == "string" then
+              startswith($prefix) and
+              (ltrimstr($prefix) | test("\\A[1-9][0-9]*/job/[1-9][0-9]*\\z"))
+            else false end))
+        ' "$floor/existing.json" > /dev/null ||
+          fail_error "$tag's dispatch-floor.json does not record this floor pin with a canonical proof job URL for $repo; nothing was replaced"
+        echo "$tag already holds dispatch-floor.json for this floor pin; nothing was replaced"
         ;;
       *) exit "$uploaded" ;;
     esac

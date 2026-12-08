@@ -64,9 +64,11 @@
 # otherwise is a failed lookup, and an asset name the release holds, refused
 # by gh's own read or by GitHub's already_exists, exits 3, with --clobber
 # passed to gh by none of them.
-# `dispatch-floor` uses that upload unchanged and compares a refused asset's bytes:
-# identical succeeds, different bytes or a failed download fails without replacement.
-# A yq that prints valid JSON and then fails must stop publication before any GitHub call.
+# `dispatch-floor` uses that upload unchanged and validates a refused asset's metadata:
+# the same pin and a canonical proof job URL for this repository succeed, keeping the first
+# record even when a re-run names a different job. Another pin, invalid metadata or a failed
+# download fails without replacement.
+# A yq that prints valid JSON and then fails must stop publication before any GitHub call. The
 # `release-section` cases drive that stub too: it answers `gh release view
 # --json body` with the body each case leaves it and keeps what an edit's
 # --notes-file held, so each case reads the body release-section would write,
@@ -1111,7 +1113,7 @@ release_run none "" --draft pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "an unknown option: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
 
 echo
-echo "Case 11c, add-asset: one new asset on a published release, never over one it holds"
+echo "Case 11, add-asset: one new asset on a published release, never over one it holds"
 # The same stub gh. add_asset_run <state> <fail> <arg>... runs `release-push.sh add-asset <arg>...`
 # with the published release holding the assets $held_assets names and answering $draft_field for
 # draft, and keeps every call of every add-asset case in add_asset_calls, which no call may
@@ -1180,7 +1182,7 @@ check "no add-asset case above passed --clobber to gh, and they did upload" \
   "$(is "$(contains "$add_asset_calls" '\[--clobber\]')|$(contains "$add_asset_calls" '^\[release\]\[upload\]')" 'false|true')"
 
 echo
-echo "Case 11d, dispatch-floor: publish the exact pin and proof URL, or compare without replacement"
+echo "Case 11c, dispatch-floor: publish the exact pin and proof URL, or retain a valid same-pin record"
 mkdir -p "$work/.github" "$work/floor-bin"
 cat > "$work/.github/dispatch-floor.yaml" <<'YAML'
 tag: legion-envoy-v35.126.0
@@ -1224,14 +1226,56 @@ held_assets=$'SHA256SUMS\ndispatch-floor.json'
 floor_run published ""
 check "an identical existing asset succeeds after comparison, without overwrite" \
   "$(is "$rc|$(contains "$calls" '^\[release\]\[download\]')|$(contains "$calls" '\[--clobber\]')" '0|true|false')"
-check "an identical asset is reported as unchanged" \
-  "$(contains "$out" '^pkg-v1\.0\.1 already holds the identical dispatch-floor\.json; nothing was replaced$')"
+cp "$work/held-floor.json" "$work/first-floor.json"
+floor_job=https://github.com/example/repo/actions/runs/123/job/789
+floor_run published ""
+check "a whole-run rerun with the same pin and a different proof job succeeds without overwrite" \
+  "$(is "$rc|$(contains "$calls" '^\[release\]\[download\]')|$(contains "$calls" '\[--clobber\]')" '0|true|false')"
+cmp -s "$work/first-floor.json" "$work/held-floor.json" && floor_retained=0 || floor_retained=$?
+check "the first asset's bytes and old proof URL stay, rather than the rerun's new URL" \
+  "$(is "$floor_retained|$(jq -r .job "$work/held-floor.json")|$(jq -r .job "$work/requested-floor.json")" \
+    '0|https://github.com/example/repo/actions/runs/123/job/456|https://github.com/example/repo/actions/runs/123/job/789')"
+while IFS='|' read -r floor_case floor_filter; do
+  jq "$floor_filter" "$work/first-floor.json" > "$work/held-floor.json"
+  floor_held=$(<"$work/held-floor.json")
+  floor_run published ""
+  check "an existing asset with $floor_case fails without replacement" \
+    "$(is "$rc|$(<"$work/held-floor.json")|$(contains "$calls" '^\[release\]\[download\]')|$(contains "$calls" '\[--clobber\]')" "1|$floor_held|true|false")"
+done <<'FLOOR_INVALID'
+another tag|.tag = "legion-envoy-v35.127.0"
+another commit|.commit = "1111111111111111111111111111111111111111"
+a missing tag|del(.tag)
+a non-string tag|.tag = 35
+a missing commit|del(.commit)
+a non-string commit|.commit = ["08971c64c94f37d10c6c4053c0f9ea267b6a97be"]
+a missing job|del(.job)
+a null job|.job = null
+a non-string job|.job = 456
+a wrong-repository job URL|.job = "https://github.com/example/other/actions/runs/123/job/456"
+a noncanonical job host|.job = "https://githubXcom/example/repo/actions/runs/123/job/456"
+a noncanonical job path|.job = "https://github.com/example/repo/actions/runs/123/jobs/456"
+a non-numeric run ID|.job = "https://github.com/example/repo/actions/runs/not-a-run/job/456"
+a non-numeric job ID|.job = "https://github.com/example/repo/actions/runs/123/job/not-a-job"
+a leading-zero job ID|.job = "https://github.com/example/repo/actions/runs/123/job/0456"
+a trailing job URL suffix|.job += "?attempt=2"
+a trailing job URL newline|.job += "\n"
+FLOOR_INVALID
+printf '{"tag":\n' > "$work/held-floor.json"
+floor_run published ""
+check "malformed JSON fails without overwrite" \
+  "$(is "$rc|$(contains "$calls" '\[--clobber\]')" '1|false')"
+: > "$work/held-floor.json"
+floor_run published ""
+check "an empty existing asset fails without overwrite" \
+  "$(is "$rc|$(contains "$calls" '\[--clobber\]')" '1|false')"
+cat "$work/first-floor.json" "$work/first-floor.json" > "$work/held-floor.json"
+floor_run published ""
+check "multiple JSON proof records fail even when both records are valid" \
+  "$(is "$rc|$(contains "$calls" '\[--clobber\]')" '1|false')"
 printf '%s\n' '{"tag":"other","commit":"other","job":"other"}' > "$work/held-floor.json"
 floor_run published ""
-check "different bytes fail and the existing asset is not replaced" \
+check "another floor pin with invalid proof metadata fails and the existing asset is not replaced" \
   "$(is "$rc|$(<"$work/held-floor.json")|$(contains "$calls" '\[--clobber\]')" '1|{"tag":"other","commit":"other","job":"other"}|false')"
-check "different bytes have an explicit error" \
-  "$(contains "$out" '^::error::release-push\.sh dispatch-floor: pkg-v1\.0\.1.s dispatch-floor\.json differs from the requested file; nothing was replaced$')"
 floor_run published download
 check "a failed download fails the comparison without overwrite" \
   "$(is "$rc|$(contains "$out" 'could not read pkg-v1\.0\.1.s existing dispatch-floor\.json for comparison')|$(contains "$calls" '\[--clobber\]')" '1|true|false')"

@@ -165,7 +165,8 @@ restore less, and `skip_attest` skips an attestation.
 and checks nothing out, so it runs no code of this repository, and its `timeout-minutes` of 5
 bounds a lost runner only. It is a job of its own in each workflow, never a step of a job that
 runs code of the checkout: a job's outputs are read when the job ends, after every step of it.
-release-envoy-listener.yaml, release-envoy-infra.yaml and docs-pages.yaml carry copies of it.
+release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
+dispatch-grant-backfill.yaml carry copies of it.
 
 ## What legion_build releases and why it holds no credential
 
@@ -351,7 +352,7 @@ Oh My Pi plugins and so goes only once both are on npm. It runs no bun, no node,
 nothing a build job made and no scripts/
 program, only release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed
 tarball) and the pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), so the scopes and the deploy key it holds never meet the
-code the build jobs ran. release-push.sh itself also runs yq and jq to read the floor pin, cmp to compare an existing floor asset, curl, tar and one binary of its own:
+code the build jobs ran. release-push.sh itself also runs yq and jq to read the floor pin and validate an existing floor asset, curl, tar and one binary of its own:
 the gitleaks release it fetches and holds to a pinned sha256, which runs this repository's
 private-name rules (.github/private-names.toml, from this checkout)
 over every write this job's steps make to a public repository and refuses the write when they match. That
@@ -470,14 +471,15 @@ Only `legion_pair` requires `legion_floor.result == 'success'`.
 The proof hands over only its successful job URL through the reusable workflow's `job` output.
 The archives then follow their existing hand-over, tag, attestation and release chain.
 After the GitHub release is published, its step runs `release-push.sh dispatch-floor <tag> <job-url>` to write `dispatch-floor.json`.
-The file records that release commit's pin and the proof-job output.
+When first uploaded, the file records that release commit's pin and the proof-job output.
 The step uploads it through the `add-asset` command.
 The yq read completes before jq runs, so a failed pin read stops publication even if it printed partial output.
-Its three flat string fields are `tag`, `commit` and `job`; the first two come from `.github/dispatch-floor.yaml`, and the last is the exact successful proof job URL.
+Its three flat string fields are `tag`, `commit` and `job`; the first two come from `.github/dispatch-floor.yaml`, and the last is the exact successful proof job URL retained from its first publication.
 It is metadata, not a new attestation subject.
 The helper never overwrites an asset of that name.
-On `add-asset` exit 3, it downloads the existing asset and compares its bytes with the requested file.
-Identical bytes succeed; different bytes, a failed download or any other upload error fail without replacement.
+On `add-asset` exit 3, it downloads the existing asset and requires its flat `tag` and `commit` strings to equal the current pin, and its `job` string to be a canonical `https://github.com/<repository>/actions/runs/<numeric>/job/<numeric>` URL for `GITHUB_REPOSITORY`.
+A matching record succeeds and keeps the first asset's bytes and proof URL, even when a whole-run rerun supplies a different successful proof job URL.
+Another pin, invalid JSON or proof metadata, a failed download or any other upload error fails without replacement.
 
 For the post-merge publication control, use `main` with a legion change still unreleased.
 Do not let another release run publish that change before the control runs.
