@@ -1,0 +1,74 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# Job conflicts-script: the conflict measurement
+# script's test (`bun test --timeout 100000 scripts/conflicts` from the root). Its modules import
+# only one another, node: and bun:.
+#
+# Each row's bound is bun's --timeout, in ms. The slowest row of a green job took 742 ms (`fix
+# states > classify M1 against a fix after, at, and before its upstream parent`). On the runner of
+# a failed job each row that runs git took 6.7 to 65 times its green time (`GitRepo >
+# isAncestor answers for present commits and throws for a missing one`: 77 ms, then killed at
+# bun's default of 5,000 ms), and the rows that run no git took the same time. Twice 65 times
+# 742 ms is 96.5 s.
+# The target's own bound is Bazel's eternal (60 min), above the 42 min the whole job's 39 s
+# takes at those 65 times, so Bazel does not end a run that bun's row bound lets go on.
+bun_test(
+    name = "bun_test",
+    timeout = "eternal",
+    srcs = glob(["**/*.test.ts"]),
+    bun_args = [
+        "--timeout",
+        "100000",
+        "scripts/conflicts",
+    ],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ),
+    directory = "",
+    script = None,
+)
+
+# Job conflicts-script: the conflict measurement
+# script's lint (`bunx biome check --error-on-warnings --diagnostic-level=warn
+# --max-diagnostics=none scripts/conflicts` from the root), with the root biome.json and
+# .gitignore, which its vcs.useIgnoreFile reads.
+bun_script_test(
+    name = "lint",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/conflicts",
+    ],
+    data = glob(["**"]) + ["//:biome_config"],
+    directory = "",
+)
+
+# Job conflicts-script: the conflict measurement
+# script's typecheck (`bunx tsc --noEmit -p scripts/conflicts` from the root, whose manifest pins
+# TypeScript and Bun's types).
+bun_script_test(
+    name = "typecheck",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/conflicts",
+    ],
+    data = glob(["**"]),
+    directory = "",
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

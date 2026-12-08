@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# The directory of the envoy module's commands, a package only for the aggregate of its packages
+# below, which the tests that read every command's source hold (bazel/tree-aggregates.sh).
+
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/envoy/cmd/architecture-check:all_files",
+        "//packages/envoy/cmd/ci-report:all_files",
+        "//packages/envoy/cmd/cipher:all_files",
+        "//packages/envoy/cmd/cipher-devrelay:all_files",
+        "//packages/envoy/cmd/cipher-helper:all_files",
+        "//packages/envoy/cmd/cipher-refgen:all_files",
+        "//packages/envoy/cmd/cipherd:all_files",
+        "//packages/envoy/cmd/dev-oidc-issuer:all_files",
+        "//packages/envoy/cmd/dev-proxy-stands:all_files",
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/dispatch-modules:all_files",
+        "//packages/envoy/cmd/dispatch-route-adopt:all_files",
+        "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/cmd/mcp:all_files",
+        "//packages/envoy/cmd/merge-window:all_files",
+        "//packages/envoy/cmd/merge-window-replay:all_files",
+        "//packages/envoy/cmd/natsprobe:all_files",
+        "//packages/envoy/cmd/natstail:all_files",
+        "//packages/envoy/cmd/spec-check:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
