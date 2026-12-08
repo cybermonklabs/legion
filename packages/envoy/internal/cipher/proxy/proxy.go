@@ -44,7 +44,6 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
-	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/githubmeter"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -139,11 +138,11 @@ type GrantSource interface {
 	AirlockRules() proxyrules.Rules
 	// RegisterEpochWrite registers one call of a grant of a Legion epoch whose method is not GET,
 	// HEAD or OPTIONS before a byte of it leaves (serveBound), in the broker's database, which a
-	// raise on any broker process reads (epochfence.Register): the registration's id.
+	// raise on any broker process reads (epochfence.Register), and answers the id of its row.
 	// An epoch below its account's fence is the *epochfence.Refusal of StaleEpoch, which this port
 	// answers 409 STALE_EPOCH, and any other error is a registration that did not happen, which
 	// it answers 503; neither sends anything.
-	RegisterEpochWrite(ctx context.Context, grant requests.AirlockConnection) (epochfence.Registration, error)
+	RegisterEpochWrite(ctx context.Context, grant requests.AirlockConnection) (string, error)
 	// RenewEpochWrite moves the cut of the registered write id of grant while the fence of grant's
 	// account still holds grant's epoch (epochfence.Renew), and answers whether the move
 	// committed: only a committed renewal moves the call's own deadline.

@@ -25,12 +25,6 @@ const pastCut = 10 * time.Second
 
 const drainPoll = 250 * time.Millisecond
 
-// Registration is one airlock write of a grant of an epoch, as Register wrote it: the row's id,
-// which the airlock renews and ends it by.
-type Registration struct {
-	ID string
-}
-
 const registerWrite = `insert into legion_epoch_writes (id, account, project, epoch, grant_id, cut_by)
 	values (gen_random_uuid(), $1, $2, $3, $4, now() + make_interval(secs => $5))
 	returning id::text`
@@ -40,28 +34,29 @@ const registerWrite = `insert into legion_epoch_writes (id, account, project, ep
 // e's project FOR SHARE, and a lower epoch than the row's is the *Refusal of StaleEpoch, which
 // writes nothing (a higher one cannot be a live grant's: its request was checked against the
 // fence when it was made, and the fence only rises); then one row of legion_epoch_writes, whose
-// cut_by is CutAfter past the database's now(). A raise that commits first is read by Check, and
-// one that comes after waits on the row's share lock and then waits for the write (Drain).
-func Register(ctx context.Context, pool *pgxpool.Pool, grantID, account string, e Epoch) (Registration, error) {
+// cut_by is CutAfter past the database's now() and whose id it answers. A raise that commits
+// first is read by Check, and one that comes after waits on the row's share lock and then waits
+// for the write (Drain).
+func Register(ctx context.Context, pool *pgxpool.Pool, grantID, account string, e Epoch) (string, error) {
 	if account == "" {
-		return Registration{}, errors.New("epochfence: a registration names the account whose fence its write is held to")
+		return "", errors.New("epochfence: a registration names the account whose fence its write is held to")
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return Registration{}, err
+		return "", err
 	}
 	defer tx.Rollback(ctx)
 	if err := Check(ctx, tx, account, &e); err != nil {
-		return Registration{}, err
+		return "", err
 	}
-	var r Registration
-	if err := tx.QueryRow(ctx, registerWrite, account, e.Project, e.Value, grantID, CutAfter.Seconds()).Scan(&r.ID); err != nil {
-		return Registration{}, err
+	var id string
+	if err := tx.QueryRow(ctx, registerWrite, account, e.Project, e.Value, grantID, CutAfter.Seconds()).Scan(&id); err != nil {
+		return "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return Registration{}, err
+		return "", err
 	}
-	return r, nil
+	return id, nil
 }
 
 const renewWrite = `update legion_epoch_writes set cut_by = now() + make_interval(secs => $2) where id = $1 and not answered`

@@ -48,7 +48,7 @@ func (s *Server) registerEpochWrite(w http.ResponseWriter, r *http.Request, info
 	start := s.clock.Now()
 	ctx, end := s.grantReads(r.Context())
 	defer end()
-	registration, err := s.grants.RegisterEpochWrite(ctx, info.grant)
+	id, err := s.grants.RegisterEpochWrite(ctx, info.grant)
 	var refusal *epochfence.Refusal
 	switch {
 	case errors.As(err, &refusal) && refusal.Code == epochfence.StaleEpoch:
@@ -60,7 +60,7 @@ func (s *Server) registerEpochWrite(w http.ResponseWriter, r *http.Request, info
 		return nil, false
 	}
 	return &epochWrite{
-		s: s, grant: info.grant, id: registration.ID, deadline: start.Add(epochfence.CutAfter), stopped: make(chan struct{}),
+		s: s, grant: info.grant, id: id, deadline: start.Add(epochfence.CutAfter), stopped: make(chan struct{}),
 		why: &cutCall{http.StatusGatewayTimeout, codeEpochWriteCut, "this write of Legion epoch " + info.grant.Epoch.String() +
 			" was cut at its deadline, " + strconv.Itoa(int(epochfence.CutAfter/time.Second)) + " s after its registration or its last renewal, before its service answered: it may have reached the service, so whether it took effect there is unknown"},
 	}, true

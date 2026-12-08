@@ -130,7 +130,7 @@ func (g *rolledGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder st
 }
 func (g *rolledGrants) AirlockRules() proxyrules.Rules { return g.machine.Load().AirlockRules() }
 
-func (g *rolledGrants) RegisterEpochWrite(ctx context.Context, grant requests.AirlockConnection) (epochfence.Registration, error) {
+func (g *rolledGrants) RegisterEpochWrite(ctx context.Context, grant requests.AirlockConnection) (string, error) {
 	if before := g.beforeRegistration.Load(); before != nil {
 		(*before)()
 	}

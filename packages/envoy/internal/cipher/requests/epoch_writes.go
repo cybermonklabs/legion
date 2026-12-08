@@ -7,9 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 )
 
-func (m *Machine) RegisterEpochWrite(ctx context.Context, conn AirlockConnection) (epochfence.Registration, error) {
+func (m *Machine) RegisterEpochWrite(ctx context.Context, conn AirlockConnection) (string, error) {
 	if conn.Epoch == nil {
-		return epochfence.Registration{}, fmt.Errorf("requests: grant %s was made at no Legion epoch, so no write of it registers", conn.GrantID)
+		return "", fmt.Errorf("requests: grant %s was made at no Legion epoch, so no write of it registers", conn.GrantID)
 	}
 	return epochfence.Register(ctx, m.Store.Pool, conn.GrantID, conn.Account, *conn.Epoch)
 }

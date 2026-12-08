@@ -26,7 +26,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
@@ -104,10 +103,10 @@ func (gcpAirlockGrant) AirlockRules() proxyrules.Rules {
 	}
 }
 
-// RegisterEpochWrite, RenewEpochWrite and EndEpochWrite answer a zero registration and no error:
-// the one grant above carries no Legion epoch, so the proxy registers none of its writes.
-func (gcpAirlockGrant) RegisterEpochWrite(context.Context, requests.AirlockConnection) (epochfence.Registration, error) {
-	return epochfence.Registration{}, nil
+// RegisterEpochWrite, RenewEpochWrite and EndEpochWrite answer zero values and no error: the one
+// grant above carries no Legion epoch, so the proxy registers none of its writes.
+func (gcpAirlockGrant) RegisterEpochWrite(context.Context, requests.AirlockConnection) (string, error) {
+	return "", nil
 }
 
 func (gcpAirlockGrant) RenewEpochWrite(context.Context, string, requests.AirlockConnection) (bool, error) {
