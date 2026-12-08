@@ -9,4 +9,5 @@ GATE = harness("ci_tools_proof_test", "Test the tool fallback rig", f"{SCRIPTS}/
                   "rows .github/actions/install-mise installs, and `.github/scripts/ci-tools-proof.test.sh#disposable_tree` "
                   "copies the actual lock into each disposable tree"),
     (".github/actions/install-model-tools/install.sh", "the pairing-refusal control runs the actual installer in a disposable checkout"),
+    (f"{SCRIPTS}/mirror-ci-tools.sh", "the named registry case drives the real copier; the roundtrip argument cases substitute only a local copier stand-in"),
 ])

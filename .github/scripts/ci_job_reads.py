@@ -2947,6 +2947,7 @@ TC_LINKS_STEP = "Check no command or self-starting test binary links testcontain
 COPY_STEP = "Copy every image the package does not hold"
 PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
 TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
+TOOL_ROUNDTRIP_STEP = "Prove an owned tool layer through the registry and both consumers"
 # The steps of the tool-fallback job the reads below cite. The job is one long drive of
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.
 TOOL_BASE_STEP = "Find main's commit under this merge group"

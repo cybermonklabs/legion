@@ -1,7 +1,5 @@
-# The ci-images job: the image copy, the package mode of the image gate, which reads
-# ghcr.io, and the tool copy, which fills the second source of every tool install. These are
-# the files that decide what those three steps do. The image gate's tree mode is a step of
-# lint, which runs on every change, and no filter gates it.
+# The ci-images job copies images and tools, checks the image package and proves an owned
+# tool layer through the actual registry route. The image gate's tree mode is a lint step.
 GATE = gate("ci_images", "ci-images", reads=reads(
     (".github/ci-images.yaml", f"{at('ci-images', COPY_STEP)} copies the rows it holds, and "
                                f"{at('ci-images', PACKAGE_STEP)} reads each row's digest"),
@@ -22,5 +20,8 @@ GATE = gate("ci_images", "ci-images", reads=reads(
     (".github/scripts/ci-tools.sh", f"{at('ci-images', TOOL_COPY_STEP)}: the filler reads a row's fields and "
                                     "its seams the way that helper does, and the copy it fills is what the "
                                     "helper then reads"),
+    (".github/scripts/ci-tools-proof.sh", f"{at('ci-images', TOOL_ROUNDTRIP_STEP)} runs its registry-roundtrip verb"),
+    (EDITED_MIGRATIONS_BASE, f"{at('ci-images', TOOL_ROUNDTRIP_STEP)} obtains the base consumer through this helper"),
+    (".github/scripts/fetch-depth-if-shallow.sh", f"{at('ci-images', TOOL_ROUNDTRIP_STEP)}: the comparison-base helper fetches only the history it needs"),
     (".github/actions/install-crane/**", at("ci-images", "./.github/actions/install-crane")),
 ))

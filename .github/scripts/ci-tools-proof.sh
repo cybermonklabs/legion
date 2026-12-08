@@ -3,11 +3,9 @@
 # proof that every tool install of this repository reads the second source .github/ci-tools.yaml
 # names when the first source does not serve the bytes, and that no unverified byte is ever
 # installed (dispatch://INFRA-1873).
-# Those two jobs are this script's only callers, and it is this script's own exercise: every
-# verb below either prints a reading a job is judged on or refuses the job itself, so a rig that
-# misbehaves is a job that fails, and both jobs run on every change that touches what they prove
-# (the `tool_fallback` filter of the `changes` job names this file among them, and that one
-# filter selects both jobs).
+# The tool-fallback jobs drive installations; ci-images also runs `registry-roundtrip` after
+# the tool copier. The standalone `registry` proof is a named before-merge check, not a CI
+# test-job pass. Its harness skips that case alone unless CI_TOOLS_PROOF_REGISTRY_BINARY is set.
 # A second source nothing exercises rots, and this repository's own principle is that testing
 # means booting and running it, so the rig is part of the proof rather than a test beside it.
 #
@@ -421,6 +419,41 @@
 #       records it writes itself and records `record` wrote: those prove the comparison, and no
 #       install.
 #
+#   registry --registry-binary <path> [--base-helper <path> | --base-ref <commit>]
+#       Runs the complete copier state matrix against CNCF Distribution v3.0.0 on loopback.
+#       The supplied Linux executable is checked before execution. Nothing is downloaded:
+#       ORAS 1.4.0 must already be on PATH. The copier still prepares its own verified ORAS
+#       from a fixture archive containing that executable; a PATH sentinel refuses a bypass.
+#       Distribution owns uploads, blobs, manifests, tags, storage and reads. A thin front
+#       supplies a dummy token and explicit transport faults only. Missing-state faults use
+#       DELETE on owned fixtures. Bad-byte faults change only an owned blob's actual data
+#       file in the disposable store, under its original digest. No production address is used.
+#       Each run keeps its evidence in a unique directory under RUNNER_TEMP (else TMPDIR).
+#       Request records omit query strings, authorization values and upload-state grants.
+#       The front and the owned-data-file fault are residual test orchestration, not a registry
+#       implementation or evidence of production authentication behavior.
+#       Executable SHA-256: linux/amd64
+#       7e293ee23c59f5f0e5ba162e483af1ce1bca074891d769302bd2cffefbe4363b;
+#       linux/arm64 8d39d27666a181c4bd6078e0c2eb0d496af54186e72719dd10b622710f6c09ef.
+#       Provenance only: distribution/distribution v3.0.0 release archives
+#       registry_3.0.0_linux_amd64.tar.gz:
+#       61c9a2c0d5981a78482025b6b69728521fbc78506d68b223d4a2eb825de5ca3d;
+#       registry_3.0.0_linux_arm64.tar.gz:
+#       6c2ee1d135626fa42e0d6fb66a0e0f42e22439e5050087d04f4c5ff53655892e.
+#
+#   registry-roundtrip [--base-helper <path> | --base-ref <commit>]
+#       Runs the delivered copier through ci-images' existing packages-write credential route,
+#       then compares the owned probe's exact bytes, digest and layer descriptor through the
+#       delivered and base consumers and HEADs its tag. It leaves one unique probe version per
+#       run; it requests no deletion grant and never overwrites a production tool tag.
+#       The temporary manifest has only the unique probe and the real pinned bootstrap row.
+#       Only that temporary bootstrap row uses a coherent non-OCI second source, so the copier
+#       prepares ORAS normally but reports that row as needing no copy.
+#       The verb never reads or records the push credential; only the copier consumes it.
+#       A base helper may be supplied explicitly. Otherwise git show reads the merge base;
+#       in CI the existing edited-migrations-base.sh fetches only the history the comparison
+#       needs. A missing base or unsupported base consumer is a refusal, not a claimed pass.
+#
 # HOW `--expect-source` IS READ.
 # A composite action writes its refusal to the job's log, and no later step can read that log, so
 # the source a refusal named is read from what the origin served instead.
@@ -477,8 +510,8 @@
 # a record written of one names a caller no tuple names, such as
 # .github/scripts/tool-fallback-package-blobs.sh, so it is rejected as `wrong-tuple`.
 #
-# Everything this script writes lives under $RUNNER_TEMP/ci-tools-proof/ (under $TMPDIR off a
-# runner), so one directory holds the whole rig and the job's own temporary files are elsewhere.
+# Installation verbs write under $RUNNER_TEMP/ci-tools-proof/ (under $TMPDIR off a runner).
+# Registry proofs keep a unique evidence directory beside it, printed at the start of each run.
 #
 # Run from anywhere; the repository root is derived from this script's own path.
 set -euo pipefail
@@ -2879,9 +2912,763 @@ model_consumer_control() {
   rm -rf -- "$fixture"
 }
 
+# ---------------------------------------------------------------- registry proofs
+
+registry_proof() {
+  local mode=$1 binary="" base_helper="" base_ref=""
+  shift
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --registry-binary | --base-helper | --base-ref)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || die "$mode: $1 needs a value"
+        case $1 in
+          --registry-binary) [ "$mode" = registry ] || die "$mode takes no --registry-binary"; binary=$2 ;;
+          --base-helper) base_helper=$2 ;;
+          --base-ref) base_ref=$2 ;;
+        esac
+        shift 2 ;;
+      *) die "$mode: unknown argument '$1'" ;;
+    esac
+  done
+  [ -z "$base_helper" ] || [ -z "$base_ref" ] || die "$mode: choose --base-helper or --base-ref"
+  if [ "$mode" = registry ]; then
+    [ -n "$binary" ] && [ -f "$binary" ] && [ -x "$binary" ] ||
+      die "registry: --registry-binary must name the prepared Distribution v3.0.0 executable"
+    local expected actual
+    case "$(uname -s)/$(uname -m)" in
+      Linux/x86_64) expected=7e293ee23c59f5f0e5ba162e483af1ce1bca074891d769302bd2cffefbe4363b ;;
+      Linux/aarch64 | Linux/arm64) expected=8d39d27666a181c4bd6078e0c2eb0d496af54186e72719dd10b622710f6c09ef ;;
+      *) die "registry: no pinned executable for this platform" ;;
+    esac
+    actual=$(sha256sum -- "$binary"); actual=${actual%% *}
+    [ "$actual" = "$expected" ] || die "registry: executable SHA-256 mismatch; expected $expected, read $actual; nothing executed"
+    binary=$(realpath "$binary")
+  else
+    [ -n "${GITHUB_ACTOR:-}" ] && [ -n "${GITHUB_TOKEN:-}" ] ||
+      die "registry-roundtrip requires ci-images' existing GITHUB_ACTOR and GITHUB_TOKEN route"
+    [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]] ||
+      die "registry-roundtrip requires numeric GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
+  fi
+  python3 - "$root" "$mode" "$binary" "$base_helper" "$base_ref" <<'PY'
+import base64
+import hashlib
+import http.client
+import http.server
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import urllib.parse
+import uuid
+import yaml
+
+root, mode, binary, base_helper, base_ref = sys.argv[1:]
+root = Path(root)
+scripts = root / ".github/scripts"
+evidence = Path(tempfile.mkdtemp(prefix=mode + ".", dir=os.environ.get("RUNNER_TEMP") or
+                               os.environ.get("TMPDIR") or "/tmp"))
+print(f"{mode}: evidence={evidence}", flush=True)
+manifest_path = Path(os.environ.get("CI_TOOLS_MANIFEST", root / ".github/ci-tools.yaml"))
+document = yaml.safe_load(manifest_path.read_text())
+oras_row = "oras-aarch64" if os.uname().machine in ("aarch64", "arm64") else "oras"
+bootstrap = next(row.copy() for row in document["tools"] if row["name"] == oras_row)
+helper = scripts / "ci-tools.sh"
+copier = scripts / "mirror-ci-tools.sh"
+servers, threads = [], []
+registry_process = None
+failures = []
+requests = []
+phase = "preparation"
+fault = {}
+assets = {}
+canaries = []
+local = mode == "registry"
+package = "example/registry-proof/ci" if local else document["registry"].split("/", 1)[1]
+registry = "ghcr.io/" + package if local else document["registry"]
+front_base = ""
+observed_clients = set()
+backend_port = None
+store = evidence / "store"
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+def safe(text):
+    # Signed query strings, including Distribution's upload state, are never evidence.
+    text = re.sub(r"(https?://[^\s?\"']+)\?[^\s\"']*", r"\1?<query-omitted>", text)
+    for value in canaries:
+        text = text.replace(value, "<credential-omitted>")
+    return text
+
+def save(path, text):
+    leaked = any(value in text for value in canaries)
+    (evidence / path).write_text(safe(text))
+    require(not leaked, "credential canary reached " + str(path))
+
+def command(args, env=None, cwd=root):
+    result = subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    return result.returncode, result.stdout
+
+def shell(source, body, args=(), env=None):
+    return command(["bash", "-c", 'source "$1"; shift; ' + body,
+                    "registry-proof", str(source), *map(str, args)], env)
+
+def anonymous(env):
+    env = env.copy()
+    env.pop("GITHUB_TOKEN", None)
+    env.pop("GITHUB_ACTOR", None)
+    return env
+
+def base_consumer():
+    if base_helper:
+        source = Path(base_helper).resolve()
+        require(source.is_file(), "base helper is missing")
+        text = source.read_text()
+        identity = str(source)
+    else:
+        ref = base_ref
+        if not ref:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                code, ref = command(["bash", str(scripts / "edited-migrations-base.sh")])
+                require(code == 0, "could not fetch the CI comparison base: " + safe(ref))
+                ref = ref.strip().splitlines()[-1]
+            else:
+                code, ref = command(["git", "merge-base", "HEAD", "origin/main"])
+                require(code == 0, "base unavailable; supply --base-helper or --base-ref")
+                ref = ref.strip()
+        code, merge = command(["git", "merge-base", "HEAD", ref])
+        require(code == 0, "cannot resolve comparison merge base")
+        identity = merge.strip()
+        code, text = command(["git", "show", identity + ":.github/scripts/ci-tools.sh"])
+        require(code == 0, "base consumer unavailable; supply --base-helper")
+    require("ci_tools_fetch_fallback()" in text, "base has no supported fallback interface")
+    target = evidence / "base-ci-tools.sh"
+    target.write_text(text)
+    (evidence / "base-identity").write_text(identity + "\n")
+    return target
+
+def record(method, path, status, headers, response, source="front"):
+    item = dict(phase=phase, source=source, method=method, path=urllib.parse.urlsplit(path).path,
+                status=status, authorization=bool(headers.get("Authorization")),
+                digest=response.get("Docker-Content-Digest", ""),
+                media=response.get("Content-Type", ""))
+    if "Location" in response:
+        try:
+            location = urllib.parse.urlsplit(response["Location"])
+            item["location"] = ("absolute" if location.netloc else "relative")
+            item["location_query"] = bool(location.query)
+        except ValueError:
+            item["location"] = "malformed"
+    requests.append(item)
+    with (evidence / "requests.jsonl").open("a") as output:
+        output.write(json.dumps(item, sort_keys=True) + "\n")
+
+def backend(method, path, body=b"", headers=None):
+    connection = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=10)
+    connection.request(method, path, body, headers or {})
+    response = connection.getresponse()
+    result = response.status, dict(response.getheaders()), response.read()
+    connection.close()
+    return result
+
+class Front(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def body(self):
+        if self.headers.get("Transfer-Encoding", "").lower() != "chunked":
+            return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        # Preserve chunk framing as well as bytes when forwarding an upload.
+        parts = []
+        while True:
+            line = self.rfile.readline()
+            parts.append(line)
+            size = int(line.split(b";", 1)[0], 16)
+            if not size:
+                while True:
+                    trailer = self.rfile.readline()
+                    parts.append(trailer)
+                    if trailer == b"\r\n":
+                        return b"".join(parts)
+            parts.append(self.rfile.read(size + 2))
+
+    def handle_request(self):
+        path = urllib.parse.urlsplit(self.path).path
+        body = self.body()
+        if local and path == "/token":
+            data = json.dumps({"token": dummy_pull}).encode()
+            status, headers = 200, {"Content-Type": "application/json", "Content-Length": str(len(data))}
+        elif path in assets:
+            value = assets[path]
+            status, data = (404, b"") if value is None else (200, value)
+            headers = {"Content-Length": str(len(data))}
+        elif local and path.startswith("/v2/"):
+            matched = (fault.get("method") == self.command and
+                       re.search(fault.get("path", r"(?!)"), path))
+            if matched and fault.get("status") == "disconnect":
+                record(self.command, self.path, 0, self.headers, {})
+                self.close_connection = True
+                return
+            if matched and fault.get("status") == "malformed":
+                record(self.command, self.path, 0, self.headers, {})
+                self.wfile.write(b"not an HTTP response\r\n\r\n")
+                self.close_connection = True
+                return
+            if matched and isinstance(fault.get("status"), int):
+                status, headers, data = fault["status"], {"Content-Length": "0"}, b""
+            else:
+                connection = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=10)
+                connection.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
+                for key, value in self.headers.items():
+                    connection.putheader(key, value)
+                connection.endheaders(body)
+                response = connection.getresponse()
+                status, headers, data = response.status, dict(response.getheaders()), response.read()
+                connection.close()
+                if matched and fault.get("location") and status == 202:
+                    headers["Location"] = "http://[invalid"
+                if (fault.get("delete_after") == path and self.command == "PUT" and status == 201):
+                    digest = json.loads(body)["layers"][0]["digest"]
+                    deletion = "/v2/" + package + "/blobs/" + digest
+                    deleted, dh, _ = backend("DELETE", deletion)
+                    record("DELETE", deletion, deleted, {}, dh, "owned-fault")
+                    require(deleted == 202, "post-fill owned blob deletion failed")
+                    fault.pop("delete_after")
+        else:
+            status, headers, data = 404, {"Content-Length": "0"}, b""
+        record(self.command, self.path, status, self.headers, headers,
+               "front" if local else "fixture-origin")
+        self.send_response(status)
+        for key, value in headers.items():
+            if key.lower() not in ("connection", "transfer-encoding", "server", "date"):
+                self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    do_GET = do_HEAD = do_POST = do_PATCH = do_PUT = do_DELETE = handle_request
+
+def start_front():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Front)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    servers.append(server)
+    return "http://127.0.0.1:" + str(server.server_port)
+
+def api(method, path, body=None):
+    connection = http.client.HTTPConnection(urllib.parse.urlsplit(front_base).netloc, timeout=10)
+    connection.request(method, "/v2/" + package + path, body,
+                       {"Accept": "application/vnd.oci.image.manifest.v1+json"})
+    response = connection.getresponse()
+    result = response.status, dict(response.getheaders()), response.read()
+    connection.close()
+    return result
+
+def row(name, member=False):
+    data = ("unique disposable registry payload " + name + " " + uuid.uuid4().hex + "\n").encode()
+    title = "probe" if member else name + ".tar.gz"
+    url = bootstrap["primary"].rsplit("/", 1)[0] + "/" + name + ".tar.gz"
+    value = data
+    if member:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            entry = tarfile.TarInfo("bin/probe")
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+        value = buffer.getvalue()
+    assets[urllib.parse.urlsplit(url).path] = value
+    result = dict(name=name, version="1.0.0", digest=sha(data),
+                  digest_of="unique disposable probe payload", primary_source="github-release",
+                  primary=url, primary_digest="", primary_digest_of="", primary_member="",
+                  second_source="ghcr-mirror", max_time=5, mirror_from=url,
+                  mirror_member="bin/probe" if member else "")
+    return result, data, title
+
+def tag(row):
+    return "tool-" + row["name"] + "-" + row["version"] + "-" + row["digest"][:8]
+
+def write_manifest(rows):
+    path = evidence / ("manifest-" + phase + ".yaml")
+    path.write_text(yaml.safe_dump(dict(registry=registry, tools=rows), sort_keys=False))
+    return path
+
+def run_copier(rows):
+    env = run_env.copy()
+    env["CI_TOOLS_MANIFEST"] = str(write_manifest(rows))
+    start = len(requests)
+    then = time.monotonic()
+    process = subprocess.Popen(["bash", str(copier)], cwd=root, env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    stopped = threading.Event()
+    argv_leaks = []
+    def audit_children():
+        seen = set()
+        def visit(pid):
+            try:
+                arguments = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+                arguments = [arg.decode(errors="replace") for arg in arguments if arg]
+                if arguments and Path(arguments[0]).name in ("curl", "oras"):
+                    key = (pid, tuple(arguments))
+                    if key not in seen:
+                        seen.add(key)
+                        observed_clients.add(Path(arguments[0]).name)
+                        text = json.dumps(dict(phase=phase, argv=arguments))
+                        if any(value in text for value in canaries):
+                            argv_leaks.append("credential canary reached client argv")
+                        with (evidence / "clients.jsonl").open("a") as handle:
+                            handle.write(safe(text) + "\n")
+                children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+                for child in children:
+                    visit(int(child))
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                pass
+        while not stopped.is_set():
+            visit(process.pid)
+            stopped.wait(0.01)
+    auditor = threading.Thread(target=audit_children, daemon=True) if local else None
+    if auditor:
+        auditor.start()
+    output, _ = process.communicate()
+    code = process.returncode
+    stopped.set()
+    if auditor:
+        auditor.join()
+    require(not argv_leaks, "; ".join(argv_leaks))
+    save(phase + ".copier.log", output)
+    with (evidence / "timings.jsonl").open("a") as handle:
+        handle.write(json.dumps(dict(phase=phase, seconds=round(time.monotonic() - then, 3),
+                                    exit=code)) + "\n")
+    return code, output, requests[start:]
+
+def no_write(records):
+    return not any(r["method"] in ("POST", "PATCH", "PUT", "DELETE") for r in records)
+
+def no_source(records, target=None):
+    return not any(r["method"] == "GET" and
+                   (r["path"] == urllib.parse.urlsplit(target["mirror_from"]).path if target else
+                    not r["path"].startswith(("/v2/", "/token"))) for r in records)
+
+def filled(target):
+    code, output, records = run_copier([target, bootstrap])
+    require(code == 0 and "filled " + target["name"] + " " in output,
+            "initial fill did not succeed: " + safe(output))
+    require(any(r["method"] == "HEAD" and r["path"].endswith("/blobs/sha256:" + target["digest"]) and
+                r["status"] == 200 for r in records), "no successful post-fill HEAD")
+    return output, records
+
+def consumers(target, data, title, base):
+    env = anonymous(run_env)
+    env["CI_TOOLS_MANIFEST"] = str(write_manifest([target, bootstrap]))
+    for label, source in (("delivered", helper), ("base", base)):
+        destination = evidence / (phase + "." + label + ".payload")
+        code, output = shell(source, 'ci_tools_fetch_fallback "$1" "$2"',
+                             (target["name"], destination), env)
+        save(phase + "." + label + ".log", output)
+        require(code == 0 and destination.read_bytes() == data and sha(destination.read_bytes()) == target["digest"],
+                label + " consumer bytes/digest mismatch")
+    if local:
+        status, headers, body = api("GET", "/manifests/" + tag(target))
+        require(status == 200, "published tag cannot be read")
+    else:
+        # The delivered read transport holds the bearer to the initial request. Store grants
+        # are not recorded.
+        code, output = shell(helper, '''
+token=$(ci_tools_ghcr_token) || exit
+url=$(ci_tools_registry_url) || exit
+printf 'Authorization: Bearer %s' "$token" |
+  ci_tools__curl_held "$2" 60 "$url/manifests/$1" -H @- -H 'Accept: application/vnd.oci.image.manifest.v1+json'
+''', (tag(target), evidence / "published-manifest.json"), env)
+        save("manifest-read.log", output)
+        require(code == 0 and output.strip().split(" ", 1)[0] == "200", "manifest GET did not answer 200")
+        body = (evidence / "published-manifest.json").read_bytes()
+        status, headers = 200, {}
+    actual = json.loads(body)
+    require(actual["mediaType"] == "application/vnd.oci.image.manifest.v1+json", "wrong manifest media type")
+    require(len(actual["layers"]) == 1, "expected exactly one layer")
+    layer = actual["layers"][0]
+    media = "application/octet-stream" if target["mirror_member"] else "application/vnd.oci.image.layer.v1.tar+gzip"
+    require((layer["digest"], layer["size"], layer["mediaType"],
+             layer["annotations"]["org.opencontainers.image.title"]) ==
+            ("sha256:" + target["digest"], len(data), media, title), "layer descriptor mismatch")
+    save(phase + ".published-manifest.json", body.decode())
+    save(phase + ".layer.json", json.dumps(layer, sort_keys=True) + "\n")
+    code, output = shell(helper, '''
+headers=$(mktemp) || exit
+trap 'rm -f "$headers"' EXIT
+token=$(ci_tools_ghcr_token) || exit
+url=$(ci_tools_registry_url) || exit
+ci_tools_registry_head "$token" "$headers" "$url/manifests/$1" -H 'Accept: application/vnd.oci.image.manifest.v1+json'
+python3 - "$headers" <<'HEADERS'
+import sys
+for line in open(sys.argv[1]):
+    key, _, value = line.partition(":")
+    if key.lower() in ("docker-content-digest", "content-type"):
+        print(key.lower() + ": " + value.strip())
+HEADERS
+''', (tag(target),), env)
+    save(phase + ".tag-head.log", output)
+    require(code == 0 and output.splitlines()[0] == "200", "tag HEAD did not answer 200")
+    require("docker-content-digest: sha256:" + sha(body) in output and
+            "content-type: application/vnd.oci.image.manifest.v1+json" in output, "tag HEAD descriptor mismatch")
+    print(f"readback tag={tag(target)} GET=200 HEAD=200 manifest=sha256:{sha(body)} layer=sha256:{target['digest']} "
+          f"bytes={len(data)} media={media} title={title} delivered=exact base=exact", flush=True)
+
+def corrupt(target):
+    digest = target["digest"]
+    file = store / "docker/registry/v2/blobs/sha256" / digest[:2] / digest / "data"
+    data = file.read_bytes()
+    file.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+
+def outcome(name, state, action):
+    global phase
+    phase = name
+    try:
+        line = action()
+        print(f"{name} state={state} copier={safe(line)!r} PASS", flush=True)
+    except Exception as error:
+        failures.append(name)
+        print(f"{name} state={state} FAIL: {safe(str(error))}", flush=True)
+    finally:
+        fault.clear()
+
+try:
+    base = base_consumer()
+    run_env = os.environ.copy()
+    for key in ("CI_TOOLS_GHCR_BASE", "CI_TOOLS_GITHUB_BASE", "CI_TOOLS_REDIRECT_HTTP"):
+        run_env.pop(key, None)
+    if local:
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            run_env.pop(key, None)
+        run_env.update(NO_PROXY="*", no_proxy="*")
+        real_oras = shutil.which("oras")
+        require(real_oras is not None, "registry needs prepared ORAS 1.4.0 on PATH")
+        code, version = command([real_oras, "version"])
+        require(code == 0 and re.search(r"^Version:\s+1\.4\.0$", version, re.M), "registry needs ORAS 1.4.0")
+        save("oras-version", version)
+        dummy_secret = "probe-secret-" + uuid.uuid4().hex
+        dummy_pull = "probe-pull-" + uuid.uuid4().hex
+        canaries = [dummy_secret, dummy_pull, base64.b64encode(("probe:" + dummy_secret).encode()).decode()]
+        run_env.update({"GITHUB_ACTOR": "probe", "GITHUB_TOKEN": dummy_secret})
+        config = evidence / "registry.yaml"
+        config.write_text(yaml.safe_dump(dict(version=0.1,
+            log=dict(level="info", accesslog=dict(disabled=True)),
+            storage=dict(filesystem=dict(rootdirectory=str(store)), delete=dict(enabled=True)),
+            http=dict(addr="127.0.0.1:0"))))
+        registry_process = subprocess.Popen([binary, "serve", str(config)], stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, env=dict(anonymous(run_env), OTEL_TRACES_EXPORTER="none"))
+        ready = threading.Event()
+        def registry_log():
+            global backend_port
+            for line in registry_process.stdout:
+                match = re.search(r"listening on 127\.0\.0\.1:(\d+)", line)
+                if match:
+                    backend_port = int(match[1])
+                    (evidence / "registry-startup.log").write_text("Distribution v3.0.0 " + match[0] + "\n")
+                    ready.set()
+        thread = threading.Thread(target=registry_log, daemon=True)
+        thread.start()
+        threads.append(thread)
+        require(ready.wait(10), "Distribution did not listen within 10 seconds")
+        print("serving: pinned Distribution v3.0.0 process, filesystem store, loopback fault/token front", flush=True)
+        archive = evidence / "oras.tar.gz"
+        with tarfile.open(archive, "w:gz") as handle:
+            handle.add(real_oras, arcname="oras")
+        bootstrap.update(digest=sha(archive.read_bytes()), primary_digest="", primary_digest_of="",
+                         primary_member="", digest_of="disposable archive of prepared ORAS 1.4.0")
+        assets[urllib.parse.urlsplit(bootstrap["primary"]).path] = archive.read_bytes()
+        # Record argv for the same canary check as the copier harness. Only the loopback
+        # proof uses this wrapper; real registry grants never enter an argv evidence file.
+        bin_dir = evidence / "bin"
+        bin_dir.mkdir()
+        curl = shutil.which("curl")
+        (bin_dir / "curl").write_text("#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" >> " +
+            "'" + str(evidence / "curl.argv") + "'\nexec '" + curl + "' \"$@\" --retry-max-time 1\n")
+        (bin_dir / "oras").write_text("#!/usr/bin/env bash\nexit 97\n")
+        for file in bin_dir.iterdir():
+            file.chmod(0o755)
+        run_env["PATH"] = str(bin_dir) + ":" + run_env["PATH"]
+    else:
+        # Stage with the real row before applying the origin seam, through the fetch helper's
+        # own primary-then-copy sequence and digest check, so a release-host outage does not
+        # fail this proof. Preserve every primary field and digest in the temporary manifest.
+        archive = evidence / "oras.tar.gz"
+        code, output = shell(helper, 'ci_tools_fetch "$1" "$2"',
+                             (oras_row, archive), anonymous(run_env))
+        save("bootstrap-preparation.log", output)
+        require(code == 0, "pinned bootstrap archive preparation failed")
+        assets[urllib.parse.urlsplit(bootstrap["primary"]).path] = archive.read_bytes()
+    bootstrap.update(second_source="github-release", second_url=bootstrap["primary"],
+                     second_member=bootstrap.get("primary_member", ""))
+    bootstrap.pop("mirror_from", None)
+    bootstrap.pop("mirror_member", None)
+    front_base = start_front()
+    run_env["CI_TOOLS_GITHUB_BASE"] = front_base
+    if local:
+        run_env.update(CI_TOOLS_GHCR_BASE=front_base, CI_TOOLS_REDIRECT_HTTP="1")
+    home = evidence / "home"
+    home.mkdir()
+    run_env.update(HOME=str(home), RUNNER_TEMP=str(evidence), TMPDIR=str(evidence))
+    if not local:
+        phase = "registry-roundtrip"
+        name = "probe-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"] + "-" + uuid.uuid4().hex[:12]
+        probe, data, title = row(name)
+        code, output, _ = run_copier([probe, bootstrap])
+        require(code == 0 and "filled " + name + " " in output and
+                "none " + oras_row + " needs no copy" in output, "owned probe was not filled")
+        print(safe(output), end="", flush=True)
+        consumers(probe, data, title, base)
+        print("registry-roundtrip PASS; one owned probe version retained; no deletion requested", flush=True)
+    else:
+        # Seed all held states through the delivered copier, never by constructing a manifest.
+        def held_case():
+            global phase
+            target, data, title = row("held")
+            phase = "seed-held"
+            filled(target)
+            phase = "M-held"
+            code, output, records = run_copier([target, bootstrap])
+            require(code == 0 and "held held " in output and no_write(records) and no_source(records),
+                    "held row fetched or wrote")
+            return next(line for line in output.splitlines() if line.startswith("held "))
+        outcome("M-held", "200/200", held_case)
+
+        def repair_case():
+            global phase
+            target, data, title = row("repair")
+            phase = "seed-repair"
+            filled(target)
+            # Seed ORAS's own copy as well: during repair even its primary is unavailable,
+            # and its empty fixture primary goes straight to the verified registry copy.
+            copied_oras = bootstrap.copy()
+            copied_oras.update(second_source="ghcr-mirror", mirror_from=bootstrap["primary"], mirror_member="")
+            copied_oras.pop("second_url")
+            copied_oras.pop("second_member")
+            phase = "seed-repair-oras"
+            seeded, seeded_output, _ = run_copier([copied_oras])
+            require(seeded == 0 and "filled " + oras_row in seeded_output, "could not seed ORAS's own copy")
+            copied_oras["primary"] = ""
+            require(api("DELETE", "/manifests/" + tag(target))[0] == 202, "tag deletion failed")
+            assets[urllib.parse.urlsplit(target["mirror_from"]).path] = None
+            oras_path = urllib.parse.urlsplit(bootstrap["primary"]).path
+            assets[oras_path] = None
+            phase = "M-tag-repair"
+            try:
+                code, output, records = run_copier([target, copied_oras])
+                require(code == 0 and "held repair " in output and no_source(records),
+                        "tag repair depended on upstream or failed")
+                require(any(r["method"] == "GET" and r["path"].endswith("/blobs/sha256:" + target["digest"])
+                            for r in records), "held bytes were not read")
+                require("ghcr-mirror served the bytes" in output, "ORAS was not prepared from its verified copy")
+                consumers(target, data, title, base)
+                return next(line for line in output.splitlines() if line.startswith("held "))
+            finally:
+                assets[oras_path] = archive.read_bytes()
+                require(api("DELETE", "/manifests/" + tag(copied_oras))[0] == 202, "owned ORAS tag deletion failed")
+                require(api("DELETE", "/blobs/sha256:" + copied_oras["digest"])[0] == 202, "owned ORAS blob deletion failed")
+        outcome("M-tag-repair", "200/404 upstream unavailable", repair_case)
+
+        def missing_case():
+            global phase
+            target, _, _ = row("missing")
+            phase = "seed-missing"
+            filled(target)
+            require(api("DELETE", "/blobs/sha256:" + target["digest"])[0] == 202, "blob deletion failed")
+            phase = "M-missing"
+            code, output, records = run_copier([target, bootstrap])
+            require(code != 0 and "holds no blob" in output and no_write(records) and no_source(records),
+                    "missing blob behind tag accepted or refilled")
+            return output.strip().splitlines()[-1]
+        outcome("M-missing", "404/200", missing_case)
+
+        def cold_case(bootstrap_cold=False):
+            global phase
+            target, _, _ = row("cold-bootstrap" if bootstrap_cold else "cold")
+            assets[urllib.parse.urlsplit(target["mirror_from"]).path] = None
+            rows = [target]
+            if bootstrap_cold:
+                held, _, _ = row("bootstrap-held")
+                phase = "seed-bootstrap-held"
+                filled(held)
+                phase = "M-bootstrap-cold"
+                rows.insert(0, held)
+                cold_oras = bootstrap.copy()
+                cold_oras.update(second_source="ghcr-mirror", mirror_from=bootstrap["primary"], mirror_member="")
+                assets[urllib.parse.urlsplit(bootstrap["primary"]).path] = None
+                rows.append(cold_oras)
+            try:
+                code, output, records = run_copier(rows)
+                require(code == 0 and "cold " + target["name"] in output and "::warning::" in output and no_write(records),
+                        "cold run did not remain green without a push")
+                if bootstrap_cold:
+                    require("cold " + oras_row in output and "held bootstrap-held " in output and
+                            "served the bytes" not in output, "cold run prepared ORAS or lost the held row")
+                return next(line for line in output.splitlines() if line.startswith("cold "))
+            finally:
+                assets[urllib.parse.urlsplit(bootstrap["primary"]).path] = archive.read_bytes()
+        outcome("M-cold", "404/404 source unavailable", cold_case)
+        outcome("M-bootstrap-cold", "cold rows; no ORAS prepared", lambda: cold_case(True))
+
+        for member in (False, True):
+            def fill_case(member=member):
+                target, data, title = row("fill-member" if member else "fill-whole", member)
+                output, _ = filled(target)
+                consumers(target, data, title, base)
+                return next(line for line in output.splitlines() if line.startswith("filled "))
+            outcome("M-fill-member" if member else "M-fill-whole", "404/404", fill_case)
+
+        for kind in ("source", "member", "held"):
+            def bad_bytes_case(kind=kind):
+                global phase
+                target, _, _ = row("bad-" + kind, kind == "member")
+                if kind == "held":
+                    phase = "seed-bad-held"
+                    filled(target)
+                    require(api("DELETE", "/manifests/" + tag(target))[0] == 202, "tag deletion failed")
+                    corrupt(target)
+                    phase = "M-bad-bytes-held"
+                else:
+                    path = urllib.parse.urlsplit(target["mirror_from"]).path
+                    if kind == "member":
+                        with tarfile.open(fileobj=io.BytesIO(assets[path]), mode="r:gz") as handle:
+                            changed = handle.extractfile("bin/probe").read() + b"changed\n"
+                        buffer = io.BytesIO()
+                        with tarfile.open(fileobj=buffer, mode="w:gz") as handle:
+                            entry = tarfile.TarInfo("bin/probe")
+                            entry.size = len(changed)
+                            handle.addfile(entry, io.BytesIO(changed))
+                        assets[path] = buffer.getvalue()
+                    else:
+                        assets[path] = assets[path] + b"changed\n"
+                code, output, records = run_copier([target, bootstrap])
+                require(code != 0 and "not the pinned ones" in output and no_write(records),
+                        "bad bytes were not refused before publication")
+                return next(line for line in output.splitlines() if "not the pinned ones" in line)
+            outcome("M-bad-bytes-" + kind, "wrong " + kind + " bytes", bad_bytes_case)
+
+        for side in ("blob", "tag"):
+            for status in (401, 403, 429, 500, "disconnect", "malformed"):
+                def bad_state_case(side=side, status=status):
+                    target, _, _ = row("state-" + side + "-" + str(status))
+                    fault.update(method="HEAD", path="/blobs/" if side == "blob" else "/manifests/", status=status)
+                    code, output, records = run_copier([target, bootstrap])
+                    require(code != 0 and "a HEAD of " in output and no_write(records) and no_source(records),
+                            "unexpected state was accepted")
+                    return output.strip().splitlines()[-1]
+                outcome("M-bad-state-" + side + "-" + str(status), side + "=" + str(status), bad_state_case)
+
+        for kind in ("upload", "location", "manifest"):
+            def upload_case(kind=kind):
+                global phase
+                target, _, _ = row("refused-" + kind)
+                if kind == "upload":
+                    fault.update(method="POST", path="/blobs/uploads/", status=403)
+                elif kind == "location":
+                    fault.update(method="POST", path="/blobs/uploads/", location=True)
+                else:
+                    fault.update(method="PUT", path="/manifests/", status=403)
+                code, output, records = run_copier([target, bootstrap])
+                require(code != 0 and "oras push of " in output and "filled " + target["name"] not in output,
+                        "failed upload claimed a fill")
+                require(any(r["method"] in ("POST", "PUT") for r in records), "fault did not exercise an upload")
+                if kind == "manifest":
+                    fault.clear()
+                    phase = "M-upload-manifest-repair"
+                    repaired, repaired_output, repaired_records = run_copier([target, bootstrap])
+                    require(repaired == 0 and "held " + target["name"] in repaired_output and
+                            no_source(repaired_records, target), "partial manifest upload was not repaired from held bytes")
+                return output.strip().splitlines()[-1]
+            outcome("M-upload-" + kind, "deliberate " + kind + " fault", upload_case)
+
+        def readback_case():
+            target, _, _ = row("readback")
+            fault["delete_after"] = "/v2/" + package + "/manifests/" + tag(target)
+            code, output, records = run_copier([target, bootstrap])
+            require(code != 0 and "a defect of the fill" in output and
+                    "filled readback " not in output, "copier accepted post-fill absence (availability operation missing)")
+            require(any(r["source"] == "owned-fault" and r["status"] == 202 for r in records),
+                    "owned post-fill blob was not deleted")
+            return output.strip().splitlines()[-1]
+        outcome("M-readback", "actual blob deleted after manifest PUT", readback_case)
+
+        def none_case():
+            rows = []
+            for source in ("github-release", "npm", "pypi", "pulumi-releases", "helm-releases"):
+                target, _, _ = row("none-" + source)
+                target.update(second_source=source, second_url=target["primary"], second_member="")
+                if source == "npm":
+                    target.update(npm_package="example-probe/-/example-probe-1.0.0.tgz", npm_member="package/probe")
+                rows.append(target)
+            code, output, records = run_copier([*rows, bootstrap])
+            require(code == 0 and all("none " + target["name"] + " needs no copy" in output for target in rows) and
+                    no_write(records) and no_source(records) and
+                    not any(r["path"].startswith("/v2/") for r in records), "non-copy row accessed storage")
+            return " | ".join(line for line in output.splitlines() if line.startswith("none none-"))
+        outcome("M-none", "all five non-GHCR second sources", none_case)
+
+        def integrity_case():
+            global phase
+            target, data, title = row("consumer-integrity")
+            phase = "seed-consumer-integrity"
+            filled(target)
+            consumers(target, data, title, base)
+            corrupt(target)
+            phase = "M-consumer-integrity"
+            env = anonymous(run_env)
+            env["CI_TOOLS_MANIFEST"] = str(write_manifest([target, bootstrap]))
+            for label, source in (("delivered", helper), ("base", base)):
+                dest = evidence / ("corrupt-" + label)
+                code, output = shell(source, 'ci_tools_fetch_fallback "$1" "$2"', (target["name"], dest), env)
+                save(phase + "." + label + ".log", output)
+                require(code != 0 and not dest.exists() and "not the pinned ones" in output,
+                        label + " consumer accepted modified stored layer (digest check missing)")
+            return "delivered and base consumers refused modified actual stored layer"
+        outcome("M-consumer-integrity", "modified stored layer under original digest", integrity_case)
+
+        # Every captured surface is checked, including client argv, HOME and actual store.
+        require("oras" in observed_clients and "curl" in observed_clients, "client argv audit observed no real clients")
+        for file in evidence.rglob("*"):
+            if file.is_file():
+                content = file.read_bytes()
+                require(not any(value.encode() in content for value in canaries),
+                        "credential canary leaked to " + str(file.relative_to(evidence)))
+        print(f"registry: {len(failures)} failed matrix rows; evidence={evidence}", flush=True)
+    require(not failures, "failed rows: " + ", ".join(failures))
+except Exception as error:
+    print(f"{mode}: FAIL: {safe(str(error))}; evidence={evidence}", flush=True)
+    sys.exit(1)
+finally:
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+    if registry_process:
+        registry_process.terminate()
+        try:
+            registry_process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            registry_process.kill()
+            registry_process.wait()
+    for thread in threads:
+        thread.join(timeout=2)
+PY
+}
+
 verb=${1:-}
 [ "$#" -ge 1 ] ||
-  die "usage: $(basename "$0") <origin-start|stage|shorten-ladder|start-fault|stop-fault|probe|version-answers|refusals|installed-bun|installed-bunx|corrupt|flip-last-byte|payload-path|seed-mise-jj|mise-spec|take-mise-install|return-mise-install|hide-oci-clients|restore-oci-clients|held-member|record|model-tools|model-consumer-control|mask-avx2|unmask-avx2|installed-zsh|source-fault-start|source-fault-stop|install-bound|report|ladder-report|inventory|matrix-report> [argument…]"
+  die "usage: $(basename "$0") <origin-start|stage|shorten-ladder|start-fault|stop-fault|probe|version-answers|refusals|installed-bun|installed-bunx|corrupt|flip-last-byte|payload-path|seed-mise-jj|mise-spec|take-mise-install|return-mise-install|hide-oci-clients|restore-oci-clients|held-member|record|model-tools|model-consumer-control|mask-avx2|unmask-avx2|installed-zsh|source-fault-start|source-fault-stop|install-bound|report|ladder-report|inventory|matrix-report|registry|registry-roundtrip> [argument…]"
 shift
 case $verb in
   origin-start) origin_start "$@" ;;
@@ -2917,5 +3704,6 @@ case $verb in
   ladder-report) ladder_report "$@" ;;
   inventory) inventory "$@" ;;
   matrix-report) matrix_report "$@" ;;
+  registry | registry-roundtrip) registry_proof "$verb" "$@" ;;
   *) die "'$verb' is no verb of this rig; run it without arguments for the verb list" ;;
 esac

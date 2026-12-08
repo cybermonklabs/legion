@@ -1078,10 +1078,10 @@ ci.yaml, where both jobs keep their gate.
 
 ci.yaml's ci-images job: the image copy (.github/scripts/mirror-ci-images.sh,
 through the crane .github/actions/install-crane installs), the package mode of
-.github/scripts/check-ci-images.sh, which reads ghcr.io, and the tool copy
+.github/scripts/check-ci-images.sh, which reads ghcr.io, the tool copy
 (.github/scripts/mirror-ci-tools.sh), which fills the second source of every tool
-install. These files are what decides what those three steps do, the built row's
-whole build recipe among them: the package mode hashes the recipe - the browser
+install, and the owned-layer roundtrip (.github/scripts/ci-tools-proof.sh).
+These inputs also include the built row's whole build recipe: the browser
 Dockerfile's own path, every file of .github/docker and
 .github/workflows/browser-image.yaml, folded by the recipe_sha256 of
 .github/scripts/ci_images.py - and holds the built row's published image to that
@@ -1099,9 +1099,65 @@ filters, so every change that adds a row runs the fill first.
 ## ci_images: The job reads no Markdown file: its steps read the image
 
 The job reads no Markdown file: its steps read the image rows, the two scripts
-that copy and check them, the tool rows and the filler beside them, and the
-crane the action installs, so a guide written under one of those directories
+that copy and check them, the tool rows and copier, the registry proof and comparison-base
+helpers, and the crane the action installs, so a guide written under one of those directories
 would start it for nothing.
+
+## The owned tool registry roundtrip and the disposable state matrix
+
+The ci-images job runs `bash .github/scripts/ci-tools-proof.sh registry-roundtrip` after the
+tool copier, on every run the existing `ci_images` filter selects.
+The step has no condition of its own and adds no path selector or job.
+It uses the job's existing packages-write token through the copier's stdin authentication.
+The job's 25-minute limit is unchanged.
+The additional credentialed transaction's CI wall time and cost must be read from its first
+applicable run; a local fixture is not that measurement.
+
+The temporary manifest retains the real package and contains one unique probe row named from
+GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and a random suffix.
+Its payload is unique and its tag cannot name a production tool row.
+The only other row is the runner's pinned ORAS bootstrap, with its primary fields, version and
+payload digests unchanged.
+Only in that temporary manifest, its second source is github-release with the same archive URL
+and member fields, so the row loop reports it as needing no copy.
+The copier still fetches, verifies and extracts ORAS itself; no host ORAS bypasses preparation.
+The proof compares exact delivered/base-consumer bytes and SHA-256, the actual published layer's
+digest, size, media type and title, and the tag's HEAD response.
+It leaves the owned probe version in the package and requests no deletion grant.
+The base helper comes from git show at the comparison merge base; the existing comparison-base
+helper supplies missing CI history.
+Status, digest and media evidence contains no bearer, upload-state query or signed store grant.
+
+The separate before-merge command is
+`bash .github/scripts/ci-tools-proof.sh registry --registry-binary <prepared-executable>`.
+It checks the executable's platform-specific SHA-256 before starting Distribution v3.0.0.
+The archive checksums in the script's header are provenance, not executable identities.
+It downloads nothing and needs a prepared ORAS 1.4.0 on PATH.
+Distribution is an ordinary loopback process with fresh filesystem storage; it owns upload
+sessions, blobs, manifests, tags and reads.
+The front only adapts the dummy token endpoint, forwards requests with their Host header, logs
+sanitized metadata and injects explicit faults.
+It is not a registry implementation and proves no production authentication behavior.
+
+The matrix covers held, tag repair without an upstream request, a tag with a missing blob, cold,
+whole-object and member fills, wrong source/member/held bytes, refused or malformed blob/tag
+reads, failed uploads, unusable upload locations, manifest failure and repair, post-fill absence,
+all non-copy sources and a mixed held/cold run that prepares no ORAS.
+Owned missing-state faults use Distribution's DELETE API.
+Bad-byte faults modify only an owned blob's actual data file in the disposable store, preserving
+its digest reference and letting Distribution serve the bytes.
+Both consumers must refuse that layer without publishing output.
+The front and this owned-file fault remain narrow test orchestration in the residual-code inventory.
+Each run retains copier output, manifests, layer descriptors, timings, request metadata, client
+argv and byte/digest comparisons in its printed evidence directory.
+Query strings and credential values are excluded.
+
+The existing proof harness runs this complete case only when CI_TOOLS_PROOF_REGISTRY_BINARY is
+set; an empty, missing or wrong supplied binary fails.
+Without that variable it prints an explicit before-merge skip for this case alone.
+The test job does not set it, so its green harness is not real-registry evidence.
+The roundtrip's local argument harness uses a copier stand-in and makes no credentialed write.
+Only the ci-images run can prove the actual registry-write route.
 
 The tree-mode image check accepts `${{ matrix.model.postgres && '<pinned image>' || '' }}`
 in a workflow service. An empty image starts no service. The checker accepts only this
@@ -2982,8 +3038,8 @@ land before them.
 ## Why the ci-images job holds packages write
 
 packages: write is the ghcr.io push, which is `crane copy` for an image row and the
-registry API call .github/scripts/mirror-ci-tools.sh makes for a tool row; actions: read
-and checks: write are the ci-ok-report step's.
+ORAS push .github/scripts/mirror-ci-tools.sh makes for a tool row or the owned roundtrip probe;
+actions: read and checks: write are the ci-ok-report step's.
 
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 

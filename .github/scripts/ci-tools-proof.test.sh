@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Exercises the rig's existing reports and the real registry matrix when a prepared
+# Distribution v3.0.0 executable is supplied in CI_TOOLS_PROOF_REGISTRY_BINARY.
+# Without that variable only the named before-merge registry case is skipped; a supplied
+# missing, empty or wrong binary fails. CI's test job supplies none and proves no registry run.
+# The roundtrip argument cases use a local copier stand-in, not a credentialed GHCR write.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -672,4 +677,47 @@ run_rig "$manifest" held-member probe-tool-c "$held/probe.tar.gz" probe "$held/a
 check "exits 1" "$(is "$status" 1)"
 check "names the file" "$(contains "$out" "$held/absent")"
 
-summary "ci-tools-proof.sh ladder-report, inventory, per-machine matrix, real-file records, pairing refusal, OCI-client hiding and held members"
+# ---------------------------------------------------------------- registry proofs
+
+echo "case: registry requires its pinned executable before it can start anything"
+run_rig "" registry
+check "missing --registry-binary refuses" "$(is "$status" 1)"
+check "names the required prepared executable" "$(contains "$out" 'prepared Distribution v3.0.0 executable')"
+wrong_binary="$work/wrong-registry"
+printf '#!/bin/sh\nprintf executed > "%s"\n' "$work/wrong-executed" > "$wrong_binary"
+chmod 755 "$wrong_binary"
+run_rig "" registry --registry-binary "$wrong_binary"
+check "wrong executable bytes refuse" "$(is "$status" 1)"
+check "the refusal checks the executable SHA-256" "$(contains "$out" 'executable SHA-256 mismatch')"
+check "the wrong executable was never run" "$(is "$([ -e "$work/wrong-executed" ] && echo yes || echo no)" no)"
+
+echo "case: roundtrip argument handling with a local copier stand-in, not a registry-write proof"
+roundtrip="$work/roundtrip"
+mkdir -p "$roundtrip/.github/scripts"
+ln -s "$rig" "$roundtrip/.github/scripts/ci-tools-proof.sh"
+ln -s "$script_dir/ci-tools.sh" "$roundtrip/.github/scripts/ci-tools.sh"
+printf '#!/bin/sh\nprintf called > "%s"\nexit 77\n' "$roundtrip/copier-called" \
+  > "$roundtrip/.github/scripts/mirror-ci-tools.sh"
+for argument in --unknown --registry-binary --base-ref; do
+  status=0
+  out=$(bash "$roundtrip/.github/scripts/ci-tools-proof.sh" registry-roundtrip "$argument" 2>&1) || status=$?
+  check "roundtrip refuses $argument without calling the copier" "$(is "$status" 1)"
+done
+status=0
+out=$(unset GITHUB_ACTOR GITHUB_TOKEN; bash "$roundtrip/.github/scripts/ci-tools-proof.sh" registry-roundtrip 2>&1) || status=$?
+check "roundtrip refuses missing CI credentials" "$(is "$status" 1)"
+check "the refusal names the existing credential route" "$(contains "$out" "ci-images' existing GITHUB_ACTOR and GITHUB_TOKEN route")"
+check "argument refusals never invoked the stand-in" "$(is "$([ -e "$roundtrip/copier-called" ] && echo yes || echo no)" no)"
+
+if [ "${CI_TOOLS_PROOF_REGISTRY_BINARY+x}" = x ]; then
+  echo "case: named before-merge registry proof against the prepared standard process"
+  status=0
+  out=$(RUNNER_TEMP="${TMPDIR:-/tmp}" bash "$rig" registry \
+    --registry-binary "$CI_TOOLS_PROOF_REGISTRY_BINARY" 2>&1) || status=$?
+  printf '%s\n' "$out"
+  check "the complete real registry matrix passes" "$(is "$status" 0)"
+else
+  echo "SKIP: registry is a before-merge proof run by name; set CI_TOOLS_PROOF_REGISTRY_BINARY to the pinned executable"
+fi
+
+summary "ci-tools-proof.sh installation reports, registry refusals, roundtrip arguments and the named real-process registry case"
