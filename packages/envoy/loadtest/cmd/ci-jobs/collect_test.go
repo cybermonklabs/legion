@@ -10,7 +10,7 @@ import (
 
 func TestCollectionCommandsExposeHelpAndRejectMissingInputs(t *testing.T) {
 	t.Parallel()
-	for _, command := range []string{"population", "census", "collect", "next-at"} {
+	for _, command := range []string{"population", "census", "collect", "upload", "next-at"} {
 		t.Run(command+" help", func(t *testing.T) {
 			var stderr bytes.Buffer
 			if exit := run([]string{command, "-h"}, &stderr); exit != 0 || !strings.Contains(stderr.String(), "-dir") && command != "next-at" || command == "next-at" && !strings.Contains(stderr.String(), "-state") {
@@ -38,5 +38,28 @@ func TestNextAtPrintsTheSavedTimestamp(t *testing.T) {
 	}
 	if stdout.String() != "2026-12-08T01:00:00Z\n" {
 		t.Fatalf("next-at output %q", stdout.String())
+	}
+}
+
+func TestUploadCommandRunsWithoutAGitHubGrant(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ci-collection-state-1.json"), []byte(`{"version":1,"installation":"1"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	exit := collectionCommand([]string{"upload", "-dir", dir, "-installation", "1", "-issue", "ISSUE-1"}, &stdout, &stderr)
+	if exit != 0 || stdout.String() != "upload complete\n" || stderr.Len() != 0 {
+		t.Fatalf("upload without a GitHub grant: exit=%d stderr=%s", exit, &stderr)
+	}
+}
+
+func TestCollectRejectsTheRemovedUploadAndFlushFlags(t *testing.T) {
+	t.Parallel()
+	for _, flag := range []string{"-upload-issue", "-flush"} {
+		var stdout, stderr bytes.Buffer
+		if exit := collectionCommand([]string{"collect", flag}, &stdout, &stderr); exit != 2 || !strings.Contains(stderr.String(), "flag provided but not defined") {
+			t.Fatalf("collect retained %s: exit=%d stderr=%s", flag, exit, &stderr)
+		}
 	}
 }

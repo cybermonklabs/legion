@@ -59,23 +59,9 @@ func window(end time.Time) (time.Time, time.Time, error) {
 	start := end.UTC().AddDate(0, 0, -7)
 	return start, start.AddDate(0, 0, -65), nil
 }
-func (e *Engine) loadCollection(ctx context.Context, o Options) (State, error) {
+func (e *Engine) loadCollection(o Options) (State, error) {
 	path := filepath.Join(o.Dir, StateName(o.Installation))
 	s, err := LoadState(path)
-	imported := false
-	restorePending := false
-	if errors.Is(err, os.ErrNotExist) && o.UploadIssue != "" {
-		restorePending = true
-		if e.Uploader == nil {
-			return s, errors.New("set an uploader for -upload-issue")
-		}
-		var raw []byte
-		raw, err = e.Uploader.Get(ctx, StateName(o.Installation))
-		if err == nil {
-			err = json.Unmarshal(raw, &s)
-			imported = true
-		}
-	}
 	if errors.Is(err, os.ErrNotExist) {
 		p, err := readPopulation(o.Dir)
 		if err != nil {
@@ -110,12 +96,11 @@ func (e *Engine) loadCollection(ctx context.Context, o Options) (State, error) {
 	if !o.WindowEnd.IsZero() && !s.WindowEnd.Equal(o.WindowEnd) {
 		return s, errors.New("-window-end differs from the fixed collection window")
 	}
-	meter, err := e.charges(o.Dir, o.Installation, s.Pace, s.Seq, s.PodID, s.Unclean, imported)
+	meter, err := e.charges(o.Dir, o.Installation, s.Pace, s.Seq, s.PodID, s.Unclean, false)
 	if err != nil {
 		return s, err
 	}
 	s.charges = &meter
-	s.RestorePending = s.RestorePending || restorePending
 	copyRecovery(&s.Pace, meter.Pace)
 	s.PodID = meter.PodID
 	if router, ok := e.Transport.(Router); ok && len(router.Owners) == 0 {
@@ -126,7 +111,7 @@ func (e *Engine) loadCollection(ctx context.Context, o Options) (State, error) {
 	if meter.Pace.PauseUntil.After(s.NextAt) {
 		s.NextAt = meter.Pace.PauseUntil
 	}
-	// Persist the recovery guard before downloading parts or admitting any request.
+	// Persist the recovery guard before admitting any request.
 	if err = e.saveState(o, &s); err != nil {
 		return s, err
 	}
@@ -134,21 +119,8 @@ func (e *Engine) loadCollection(ctx context.Context, o Options) (State, error) {
 		if filepath.Base(part.Name) != part.Name {
 			return s, errors.New("invalid part path in state")
 		}
-		path := filepath.Join(o.Dir, part.Name)
-		if _, err = os.Stat(path); errors.Is(err, os.ErrNotExist) && e.Uploader != nil && part.Uploaded {
-			var b []byte
-			b, err = e.Uploader.Get(ctx, part.Name)
-			if err == nil {
-				err = os.WriteFile(path, b, 0600)
-			}
-		}
-		if err != nil {
+		if _, err = os.Stat(filepath.Join(o.Dir, part.Name)); err != nil {
 			return s, err
-		}
-		if imported {
-			if err = verifyPart(o.Dir, part); err != nil {
-				return s, err
-			}
 		}
 	}
 	if s.OpenPart != nil {
@@ -174,9 +146,7 @@ func (e *Engine) loadCollection(ctx context.Context, o Options) (State, error) {
 		}
 	}
 	if s.RestorePending {
-		if err = e.restoreUploadedParts(ctx, o, &s); err != nil {
-			return s, err
-		}
+		return s, errors.New("finish restoring this installation with ci-jobs upload before collecting")
 	}
 	return s, nil
 }
@@ -205,7 +175,7 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 		batch.Exit = 2
 		return batch, errors.New("set -dir, a numeric -installation, -batch-seconds 1..170 and -part-bytes 0..26214400")
 	}
-	if _, _, err = window(o.WindowEnd); err != nil && !o.Flush {
+	if _, _, err = window(o.WindowEnd); err != nil {
 		batch.Exit = 2
 		return batch, err
 	}
@@ -213,7 +183,7 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 		return batch, err
 	}
 	var s State
-	s, err = e.loadCollection(ctx, o)
+	s, err = e.loadCollection(o)
 	if err != nil {
 		if s.Installation != "" && !o.WindowEnd.IsZero() && !s.WindowEnd.Equal(o.WindowEnd) {
 			batch.Exit = 2
@@ -252,14 +222,11 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 			s.Pace.SecondaryStreak = p.State.SecondaryStreak
 			s.Pace.StopAnswer = p.State.StopAnswer
 		}
-		if (exit == 20 || o.Flush || exit == 0) && o.UploadIssue != "" {
-			s.CheckpointPending = true
-		}
 		if cause == nil {
 			if e1 := e.saveState(o, &s); e1 != nil {
 				cause = e1
 			}
-			if cause == nil && (o.Flush || exit == 0 || exit == 20 || o.PartBytes == 0 || s.OpenPart != nil && s.OpenPart.Size >= o.PartBytes) {
+			if cause == nil && (exit == 0 || exit == 20 || o.PartBytes == 0 || s.OpenPart != nil && s.OpenPart.Size >= o.PartBytes) {
 				cause = e.closePart(ctx, o, &s)
 			}
 			if cause == nil {
@@ -270,7 +237,7 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 				}
 			}
 		} else {
-			// Retain prior saved progress and make a best effort to upload a previously saved part.
+			// Retain prior saved progress and close only its already saved answer frontier.
 			// A write failure must not publish the current, unsaved cursor.
 			if saved, e1 := LoadState(filepath.Join(o.Dir, StateName(o.Installation))); e1 == nil && saved.Seq == s.Seq {
 				_ = e.closePart(ctx, o, &saved)
@@ -303,14 +270,8 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 		}
 		return batch, cause
 	}
-	if o.Flush {
-		return finish(0, s.NextAt, nil)
-	}
 	if s.Done && !p.State.Stopped {
 		return finish(0, s.NextAt, nil)
-	}
-	if err = e.uploadCheckpoint(ctx, o, &s); err != nil {
-		return finish(1, s.NextAt, err)
 	}
 	if p.State.Stopped {
 		d := p.Before(o.ResumeAfterLimit)
@@ -430,6 +391,9 @@ func (e *Engine) restoreUploadedParts(ctx context.Context, o Options, s *State) 
 		raw, err := e.Uploader.Get(ctx, name)
 		if errors.Is(err, os.ErrNotExist) {
 			s.RestorePending = false
+			if s.CheckpointPending {
+				return e.closePart(ctx, o, s)
+			}
 			return e.saveState(o, s)
 		}
 		if err != nil {
@@ -542,11 +506,7 @@ func (e *Engine) restoreUploadedParts(ctx context.Context, o Options, s *State) 
 		if err = e.saveCharges(o.Dir, o.Installation, s.charges); err != nil {
 			return err
 		}
-		s.CheckpointPending = true
-		if err = e.saveState(o, s); err != nil {
-			return err
-		}
-		if err = e.uploadCheckpoint(ctx, o, s); err != nil {
+		if err = e.closePart(ctx, o, s); err != nil {
 			return err
 		}
 	}

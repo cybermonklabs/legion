@@ -135,30 +135,29 @@ func (e *Engine) closePart(ctx context.Context, o Options, s *State) error {
 		}
 		s.Parts = append(s.Parts, p)
 		s.OpenPart = nil
-		s.CheckpointPending = o.UploadIssue != ""
-		if err = e.saveState(o, s); err != nil {
-			return err
-		}
 	}
-	return e.uploadCheckpoint(ctx, o, s)
+	s.CheckpointPending = true
+	if err := e.saveState(o, s); err != nil {
+		return err
+	}
+	return atomicJSON(filepath.Join(o.Dir, StateName(s.Installation)+".checkpoint"), s)
 }
 func (e *Engine) uploadCheckpoint(ctx context.Context, o Options, s *State) error {
-	if o.UploadIssue == "" {
-		return nil
-	}
 	if e.Uploader == nil {
-		return errors.New("set an uploader for -upload-issue")
+		return errors.New("set a Dispatch uploader")
 	}
 	for i := range s.Parts {
 		p := &s.Parts[i]
 		if p.Uploaded {
 			continue
 		}
+		if err := verifyPart(o.Dir, *p); err != nil {
+			return err
+		}
 		if err := e.Uploader.Put(ctx, p.Name, filepath.Join(o.Dir, p.Name), false); err != nil {
 			return err
 		}
 		p.Uploaded = true
-		s.CheckpointPending = true
 		if err := e.saveState(o, s); err != nil {
 			return err
 		}
@@ -166,14 +165,29 @@ func (e *Engine) uploadCheckpoint(ctx context.Context, o Options, s *State) erro
 	if !s.CheckpointPending {
 		return nil
 	}
-	if s.OpenPart != nil {
-		return errors.New("cannot upload a cursor past the uploaded answer frontier")
-	}
-	// This is a distinct file: the local cursor may subsequently advance into an open part.
-	// The upload is always made synchronously before any such advancement.
-	checkpoint := *s
-	checkpoint.CheckpointPending = false
 	path := filepath.Join(o.Dir, StateName(s.Installation)+".checkpoint")
+	checkpoint, err := LoadState(path)
+	if errors.Is(err, os.ErrNotExist) {
+		// Older local states did not save close snapshots. Wait for a close or flush.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if checkpoint.Installation != s.Installation || checkpoint.Version != s.Version || checkpoint.OpenPart != nil || len(checkpoint.Parts) > len(s.Parts) {
+		return errors.New("checkpoint does not match the closed answer frontier")
+	}
+	for i := range checkpoint.Parts {
+		p, local := &checkpoint.Parts[i], s.Parts[i]
+		if !local.Uploaded || p.Name != local.Name || p.Size != local.Size || p.SHA256 != local.SHA256 || p.First != local.First || p.Last != local.Last {
+			return errors.New("checkpoint names a part outside the uploaded frontier")
+		}
+		p.Uploaded = true
+	}
+	if len(checkpoint.Parts) == 0 && checkpoint.Seq != 0 || len(checkpoint.Parts) > 0 && checkpoint.Seq != checkpoint.Parts[len(checkpoint.Parts)-1].Last {
+		return errors.New("checkpoint cursor extends the uploaded answer frontier")
+	}
+	checkpoint.CheckpointPending = false
 	if err := atomicJSON(path, &checkpoint); err != nil {
 		return err
 	}
@@ -186,6 +200,9 @@ func (e *Engine) uploadCheckpoint(ctx context.Context, o Options, s *State) erro
 func verifyPart(dir string, p Part) error {
 	if filepath.Base(p.Name) != p.Name || p.Name == "." {
 		return errors.New("invalid part name")
+	}
+	if p.Size < 0 || p.Size > MaxPartBytes || p.SHA256 == "" {
+		return errors.New("invalid part size or sha256")
 	}
 	n, sum, err := partDigest(filepath.Join(dir, p.Name))
 	if err != nil {

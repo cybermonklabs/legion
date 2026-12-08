@@ -22,6 +22,9 @@ func (e *Engine) pod() string {
 	if e.PodID != "" {
 		return e.PodID
 	}
+	if uid := os.Getenv("POD_UID"); uid != "" {
+		return uid
+	}
 	name, _ := os.Hostname()
 	return name
 }

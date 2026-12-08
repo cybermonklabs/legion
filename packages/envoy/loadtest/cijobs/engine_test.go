@@ -695,7 +695,6 @@ func TestTheCollectionResumesFromItsSavedState(t *testing.T) {
 			r := newEngineRig(t)
 			r.options.PartBytes = 0
 			r.options.BatchSeconds = 1
-			r.options.UploadIssue = "ISSUE-1"
 			base := r.engine.Transport
 			r.engine.Transport = transportFunc(func(ctx context.Context, c string) (Answer, error) {
 				a, e := base.Get(ctx, c)
@@ -703,6 +702,9 @@ func TestTheCollectionResumesFromItsSavedState(t *testing.T) {
 				return a, e
 			})
 			r.batch()
+			if err := uploadBatch(t, r, false); err != nil {
+				t.Fatal(err)
+			}
 			s := r.state()
 			s.Pace.OwnCalls = 2500
 			s.Pace.ResetAt = r.now.Add(20 * time.Minute)
@@ -716,6 +718,9 @@ func TestTheCollectionResumesFromItsSavedState(t *testing.T) {
 					t.Fatal(e)
 				}
 				r.engine.PodID = "pod-placeholder-b"
+				if err := uploadBatch(t, r, false); err != nil {
+					t.Fatal(err)
+				}
 			}
 			before := len(r.calls)
 			recovery := r.now
@@ -748,7 +753,6 @@ func TestEachRawPartIsAtMostTwentyFiveMebibytesAndNamesItsHash(t *testing.T) {
 		t.Run(fmt.Sprint("20 MiB closure and 25 MiB bound ", threshold), func(t *testing.T) {
 			r := newEngineRig(t)
 			r.options.PartBytes = threshold
-			r.options.UploadIssue = "ISSUE-1"
 			r.options.MaxCalls = 8
 			random := make([]byte, 3<<20)
 			_, _ = rand.NewChaCha8([32]byte{1}).Read(random)
@@ -761,6 +765,9 @@ func TestEachRawPartIsAtMostTwentyFiveMebibytesAndNamesItsHash(t *testing.T) {
 				return answerJSON(map[string]any{"environments": environments, "padding": padding})
 			}
 			r.batch()
+			if err := uploadBatch(t, r, false); err != nil {
+				t.Fatal(err)
+			}
 			s := r.state()
 			if len(s.Parts) == 0 || s.Parts[0].Size < DefaultPartBytes {
 				t.Fatalf("20 MiB part was not closed: %+v", s.Parts)
@@ -775,9 +782,12 @@ func TestEachRawPartIsAtMostTwentyFiveMebibytesAndNamesItsHash(t *testing.T) {
 	t.Run("rollover bounded and hashed", func(t *testing.T) {
 		r := newEngineRig(t)
 		r.options.PartBytes = 1500
-		r.options.UploadIssue = "ISSUE-1"
 		r.oneRun(1)
-		s := r.finish()
+		r.finish()
+		if err := uploadBatch(t, r, false); err != nil {
+			t.Fatal(err)
+		}
+		s := r.state()
 		if len(s.Parts) < 2 {
 			t.Fatalf("no rollover: %+v", s.Parts)
 		}
@@ -801,15 +811,12 @@ func TestEachRawPartIsAtMostTwentyFiveMebibytesAndNamesItsHash(t *testing.T) {
 				t.Errorf("sequence %d at %d", a.Seq, i)
 			}
 		}
-		for i, n := range r.uploads.puts {
-			if strings.HasSuffix(n, ".tar.gz") && (i+1 == len(r.uploads.puts) || r.uploads.puts[i+1] != StateName(r.options.Installation)) {
-				t.Fatalf("state not uploaded immediately after part: %v", r.uploads.puts)
-			}
+		if len(r.uploads.puts) != len(s.Parts)+1 || r.uploads.puts[len(s.Parts)] != StateName(r.options.Installation) {
+			t.Fatalf("checkpoint did not follow all closed parts: %v", r.uploads.puts)
 		}
 	})
 	t.Run("open part persists then flush reads nothing", func(t *testing.T) {
 		r := newEngineRig(t)
-		r.options.UploadIssue = "ISSUE-1"
 		r.options.BatchSeconds = 1
 		base := r.engine.Transport
 		r.engine.Transport = transportFunc(func(ctx context.Context, c string) (Answer, error) {
@@ -823,16 +830,16 @@ func TestEachRawPartIsAtMostTwentyFiveMebibytesAndNamesItsHash(t *testing.T) {
 			t.Fatalf("no durable open part %+v", s)
 		}
 		before := len(r.calls)
-		r.options.Flush = true
-		b := r.batch()
+		if err := uploadBatch(t, r, true); err != nil {
+			t.Fatal(err)
+		}
 		s = r.state()
-		if b.Exit != 0 || len(r.calls) != before || s.OpenPart != nil || len(s.Parts) != 1 || !s.Parts[0].Uploaded {
-			t.Fatalf("flush %+v state %+v", b, s)
+		if len(r.calls) != before || s.OpenPart != nil || len(s.Parts) != 1 || !s.Parts[0].Uploaded {
+			t.Fatalf("flush state %+v", s)
 		}
 	})
 	t.Run("upload checkpoint is the uploaded answer frontier", func(t *testing.T) {
 		r := newEngineRig(t)
-		r.options.UploadIssue = "ISSUE-1"
 		r.options.PartBytes = 0
 		r.options.BatchSeconds = 1
 		base := r.engine.Transport
@@ -842,6 +849,9 @@ func TestEachRawPartIsAtMostTwentyFiveMebibytesAndNamesItsHash(t *testing.T) {
 			return a, e
 		})
 		r.batch()
+		if err := uploadBatch(t, r, false); err != nil {
+			t.Fatal(err)
+		}
 		var uploaded State
 		if e := json.Unmarshal(r.uploads.files[StateName(r.options.Installation)], &uploaded); e != nil {
 			t.Fatal(e)
@@ -856,6 +866,9 @@ func TestEachRawPartIsAtMostTwentyFiveMebibytesAndNamesItsHash(t *testing.T) {
 		if e := os.Remove(filepath.Join(r.dir, StateName(r.options.Installation))); e != nil {
 			t.Fatal(e)
 		}
+		if err := uploadBatch(t, r, false); err != nil {
+			t.Fatal(err)
+		}
 		b := r.batch()
 		if b.Exit != 10 {
 			t.Fatal(b)
@@ -869,7 +882,6 @@ func TestEachRawPartIsAtMostTwentyFiveMebibytesAndNamesItsHash(t *testing.T) {
 	t.Run("failed upload and failed save do not advance an uploaded cursor", func(t *testing.T) {
 		for _, saveFailure := range []bool{false, true} {
 			r := newEngineRig(t)
-			r.options.UploadIssue = "ISSUE-1"
 			r.options.PartBytes = 0
 			if saveFailure {
 				r.engine.Save = func(string, any) error { return errors.New("disk refused") }
@@ -877,7 +889,10 @@ func TestEachRawPartIsAtMostTwentyFiveMebibytesAndNamesItsHash(t *testing.T) {
 				r.uploads.fail = "ci-raw-"
 			}
 			b, e := r.engine.Collect(t.Context(), r.options)
-			if e == nil || b.Exit != 1 || len(r.uploads.files[StateName(r.options.Installation)]) != 0 {
+			if !saveFailure && e == nil {
+				e = uploadBatch(t, r, false)
+			}
+			if e == nil || saveFailure && b.Exit != 1 || len(r.uploads.files[StateName(r.options.Installation)]) != 0 {
 				t.Fatalf("failure counted %+v %v", b, e)
 			}
 		}

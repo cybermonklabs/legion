@@ -161,13 +161,16 @@ type HeadState struct {
 	Done       bool `json:"done"`
 }
 type Options struct {
-	Dir, Installation       string
-	WindowEnd               time.Time
-	UploadIssue             string
-	PartBytes               int64
-	Flush, ResumeAfterLimit bool
-	BatchSeconds            int
-	MaxCalls                int
+	Dir, Installation string
+	WindowEnd         time.Time
+	PartBytes         int64
+	ResumeAfterLimit  bool
+	BatchSeconds      int
+	MaxCalls          int
+}
+type UploadOptions struct {
+	Dir, Installation string
+	Flush, Restore    bool
 }
 type Batch struct {
 	Installation string    `json:"installation"`

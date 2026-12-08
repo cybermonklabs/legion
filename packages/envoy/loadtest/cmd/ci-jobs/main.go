@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/loadtest/cijobs"
 )
 
-const usage = "usage: ci-jobs <population|census|collect|next-at|scrub> [flags]"
+const usage = "usage: ci-jobs <population|census|collect|upload|next-at|scrub> [flags]"
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 func run(args []string, stderr io.Writer) int {
@@ -22,7 +22,7 @@ func run(args []string, stderr io.Writer) int {
 	case "-h", "--help", "help":
 		fmt.Fprintln(stderr, usage)
 		return 0
-	case "population", "census", "collect", "next-at":
+	case "population", "census", "collect", "upload", "next-at":
 		return collectionCommand(args, os.Stdout, stderr)
 	case "scrub":
 		flags := flag.NewFlagSet("scrub", flag.ContinueOnError)

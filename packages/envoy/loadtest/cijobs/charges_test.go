@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -92,6 +93,43 @@ func TestAnUncleanPopulationOrCensusCannotSpendTheOldAllowance(t *testing.T) {
 			}
 			if !valid {
 				t.Fatal("request accounting was not persisted")
+			}
+		})
+	}
+}
+
+func TestCleanRecoveryUsesThePodUIDRatherThanTheReusedHostname(t *testing.T) {
+	// Not parallel: t.Setenv changes the pod UID read by Engine.pod.
+	for _, resetAfter := range []time.Duration{20 * time.Minute, 2 * time.Hour} {
+		t.Run(resetAfter.String(), func(t *testing.T) {
+			t.Setenv("POD_UID", "pod-uid-a")
+			r := newEngineRig(t)
+			r.engine.PodID = ""
+			r.options.MaxCalls = 1
+			base := r.engine.Transport
+			r.engine.Transport = transportFunc(func(ctx context.Context, call string) (Answer, error) {
+				a, err := base.Get(ctx, call)
+				a.Header.Set("X-RateLimit-Reset", strconv.FormatInt(r.now.Add(resetAfter).Unix(), 10))
+				return a, err
+			})
+			r.batch()
+			if s := r.state(); s.PodID != "pod-uid-a" {
+				t.Errorf("saved pod identity %q, want POD_UID", s.PodID)
+			}
+			if b := r.batch(); b.Calls != 1 {
+				t.Fatalf("clean same-UID resume added a wait: %+v", b)
+			}
+			// The hostname is unchanged; only the downward-API UID changes.
+			t.Setenv("POD_UID", "pod-uid-b")
+			before := len(r.calls)
+			b := r.batch()
+			want := r.now.Add(max(time.Hour, resetAfter))
+			if b.Calls != 0 || len(r.calls) != before || b.NextAt.Before(want) {
+				t.Fatalf("replacement pod bypassed recovery: %+v want no read before %s", b, want)
+			}
+			r.now = b.NextAt
+			if b = r.batch(); b.Calls != 1 {
+				t.Fatalf("replacement pod did not resume after recovery: %+v", b)
 			}
 		})
 	}
