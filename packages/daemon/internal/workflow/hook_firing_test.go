@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -243,5 +244,32 @@ func TestAWorkBackHookPromptsOnlyTheRolesOfItsTasksLine(t *testing.T) {
 	posted := firingMessages(t, pool)
 	if len(posted) != 1 || !strings.Contains(posted[0], "Prompted: implementer, reviewer.") {
 		t.Fatalf("the hook's messages on the issue = %q, want one naming the implementer and the reviewer as the roles it prompted", posted)
+	}
+}
+
+// The return fires its hook before the new implementation run starts. The prior numbered
+// implementer's ended run, not the role's own token, owns that task/place's work.
+// Negative control: restore fireHook's OpenRuns read and taskWorkerNamedIn selection; the claim
+// assertion below receives "" (the role's own token) instead of the completed numbered claim.
+func TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	engine.cfg.Hooks = []Hook{{Name: "work-back", On: HookEventWorkBack, Every: 1,
+		Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar}}
+	root, implemented, tester := numberedImplementerAtTesting(t, pool, engine)
+
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Issue: root.Key, Generation: root.Generation,
+		Task: "a", Role: claim.RoleTester, Claim: tester.Claim, Entry: tester.Entry.Entry, Commit: "head",
+		Verdict: "fail", Summary: "the implementation needs a fix", HandoffRecord: "numbered-test", HandoffVersion: 1})
+
+	prompts := hookPrompts(t, pool)
+	if len(prompts) != 1 || prompts[0].Role != claim.RoleImplementer || prompts[0].Claim != implemented.Claim {
+		t.Fatalf("the return's hook recipients = %+v, want only the ended implementation run's numbered claim %s", prompts, implemented.Claim)
+	}
+	next := entryOf(t, pool, root.Key, claim.RoleImplementer)
+	if next.Ref.Task() != implemented.Ref.Task() || next.Ref.Position() != implemented.Ref.Position() ||
+		next.Ref.Starts() <= implemented.Ref.Starts() || next.Claim != implemented.Claim || next.Mark != record.RunOpen {
+		t.Fatalf("the run started after the hook = %+v, want the same numbered worker on a newer run of %+v", next, implemented.Ref)
 	}
 }

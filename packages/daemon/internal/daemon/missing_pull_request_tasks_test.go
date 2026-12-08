@@ -16,14 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // seedTasks records CAPTURE-1 in implementing with a plan of the tasks ids, each of an
 // implementer's step and a reviewer's, started in id order, so the first takes the issue's branch
 // legion/CAPTURE-1 and the second legion/CAPTURE-1.b (record.Store.AssignTaskBranch). The task
-// reviewing stands at its review and each other task at its implementer's step, and the
-// implementer's phases row runs the last of those (record.PhaseRow.StepTask), which completed at
-// the commit handoff-<task>. Each of prs is recorded.
+// reviewing stands at its review and each other task at its implementer's step, with a stored
+// run under that step's claim. The last implementing task's own phases row completed at
+// handoff-<task>. Each of prs is recorded.
 func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, prs ...record.PullRequest) {
 	t.Helper()
 	ctx := context.Background()
@@ -76,8 +77,43 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 				return err
 			}
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim",
-			HandoffCommit: "handoff-" + implementing, Summary: "implemented", StepTask: implementing, StepPlace: 1})
+		var completed record.Run
+		for _, id := range ids {
+			position := 1
+			if id == reviewing {
+				position = 2
+			}
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
+			run, found, err := records.LatestRun(ctx, tx, "CAPTURE-1", place.StepPlace(id))
+			if err != nil {
+				return err
+			}
+			if !found {
+				step, _ := record.StepAt(stored.Steps[id], place)
+				role := record.PlaceRole(record.PlaceStep, step)
+				token, err := record.StepRunClaim("CAPTURE", "CAPTURE-1", role, step, true)
+				if err != nil {
+					return err
+				}
+				at := v.GivenAt
+				task, _ := stored.TaskOf(id)
+				run, err = records.StartRun(ctx, tx, task.ID, place, record.RunStart{Claim: token, StartedAt: at,
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()),
+							Task: id, Kind: place.Kind, Step: position, Role: string(role), Type: string(step.Type),
+							Agent: string(token), Generation: 1, StartedAt: &at}
+					}})
+				if err != nil {
+					return err
+				}
+			}
+			if id == implementing {
+				completed = run
+			}
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: completed.Claim,
+			HandoffCommit: "handoff-" + implementing, Summary: "implemented", StepTask: implementing, StepPlace: 1,
+			CompletedAt: time.Now().UTC()})
 	}); err != nil {
 		t.Fatalf("seed CAPTURE-1 and its tasks %v: %v", ids, err)
 	}
@@ -348,6 +384,49 @@ func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *tes
 			task, judged := judgedTask(tc.stored, tc.implementer, tc.named)
 			if task.Task != tc.want || judged != tc.judged {
 				t.Fatalf("the read judges task %q (%t), want %q (%t)", task.Task, judged, tc.want, tc.judged)
+			}
+		})
+	}
+}
+
+// Startup selection and the missing-PR notice both read the stored task's standing. A stale
+// copied issue hold must suppress neither the branch lookup nor the architect's notice.
+// Negative control: restore the copied-phase filter in handedOffSQL, or make implementing read
+// Issue.RunningAt again. Respectively the branch-list or notice assertion below receives none.
+func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, branch, commit string
+		ids                  []string
+		reviewing            string
+	}{
+		{name: "one task", ids: []string{"a"}, branch: "legion/CAPTURE-1", commit: "handoff-a"},
+		{name: "upgraded default task", branch: "legion/CAPTURE-1", commit: "handoff"},
+		{name: "several tasks", ids: []string{"a", "b"}, reviewing: "a", branch: "legion/CAPTURE-1.b", commit: "handoff-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			if tc.ids == nil {
+				seedUnrecorded(t, pool, tc.commit)
+			} else {
+				seedTasks(t, pool, tc.ids, tc.reviewing)
+			}
+			if _, err := pool.Exec(context.Background(), `update issues set phase = 'held', held_from = 'admitted',
+				hold_reason = 'escalated' where key = 'CAPTURE-1'`); err != nil {
+				t.Fatalf("leave the copied standing stale: %v", err)
+			}
+			server, listed := listingStandIn(t)
+			w := readRuntime(pool, server.URL, quietLogger())
+
+			w.readIssuesAtStart(context.Background())
+
+			if got := listed(); len(got) != 1 || got[0] != "acme:"+tc.branch {
+				t.Fatalf("the start listed %v, want only the stored task's branch %s once", got, tc.branch)
+			}
+			reasons := noticeReasons(t, pool, "pull-request-missing")
+			if len(reasons) != 1 || !strings.Contains(reasons[0], tc.branch) || !strings.Contains(reasons[0], tc.commit) {
+				t.Fatalf("the start told missing pull request %q, want the stored task's branch %s and commit %s", reasons, tc.branch, tc.commit)
 			}
 		})
 	}

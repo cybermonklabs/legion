@@ -136,12 +136,9 @@ func (s TaskScope) Task() string { return s.walk.Task }
 // of its tasks is held: `task <id>, step <i>`, or the task's retro or its merge, for every run with
 // plan rows, whatever the plan's count of tasks, and "" for a run with none, which has no task to
 // name, as the texts about a task's returns read it (taskLabel, taskSentence); arrive's journal
-// line names the task by the same rule. No reader of the plan's count of tasks decides anything but
-// the refusal of a plan of several tasks at its registration (plan.Supported): a plan of one task is
-// the general case of a plan of several, so whom a work-back hook prompts (taskWorks), which steps
-// a CI settlement tells and wakes (settlementReach), where a completion is keyed and judged (api's
-// handoffPosition) and which task a retry of a held claim is of (api's heldTaskOfClaim) are each
-// read on the task, and a plan of one task reads them as a plan of several does.
+// line names the task by the same rule. A plan of one task reads its workers, entries and pull
+// requests as a plan of several does: each belongs to its stored task and run. Task counts still
+// serve registration's admission cap and branch-allocation persistence, not reader selection.
 func heldSummary(s TaskScope) string {
 	w := s.walk
 	switch {

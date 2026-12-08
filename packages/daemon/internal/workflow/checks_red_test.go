@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -725,4 +726,35 @@ func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 			assertOutboxCount(t, pool, "supervise", 0)
 		})
 	}
+}
+
+// CI still tells the implementer whose run ended when testing began. A legal plan-key revision
+// numbered that agent; resolving only active workers instead addresses the unsuffixed role.
+// Negative control: insert `to.worker = ""` just before tellChecks appends each role recipient.
+// addressRoles then uses OpenRuns/RoleWorker, and the recipient assertion ends in implementer,
+// not implementer-2.
+func TestASettlementTellsTheCompletedNumberedImplementerOfItsTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root, implemented, tester := numberedImplementerAtTesting(t, pool, engine)
+	before := len(roleMessageTokens(t, pool))
+
+	applyRefusingNothing(t, pool, engine, settledAt("head", 1, "unit"))
+
+	got := roleMessageTokens(t, pool)[before:]
+	want := []string{treeRoleToken(t, root.Key, claim.RoleArchitect), string(tester.Claim), string(implemented.Claim)}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the settlement's recipients = %q, want %q: the completed numbered implementer beside the tester and architect", got, want)
+	}
+	if at := issueAt(t, pool, root.Key); at != phase.Testing {
+		t.Fatalf("the settlement moved the task to %s, want testing unchanged", at)
+	}
+	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, scope TaskScope) error {
+		active, err := engine.taskWorkerOf(ctx, tx, scope, claim.RoleImplementer)
+		if err == nil && active == implemented.Claim {
+			t.Fatalf("active-worker lookup returned ended run %+v's claim %s", implemented.Ref, active)
+		}
+		return err
+	})
 }

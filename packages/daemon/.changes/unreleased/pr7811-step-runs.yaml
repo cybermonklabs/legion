@@ -30,6 +30,16 @@ body: |-
   Entry and silence repairs judge pending deliveries, queued starts and finished merges at the
   selected task's phase, not the issue's aggregate phase. A worker waiting on its own task is
   neither resent work nor reported silent because another task stands at an earlier phase.
+  Startup reads a handed-off task through its latest stored run at its current generation and
+  place, including an ended run while the task waits in implementing. It reads that step's own
+  completion and that run's branch, for one-task, upgraded-default and multi-task plans alike.
+  An older completion with no recorded time remains a handoff: its stored zero timestamp means
+  unknown, not an earlier dated report.
+  Task holds, agent waits and the issue's children wait suppress the read through their own
+  state; the copied issue phase or hold and another task's pull request do not.
+  Work-back hooks and CI settlement notices retain a selected task step's prior worker after
+  its run ends, including a numbered claim allocated by a legal plan revision. A step that has
+  not run uses its planned start claim; active-worker lookups still require an open run.
   Admission and the slot-wait backstop use the same task/run fence for queued starts, including
   the stored run's actual claim and the task's hold, while keeping each queued row's lease and
   position in the admission line.

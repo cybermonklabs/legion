@@ -99,10 +99,8 @@ const (
 // StepRowOf is role's row among rows of the step at place of task (place 0 for the retro and the
 // merge), and how it was found (RowFound): the row the step's runs wrote; else the role's row of
 // no step, which stands for the step's row until the step's own row stands; else the zero row
-// stamped with role, task and place. It is the lookup of the row of a step whose place is known;
-// the start's list of the tasks handed off with no pull request, which reads each task's
-// implementer's step's row among many issues' rows, states the same rule in SQL
-// (handedOffTasksSQL), so a change of the rule changes StepRowOf and handedOffTasksSQL together.
+// stamped with role, task and place. It is the lookup of the row of a step whose place is known.
+// The handed-off task reader instead requires the stored run and its step's own row.
 func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseRow, RowFound) {
 	noStep := -1
 	for i, row := range rows {
