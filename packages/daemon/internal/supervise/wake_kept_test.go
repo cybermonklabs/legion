@@ -388,8 +388,8 @@ func TestAPacerLetOutNamesItsFirstJoinThroughAMark(t *testing.T) {
 // releasedKeptPlace keeps the claim's queued launch behind a spent burst, returns it by restore
 // and lets the returned place out with no release bound. The machine still holds the wake and its
 // stored KeptPlace value, though the pacer has spent the position and IsZero reports it empty.
-// It answers the returned place and the original join.
-func releasedKeptPlace(t *testing.T, h *harness, restore func()) (*wakepace.Place, time.Time) {
+// It answers the original join.
+func releasedKeptPlace(t *testing.T, h *harness, restore func()) time.Time {
 	t.Helper()
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second) // Spend the burst.
@@ -415,7 +415,7 @@ func releasedKeptPlace(t *testing.T, h *harness, restore func()) (*wakepace.Plac
 		t.Fatalf("after the let-out the machine holds the released wake %t and a kept position %t; want both, the let-out unhandled", unhandled, kept)
 	}
 	h.wantStarts(h.token, 0)
-	return returned, joined
+	return joined
 }
 
 // wantFreshPlaceBehind holds the claim's next paced launch, waiting now, to a place joined after
@@ -468,7 +468,7 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
 			pacer := h.deps.WakePace.Pacer
-			_, joined := releasedKeptPlace(t, h, func() { tc.restore(h) })
+			joined := releasedKeptPlace(t, h, func() { tc.restore(h) })
 
 			flag.set(7)
 			h.must(tc.ask)
@@ -521,7 +521,7 @@ func TestAReleasedKeptPositionIsNotReusedAfterARefusedWrite(t *testing.T) {
 		h.pace(&h.deps)
 	})
 	pacer := h.deps.WakePace.Pacer
-	_, joined := releasedKeptPlace(t, h, func() {
+	joined := releasedKeptPlace(t, h, func() {
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
 		h.must(RequestResume{Claim: h.token, By: SuspendedByController})
 	})
