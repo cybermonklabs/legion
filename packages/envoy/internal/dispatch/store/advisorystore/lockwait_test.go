@@ -3,6 +3,8 @@ package advisorystore
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -304,4 +307,175 @@ func TestATakeThatWaitsKeepsATransactionsOwnBound(t *testing.T) {
 			t.Fatal("the take's attempt is still open after its batch closed without its answer")
 		}
 	})
+}
+
+// A take that waits lifts the default statement_timeout its own connection opened with, the one the
+// connection recorded in DefaultStatementTimeout, whatever the role's default is by the time it
+// waits: as on the boot that applies the role-default migration, where the connections opened
+// before it ran start at 0 and those opened after at the role's default. Three connections stay
+// open: one opened while the role had no default (0), one at its first default (200 ms) and one
+// after that default changed (300 ms). The take on the connection opened before the change waits
+// half a second past its own 200 ms, and the take on the one opened after past the new 300 ms: each
+// answers nil once its holder lets go, and its transaction reads that default again. On the
+// connection opened before the change and on the one opened at 0, a transaction that set a bound of
+// its own (150 ms) keeps it for the wait, which ends with SQLSTATE 57014 at it. Each case runs
+// through Exec and through a batch, and every lock, the holder's and the waiter's, is a take of the
+// registry's. It is the registry's side of store's
+// TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault.
+func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *testing.T) {
+	// Not parallel: each case measures waits against 150 ms, 200 ms, 300 ms and 500 ms bounds,
+	// wall-clock bounds the parallel tests' load could push a statement around the wait past.
+	const (
+		// beforeDefault is the role's first default, afterDefault the one it changes to.
+		beforeDefault = 200 * time.Millisecond
+		afterDefault  = 300 * time.Millisecond
+		// waitPastBoth is how long a holder keeps its lock once the waiter queued behind it.
+		waitPastBoth = 500 * time.Millisecond
+		// ownBound is the bound a waiter's transaction sets of its own, and pastOwnBound the time
+		// by which a wait under it has ended.
+		ownBound     = 150 * time.Millisecond
+		pastOwnBound = 500 * time.Millisecond
+		// recordDefault is the statement of store's connect hook (recordDefaultStatementTimeout),
+		// which this package cannot import: store imports it.
+		recordDefault = `select set_config('` + DefaultStatementTimeout + `', current_setting('statement_timeout'), false)`
+	)
+	ctx := t.Context()
+	pool := testPool(t, false)
+	var name string
+	must(t, pool.QueryRow(ctx, `select current_database()`).Scan(&name))
+
+	// pinned opens a connection of a pool of its own on the test's database and keeps it open, so
+	// it keeps the session it opened with: one that starts at the role's default then in force and
+	// records it as store's connect hook does, a pgconn AfterConnect. It fails the test unless the
+	// connection recorded recorded.
+	pinned := func(recorded string) *pgxpool.Conn {
+		t.Helper()
+		config := pool.Config()
+		config.ConnConfig.AfterConnect = func(ctx context.Context, conn *pgconn.PgConn) error {
+			_, err := conn.Exec(ctx, recordDefault).ReadAll()
+			return err
+		}
+		own, err := pgxpool.NewWithConfig(ctx, config)
+		must(t, err)
+		t.Cleanup(own.Close)
+		conn, err := own.Acquire(ctx)
+		must(t, err)
+		t.Cleanup(conn.Release)
+		var got string
+		must(t, conn.QueryRow(ctx, `select current_setting($1, true)`, DefaultStatementTimeout).Scan(&got))
+		if got != recorded {
+			t.Fatalf("the connection recorded %s = %q as it opened, want the role's default then, %q", DefaultStatementTimeout, got, recorded)
+		}
+		return conn
+	}
+	atZero := pinned("0")
+	_, err := pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, beforeDefault))
+	must(t, err)
+	beforeTheChange := pinned("200ms")
+	_, err = pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, afterDefault))
+	must(t, err)
+	afterTheChange := pinned("300ms")
+
+	// begun holds key's lock in a transaction on pool, through the registry's take, and begins a
+	// transaction on waiter, which fails the test unless it starts at opened, the role's default
+	// its connection opened with.
+	begun := func(t *testing.T, waiter *pgxpool.Conn, opened time.Duration, key string) (holder, tx pgx.Tx) {
+		t.Helper()
+		ctx := t.Context()
+		var err error
+		holder, err = pool.Begin(ctx)
+		must(t, err)
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		must(t, takeOf(LockIssueRank(key))(ctx, holder))
+		tx, err = waiter.Begin(ctx)
+		must(t, err)
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if before := statementTimeoutIn(t, tx); before != opened {
+			t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the %s its connection opened with, or this test reads nothing", before, opened)
+		}
+		return holder, tx
+	}
+	// liftsItsDefault: the take behind the held lock waits waitPastBoth, past opened, answers nil
+	// once the holder lets go, and its transaction reads opened again.
+	liftsItsDefault := func(t *testing.T, waiter *pgxpool.Conn, opened time.Duration, key string, wait func(context.Context, pgx.Tx) error) {
+		t.Helper()
+		ctx := t.Context()
+		holder, tx := begun(t, waiter, opened, key)
+		var pid uint32
+		must(t, tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid))
+		waited := make(chan error, 1)
+		go func() { waited <- wait(ctx, tx) }()
+		awaitQueuedBehind(t, holder, pid, waited)
+		time.Sleep(waitPastBoth)
+		must(t, holder.Commit(ctx))
+		if err := testwait.Receive(t, "the wait to answer once the lock was let go", waited); err != nil {
+			t.Fatalf("the wait answered %v after waiting %s past its connection's default of %s, want nil: a take that waits lifts the default its connection opened with", err, waitPastBoth, opened)
+		}
+		if after := statementTimeoutIn(t, tx); after != opened {
+			t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the %s in force before it back", after, opened)
+		}
+	}
+	// keepsItsOwnBound: the take behind the held lock, in a transaction that set ownBound of its
+	// own, ends with SQLSTATE 57014 no sooner than ownBound and within pastOwnBound.
+	keepsItsOwnBound := func(t *testing.T, waiter *pgxpool.Conn, opened time.Duration, key string, wait func(context.Context, pgx.Tx) error) {
+		t.Helper()
+		ctx := t.Context()
+		holder, tx := begun(t, waiter, opened, key)
+		_, err := tx.Exec(ctx, "set local statement_timeout = "+strconv.FormatInt(ownBound.Milliseconds(), 10))
+		must(t, err)
+		waited := make(chan error, 1)
+		began := time.Now()
+		go func() { waited <- wait(ctx, tx) }()
+		select {
+		case err = <-waited:
+		case <-time.After(pastOwnBound):
+			must(t, holder.Commit(ctx))
+			t.Fatalf("the wait did not end within %s under the transaction's own bound of %s; once the lock was let go it answered %v", pastOwnBound, ownBound, testwait.Receive(t, "the wait to answer once the lock was let go", waited))
+		}
+		elapsed := time.Since(began)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
+			t.Fatalf("the wait answered %v after %s, want SQLSTATE 57014 (statement timeout) at the transaction's own bound of %s", err, elapsed, ownBound)
+		}
+		if elapsed < ownBound {
+			t.Fatalf("the wait ended with 57014 after %s, before the transaction's own bound of %s", elapsed, ownBound)
+		}
+	}
+
+	// Each path takes the issue rank lock of key.
+	paths := []struct {
+		name string
+		wait func(key string) func(context.Context, pgx.Tx) error
+	}{
+		{name: "Exec", wait: func(key string) func(context.Context, pgx.Tx) error { return takeOf(LockIssueRank(key)) }},
+		{name: "a batch", wait: func(key string) func(context.Context, pgx.Tx) error {
+			return func(ctx context.Context, tx pgx.Tx) error {
+				batch := &pgx.Batch{}
+				var locks Batch
+				locks.Queue(batch, LockIssueRank(key))
+				return locks.Send(ctx, tx, batch).Close()
+			}
+		}},
+	}
+	for _, c := range []struct {
+		name   string
+		waiter *pgxpool.Conn
+		opened time.Duration // the role's default the waiter's connection opened with
+		holds  func(t *testing.T, waiter *pgxpool.Conn, opened time.Duration, key string, wait func(context.Context, pgx.Tx) error)
+	}{
+		{name: "the connection opened before the change lifts its own default", waiter: beforeTheChange, opened: beforeDefault, holds: liftsItsDefault},
+		{name: "the connection opened after the change lifts the new default", waiter: afterTheChange, opened: afterDefault, holds: liftsItsDefault},
+		{name: "the connection opened before the change keeps a transaction's own bound", waiter: beforeTheChange, opened: beforeDefault, holds: keepsItsOwnBound},
+		{name: "the connection opened at 0 keeps a transaction's own bound", waiter: atZero, opened: 0, holds: keepsItsOwnBound},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, path := range paths {
+				t.Run(path.name, func(t *testing.T) {
+					// A key of the case's and the path's own, so no take waits on another's lock.
+					key := c.name + "/" + path.name
+					c.holds(t, c.waiter, c.opened, key, path.wait(key))
+				})
+			}
+		})
+	}
 }
