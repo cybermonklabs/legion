@@ -821,8 +821,10 @@ sys.stdin.read()
 	testwait.Until(t, "the real clone blocked on pg_database", func() (string, bool) {
 		var query string
 		var waiting bool
+		// The clone's statement as cloneStatement builds it, with LIKE's % in place of the template's
+		// name.
 		err := probe.QueryRow(t.Context(), "select query, $2::int = any(pg_blocking_pids(pid)) from pg_stat_activity where application_name = $1 and query like $3",
-			"dispatch-seed "+strconv.Itoa(children.ClonePID), int(admin.PgConn().PID()), "create database "+identifier(target)+"%").Scan(&query, &waiting)
+			"dispatch-seed "+strconv.Itoa(children.ClonePID), int(admin.PgConn().PID()), cloneStatement(target, "%")).Scan(&query, &waiting)
 		return fmt.Sprintf("query=%s waiting=%t error=%v", query, waiting, err), err == nil && waiting
 	})
 	_ = parent.Cmd.Process.Kill()
