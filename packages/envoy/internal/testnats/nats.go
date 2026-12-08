@@ -5,11 +5,11 @@
 //
 // Every server these helpers start is the nats-server this binary links in
 // (github.com/nats-io/nats-server/v2), not a container: a test that needed a container runtime
-// could not run where Envoy's agents do, which have none. Each server listens on a loopback port
-// of its own choosing and is reached through a relay this process owns. The relay's port is the
-// one the test's URL names and it holds that port for the test's life, which buys four things: a
-// URL that survives a stop and a start (Server.Stop, Server.Start), a way to stop the bytes
-// moving in either direction without dropping a connection (Server.Freeze), or the server's
+// could not run where Envoy's agents do, which have none. Except for StartInProcess, each server
+// listens on a loopback port of its own choosing and is reached through a relay this process owns.
+// The relay's port is the one the test's URL names and it holds that port for the test's life,
+// which buys four things: a URL that survives a stop and a start (Server.Stop, Server.Start), a way
+// to stop the bytes moving in either direction without dropping a connection (Server.Freeze), or the server's
 // replies alone (Server.FreezeReplies), a reload with no client message in flight
 // (Server.Reload), and a port no other test binary can take while the test runs. The relay
 // listens on a loopback address of its own (testport.LoopbackIP), so a client another test left
@@ -30,6 +30,7 @@
 package testnats
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -327,9 +328,9 @@ func deleteStreams(t testing.TB, uri string) {
 	}
 }
 
-// Server is a nats-server running in this test process, reached through a relay this process owns.
-// Every helper of this package that starts a server returns one, and startIn is the only thing
-// that makes one.
+// Server is a nats-server running in this test process, reached through a relay this process owns
+// unless StartInProcess made it for natsgo.InProcessServer. Every helper of this package that
+// starts a server returns one, and startIn is the only thing that makes one.
 type Server struct {
 	// store is the server's JetStream store, configPath its configuration file and args the
 	// arguments it was started with: a restart and a reload read the configuration again from that
@@ -344,6 +345,8 @@ type Server struct {
 	// and so do the server's own client and monitoring listeners, which a client that knows their
 	// port could reach as well as the relay's.
 	host string
+	// inProcess disables the client and monitoring listeners and omits the TCP relay.
+	inProcess bool
 	// name is the server_name StartCluster gives a member, "" for a lone server.
 	name string
 
@@ -354,8 +357,21 @@ type Server struct {
 }
 
 // URL is the server's client URL, which stays the same across every Stop and Start: it names the
-// relay's port, not the server's own.
+// relay's port, not the server's own. For StartInProcess it is a placeholder that a client uses
+// only with natsgo.InProcessServer(s), never a listening address.
 func (s *Server) URL() string { return s.url }
+
+// InProcessConn connects directly to the running server through net.Pipe, for
+// natsgo.InProcessServer. The connection must close before the server stops. A pipe buffers no
+// write, so a client whose CONNECT the server refuses fails its connect on the pipe, not on the
+// refusal; StartInProcess's readiness wait connects through sendBuffered for that reason.
+func (s *Server) InProcessConn() (net.Conn, error) {
+	srv := s.natsServer()
+	if srv == nil {
+		return nil, errors.New("the NATS server is stopped")
+	}
+	return srv.InProcessConn()
+}
 
 // Name is the server_name of a cluster member (StartCluster), the name JetStream reports it by in
 // a stream's or a consumer's cluster information. A lone server has none and answers "".
@@ -544,7 +560,7 @@ func (s *Server) Reload(t testing.TB, config string) error {
 		t.Fatalf("write the new configuration: %v", err)
 	}
 	defer func() { _ = os.Remove(pending) }()
-	opts, err := serverOptions(pending, s.args, s.store, s.host)
+	opts, err := serverOptions(pending, s.args, s.store, s.host, s.inProcess)
 	if err != nil {
 		return err
 	}
@@ -748,13 +764,14 @@ const hostOnlyConfig = "host: 127.0.0.1\n"
 // directory for temporary files (os.TempDir).
 func start(t testing.TB, config string, serverArgs []string) *Server {
 	t.Helper()
-	return startIn(t, "", config, serverArgs)
+	return startIn(t, "", config, serverArgs, false)
 }
 
 // startIn is start with the server's directory made in parent, or in the default directory for
 // temporary files when parent is "". It is the one place a server of this package is made: every
-// helper here is a call on it, through start but for StartOnMemoryFilesystem.
-func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
+// helper here is a call on it, through start but for StartOnMemoryFilesystem and StartInProcess.
+// inProcess omits every listener and the relay, keeping the same launch and cleanup.
+func startIn(t testing.TB, parent, config string, serverArgs []string, inProcess bool) *Server {
 	t.Helper()
 	if config == "" {
 		config = hostOnlyConfig
@@ -763,32 +780,41 @@ func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
 	if err != nil {
 		t.Fatalf("make the server's directory: %v", err)
 	}
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		t.Fatalf("hold the server's port: %v", err)
-	}
-	tcpListener, ok := listener.(*net.TCPListener)
-	if !ok {
-		_ = listener.Close()
-		_ = os.RemoveAll(dir)
-		t.Fatalf("hold the server's port: got %T, want *net.TCPListener", listener)
-	}
-	address := listener.Addr().String()
 	server := &Server{
 		store:      filepath.Join(dir, "store"),
 		configPath: filepath.Join(dir, "nats.conf"),
 		args:       serverArgs,
 		log:        &logCapture{},
-		url:        "nats://" + address,
-		host:       listener.Addr().(*net.TCPAddr).IP.String(),
+		url:        natsgo.DefaultURL,
+		inProcess:  inProcess,
 	}
-	server.relay = newRelay(tcpListener, server.address, true)
-	registerServer(address, server)
+	var address string
+	if !inProcess {
+		listener, err := testport.ListenLoopback()
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			t.Fatalf("hold the server's port: %v", err)
+		}
+		tcpListener, ok := listener.(*net.TCPListener)
+		if !ok {
+			_ = listener.Close()
+			_ = os.RemoveAll(dir)
+			t.Fatalf("hold the server's port: got %T, want *net.TCPListener", listener)
+		}
+		address = listener.Addr().String()
+		server.url = "nats://" + address
+		server.host = listener.Addr().(*net.TCPAddr).IP.String()
+		server.relay = newRelay(tcpListener, server.address, true)
+		registerServer(address, server)
+	}
 	t.Cleanup(func() {
-		unregisterServer(address)
+		if !inProcess {
+			unregisterServer(address)
+		}
 		server.stop()
-		server.relay.Close(t)
+		if server.relay != nil {
+			server.relay.Close(t)
+		}
 		if err := os.RemoveAll(dir); err != nil {
 			t.Errorf("remove the test NATS server's directory: %v", err)
 		}
@@ -943,7 +969,7 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 // server would go on running while start's cleanup removes its store.
 func (s *Server) launch(t testing.TB) {
 	t.Helper()
-	opts, err := serverOptions(s.configPath, s.args, s.store, s.host)
+	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.inProcess)
 	if err != nil {
 		t.Fatalf("read the NATS configuration: %v", err)
 	}
@@ -1041,9 +1067,10 @@ const (
 // command line, then imposes what this rig owns: host, the server's loopback address, for its
 // client and monitoring listeners, a port for each the server picks, the test's own store, no
 // signal handlers, path as the configuration file, and the lame duck's timing when the
-// configuration sets none (rigLameDuck). serverArgs replace nats-server's defaults rather than add
-// to them, as the arguments after the image's own command do.
-func serverOptions(path string, serverArgs []string, store, host string) (*natsserver.Options, error) {
+// configuration sets none (rigLameDuck). In-process mode disables the client and monitoring
+// listeners instead. serverArgs replace nats-server's defaults rather than add to them, as the
+// arguments after the image's own command do.
+func serverOptions(path string, serverArgs []string, store, host string, inProcess bool) (*natsserver.Options, error) {
 	flags := flag.NewFlagSet("nats-server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	silent := func() {}
@@ -1061,6 +1088,11 @@ func serverOptions(path string, serverArgs []string, store, host string) (*natss
 	opts.Port = -1
 	opts.HTTPHost = host
 	opts.HTTPPort = -1
+	if inProcess {
+		opts.DontListen = true
+		opts.HTTPPort = 0
+		opts.HTTPSPort = 0
+	}
 	opts.StoreDir = store
 	opts.NoSigs = true
 	opts.ConfigFile = path
@@ -1244,6 +1276,121 @@ func StartConfig(t testing.TB, config string, serverArgs []string, anonymous boo
 	return server, server.URL()
 }
 
+// StartInProcess runs StartConfig's server without a TCP relay, client listener, monitoring
+// listener or signal handler. Connect with natsgo.InProcessServer(server), using server.URL()
+// only as the client's placeholder URL. anonymous has StartConfig's meaning, proved over an
+// in-process connection whose client has a socket's send buffer (sendBuffered). Create the server
+// and its clients inside the same testwait.Bubble and close every client before the server's
+// cleanup runs there. Reload, Freeze, FreezeReplies and Terminate require a TCP relay and are not
+// available in this mode.
+func StartInProcess(t testing.TB, config string, serverArgs []string, anonymous bool) *Server {
+	t.Helper()
+	server := startIn(t, "", config, serverArgs, true)
+	awaitAuth(t, server.URL(), anonymous, natsgo.InProcessServer(sendBuffered{server}))
+	return server
+}
+
+// sendBuffered is the natsgo.InProcessServer StartInProcess's readiness wait (awaitAuth) connects
+// through: the server's in-process connection (Server.InProcessConn), with the send buffer a
+// socket gives its client (sendBufferConn). nats.go writes its CONNECT and then its PING, each a
+// write of its own, before it reads the server's answer (sendConnect and writeDirect, nats.go
+// v1.55.0 nats.go:3249, 2370-2376). nats-server reads nothing more from a client whose CONNECT it
+// refuses: it queues its -ERR 'Authorization Violation', closes the connection and ends that
+// client's read loop (processConnect, authViolation and readLoop, nats-server v2.15.1
+// client.go:2433-2449, 2575-2597, 1611-1631). Over TCP the PING waits in the client's send buffer
+// while nats.go reads the -ERR. The in-process connection is a net.Pipe (server.go:2913-2923),
+// which buffers nothing: a write returns once the other end has read it (Go's net/pipe.go). So
+// the PING's write waits on a server that no longer reads, the server's -ERR waits on a client
+// that is still writing, and a write deadline ends one of them; nats.go then fails the connect
+// with that write's error, io.ErrClosedPipe once the server has closed its end, and never reads
+// the refusal, so the wait would ask again until its end. Through this buffer the PING's write
+// returns as it does on a socket, nats.go reads the server's own -ERR, and the wait ends on
+// natsgo.ErrAuthorization as it does over TCP. A client that connects through
+// Server.InProcessConn itself has no such buffer.
+type sendBuffered struct{ server *Server }
+
+// InProcessConn is the server's in-process connection with a send buffer (sendBufferConn), whose
+// sender runs until the connection closes or a write to the pipe fails.
+func (b sendBuffered) InProcessConn() (net.Conn, error) {
+	conn, err := b.server.InProcessConn()
+	if err != nil {
+		return nil, err
+	}
+	buffered := &sendBufferConn{
+		Conn:   conn,
+		queue:  make(chan []byte, handshakeWrites),
+		closed: make(chan struct{}),
+		failed: make(chan struct{}),
+	}
+	go buffered.send()
+	return buffered, nil
+}
+
+// handshakeWrites is how many writes a sendBufferConn holds: the CONNECT and the PING nats.go
+// writes before it reads (sendBuffered). A write past them waits until the sender hands one to
+// the pipe, as a write to a full socket buffer waits.
+const handshakeWrites = 2
+
+// sendBufferConn is a client's end of an in-process connection whose writes return once queued,
+// as a write to a socket returns once the kernel holds it, while its sender (send) hands them to
+// the pipe in order. Reads and deadlines are the pipe's own, so nats.go's connect deadline bounds
+// the sender's write too (processConnectInit, nats.go v1.55.0 nats.go:2944-2945). err is the
+// sender's failed write, set before failed closes. Close ends the sender and drops what it has
+// not handed over: the readiness wait sends nothing after its handshake.
+type sendBufferConn struct {
+	net.Conn
+	queue          chan []byte
+	closed, failed chan struct{}
+	closeOnce      sync.Once
+	err            error
+}
+
+// Write queues a copy of b for the sender. Once the connection is closed it returns the pipe's
+// io.ErrClosedPipe, and once the sender's write has failed, that write's error.
+func (c *sendBufferConn) Write(b []byte) (int, error) {
+	select {
+	case <-c.closed:
+		return 0, io.ErrClosedPipe
+	case <-c.failed:
+		return 0, c.err
+	default:
+	}
+	if len(b) == 0 {
+		return 0, nil
+	}
+	select {
+	case c.queue <- bytes.Clone(b):
+		return len(b), nil
+	case <-c.closed:
+		return 0, io.ErrClosedPipe
+	case <-c.failed:
+		return 0, c.err
+	}
+}
+
+// Close ends the sender, then closes the pipe, which ends a write the sender has under way.
+func (c *sendBufferConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// send hands each queued write to the pipe in order, until the connection closes or a write to
+// the pipe fails.
+func (c *sendBufferConn) send() {
+	for {
+		select {
+		case b := <-c.queue:
+			if _, err := c.Conn.Write(b); err != nil {
+				c.err = err
+				close(c.failed)
+				return
+			}
+		case <-c.closed:
+			return
+		}
+	}
+}
+
 // awaitAuth waits for the server at uri to answer a connection with no credential the way its
 // configuration says: to admit it when admit is set, as a server with a no_auth_user does, and
 // otherwise to refuse it with its own authorization violation, the proof it enforces its nkey
@@ -1252,16 +1399,18 @@ func StartConfig(t testing.TB, config string, serverArgs []string, anonymous boo
 // about the server's users, so that is retried until the wait's end (until, testDeadline); each
 // connect's dial carries that end (endDial). The opposite answer fails the test at once: a server
 // that admits the connection enforces no users, and every refusal a test expects of it would pass
-// for the wrong reason; one that refuses it has no no_auth_user.
-func awaitAuth(t testing.TB, uri string, admit bool) {
+// for the wrong reason; one that refuses it has no no_auth_user. opts come after those options:
+// StartInProcess passes its in-process connection (sendBuffered), whose connect makes no dial.
+func awaitAuth(t testing.TB, uri string, admit bool, opts ...natsgo.Option) {
 	t.Helper()
 	what := fmt.Sprintf("NATS at %s to refuse a client with no credential with its authorization violation", uri)
 	if admit {
 		what = fmt.Sprintf("NATS at %s to admit a client with no credential", uri)
 	}
 	end := boundOf(t)
+	options := append([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, opts...)
 	until(t, end, what, func() (error, bool) {
-		conn, err := natsgo.Connect(uri, natsgo.NoReconnect(), endDial(end))
+		conn, err := natsgo.Connect(uri, options...)
 		switch {
 		case err == nil:
 			conn.Close()

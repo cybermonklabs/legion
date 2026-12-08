@@ -987,7 +987,7 @@ func (kv *historyFailSessionKeyValue) History(string, ...natsgo.WatchOpt) ([]nat
 // waitFor waits until condition holds, and fails the test naming what when it never does. Its one
 // bound is the test binary's deadline (testwait.Until): a loaded machine that is slow to bring the
 // state about is not a failure.
-func waitFor(t *testing.T, what string, condition func() bool) {
+func waitFor(t testing.TB, what string, condition func() bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (bool, bool) {
 		held := condition()

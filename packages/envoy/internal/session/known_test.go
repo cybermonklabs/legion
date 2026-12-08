@@ -378,15 +378,16 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // none of the bucket's subjects, so the request is dropped as a denied JetStream request is in
 // production, and the attempt costs the whole wait rather than ending on a refusal.
 //
-// "Within one attempt's wait" is checked without a clock of the row's own. The open sends the
-// bucket's lookup once, rather than again until its context ends (bus.EnsureKeyValue's resends),
-// which the row counts. And that one attempt ends within twice its wait (knownBucketOpenWait),
-// the bound the listener's start pays for a bucket it may not open: a request of the row's own,
-// sent once the server has refused the open's lookup, with a deadline twice that wait from then,
-// is still waiting when the open returns. A stall of this process before the open sends its
-// lookup counts on neither side.
+// The TCP phase counts the bucket lookup once and keeps the real refusal and grant recovery.
+// The native child measures the actual open on its bubble's clock against twice
+// knownBucketOpenWait, so delayed result delivery cannot decide the duration assertion.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
+	runNativePhase(t, knownDeniedBucketTCP, knownDeniedBucketNative)
+}
+
+func knownDeniedBucketTCP(t *testing.T) {
+	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 
@@ -398,9 +399,8 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
 	}
 	t.Cleanup(counting.Close)
-	// The open runs on its own goroutine, so the row can start the bounding request once the server
-	// has refused the open's lookup: the open's wait began when it sent that lookup, before the
-	// refusal, so the bound starts no earlier than the open's own wait.
+	// Observe the real refusal while the open waits. Its result is received without comparing
+	// delivery against another request: the native phase measures the call itself.
 	type opened struct {
 		known *KnownSessions
 		err   error
@@ -414,25 +414,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		open <- opened{known, err}
 	}()
 	waitFor(t, "the server to refuse the open's lookup", refused.refusedLookup)
-	// The bounding request goes to a subject the user may not publish to: the server drops it as
-	// it drops the open's lookup, so nothing answers it and it waits until its deadline, where a
-	// request to a subject nobody serves is answered at once (no responders). Its span, twice
-	// knownBucketOpenWait, is the row's subject (the bound one attempt of the open may take), not a
-	// wait for a fact, so it stays a span of real time.
-	bound, endBound := context.WithTimeout(context.Background(), 2*knownBucketOpenWait)
-	defer endBound()
-	bounding := make(chan error, 1)
-	go func() {
-		_, err := counting.RequestWithContext(bound, refusalBound, nil)
-		bounding <- err
-	}()
 	result := testwait.Receive(t, "the open over a bucket its user may not open to return", open)
-	select {
-	case err := <-bounding:
-		t.Fatalf("the open returned after a request whose deadline, twice the open's %s wait from the server's refusal of its lookup, had ended (%v): the listener's start waits on this open before it opens /v1",
-			knownBucketOpenWait, err)
-	default:
-	}
 	counted, err := result.known, result.err
 	if err != nil {
 		t.Fatalf("open the counted store over a bucket its user may not open: %v", err)
@@ -515,17 +497,60 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	}
 }
 
-// knownLookupSubject is the request a lookup of the known-session bucket sends, quoted as the
-// server names it in a refusal: nats.go's JetStreamContext.KeyValue reads the bucket's stream.
-const knownLookupSubject = `"$JS.API.STREAM.INFO.KV_` + bus.KnownSessionBucket + `"`
+// knownDeniedBucketNative is called only inside the native child's bubble. All server and
+// client channels, timers and goroutines belong to that bubble, and its cleanups stop the store,
+// close the connection and shut the server down before it returns.
+func knownDeniedBucketNative(t testing.TB) {
+	t.Helper()
+	seed, public := testnats.User(t)
+	config := fmt.Sprintf(`jetstream {}
+accounts {
+  DENIED: {
+    jetstream: enabled
+    users: [ { nkey: %q, permissions: { publish: { allow: ["nothing.this.store.uses"] } } } ]
+  }
+}
+`, public)
+	server := testnats.StartInProcess(t, config, []string{"-DV", "-js"}, false)
+	refused := &refusals{}
+	conn, err := testnats.ConnectSeed(t, server.URL(), seed,
+		nats.InProcessServer(server), nats.ErrorHandler(refused.handle))
+	if err != nil {
+		t.Fatalf("connect in process as the user whose grant does not carry the bucket: %v", err)
+	}
+	t.Cleanup(conn.Close)
+
+	started := time.Now()
+	known, err := OpenKnownSessions(t.Context(), conn,
+		WithKnownSessionReplicas(1),
+		WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
+		// Keep later attempts away from the duration of the start's actual open.
+		withKnownSessionRetry(time.Hour, time.Hour))
+	took := time.Since(started)
+	if err != nil {
+		t.Fatalf("open the native store over a bucket its user may not open: %v", err)
+	}
+	if known == nil {
+		t.Fatal("no native store over a bucket its user may not open")
+	}
+	t.Cleanup(known.StopWatch)
+	t.Logf("native denied OpenKnownSessions took %s on the bubble clock", took)
+	if took > 2*knownBucketOpenWait {
+		t.Fatalf("the denied open took %s, want no more than twice its %s wait: the listener's start waits on this open before it opens /v1",
+			took, knownBucketOpenWait)
+	}
+	if lookups := refused.after(t, conn); lookups != 1 {
+		t.Fatalf("the native open sent the denied bucket's lookup %d times, want once", lookups)
+	}
+}
+
+// knownLookupSubject is the request a lookup of the known-session bucket sends:
+// nats.go's JetStreamContext.KeyValue reads the bucket's stream.
+const knownLookupSubject = "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket
 
 // refusalMark is a subject the row publishes to on a connection whose user may publish nowhere it
 // names, so the server refuses it after every publish the connection sent before it.
 const refusalMark = "session.test.refusal-mark"
-
-// refusalBound is the subject of the request that bounds the open, which the server refuses too;
-// a refusal of it counts as no lookup.
-const refusalBound = "session.test.open-bound"
 
 // refusals counts the publishes the server refused a connection, from the permissions violations
 // it reports to the connection's error handler (nats.ErrorHandler). The server refuses a
@@ -541,12 +566,16 @@ func (r *refusals) handle(_ *nats.Conn, _ *nats.Subscription, err error) {
 	if !errors.Is(err, nats.ErrPermissionViolation) {
 		return
 	}
+	subject, ok := bus.RefusedPublishSubject(err)
+	if !ok {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	switch {
-	case strings.Contains(err.Error(), knownLookupSubject):
+	switch subject {
+	case knownLookupSubject:
 		r.lookups++
-	case strings.Contains(err.Error(), `"`+refusalMark+`"`):
+	case refusalMark:
 		r.marked = true
 	}
 }
@@ -561,7 +590,7 @@ func (r *refusals) refusedLookup() bool {
 // after is how many lookups of the bucket the server refused conn before it refused a publish to
 // refusalMark sent now, so every lookup conn sent before this call is counted, however long the
 // reports took to arrive.
-func (r *refusals) after(t *testing.T, conn *nats.Conn) int {
+func (r *refusals) after(t testing.TB, conn *nats.Conn) int {
 	t.Helper()
 	if err := conn.Publish(refusalMark, nil); err != nil {
 		t.Fatalf("publish the refusal mark: %v", err)
